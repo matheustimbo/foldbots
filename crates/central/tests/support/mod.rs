@@ -478,6 +478,30 @@ pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     }
 }
 
+/// A recorded command of each kind version 5 added.
+pub fn commands_of_version_five() -> Vec<Command> {
+    let kinds = |version: &str| {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../client-contract/golden")
+            .join(version);
+        let files = std::fs::read_dir(folder).expect("the fixtures");
+        let mut found = std::collections::BTreeMap::new();
+        for file in files {
+            let path = file.expect("a fixture").path();
+            let text = std::fs::read_to_string(path).expect("the fixture");
+            if let Ok(envelope) = CommandEnvelope::from_text(&text) {
+                let written = serde_json::to_value(&envelope.command).expect("json");
+                found.insert(written["type"].to_string(), envelope.command);
+            }
+        }
+        found
+    };
+    let mut new = kinds("v5");
+    new.retain(|kind, _| !kinds("v4").contains_key(kind));
+    assert_eq!(new.len(), 15, "{:?}", new.keys());
+    new.into_values().collect()
+}
+
 pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
     Bot {
         bot_id: BotId(id.into()),
@@ -494,6 +518,11 @@ pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         },
         pinned: false,
         activity,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     }
 }
 

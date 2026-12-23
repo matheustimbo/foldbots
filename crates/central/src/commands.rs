@@ -39,7 +39,11 @@ pub(crate) struct Answered {
 }
 
 fn rejected(reason: CommandRejection) -> Reply {
-    Reply::CommandRejected(CommandRejected { reason })
+    Reply::CommandRejected(CommandRejected {
+        reason,
+        folder_problem: None,
+        bot_id: None,
+    })
 }
 
 fn accepted(already_applied: bool) -> Reply {
@@ -290,6 +294,22 @@ fn apply(
         | Command::NoticeDevice(_)
         | Command::MakeDeviceLink
         | Command::EndDeviceLink(_)
+        // Version 5, which this service does not serve to anyone yet.
+        | Command::ReadFolders(_)
+        | Command::MakeBot(_)
+        | Command::ReadBotSettings(_)
+        | Command::EditBot(_)
+        | Command::NoticeBots(_)
+        | Command::PauseBot(_)
+        | Command::ResumeBot(_)
+        | Command::RemoveBot(_)
+        | Command::ReadRemovedBots(_)
+        | Command::MakeChannel(_)
+        | Command::EditChannel(_)
+        | Command::RemoveChannel(_)
+        | Command::MakeSpace(_)
+        | Command::RenameSpace(_)
+        | Command::RemoveSpace(_)
         | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }

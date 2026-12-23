@@ -304,6 +304,7 @@ pub fn post(channel: &str, body: &str) -> Command {
         channel_id: super::ch(channel),
         text: super::text(body),
         attachments: super::list(vec![]),
+        to: None,
     })
 }
 
@@ -335,5 +336,9 @@ pub const ALREADY: Reply = Reply::CommandAccepted(CommandAccepted {
 });
 
 pub fn rejected(reason: CommandRejection) -> Reply {
-    Reply::CommandRejected(CommandRejected { reason })
+    Reply::CommandRejected(CommandRejected {
+        reason,
+        folder_problem: None,
+        bot_id: None,
+    })
 }

@@ -1,0 +1,346 @@
+{
+  "commandId": "cmd_read_removed_bots_older-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "removedBotsRead",
+    "position": "158",
+    "removedBots": [
+      {
+        "botId": "bot_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_04_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_04_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_05_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_05_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_06_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_06_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_07_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_07_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_08_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_08_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_09_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_09_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_10_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_10_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_11_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_11_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_12_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_12_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_13_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_13_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_14_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_14_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_15_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_15_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_16_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_16_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_17_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_17_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_18_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Fofa",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "sparkle",
+          "mouth": "double",
+          "cheek": "freckles",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_lume",
+        "channelId": "ch_18_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T09:45:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "job": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "look": {
+          "shape": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "color": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "eyes": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "mouth": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "cheek": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "temperament": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        },
+        "spaceId": "sp_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "channelId": "ch_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "removedAt": "2026-12-23T10:00:00.123456789Z",
+        "lastMessage": {
+          "messageId": "m_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "author": {
+            "kind": "bot",
+            "botId": "bot_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "sentAt": "2026-12-23T10:00:00.123456789Z",
+          "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+        },
+        "folderNotice": {
+          "clientId": "cl_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "deviceName": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "folderName": "..😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "at": "2026-12-23T10:00:00.123456789Z"
+        }
+      }
+    ],
+    "hasOlder": true
+  }
+}

@@ -7,6 +7,8 @@
 import {
   BotId,
   ChannelId,
+  type Ability,
+  type Acts,
   type Approval,
   type Author,
   type AwayKind,
@@ -15,10 +17,12 @@ import {
   type BotActivity,
   type BotColor,
   type BotRequest,
+  type BotTrouble,
   type Channel,
   type Cheek,
   type CommandEnvelope,
   type CommandRejection,
+  type ComputerState,
   type Decision,
   type Device,
   type DeviceLinkEnding,
@@ -26,11 +30,17 @@ import {
   type EventEnvelope,
   type Eyes,
   type FailureReason,
+  type FolderChoice,
+  type FolderEntry,
+  type FolderProblem,
+  type FolderState,
   type Look,
   type Message,
   type MessageState,
   type Mouth,
+  type Publishes,
   type Refusal,
+  type RemovedBot,
   type ReplyEnvelope,
   type RequestAnswer,
   type RequestDetail,
@@ -39,6 +49,7 @@ import {
   type RequestSummary,
   type Resolution,
   type Shape,
+  type Strength,
   type SuspendReason,
   type TaskState,
   type Temperament,
@@ -75,7 +86,29 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "noticeDevice":
     case "makeDeviceLink":
     case "endDeviceLink":
+    case "readFolders":
+    case "readBotSettings":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
       return command.type;
+    case "makeBot":
+      return `makeBot ${look(command.look)} ${folderChoice(command.folder)} ${settings(command)}`;
+    case "editBot":
+      return [
+        "editBot",
+        ...(command.look === undefined ? [] : [look(command.look)]),
+        ...(command.folder === undefined ? [] : [folderChoice(command.folder)]),
+        settings(command),
+      ].join(" ");
     case "$unknown":
       return unknown(command.raw, "type");
     default:
@@ -101,9 +134,17 @@ export function describeEvent(envelope: EventEnvelope): string {
     case "unreadChanged":
     case "awayDismissed":
     case "spaceFullChanged":
+    case "channelRemoved":
+    case "spacesChanged":
       return event.type;
     case "devicesChanged":
       return ["devicesChanged", ...event.devices.map(device)].join(" ");
+    case "channelChanged":
+      return `channelChanged ${channel(event.channel)}`;
+    case "botRemoved":
+      return `botRemoved ${removedBot(event.bot)}`;
+    case "computerChanged":
+      return `computerChanged ${computer(event.computer)}`;
     case "deviceLinkEnded":
       return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
@@ -132,6 +173,9 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade": // never the code
+    case "botMade": // never the name of a folder
+    case "channelMade":
+    case "spaceMade":
       return reply.type;
     case "stateRead":
       return [
@@ -141,15 +185,24 @@ export function describeReply(envelope: ReplyEnvelope): string {
         ...reply.requests.map((r) => withKind("request", r)),
         away(reply.away),
         ...(reply.devices ?? []).map(device),
+        ...(reply.removedBots ?? []).map(removedBot),
+        ...(reply.computer === undefined ? [] : [computer(reply.computer)]),
+        ...(reply.abilities ?? []).map(ability),
       ].join(" ");
     case "messagesRead":
-      return ["messagesRead", ...reply.messages.map(message)].join(" ");
+      return ["messagesRead", ...reply.messages.map(message), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
+    case "foldersRead":
+      return ["foldersRead", ...reply.folders.map(folder)].join(" ");
+    case "botSettingsRead":
+      return `botSettingsRead ${settings(reply.settings)}`;
+    case "removedBotsRead":
+      return ["removedBotsRead", ...reply.removedBots.map(removedBot)].join(" ");
     case "endedRequestsRead":
       return ["endedRequestsRead", ...reply.requests.map((r) => `${withKind("request", r.request)} ${resolution(r.resolution)}`)].join(" ");
     case "requestRead":
       return `requestRead ${reply.approvalToken} ${request(reply.request)}`;
     case "commandRejected":
-      return `commandRejected ${rejection(reply.reason)}`;
+      return ["commandRejected", rejection(reply.reason), ...(reply.folderProblem === undefined ? [] : [folderProblem(reply.folderProblem)])].join(" ");
     case "$unknown":
       return unknown(reply.raw, "type");
     default:
@@ -225,7 +278,146 @@ function taskState(state: TaskState): string {
 }
 
 function bot(value: Bot): string {
-  return `bot ${look(value.look)} ${activity(value.activity)}${value.job === undefined ? "" : ` for ${value.job}`}`;
+  return [
+    `bot ${look(value.look)} ${activity(value.activity)}`,
+    ...(value.job === undefined ? [] : [`for ${value.job}`]),
+    ...(value.trouble === undefined ? [] : [trouble(value.trouble)]),
+  ].join(" ");
+}
+
+function removedBot({ look: face, lastMessage }: RemovedBot): string {
+  return `removed ${look(face)} ${lastMessage === null ? "-" : author(lastMessage.author)}`;
+}
+
+function folderChoice(value: FolderChoice): string {
+  switch (value.kind) {
+    case "fresh":
+    case "make":
+    case "use":
+      return value.kind;
+    case "$unknown":
+      return unknown(value.raw, "kind");
+    default:
+      return exhaustive(value);
+  }
+}
+
+// How a bot works, `-` for what an edit leaves as it is.
+function settings(value: { acts?: Acts; publishes?: Publishes; strength?: Strength }): string {
+  return [
+    value.acts === undefined ? "-" : actsWord(value.acts),
+    value.publishes === undefined ? "-" : publishesWord(value.publishes),
+    value.strength === undefined ? "-" : strengthWord(value.strength),
+  ].join(" ");
+}
+
+// Its state, with `+git` after it for a git project.
+function folder({ state, git }: FolderEntry): string {
+  return `${folderState(state)}${git ? "+git" : ""}`;
+}
+
+function trouble(value: BotTrouble): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "folderGone":
+    case "cannotStart":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function actsWord(value: Acts): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "directly":
+    case "asksFirst":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function publishesWord(value: Publishes): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "asksAlways":
+    case "asksToSend":
+    case "onItsOwn":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function strengthWord(value: Strength): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "strongest":
+    case "fastest":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function folderState(value: FolderState): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "free":
+    case "holdsBot":
+    case "openOnly":
+    case "takenByBot":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function folderProblem(value: FolderProblem): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "missing":
+    case "exists":
+    case "topFolder":
+    case "takenByBot":
+    case "notAllowed":
+    case "othersCanWrite":
+    case "cannotWork":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function computer(value: ComputerState): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "reachable":
+    case "unreachable":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function ability(value: Ability): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "makeBots":
+    case "existingFolders":
+    case "editBots":
+    case "changeFolder":
+    case "pauseBots":
+    case "removeBots":
+    case "channels":
+    case "spaces":
+    case "asksFirst":
+    case "publishOnItsOwn":
+      return value;
+    default:
+      return exhaustive(value);
+  }
 }
 
 function look(value: Look): string {
@@ -508,6 +700,16 @@ function rejection(value: CommandRejection): string {
     case "spaceFull":
     case "tooManyDevices":
     case "busy":
+    case "nameTaken":
+    case "folderRefused":
+    case "computerUnreachable":
+    case "computerFull":
+    case "botWorking":
+    case "loginMayNotPublish":
+    case "madeInFile":
+    case "tooMany":
+    case "waitingFull":
+    case "spaceNotEmpty":
       return value;
     default:
       return exhaustive(value);

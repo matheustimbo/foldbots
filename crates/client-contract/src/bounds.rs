@@ -64,6 +64,29 @@ pub const BOTS_MAX: usize = 50;
 pub const CHANNELS_MAX: usize = 100;
 /// Bots in one channel.
 pub const CHANNEL_BOTS_MAX: usize = 8;
+/// Spaces the owner can have.
+pub const SPACES_MAX: usize = 20;
+/// Removed bots one state holds, those removed last. A state at its worst fits a frame with 37, and
+/// this leaves room for what a later version adds to it.
+pub const REMOVED_BOTS_MAX: usize = 30;
+/// Removed bots in one page. As an older reader keeps a reply it does not know, a page at its worst
+/// weighs less than [`UNKNOWN_REPLY`], which one of [`REMOVED_BOTS_MAX`] does not.
+pub const REMOVED_BOTS_PAGE_MAX: usize = 20;
+/// Removed bots named beside one page of a channel's history: the most that fits with a full page,
+/// each at its worst.
+pub const PAGE_REMOVED_BOTS_MAX: usize = 8;
+/// Parts of the contract a service says it does. There are 10 now, and a reader refuses a longer
+/// list, so this leaves room for those of later versions.
+pub const ABILITIES_MAX: usize = 32;
+/// A folder's path, from the owner's home on.
+pub const FOLDER_PATH_MAX: usize = 1_024;
+/// The name of a folder the computer has: 255, the most Linux takes, in bytes.
+pub const FOLDER_NAME_MAX: usize = 255;
+/// The name of a folder to make in `FoldBots`.
+pub const NEW_FOLDER_NAME_MAX: usize = 64;
+/// Folders in one page of a folder's. As an older reader keeps a reply it does not know, a page at
+/// its worst weighs less than [`UNKNOWN_REPLY`].
+pub const FOLDERS_MAX: usize = 96;
 /// Requests open at once in one space. The service refuses a bot more than this.
 pub const OPEN_REQUESTS_MAX: usize = 50;
 /// Messages in one page of a channel's history.
@@ -167,6 +190,11 @@ pub const UNKNOWN_RESOLUTION: UnknownBound = UnknownBound {
 pub const UNKNOWN_DEVICE_LINK_ENDING: UnknownBound = UnknownBound {
     depth: 4,
     weight: 256,
+};
+/// A way of choosing a folder the reader does not know. The longest one now holds a path.
+pub const UNKNOWN_FOLDER_CHOICE: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 4_096,
 };
 /// A kind of request, or of reply to one, the reader does not know.
 pub const UNKNOWN_REQUEST_DETAIL: UnknownBound = UnknownBound {

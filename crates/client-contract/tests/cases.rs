@@ -1,7 +1,7 @@
 //! The rules no frame carries, against `cases.json`. TypeScript and Dart read the same file
 //! (`check/cases.mjs`, `tool/cases.dart`).
 
-use client_contract::{BLANK, ClientId, CloseReason, CommandRejection, Device, Reply, is_blank};
+use client_contract::*;
 use serde_json::{Value, json};
 
 fn cases() -> Value {
@@ -227,5 +227,94 @@ fn a_client_answers_each_link_reply_as_recorded() {
         let reply: Reply = serde_json::from_value(case["reply"].clone()).expect("a reply");
         let waiting = case["waiting"].as_bool().expect("waiting");
         assert_eq!(next(&reply, waiting), case["then"], "{}", case["about"]);
+    }
+}
+
+/// What a command takes of a service of version 5, or `None` when an older one does it too.
+fn takes(command: &Command) -> Option<Vec<Ability>> {
+    let chosen = |folder: Option<&FolderChoice>, acts: Option<&Acts>, sends: Option<&Publishes>| {
+        [
+            matches!(folder, Some(FolderChoice::Use(_))).then_some(Ability::ExistingFolders),
+            (acts == Some(&Acts::AsksFirst)).then_some(Ability::AsksFirst),
+            (sends == Some(&Publishes::OnItsOwn)).then_some(Ability::PublishOnItsOwn),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    Some(match command {
+        Command::ReadFolders(_) | Command::ReadBotSettings(_) => vec![Ability::MakeBots],
+        Command::MakeBot(m) => {
+            let chosen = chosen(Some(&m.folder), Some(&m.acts), Some(&m.publishes));
+            [Ability::MakeBots].into_iter().chain(chosen).collect()
+        }
+        Command::EditBot(e) => {
+            let texts = e.name.is_some() || e.job.is_some() || e.look.is_some();
+            let works = e.acts.is_some() || e.publishes.is_some() || e.strength.is_some();
+            let edits = (texts || works).then_some(Ability::EditBots);
+            let moves = e.folder.as_ref().map(|_| Ability::ChangeFolder);
+            let chosen = chosen(e.folder.as_ref(), e.acts.as_ref(), e.publishes.as_ref());
+            edits.into_iter().chain(moves).chain(chosen).collect()
+        }
+        Command::PauseBot(_) | Command::ResumeBot(_) => vec![Ability::PauseBots],
+        Command::RemoveBot(_) | Command::ReadRemovedBots(_) => vec![Ability::RemoveBots],
+        Command::MakeChannel(_) | Command::EditChannel(_) | Command::RemoveChannel(_) => {
+            vec![Ability::Channels]
+        }
+        Command::MakeSpace(_) | Command::RenameSpace(_) | Command::RemoveSpace(_) => {
+            vec![Ability::Spaces]
+        }
+        Command::NoticeBots(_) => vec![],
+        Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
+        _ => return None,
+    })
+}
+
+#[test]
+fn a_client_sends_only_what_the_service_does() {
+    let cases = cases();
+    let offers = cases["offers"].as_array().expect("offers");
+    assert!(!offers.is_empty());
+    let mut wrong = Vec::new();
+    for case in offers {
+        let command = serde_json::from_value(case["command"].clone()).expect("a command");
+        let listed: Vec<Ability> = case
+            .get("abilities")
+            .map(|a| serde_json::from_value(a.clone()).expect("abilities"))
+            .unwrap_or_default();
+        let version = case["version"].as_u64().expect("version");
+        let offered = takes(&command)
+            .is_none_or(|taken| version >= 5 && taken.iter().all(|a| listed.contains(a)));
+        if offered != case["offered"] {
+            wrong.push(case["about"].to_string());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The bots of a channel that answer a message for `to`, or why it is refused.
+fn hearing(bots: &[String], to: &[String]) -> Value {
+    let twice = (1..to.len()).any(|i| to[..i].contains(&to[i]));
+    if bots.is_empty() {
+        return json!("notFound");
+    }
+    if twice || to.iter().any(|b| !bots.contains(b)) {
+        return json!("invalid");
+    }
+    let named = |b: &&String| to.is_empty() || to.contains(b);
+    json!(bots.iter().filter(named).collect::<Vec<_>>())
+}
+
+#[test]
+fn a_message_is_answered_by_the_bots_it_names_or_by_all() {
+    let cases = cases();
+    let hearers = cases["hearers"].as_array().expect("hearers");
+    assert!(!hearers.is_empty());
+    for case in hearers {
+        let ids = |list: Option<&Value>| -> Vec<String> {
+            list.map(|l| serde_json::from_value(l.clone()).expect("ids"))
+                .unwrap_or_default()
+        };
+        let then = hearing(&ids(case.get("botIds")), &ids(case.get("to")));
+        assert_eq!(then, case["then"], "{}", case["about"]);
     }
 }

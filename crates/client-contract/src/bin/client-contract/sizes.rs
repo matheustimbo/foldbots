@@ -5,8 +5,9 @@
 //! their worst:
 //!
 //! - every string at its bound, each code point a control character written `\u00XX`: 6 bytes;
-//!   a string held to a shape (a timestamp, an approval token) holds only ASCII that JSON writes
-//!   as is, one byte each;
+//!   a string held to a shape of ASCII (a timestamp, an approval token) holds only what JSON writes
+//!   as is, one byte each. The shape of a folder's name leaves out only `/`, so it counts as any
+//!   string does;
 //! - every list and map full, every optional field present, every nullable field filled;
 //! - every enum value an unknown one at its bound, every union member the largest one;
 //! - an unknown union member at its weight, 22 bytes a unit: a unit is one value or one code
@@ -158,7 +159,9 @@ impl<'a> Sizes<'a> {
             }
             return members.iter().map(|m| self.member(m)).max().unwrap_or(0);
         }
-        if d["pattern"].is_string() {
+        // A class that leaves characters out takes all the others, control characters too.
+        let any_character = d["pattern"].as_str().is_some_and(|p| p.contains("[^"));
+        if d["pattern"].is_string() && !any_character {
             return match d["maxLength"].as_u64() {
                 // A shape holds only ASCII letters, digits, and `-_:.`, which JSON writes as is.
                 Some(max) => 2 + max,

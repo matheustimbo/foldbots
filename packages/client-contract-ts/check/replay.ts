@@ -15,12 +15,14 @@ import {
   encodeFailureReason,
   encodeMessageState,
   encodeRequestKind,
+  type Channel,
   type Device,
   type DeviceLinkEnding,
   type EndedRequest,
   type Event,
   type FailureReason,
   type Message,
+  type RemovedBot,
   type RequestPlace,
   type RequestSummary,
 } from "../src/index.ts";
@@ -49,6 +51,15 @@ interface HeldChannel {
   ended: EndedLine[] | null;
 }
 
+interface RemovedLine {
+  botId: string;
+  channelId: string;
+  /** The last name of the folder its notice is about. */
+  notice: string | null;
+  /** The history of its conversation, as a channel's. */
+  page: HeldMessage[] | null;
+}
+
 /** The channels whose page of ended requests says that older ones exist. */
 type OlderEnded = Set<string>;
 
@@ -71,6 +82,10 @@ export interface ReplayState {
   devices: unknown[] | null;
   /** How each link this client made stands, by its id: `open`, how it ended, or `over`. */
   links: Record<string, string>;
+  /** The one removed first first. Null while no service said. */
+  removedBots: RemovedLine[] | null;
+  /** The ids of what a command made, by the command's. */
+  made: Record<string, string>;
   /** The outcome of each command, by its id. */
   commands: Record<string, string>;
 }
@@ -93,6 +108,19 @@ const inFront = <T>(items: T[] | null, page: T[], isAnchor: (item: T) => boolean
 const endingOf = (ending: DeviceLinkEnding): string =>
   ending.how === "$unknown" ? String(ending.raw.how) : ending.how === "used" ? `used ${ending.clientId}` : ending.how;
 const devicesOf = (devices: readonly Device[] | undefined): unknown[] | null => devices?.map(encodeDevice) ?? null;
+const channelOf = (c: Channel, now?: HeldChannel): HeldChannel => ({
+  unread: c.unread,
+  readUpTo: c.readUpTo,
+  lastMessageId: c.lastMessage?.messageId ?? null,
+  page: now?.page ?? null,
+  ended: now?.ended ?? null,
+});
+const removedOf = (b: RemovedBot, page: HeldMessage[] | null = null): RemovedLine => ({
+  botId: b.botId,
+  channelId: b.channelId,
+  notice: b.folderNotice?.folderName ?? null,
+  page,
+});
 const codePoints = (s: string): number => [...s].length;
 
 export function replay(steps: readonly unknown[]): ReplayState {
@@ -110,6 +138,8 @@ export function replay(steps: readonly unknown[]): ReplayState {
     away: null,
     devices: null,
     links: {},
+    removedBots: null,
+    made: {},
     commands: {},
   };
   // When each request was opened, for the order of those that ended. The recordings write every
@@ -132,7 +162,8 @@ export function replay(steps: readonly unknown[]): ReplayState {
     const step = raw as { step: string; envelope?: unknown; ms?: number };
     if (step.step === "send") {
       const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
-      if (command.type === "readMessages" || command.type === "readEndedRequests") anchors.set(commandId, command.before ?? null);
+      if (command.type === "readMessages" || command.type === "readEndedRequests" || command.type === "readRemovedBots")
+        anchors.set(commandId, command.before ?? null);
       continue;
     }
     if (step.step === "silence") {
@@ -169,12 +200,8 @@ export function replay(steps: readonly unknown[]): ReplayState {
           position = reply.position;
           stale.clear();
           state.bots = Object.fromEntries(reply.bots.map((b) => [b.botId, encodeBotActivity(b.activity)]));
-          state.channels = Object.fromEntries(
-            reply.channels.map((c) => [
-              c.channelId,
-              { unread: c.unread, readUpTo: c.readUpTo, lastMessageId: c.lastMessage?.messageId ?? null, page: null, ended: null },
-            ]),
-          );
+          state.channels = Object.fromEntries(reply.channels.map((c) => [c.channelId, channelOf(c)]));
+          state.removedBots = reply.removedBots?.map((b) => removedOf(b)) ?? null;
           state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
           for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
           state.spaceFull = reply.spaceFull ?? null;
@@ -185,7 +212,7 @@ export function replay(steps: readonly unknown[]): ReplayState {
           state.away = reply.away && { since: reply.away.since, dismissed: reply.away.dismissed };
           break;
         case "messagesRead": {
-          const channel = state.channels[reply.channelId];
+          const channel = state.channels[reply.channelId] ?? state.removedBots?.find((b) => b.channelId === reply.channelId);
           if (!channel) break;
           const page = reply.messages.map(held);
           const anchor = anchors.get(commandId) ?? null;
@@ -214,6 +241,21 @@ export function replay(steps: readonly unknown[]): ReplayState {
           if (found) found.detail = reply.request.detail.kind === "$unknown" ? String(reply.request.detail.raw.kind) : reply.request.detail.kind;
           break;
         }
+        case "removedBotsRead": {
+          const page = reply.removedBots.map((b) => removedOf(b));
+          const anchor = anchors.get(commandId) ?? null;
+          state.removedBots = anchor === null ? page : inFront(state.removedBots, page, (b) => b.botId === anchor);
+          break;
+        }
+        case "botMade":
+          state.made[commandId] = `${reply.botId} ${reply.channelId}`;
+          break;
+        case "channelMade":
+          state.made[commandId] = reply.channelId;
+          break;
+        case "spaceMade":
+          state.made[commandId] = reply.spaceId;
+          break;
         case "deviceLinkMade":
           state.links[reply.linkId] = "open";
           break;
@@ -314,6 +356,22 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       list.splice(at < 0 ? list.length : at, 0, { ...line, resolution: resolutionOf(event) });
       return;
     }
+    case "channelChanged":
+      state.channels[event.channel.channelId] = channelOf(event.channel, state.channels[event.channel.channelId]);
+      return;
+    case "channelRemoved":
+      delete state.channels[event.channelId];
+      return;
+    case "botRemoved": {
+      const { bot } = event;
+      const removed = (state.removedBots ??= []);
+      const held = removed.find((b) => b.botId === bot.botId);
+      if (held) Object.assign(held, removedOf(bot, held.page));
+      else removed.push(removedOf(bot, state.channels[bot.channelId]?.page));
+      delete state.bots[bot.botId];
+      delete state.channels[bot.channelId];
+      return;
+    }
     case "spaceFullChanged":
       state.spaceFull = event.full;
       return;
@@ -327,6 +385,6 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       if (state.away?.since === event.since) state.away.dismissed = true;
       return;
     default:
-      return; // version 1 kinds, and kinds this build does not know: nothing the state holds
+      return; // version 1 kinds, kinds this build does not know, and what the state does not hold
   }
 }

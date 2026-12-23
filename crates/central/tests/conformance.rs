@@ -967,7 +967,7 @@ async fn play(path: &Path) -> (Value, Value) {
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
     // The recording is of a service that speaks the contract's own version. This one says at each
-    // `hello` that it speaks an older one, but to a device.
+    // `hello` that it speaks an older one, and a newer one of those to a device.
     let (versions, others): (Differences, Differences) = run
         .differ
         .into_iter()
@@ -978,12 +978,11 @@ async fn play(path: &Path) -> (Value, Value) {
         .filter(|step| step["envelope"]["command"]["type"] == "hello")
         .count();
     let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
-    if name == "device_chain" {
-        assert!(told.is_empty(), "{name}: hello");
-        assert_eq!(DEVICE_VERSION, CONTRACT_VERSION);
-    } else {
-        assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
-    }
+    let speaks = match name.as_str() {
+        "device_chain" => DEVICE_VERSION,
+        _ => SERVED_VERSION,
+    };
+    assert_eq!(told, vec![json!(speaks); hellos], "{name}: hello");
     // The recorded service has an outside address, which this one does not have yet.
     let (outside, others): (Differences, Differences) = others
         .into_iter()
@@ -1022,9 +1021,22 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
+/// Runs of a service that makes and removes bots, which this one does not do yet: it answers those
+/// commands with `unknownCommand`. The slice that serves version 5 plays them, and empties the list.
+const NOT_SERVED: [&str; 2] = ["bot_made_again", "bot_removed_while_read"];
+
+/// The recorded sequences this service can play.
+fn sequences() -> Vec<PathBuf> {
+    let (left_out, played): (Vec<_>, Vec<_>) = files("sequences")
+        .into_iter()
+        .partition(|path| NOT_SERVED.contains(&stem(path).as_str()));
+    assert_eq!(left_out.len(), NOT_SERVED.len(), "{left_out:?}");
+    played
+}
+
 #[tokio::test]
 async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
-    let sequences = files("sequences");
+    let sequences = sequences();
     for path in &sequences {
         play(path).await;
     }
@@ -1036,7 +1048,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
 #[tokio::test]
 #[ignore = "needs Node: run it with `mise run central`"]
 async fn the_contracts_own_client_ends_in_the_same_state() {
-    for path in files("sequences") {
+    for path in sequences() {
         let (steps, ended) = play(&path).await;
         let dir = tempfile::tempdir().expect("a scratch folder");
         let file = dir.path().join("steps.json");
@@ -1108,7 +1120,13 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
     let world = World::new().await;
     let mut client = world.client("web").await;
     let mut sent = 0;
-    for version in ["golden/v1", "golden/v2", "golden/v3", "golden/v4"] {
+    for version in [
+        "golden/v1",
+        "golden/v2",
+        "golden/v3",
+        "golden/v4",
+        "golden/v5",
+    ] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {
                 continue;

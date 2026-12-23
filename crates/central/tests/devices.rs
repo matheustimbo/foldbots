@@ -210,6 +210,12 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
         added_by: None,
     };
     assert_eq!(devices(&mut client).await, [expected]);
+    // Built from version 5, it is told 4, and what version 5 adds has an answer.
+    assert_eq!(client.state().await.abilities, None);
+    for command in commands_of_version_five() {
+        let unknown = rejected(CommandRejection::UnknownCommand);
+        assert_eq!(client.ask(command).await, unknown);
+    }
 
     // Another device comes late.
     let late = pair(world.addr(), &code, "phone").await;

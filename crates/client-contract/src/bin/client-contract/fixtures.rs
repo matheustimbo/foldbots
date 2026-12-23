@@ -1,6 +1,7 @@
 //! The fixture set: one envelope per case the wire must carry, as the current contract writes it.
 //! `write` records it under `golden/v<CONTRACT_VERSION>/`.
 
+mod bots;
 mod devices;
 mod screens;
 
@@ -343,6 +344,7 @@ pub fn all() -> Vec<Fixture> {
     .into_iter()
     .chain(screens::all())
     .chain(devices::all())
+    .chain(bots::all())
     .collect()
 }
 
@@ -459,6 +461,7 @@ fn post_message(attachments: Vec<AttachmentRef>) -> Command {
         channel_id: channel(),
         text: text("hello"),
         attachments,
+        to: None,
     })
 }
 

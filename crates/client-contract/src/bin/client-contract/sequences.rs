@@ -22,9 +22,9 @@
 //! - `bots`: each bot's activity, as its wire value.
 //! - `channels`: each channel's unread count, read marker, the id of its `lastMessage`, and the
 //!   history it holds (null until a page arrives, and again after a `stateRead`), each message
-//!   with its text, its state, and its `failure` (null when it carries none). An older page goes in front of its anchor, the `before` it was
-//!   asked with, in place of whatever the client held before it; when the client no longer holds
-//!   the anchor, the page is dropped.
+//!   with its text, its state, and its `failure` (null when it carries none). An older page goes in
+//!   front of its anchor, the `before` it was asked with, in place of whatever the client held
+//!   before it; when the client no longer holds the anchor, the page is dropped.
 //!   Each channel's `ended` holds the requests that no longer wait, the one opened first first:
 //!   null until a page of them arrives, and again after a `stateRead`. Its newest page replaces
 //!   them, an older one goes in front of its anchor like a page of messages, and an open request
@@ -43,6 +43,13 @@
 //!   with the new device. One held as open that a `stateRead` does not name is `over`: it ended
 //!   while the client was away. A link of another device is not held, and its end is ignored. The
 //!   link's code is no part of the state.
+//! - `removedBots`: the bots that were removed, the one removed first first, each with its
+//!   conversation, the last name of the folder its notice is about (null without one), and the
+//!   history of the conversation it holds, as a channel's. A conversation moves here from
+//!   `channels` when its bot is removed, with its page, and a page asked before lands here. Null
+//!   while no service said.
+//! - `made`: what the answer to `makeBot`, `makeChannel`, or `makeSpace` says was made, by the id
+//!   of the command: the ids, with a space between them.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
 //!   `alreadyApplied`, or `rejected <reason>`. A later reply to a resend replaces it.
 
@@ -67,6 +74,8 @@ pub fn all() -> Vec<Sequence> {
         ended_older_than_page(),
         silent_peer(),
         device_chain(),
+        bot_made_again(),
+        bot_removed_while_read(),
     ]
 }
 
@@ -121,6 +130,11 @@ fn bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         },
         pinned: false,
         activity,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     }
 }
 
@@ -160,12 +174,19 @@ fn state_read_with(s: State, space_full: bool) -> Reply {
             unread: s.unread,
             read_up_to: Some(MessageId(s.read_up_to.into())),
             last_message: Some(preview(&s.last)),
+            space_id: None,
         }]),
         requests: list(s.requests),
         away: s.away,
         space_full: Some(space_full),
         devices: None,
         open_link_id: None,
+        spaces: None,
+        removed_bots: None,
+        older_removed_bots: None,
+        had_bots: None,
+        computer: None,
+        abilities: None,
     })
 }
 
@@ -182,6 +203,7 @@ fn page(position: u64, messages: Vec<Message>) -> Reply {
         channel_id: ch(),
         messages: list(messages),
         has_older: false,
+        removed_bots: None,
     })
 }
 
@@ -214,7 +236,11 @@ fn accepted(already_applied: bool) -> Reply {
 }
 
 fn rejected(reason: CommandRejection) -> Reply {
-    Reply::CommandRejected(CommandRejected { reason })
+    Reply::CommandRejected(CommandRejected {
+        reason,
+        folder_problem: None,
+        bot_id: None,
+    })
 }
 
 fn welcome() -> Reply {
@@ -440,6 +466,8 @@ fn reconnect_mid_stream() -> Sequence {
         "away": { "since": "2026-12-20T23:10:00Z", "dismissed": true },
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -607,6 +635,8 @@ fn approve_with_token() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -635,6 +665,7 @@ fn older_page_after_state() -> Sequence {
             channel_id: ch(),
             messages: list(messages),
             has_older: true,
+            removed_bots: None,
         })
     };
     let read_before = |anchor: &str| {
@@ -711,6 +742,8 @@ fn older_page_after_state() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -831,6 +864,8 @@ fn failed_message() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -989,6 +1024,8 @@ fn request_place() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1114,6 +1151,8 @@ fn ended_older_than_page() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1204,6 +1243,8 @@ fn silent_peer() -> Sequence {
         "away": null,
         "devices": null,
         "links": {},
+        "removedBots": null,
+        "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
@@ -1474,11 +1515,414 @@ fn device_chain() -> Sequence {
             "link_4": "cancelled",
             "link_5": "over",
         },
+        "removedBots": null,
+        "made": {},
         "commands": commands,
     });
     sequence(
         "device_chain",
         "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third stays and passes to the first. In another branch, a device is not used for 90 days and is forgotten, and the one it authorised passes to the first too.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// Where the bots of the runs below are.
+fn lume() -> SpaceId {
+    SpaceId("sp_lume".into())
+}
+
+/// A bot as a service of version 5 tells it.
+fn app_bot(id: &str, name: &str, a: BotActivity) -> Bot {
+    Bot {
+        space_id: Some(lume()),
+        paused: Some(false),
+        made_in_file: Some(false),
+        ..bot(id, name, a)
+    }
+}
+
+fn conversation(id: &str, name: Option<&str>, bots: &[&str], last: Option<&Message>) -> Channel {
+    Channel {
+        channel_id: ChannelId(id.into()),
+        name: name.map(text),
+        bot_ids: list(bots.iter().map(|b| BotId((*b).into())).collect()),
+        unread: 0,
+        read_up_to: last.map(|m| m.message_id.clone()),
+        last_message: last.map(preview),
+        space_id: Some(lume()),
+    }
+}
+
+/// The state of a service of version 5 that lets the owner make and remove bots.
+fn state_of_bots(position: u64, bots: Vec<Bot>, channels: Vec<Channel>) -> StateRead {
+    StateRead {
+        position: Uint64(position),
+        space: SpaceProfile { name: text("Lume") },
+        owner: PersonId("p_owner".into()),
+        had_bots: Some(!bots.is_empty()),
+        bots: list(bots),
+        channels: list(channels),
+        requests: list(vec![]),
+        away: None,
+        space_full: Some(false),
+        devices: None,
+        open_link_id: None,
+        spaces: Some(list(vec![Space {
+            space_id: lume(),
+            name: text("Lume"),
+        }])),
+        removed_bots: Some(list(vec![])),
+        older_removed_bots: Some(false),
+        computer: Some(ComputerState::Reachable),
+        abilities: Some(list(vec![Ability::MakeBots, Ability::RemoveBots])),
+    }
+}
+
+/// The owner makes a first bot, and the connection drops before the answer. The state of the next
+/// connection holds the bot already, but not that it is the one this command made. The client sends
+/// the same envelope, and is told which bot to open: there is one bot, not two. A new command for
+/// the same name is another bot, and is refused.
+fn bot_made_again() -> Sequence {
+    let make = Command::MakeBot(MakeBot {
+        space_id: lume(),
+        name: text("Pipa"),
+        job: text("Invitations"),
+        look: bot("bot_pipa", "Pipa", BotActivity::Idle).look,
+        folder: FolderChoice::Fresh(FreshFolder {
+            name: NewFolderName("convites".into()),
+        }),
+        acts: Acts::Directly,
+        publishes: Publishes::AsksAlways,
+        strength: Strength::Strongest,
+        role: None,
+    });
+    let pipa = || app_bot("bot_pipa", "Pipa", BotActivity::Idle);
+    let own = || conversation("ch_pipa", None, &["bot_pipa"], None);
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply(
+            "state-1",
+            Reply::StateRead(state_of_bots(900, vec![], vec![])),
+        ),
+        send("make-1", make.clone()),
+        receive(901, Event::BotChanged(BotChanged { bot: pipa() })),
+        receive(
+            902,
+            Event::ChannelChanged(ChannelChanged { channel: own() }),
+        ),
+        // The answer to make-1 is lost.
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply(
+            "state-2",
+            Reply::StateRead(state_of_bots(902, vec![pipa()], vec![own()])),
+        ),
+        send("make-1", make.clone()),
+        reply(
+            "make-1",
+            Reply::BotMade(BotMade {
+                bot_id: BotId("bot_pipa".into()),
+                channel_id: ChannelId("ch_pipa".into()),
+                folder: FolderPath("FoldBots/convites".into()),
+            }),
+        ),
+        send("make-2", make),
+        reply(
+            "make-2",
+            Reply::CommandRejected(CommandRejected {
+                reason: CommandRejection::NameTaken,
+                folder_problem: None,
+                bot_id: Some(BotId("bot_pipa".into())),
+            }),
+        ),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "902",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_pipa": "idle" },
+        "channels": {
+            "ch_pipa": { "unread": 0, "readUpTo": null, "lastMessageId": null, "page": null, "ended": null },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "devices": null,
+        "links": {},
+        "removedBots": [],
+        "made": { id("make-1").0: "bot_pipa ch_pipa" },
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("make-1").0: "answered",
+            id("make-2").0: "rejected nameTaken",
+        },
+    });
+    sequence(
+        "bot_made_again",
+        "The owner makes a bot and the answer is lost. After the reload the client sends the same envelope and hears which bot it made: one bot, not two. A new command for the same name is refused.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// This device reads a bot's conversation while another removes the bot. Its open request ends, the
+/// message it was writing fails, the bot and its conversation leave the lists, and the channel it
+/// was in goes on without it. The older page asked before that arrives after it, and still goes in
+/// front of what the client holds. The conversation takes no message, and a second removal finds the
+/// bot removed. The page of the channel brings the name of the bot that left. Then a third device
+/// dismisses the notice of its folder, and the page stays.
+fn bot_removed_while_read() -> Sequence {
+    let pipa = || {
+        Author::Bot(BotAuthor {
+            bot_id: BotId("bot_pipa".into()),
+        })
+    };
+    let said = |channel: &str, id: &str, author: Author, body: &str, state: MessageState| Message {
+        channel_id: ChannelId(channel.into()),
+        ..message(id, author, body, state)
+    };
+    let own = |id: &str, author: Author, body: &str| {
+        said("ch_pipa", id, author, body, MessageState::Complete)
+    };
+    let owner = || asked().author;
+    let first = own("m_1", owner(), "Can you print the invitations?");
+    let second = own("m_2", pipa(), "How many?");
+    let third = own("m_3", owner(), "Forty");
+    let fourth = said("ch_pipa", "m_4", pipa(), "Printing", MessageState::Writing);
+    let stopped = Message {
+        failure: Some(FailureReason::Stopped),
+        state: MessageState::Failed,
+        ..fourth.clone()
+    };
+    let in_team = said(
+        "ch_team",
+        "m_t1",
+        pipa(),
+        "The list is ready",
+        MessageState::Complete,
+    );
+    let request = RequestSummary {
+        bot_id: BotId("bot_pipa".into()),
+        channel_id: ChannelId("ch_pipa".into()),
+        ..run_command("req_print", 44, Some("m_3"))
+    };
+    let removed = |name: &str, channel: &str, last: Option<&Message>, folder: Option<&str>| {
+        let bot = bot(
+            &format!("bot_{}", name.to_lowercase()),
+            name,
+            BotActivity::Idle,
+        );
+        RemovedBot {
+            bot_id: bot.bot_id,
+            name: bot.name,
+            job: None,
+            look: bot.look,
+            space_id: lume(),
+            channel_id: ChannelId(channel.into()),
+            removed_at: Timestamp("2026-12-21T07:45:00Z".into()),
+            last_message: last.map(preview),
+            folder_notice: folder.map(|name| FolderNotice {
+                client_id: ClientId("client_phone_1".into()),
+                device_name: text("Safari on iPhone"),
+                folder_name: FolderName(name.into()),
+                at: Timestamp("2026-12-20T18:00:00Z".into()),
+            }),
+        }
+    };
+    let gone = |folder| {
+        Event::BotRemoved(BotRemoved {
+            bot: removed("Pipa", "ch_pipa", Some(&stopped), folder),
+        })
+    };
+    let read = |channel: &str, before: Option<&str>| {
+        Command::ReadMessages(ReadMessages {
+            channel_id: ChannelId(channel.into()),
+            before: before.map(|m| MessageId(m.into())),
+        })
+    };
+    let page = |channel: &str, messages: Vec<Message>, older: bool, by: Option<Vec<BotFace>>| {
+        Reply::MessagesRead(MessagesRead {
+            position: Uint64(1004),
+            channel_id: ChannelId(channel.into()),
+            messages: list(messages),
+            has_older: older,
+            removed_bots: by.map(list),
+        })
+    };
+    let face = {
+        let bot = bot("bot_pipa", "Pipa", BotActivity::Idle);
+        BotFace {
+            bot_id: bot.bot_id,
+            name: bot.name,
+            job: None,
+            look: bot.look,
+        }
+    };
+    let state = StateRead {
+        requests: list(vec![request.clone()]),
+        removed_bots: Some(list(vec![removed("Gota", "ch_gota", None, None)])),
+        older_removed_bots: Some(true),
+        ..state_of_bots(
+            1000,
+            vec![
+                app_bot("bot_bento", "Bento", BotActivity::Idle),
+                app_bot("bot_pipa", "Pipa", BotActivity::AwaitingApproval),
+            ],
+            vec![
+                conversation("ch_pipa", None, &["bot_pipa"], Some(&third)),
+                conversation(
+                    "ch_team",
+                    Some("Equipe"),
+                    &["bot_bento", "bot_pipa"],
+                    Some(&in_team),
+                ),
+            ],
+        )
+    };
+    let newest = Reply::MessagesRead(MessagesRead {
+        position: Uint64(1000),
+        channel_id: ChannelId("ch_pipa".into()),
+        messages: list(vec![third.clone(), fourth.clone()]),
+        has_older: true,
+        removed_bots: None,
+    });
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", Reply::StateRead(state)),
+        send("page-1", read("ch_pipa", None)),
+        reply("page-1", newest),
+        send("older-1", read("ch_pipa", Some("m_3"))),
+        receive(
+            1001,
+            Event::BotRequestResolved(BotRequestResolved {
+                request_id: request.request_id.clone(),
+                channel_id: ChannelId("ch_pipa".into()),
+                resolution: Resolution::TaskCancelled,
+            }),
+        ),
+        receive(
+            1002,
+            Event::MessageFailed(MessageFailed {
+                message_id: fourth.message_id.clone(),
+                channel_id: ChannelId("ch_pipa".into()),
+                length: 8,
+                reason: Some(FailureReason::Stopped),
+            }),
+        ),
+        receive(1003, gone(Some("festa"))),
+        receive(
+            1004,
+            Event::ChannelChanged(ChannelChanged {
+                channel: conversation("ch_team", Some("Equipe"), &["bot_bento"], Some(&in_team)),
+            }),
+        ),
+        // Asked while the bot was there.
+        reply("older-1", page("ch_pipa", vec![first, second], false, None)),
+        send(
+            "post-1",
+            Command::PostMessage(PostMessage {
+                channel_id: ChannelId("ch_pipa".into()),
+                text: text("Fifty, in fact"),
+                attachments: list(vec![]),
+                to: None,
+            }),
+        ),
+        reply("post-1", rejected(CommandRejection::NotFound)),
+        send(
+            "remove-1",
+            Command::RemoveBot(RemoveBot {
+                bot_id: BotId("bot_pipa".into()),
+            }),
+        ),
+        reply("remove-1", accepted(true)),
+        send("team-1", read("ch_team", None)),
+        reply(
+            "team-1",
+            page("ch_team", vec![in_team], false, Some(vec![face])),
+        ),
+        send(
+            "removed-1",
+            Command::ReadRemovedBots(ReadRemovedBots {
+                before: Some(BotId("bot_gota".into())),
+            }),
+        ),
+        reply(
+            "removed-1",
+            Reply::RemovedBotsRead(RemovedBotsRead {
+                position: Uint64(1004),
+                removed_bots: list(vec![removed("Fofa", "ch_fofa", None, None)]),
+                has_older: false,
+            }),
+        ),
+        receive(1005, gone(None)),
+    ];
+    let held = |id: &str, text: &str| json!({ "messageId": id, "text": text, "state": "complete", "failure": null });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "1005",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_bento": "idle" },
+        "channels": {
+            "ch_team": {
+                "unread": 0,
+                "readUpTo": "m_t1",
+                "lastMessageId": "m_t1",
+                "page": [held("m_t1", "The list is ready")],
+                "ended": null,
+            },
+        },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "devices": null,
+        "links": {},
+        "removedBots": [
+            { "botId": "bot_fofa", "channelId": "ch_fofa", "notice": null, "page": null },
+            { "botId": "bot_gota", "channelId": "ch_gota", "notice": null, "page": null },
+            {
+                "botId": "bot_pipa",
+                "channelId": "ch_pipa",
+                "notice": null,
+                "page": [
+                    held("m_1", "Can you print the invitations?"),
+                    held("m_2", "How many?"),
+                    held("m_3", "Forty"),
+                    { "messageId": "m_4", "text": "Printing", "state": "failed", "failure": "stopped" },
+                ],
+            },
+        ],
+        "made": {},
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("page-1").0: "answered",
+            id("older-1").0: "answered",
+            id("post-1").0: "rejected notFound",
+            id("remove-1").0: "alreadyApplied",
+            id("team-1").0: "answered",
+            id("removed-1").0: "answered",
+        },
+    });
+    sequence(
+        "bot_removed_while_read",
+        "Another device removes a bot while this one reads its conversation. The bot leaves the lists, the older page asked before still lands in the conversation, which takes no message, and a second removal finds the bot removed. A bot removed earlier comes with an older page, and a dismissed notice changes nothing else.",
         steps,
         Some(expected),
     )
@@ -1606,6 +2050,40 @@ fn held(m: &Message) -> Value {
     })
 }
 
+/// A channel without the requests that ended in it, which are kept apart.
+fn held_channel(c: &Channel, page: Value) -> Value {
+    json!({
+        "unread": c.unread,
+        "readUpTo": c.read_up_to.as_ref().map(|m| &m.0),
+        "lastMessageId": c.last_message.as_ref().map(|m| &m.message_id.0),
+        "page": page,
+    })
+}
+
+/// A bot that was removed, with the history of its conversation that the client holds.
+struct Removed {
+    bot: RemovedBot,
+    page: Value,
+}
+
+impl Removed {
+    fn new(bot: RemovedBot) -> Self {
+        Self {
+            bot,
+            page: Value::Null,
+        }
+    }
+
+    fn line(&self) -> Value {
+        json!({
+            "botId": self.bot.bot_id.0,
+            "channelId": self.bot.channel_id.0,
+            "notice": self.bot.folder_notice.as_ref().map(|n| &n.folder_name.0),
+            "page": self.page,
+        })
+    }
+}
+
 /// The requests of a channel that ended, as far as the client read them.
 struct EndedPage {
     /// The one opened first first.
@@ -1708,6 +2186,8 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut away = Value::Null;
     let mut devices = Value::Null;
     let mut links = Map::new();
+    let mut removed: Option<Vec<Removed>> = None;
+    let mut made = Map::new();
     let mut commands = Map::new();
     // The `before` of each page asked, by command id: the newest page replaces what the client
     // holds; an older one goes in front of its anchor, or is dropped when the client
@@ -1726,6 +2206,9 @@ pub fn replay(steps: &[Value]) -> Value {
                     }
                     Command::ReadEndedRequests(read) => {
                         reads.insert(sent.command_id.0, read.before.as_ref().map(|r| r.0.clone()));
+                    }
+                    Command::ReadRemovedBots(read) => {
+                        reads.insert(sent.command_id.0, read.before.as_ref().map(|b| b.0.clone()));
                     }
                     _ => {}
                 }
@@ -1776,18 +2259,12 @@ pub fn replay(steps: &[Value]) -> Value {
                         channels = s
                             .channels
                             .iter()
-                            .map(|c| {
-                                (
-                                    c.channel_id.0.clone(),
-                                    json!({
-                                        "unread": c.unread,
-                                        "readUpTo": c.read_up_to.as_ref().map(|m| &m.0),
-                                        "lastMessageId": c.last_message.as_ref().map(|m| &m.message_id.0),
-                                        "page": null,
-                                    }),
-                                )
-                            })
+                            .map(|c| (c.channel_id.0.clone(), held_channel(c, Value::Null)))
                             .collect();
+                        removed = s
+                            .removed_bots
+                            .as_ref()
+                            .map(|bots| bots.iter().cloned().map(Removed::new).collect());
                         requests = s
                             .requests
                             .iter()
@@ -1805,15 +2282,23 @@ pub fn replay(steps: &[Value]) -> Value {
                         "answered".into()
                     }
                     Reply::MessagesRead(p) => {
-                        if let Some(channel) = channels.get_mut(&p.channel_id.0) {
+                        let conversation = match channels.get_mut(&p.channel_id.0) {
+                            Some(channel) => Some(&mut channel["page"]),
+                            None => removed
+                                .iter_mut()
+                                .flatten()
+                                .find(|r| r.bot.channel_id == p.channel_id)
+                                .map(|r| &mut r.page),
+                        };
+                        if let Some(history) = conversation {
                             let page: Vec<Value> = p.messages.iter().map(held).collect();
                             match reads.get(&id).cloned().flatten() {
                                 None => {
                                     stale.remove(&format!("page {}", p.channel_id.0));
-                                    channel["page"] = Value::Array(page);
+                                    *history = Value::Array(page);
                                 }
                                 Some(anchor) => {
-                                    if let Value::Array(held) = &mut channel["page"]
+                                    if let Value::Array(held) = history
                                         && let Some(at) =
                                             held.iter().position(|m| m["messageId"] == anchor)
                                     {
@@ -1859,6 +2344,36 @@ pub fn replay(steps: &[Value]) -> Value {
                         }
                         "answered".into()
                     }
+                    Reply::RemovedBotsRead(p) => {
+                        let page = p.removed_bots.iter().cloned().map(Removed::new);
+                        match reads.get(&id).cloned().flatten() {
+                            None => removed = Some(page.collect()),
+                            Some(anchor) => {
+                                if let Some(held) = &mut removed
+                                    && let Some(at) =
+                                        held.iter().position(|r| r.bot.bot_id.0 == anchor)
+                                {
+                                    held.splice(..at, page);
+                                }
+                            }
+                        }
+                        "answered".into()
+                    }
+                    Reply::BotMade(bot) => {
+                        let ids = format!("{} {}", bot.bot_id.0, bot.channel_id.0);
+                        made.insert(id.clone(), json!(ids));
+                        "answered".into()
+                    }
+                    Reply::ChannelMade(channel) => {
+                        made.insert(id.clone(), json!(channel.channel_id.0));
+                        "answered".into()
+                    }
+                    Reply::SpaceMade(space) => {
+                        made.insert(id.clone(), json!(space.space_id.0));
+                        "answered".into()
+                    }
+                    // Nothing the state holds.
+                    Reply::FoldersRead(_) | Reply::BotSettingsRead(_) => "answered".into(),
                     // `devicesChanged` says the same to every client, and this reply sets nothing.
                     Reply::DevicesRemoved(_) => "answered".into(),
                     Reply::DeviceLinkMade(made) => {
@@ -1887,6 +2402,29 @@ pub fn replay(steps: &[Value]) -> Value {
                     Event::DeviceLinkEnded(over) => {
                         if let Some(how) = links.get_mut(&over.link_id.0) {
                             *how = json!(ending(&over.ending));
+                        }
+                    }
+                    Event::ChannelChanged(ChannelChanged { channel }) => {
+                        let page = channels
+                            .get(&channel.channel_id.0)
+                            .map_or(Value::Null, |held| held["page"].clone());
+                        channels.insert(channel.channel_id.0.clone(), held_channel(channel, page));
+                    }
+                    Event::ChannelRemoved(gone) => {
+                        channels.remove(&gone.channel_id.0);
+                    }
+                    Event::BotRemoved(BotRemoved { bot }) => {
+                        bots.remove(&bot.bot_id.0);
+                        let page = channels
+                            .remove(&bot.channel_id.0)
+                            .map_or(Value::Null, |held| held["page"].clone());
+                        let list = removed.get_or_insert_default();
+                        match list.iter_mut().find(|r| r.bot.bot_id == bot.bot_id) {
+                            Some(held) => held.bot = bot.clone(),
+                            None => list.push(Removed {
+                                bot: bot.clone(),
+                                page,
+                            }),
                         }
                     }
                     _ => {}
@@ -1923,6 +2461,8 @@ pub fn replay(steps: &[Value]) -> Value {
         "away": away,
         "devices": devices,
         "links": links,
+        "removedBots": removed.map(|bots| bots.iter().map(Removed::line).collect::<Vec<_>>()),
+        "made": made,
         "commands": commands,
     })
 }
@@ -2086,11 +2626,17 @@ fn apply(
                 away["dismissed"] = json!(true);
             }
         }
-        // The space, the devices, and the links are applied by the caller. The rest are version 1 kinds, and kinds
-        // this build does not know: nothing the state holds.
+        // The space, the devices, the links, the channels, and the removed bots are applied by the
+        // caller.
         Event::SpaceFullChanged(_)
         | Event::DevicesChanged(_)
         | Event::DeviceLinkEnded(_)
+        | Event::ChannelChanged(_)
+        | Event::ChannelRemoved(_)
+        | Event::BotRemoved(_)
+        // Version 1 kinds, kinds this build does not know, and what the state does not hold.
+        | Event::SpacesChanged(_)
+        | Event::ComputerChanged(_)
         | Event::MessageAdded(_)
         | Event::MessageDelta(_)
         | Event::TaskStateChanged(_)
@@ -2264,6 +2810,7 @@ mod tests {
                                     Reply::StateRead(s) => Some(s.position.0),
                                     Reply::MessagesRead(p) => Some(p.position.0),
                                     Reply::EndedRequestsRead(p) => Some(p.position.0),
+                                    Reply::RemovedBotsRead(p) => Some(p.position.0),
                                     _ => None,
                                 };
                                 if let Some(p) = position {

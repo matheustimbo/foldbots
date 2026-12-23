@@ -1,0 +1,638 @@
+{
+  "contractVersion": 5,
+  "about": "Another device removes a bot while this one reads its conversation. The bot leaves the lists, the older page asked before still lands in the conversation, which takes no message, and a second removal finds the bot removed. A bot removed earlier comes with an older page, and a dismissed notice changes nothing else.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 5
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 5,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1000",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            },
+            {
+              "botId": "bot_pipa",
+              "name": "Pipa",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "awaitingApproval",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_pipa",
+              "name": null,
+              "botIds": [
+                "bot_pipa"
+              ],
+              "unread": 0,
+              "readUpTo": "m_3",
+              "lastMessage": {
+                "messageId": "m_3",
+                "author": {
+                  "kind": "person",
+                  "personId": "p_owner"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "Forty"
+              },
+              "spaceId": "sp_lume"
+            },
+            {
+              "channelId": "ch_team",
+              "name": "Equipe",
+              "botIds": [
+                "bot_bento",
+                "bot_pipa"
+              ],
+              "unread": 0,
+              "readUpTo": "m_t1",
+              "lastMessage": {
+                "messageId": "m_t1",
+                "author": {
+                  "kind": "bot",
+                  "botId": "bot_pipa"
+                },
+                "sentAt": "2026-12-21T07:40:00Z",
+                "text": "The list is ready"
+              },
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [
+            {
+              "requestId": "req_print",
+              "botId": "bot_pipa",
+              "channelId": "ch_pipa",
+              "openedAt": "2026-12-21T07:44:00Z",
+              "title": "May I run this command?",
+              "summary": "May I push the HEIC fix?",
+              "kind": "runCommand",
+              "place": {
+                "after": "m_3"
+              }
+            }
+          ],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [
+            {
+              "botId": "bot_gota",
+              "name": "Gota",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_gota",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null
+            }
+          ],
+          "olderRemovedBots": true,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "makeBots",
+            "removeBots"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "page-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readMessages",
+          "channelId": "ch_pipa"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "page-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "messagesRead",
+          "position": "1000",
+          "channelId": "ch_pipa",
+          "messages": [
+            {
+              "messageId": "m_3",
+              "channelId": "ch_pipa",
+              "author": {
+                "kind": "person",
+                "personId": "p_owner"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Forty",
+              "attachments": [],
+              "state": "complete"
+            },
+            {
+              "messageId": "m_4",
+              "channelId": "ch_pipa",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Printing",
+              "attachments": [],
+              "state": "writing"
+            }
+          ],
+          "hasOlder": true
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "older-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readMessages",
+          "channelId": "ch_pipa",
+          "before": "m_3"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1001",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRequestResolved",
+          "requestId": "req_print",
+          "channelId": "ch_pipa",
+          "resolution": {
+            "by": "taskCancelled"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1002",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "messageFailed",
+          "messageId": "m_4",
+          "channelId": "ch_pipa",
+          "length": 8,
+          "reason": "stopped"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1003",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRemoved",
+          "bot": {
+            "botId": "bot_pipa",
+            "name": "Pipa",
+            "look": {
+              "shape": "cat",
+              "color": "peach",
+              "eyes": "sparkle",
+              "mouth": "double",
+              "cheek": "freckles",
+              "temperament": "calm"
+            },
+            "spaceId": "sp_lume",
+            "channelId": "ch_pipa",
+            "removedAt": "2026-12-21T07:45:00Z",
+            "lastMessage": {
+              "messageId": "m_4",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Printing"
+            },
+            "folderNotice": {
+              "clientId": "client_phone_1",
+              "deviceName": "Safari on iPhone",
+              "folderName": "festa",
+              "at": "2026-12-20T18:00:00Z"
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1004",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "channelChanged",
+          "channel": {
+            "channelId": "ch_team",
+            "name": "Equipe",
+            "botIds": [
+              "bot_bento"
+            ],
+            "unread": 0,
+            "readUpTo": "m_t1",
+            "lastMessage": {
+              "messageId": "m_t1",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "The list is ready"
+            },
+            "spaceId": "sp_lume"
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "older-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "messagesRead",
+          "position": "1004",
+          "channelId": "ch_pipa",
+          "messages": [
+            {
+              "messageId": "m_1",
+              "channelId": "ch_pipa",
+              "author": {
+                "kind": "person",
+                "personId": "p_owner"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Can you print the invitations?",
+              "attachments": [],
+              "state": "complete"
+            },
+            {
+              "messageId": "m_2",
+              "channelId": "ch_pipa",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "How many?",
+              "attachments": [],
+              "state": "complete"
+            }
+          ],
+          "hasOlder": false
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "post-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "postMessage",
+          "channelId": "ch_pipa",
+          "text": "Fifty, in fact",
+          "attachments": []
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "post-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "notFound"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "remove-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "removeBot",
+          "botId": "bot_pipa"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "remove-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": true
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "team-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readMessages",
+          "channelId": "ch_team"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "team-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "messagesRead",
+          "position": "1004",
+          "channelId": "ch_team",
+          "messages": [
+            {
+              "messageId": "m_t1",
+              "channelId": "ch_team",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "The list is ready",
+              "attachments": [],
+              "state": "complete"
+            }
+          ],
+          "hasOlder": false,
+          "removedBots": [
+            {
+              "botId": "bot_pipa",
+              "name": "Pipa",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "removed-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readRemovedBots",
+          "before": "bot_gota"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "removed-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "removedBotsRead",
+          "position": "1004",
+          "removedBots": [
+            {
+              "botId": "bot_fofa",
+              "name": "Fofa",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_fofa",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null
+            }
+          ],
+          "hasOlder": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1005",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRemoved",
+          "bot": {
+            "botId": "bot_pipa",
+            "name": "Pipa",
+            "look": {
+              "shape": "cat",
+              "color": "peach",
+              "eyes": "sparkle",
+              "mouth": "double",
+              "cheek": "freckles",
+              "temperament": "calm"
+            },
+            "spaceId": "sp_lume",
+            "channelId": "ch_pipa",
+            "removedAt": "2026-12-21T07:45:00Z",
+            "lastMessage": {
+              "messageId": "m_4",
+              "author": {
+                "kind": "bot",
+                "botId": "bot_pipa"
+              },
+              "sentAt": "2026-12-21T07:40:00Z",
+              "text": "Printing"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "1005",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "idle"
+    },
+    "channels": {
+      "ch_team": {
+        "unread": 0,
+        "readUpTo": "m_t1",
+        "lastMessageId": "m_t1",
+        "page": [
+          {
+            "messageId": "m_t1",
+            "text": "The list is ready",
+            "state": "complete",
+            "failure": null
+          }
+        ],
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": null,
+    "links": {},
+    "removedBots": [
+      {
+        "botId": "bot_fofa",
+        "channelId": "ch_fofa",
+        "notice": null,
+        "page": null
+      },
+      {
+        "botId": "bot_gota",
+        "channelId": "ch_gota",
+        "notice": null,
+        "page": null
+      },
+      {
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "notice": null,
+        "page": [
+          {
+            "messageId": "m_1",
+            "text": "Can you print the invitations?",
+            "state": "complete",
+            "failure": null
+          },
+          {
+            "messageId": "m_2",
+            "text": "How many?",
+            "state": "complete",
+            "failure": null
+          },
+          {
+            "messageId": "m_3",
+            "text": "Forty",
+            "state": "complete",
+            "failure": null
+          },
+          {
+            "messageId": "m_4",
+            "text": "Printing",
+            "state": "failed",
+            "failure": "stopped"
+          }
+        ]
+      }
+    ],
+    "made": {},
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "page-1-7c1e44b09a2d4f63": "answered",
+      "older-1-7c1e44b09a2d4f63": "answered",
+      "post-1-7c1e44b09a2d4f63": "rejected notFound",
+      "remove-1-7c1e44b09a2d4f63": "alreadyApplied",
+      "team-1-7c1e44b09a2d4f63": "answered",
+      "removed-1-7c1e44b09a2d4f63": "answered"
+    }
+  }
+}

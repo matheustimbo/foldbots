@@ -4,9 +4,18 @@ import type { ClientState } from "../src/core/model.ts";
 
 export interface Sequence {
   readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number }[];
-  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown } & Record<string, unknown>;
+  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly made: unknown } & Record<string, unknown>;
 }
-export const sequences = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
+const all = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
+
+/**
+ * Of version 5: a bot made and a bot removed, with the events that move a conversation in and out of
+ * the list. This app applies none of them yet, and no service it reaches sends them.
+ */
+export const notYetPlayed: readonly string[] = ["bot_made_again.json", "bot_removed_while_read.json"];
+const nameOf = (path: string) => path.split("/").at(-1) ?? "";
+export const recordedNames = Object.keys(all).map(nameOf).sort();
+export const sequences = Object.fromEntries(Object.entries(all).filter(([path]) => !notYetPlayed.includes(nameOf(path))));
 
 const asked = ({ requestId, kind, place }: RequestSummary) => ({ requestId, kind: kind === undefined ? null : encodeRequestKind(kind), place: place ?? null });
 

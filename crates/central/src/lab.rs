@@ -361,6 +361,11 @@ pub fn seed() -> Result<Seed, OverBound> {
             look,
             pinned,
             activity: BotActivity::Idle,
+            space_id: None,
+            paused: None,
+            made_in_file: None,
+            trouble: None,
+            folder_notice: None,
         })
     };
     let owner = PersonId("p_owner".into());

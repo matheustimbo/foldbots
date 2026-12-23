@@ -1,21 +1,22 @@
 // The rules no frame carries, against cases.json: which texts are blank, which close reasons this
 // build knows, which devices are left when one is removed, which have an author the list does not
-// hold, what a client says of a link that ended while it was away, and what it does with the answer
-// to `makeDeviceLink`. The last four read their devices and replies with the generated decoder.
+// hold, what a client says of a link that ended while it was away, what it does with the answer to
+// `makeDeviceLink`, which commands it may send to a service, and which bots answer a message. The
+// devices, the replies, and the commands are read with the generated decoder.
 //
 //   node check/cases.mjs <cases.json>
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { decodeCloseReason, decodeServiceFrame, isBlank } from "../src/index.ts";
+import { decodeCloseReason, decodeCommandEnvelope, decodeServiceFrame, isBlank } from "../src/index.ts";
 
 const [file] = process.argv.slice(2);
 if (!file) {
   console.error("usage: node check/cases.mjs <cases.json>");
   process.exit(2);
 }
-const { blank, closeReasons, removals, authors, openLinks, linkAnswers } = JSON.parse(fs.readFileSync(file, "utf8"));
+const { blank, closeReasons, removals, authors, openLinks, linkAnswers, offers, hearers } = JSON.parse(fs.readFileSync(file, "utf8"));
 assert.ok(blank.length > 0 && closeReasons.known.length > 0);
 for (const { text, blank: want } of blank) assert.equal(isBlank(text), want, JSON.stringify(text));
 for (const { reason } of closeReasons.known) assert.equal(decodeCloseReason(reason), reason);
@@ -85,6 +86,57 @@ const next = (reply, waiting) => {
   return reply.type === "commandRejected" && reply.reason === "busy" ? "sendAgain" : "sayWhy";
 };
 for (const { about, reply, waiting, then } of linkAnswers) assert.equal(next(replyOf(reply), waiting), then, about);
+
+// What a command takes of a service of version 5, or null when an older one does it too.
+const takes = (command) => {
+  const chosen = ({ folder, acts, publishes }) => [
+    ...(folder?.kind === "use" ? ["existingFolders"] : []),
+    ...(acts === "asksFirst" ? ["asksFirst"] : []),
+    ...(publishes === "onItsOwn" ? ["publishOnItsOwn"] : []),
+  ];
+  switch (command.type) {
+    case "readFolders":
+    case "readBotSettings":
+      return ["makeBots"];
+    case "makeBot":
+      return ["makeBots", ...chosen(command)];
+    case "editBot": {
+      const { type: _, botId: __, folder, ...rest } = command;
+      return [...(Object.keys(rest).length > 0 ? ["editBots"] : []), ...(folder ? ["changeFolder"] : []), ...chosen(command)];
+    }
+    case "pauseBot":
+    case "resumeBot":
+      return ["pauseBots"];
+    case "removeBot":
+    case "readRemovedBots":
+      return ["removeBots"];
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+      return ["channels"];
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
+      return ["spaces"];
+    case "noticeBots":
+      return [];
+    case "postMessage":
+      return command.to?.length > 0 ? [] : null;
+    default:
+      return null;
+  }
+};
+const hearing = (botIds, to = []) => {
+  if (botIds.length === 0) return "notFound";
+  if (new Set(to).size < to.length || to.some((b) => !botIds.includes(b))) return "invalid";
+  return to.length === 0 ? botIds : botIds.filter((b) => to.includes(b));
+};
+assert.ok(offers.length > 0 && hearers.length > 0);
+for (const { about, version, abilities = [], command, offered } of offers) {
+  const taken = takes(decodeCommandEnvelope(JSON.stringify({ commandId: "cmd_1", command })).command);
+  assert.equal(taken === null || (version >= 5 && taken.every((a) => abilities.includes(a))), offered, about);
+}
+for (const { about, botIds, to, then } of hearers) assert.deepEqual(hearing(botIds, to), then, about);
 console.log(
-  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, and ${linkAnswers.length} answers to makeDeviceLink`,
+  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, and ${hearers.length} lists of who answers`,
 );

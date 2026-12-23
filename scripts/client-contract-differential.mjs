@@ -168,6 +168,24 @@ for (const [text] of stamps) {
   add("shape", "event", `{"seq":"1","at":"${text}","event":{"type":"unreadChanged","channelId":"ch_1","unread":1,"readUpTo":null}}`, TIMESTAMP.test(read));
 }
 
+// The names of folders: every string of up to 5 pieces, so that each place of a `/` and a `.` is
+// met, at the start, between two, and at the end.
+const pieces = [["/", "/"], [".", "."], ["a", "a"], ["\\u002f", "/"], ["😀", "😀"], ["\\n", "\n"]];
+const isName = (s) => s !== "" && s !== "." && s !== ".." && !s.includes("/");
+let folders = [["", ""]];
+for (let length = 0; length <= 5; length++) {
+  for (const [text, read] of folders) {
+    const readFolders = (field) => `{"commandId":"cmd_diff-0f3a9c2e7b5d0f3a9c","command":{"type":"readFolders","${field}":"${text}"}}`;
+    add("shape", "command", readFolders("path"), read.split("/").every(isName));
+    // The longest are left to the path, whose shape holds the name's.
+    if (length < 5) add("shape", "command", readFolders("after"), isName(read));
+  }
+  // The last length takes the first three pieces alone: the others say nothing new there.
+  const next = length === 4 ? pieces.slice(0, 3) : pieces;
+  if (length === 4) folders = folders.filter(([text]) => /^[/.a]*$/.test(text));
+  folders = folders.flatMap(([text, read]) => next.map(([t, r]) => [text + t, read + r]));
+}
+
 // ---------- size and depth ----------
 
 // An unread count with a field no one reads, its text `fill` repeated until the frame takes

@@ -24,6 +24,7 @@ const sample = {
   $defs: {
     Id: { type: "string", maxLength: 8 },
     Token: { type: "string", minLength: 3, maxLength: 6, pattern: "^[A-Za-z0-9_-]*$" },
+    Folder: { type: "string", maxLength: 9, pattern: "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$" },
     Frame: {
       description: "A ping or a pong, told apart by its key.",
       oneOf: [{ $ref: "#/$defs/Ping" }, { $ref: "#/$defs/Pong" }],
@@ -103,10 +104,11 @@ const sample = {
         index: { type: "string", maxLength: 16 },
         default: { type: "string", maxLength: 16 },
         token: { $ref: "#/$defs/Token" },
+        folder: { $ref: "#/$defs/Folder" },
       },
       required: [
         "name", "ok", "constructor", "size", "since", "grid", "nested", "color", "shapes", "note",
-        "x0", "k0", "noSuchMethod", "type", "index", "default", "token",
+        "x0", "k0", "noSuchMethod", "type", "index", "default", "token", "folder",
       ],
     },
   },
@@ -137,6 +139,7 @@ const full = {
   index: "i",
   default: "d",
   token: "a-_Z9",
+  folder: "a/.b/..c",
 };
 
 // The fewest shapes: no integer, list, map, u64, enum, or union. Its generated code needs few
@@ -169,6 +172,9 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 // Tokens the sample's Token refuses: too short, too long, off its shape, and off it by a character
 // that is not ASCII.
 const tokenErrors = ["ab", "", "abcdefg", "ab cd", "ab+/", "abé", "😀😀😀", "abc\n", 123];
+// Paths the sample's Folder refuses: one from the root, an empty name, `.` and `..` in each place,
+// and one too long.
+const folderErrors = ["", "/a", "a/", "a//b", ".", "..", "./a", "a/.", "a/./b", "a/..", "../a", "a/../b", "a/b/c/d/ef"];
 // A root reads a frame's text.
 const text = (v) => JSON.stringify(v);
 const withField = (key, value) => Object.assign(clone(full), { [key]: value });
@@ -361,6 +367,8 @@ describe("generated TypeScript", () => {
     assert.equal(root(withField("token", "abc")).token, "abc");
     assert.equal(root(withField("token", "Az09-_")).token, "Az09-_");
     for (const token of tokenErrors) decodeError(withField("token", token), "$.token");
+    for (const folder of ["a", ".a", "..a", "...", "a.", "a/...", "😀/\n"]) assert.equal(root(withField("folder", folder)).folder, folder);
+    for (const folder of folderErrors) decodeError(withField("folder", folder), "$.folder");
   });
 
   test("a list is bounded in items", () => {
@@ -461,6 +469,7 @@ describe("generated Dart", () => {
           frameBoth: { tick: "7", answer: "a" },
           frameNeither: {},
           ...Object.fromEntries(tokenErrors.map((token, i) => [`token${i}`, withField("token", token)])),
+          ...Object.fromEntries(folderErrors.map((folder, i) => [`token_folder${i}`, withField("folder", folder)])),
         }).map(([name, value]) => [name, text(value)])),
         scan: Object.fromEntries(Object.entries(scanCases).map(([name, [frame]]) => [name, frame])),
       });
@@ -491,7 +500,7 @@ describe("generated Dart", () => {
       assert.equal(out.unknownFractionError, "$.v");
       assert.deepEqual(out.frames, ["ping 7", "pong a"]);
       assert.deepEqual(out.frameErrors, ["$", "$"]);
-      assert.deepEqual(out.tokenErrors, tokenErrors.map(() => "$.token"));
+      assert.deepEqual(out.tokenErrors, [...tokenErrors.map(() => "$.token"), ...folderErrors.map(() => "$.folder")]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

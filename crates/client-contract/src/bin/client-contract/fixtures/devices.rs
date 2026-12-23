@@ -40,7 +40,7 @@ fn every_kind(length: usize) -> String {
 }
 
 /// `start`, then a filler up to `length` characters.
-fn fill(start: &str, length: usize) -> String {
+pub(super) fn fill(start: &str, length: usize) -> String {
     format!("{start}{}", "x".repeat(length - start.len()))
 }
 
@@ -165,6 +165,12 @@ fn state(devices: Vec<Device>, open_link_id: Option<DeviceLinkId>) -> Reply {
         space_full: Some(false),
         devices: Some(list(devices)),
         open_link_id,
+        spaces: None,
+        removed_bots: None,
+        older_removed_bots: None,
+        had_bots: None,
+        computer: None,
+        abilities: None,
     })
 }
 
@@ -358,6 +364,8 @@ pub fn all() -> Vec<Fixture> {
             "cmd_make_device_link",
             Reply::CommandRejected(CommandRejected {
                 reason: CommandRejection::TooManyDevices,
+                folder_problem: None,
+                bot_id: None,
             }),
         ),
         command(

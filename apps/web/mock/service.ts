@@ -429,6 +429,21 @@ export class MockService {
       case "noticeDevice":
       case "makeDeviceLink":
       case "endDeviceLink":
+      case "readFolders":
+      case "makeBot":
+      case "readBotSettings":
+      case "editBot":
+      case "noticeBots":
+      case "pauseBot":
+      case "resumeBot":
+      case "removeBot":
+      case "readRemovedBots":
+      case "makeChannel":
+      case "editChannel":
+      case "removeChannel":
+      case "makeSpace":
+      case "renameSpace":
+      case "removeSpace":
       case "$unknown":
         return rejected("unknownCommand");
     }

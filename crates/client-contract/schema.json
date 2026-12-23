@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 4,
+  "x-contract-version": 5,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -87,7 +87,7 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
+      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,\n  `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without\n  it, a client that lost the answer could not open it.\n- Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an\n  `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other\n  commands meanwhile. The same id sent again while the first is under way gets the same answer,\n  once there is one. When the computer does not answer, the client hears `computerUnreachable`, and\n  then nothing changed.\n- A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a\n  field one of them brought, only to a service whose `welcome` says version 5 or later and whose\n  state lists the [`Ability`](crate::Ability) it takes.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
     },
     "CommandId": {
       "type": "string",
@@ -305,6 +305,201 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadFolders",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readFolders"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MakeBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "makeBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadBotSettings",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readBotSettings"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/EditBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "editBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/NoticeBots",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "noticeBots"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/PauseBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pauseBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ResumeBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "resumeBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RemoveBot",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removeBot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadRemovedBots",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readRemovedBots"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MakeChannel",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "makeChannel"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/EditChannel",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "editChannel"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RemoveChannel",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removeChannel"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MakeSpace",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "makeSpace"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RenameSpace",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "renameSpace"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RemoveSpace",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removeSpace"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
@@ -331,7 +526,22 @@
                   "removeDevice",
                   "noticeDevice",
                   "makeDeviceLink",
-                  "endDeviceLink"
+                  "endDeviceLink",
+                  "readFolders",
+                  "makeBot",
+                  "readBotSettings",
+                  "editBot",
+                  "noticeBots",
+                  "pauseBot",
+                  "resumeBot",
+                  "removeBot",
+                  "readRemovedBots",
+                  "makeChannel",
+                  "editChannel",
+                  "removeChannel",
+                  "makeSpace",
+                  "renameSpace",
+                  "removeSpace"
                 ]
               }
             }
@@ -383,6 +593,11 @@
       "pattern": "^(0|[1-9][0-9]{0,19})$",
       "description": "An unsigned 64-bit integer as a decimal string."
     },
+    "BotId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Bot](crate#glossary)."
+    },
     "PostMessage": {
       "type": "object",
       "properties": {
@@ -400,6 +615,17 @@
           },
           "maxItems": 8,
           "description": "Uploaded beforehand. The message carries only references."
+        },
+        "to": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 8,
+          "description": "The bots the message is for, among those of the channel. Only they answer: the others learn\nwhat was said before their own next turn. Absent or empty, all of them answer. One that is not\nin the channel, or is named twice, makes the command `invalid`.\n\nThe client fills it from the bots the owner picked while writing. The service never looks for\na name in the text. A service older than version 5 ignores it, and every bot answers."
         }
       },
       "required": [
@@ -446,11 +672,6 @@
       ],
       "description": "Answer an authorization that a bot is waiting on.\n\nVersion 1. From version 2 a client answers a [`BotRequest`](crate::BotRequest) with\n[`AnswerBotRequest`] instead."
     },
-    "BotId": {
-      "type": "string",
-      "maxLength": 64,
-      "description": "A [Bot](crate#glossary)."
-    },
     "RenameBot": {
       "type": "object",
       "properties": {
@@ -466,7 +687,7 @@
         "botId",
         "name"
       ],
-      "description": "Give a bot a new display name."
+      "description": "Give a bot a new display name. From version 5 a name another bot has gets `nameTaken`."
     },
     "MessageId": {
       "type": "string",
@@ -855,6 +1076,731 @@
       ],
       "description": "End a link this client made: the owner ended it, or it arrived after the owner closed the place\nwhere it would stand. The service answers `commandAccepted`, and sends `deviceLinkEnded`.\n\nA link that is over already, however it ended, gets `commandAccepted` with `alreadyApplied`.\nOne this client did not make, or that the service no longer remembers, gets `notFound`. In\neach case the link is not open. A client sends this only to a service whose `welcome` says\nversion 4 or later."
     },
+    "FolderPath": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$",
+      "description": "A folder, by the names on the way down to it from the owner's home, with `/` between them, as\nin `Projetos/cartazes`. The home itself is not named: no path starts with `/`, and a client\ndrops a `~/` or a `/` at either end that the owner typed. No name in it is empty, `.`, or\n`..`.\n\nThe shape says only that it is such a path. Whether the folder is there, and whether a bot may\nhave it, the computer says."
+    },
+    "FolderName": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$",
+      "description": "The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`."
+    },
+    "ReadFolders": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The folder to look in. Absent for the owner's home."
+        },
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The last name of the page before. Absent for the first page."
+        }
+      },
+      "description": "Read the folders inside one, for the owner to choose where a bot works. The service asks the\ncomputer, and answers with `foldersRead`, a page of at most\n[`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.\n\nThe list holds only what the owner may see there: no hidden folder, no link, no file, and not\nthat something was left out. `FoldBots` is always in the first list, also before it exists. A\npath that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it\nexists or not."
+    },
+    "SpaceId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Space](crate#glossary)."
+    },
+    "Look": {
+      "type": "object",
+      "properties": {
+        "shape": {
+          "$ref": "#/$defs/Shape"
+        },
+        "color": {
+          "$ref": "#/$defs/BotColor",
+          "description": "The body's colour. Request cards and the bot's name use it too."
+        },
+        "eyes": {
+          "$ref": "#/$defs/Eyes"
+        },
+        "mouth": {
+          "$ref": "#/$defs/Mouth"
+        },
+        "cheek": {
+          "$ref": "#/$defs/Cheek"
+        },
+        "temperament": {
+          "$ref": "#/$defs/Temperament"
+        }
+      },
+      "required": [
+        "shape",
+        "color",
+        "eyes",
+        "mouth",
+        "cheek",
+        "temperament"
+      ],
+      "description": "What a bot's avatar looks like and how it moves. Each part comes from a closed set. The\nclient draws the avatar from these values alone."
+    },
+    "Shape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sprout",
+            "cat",
+            "wave",
+            "flame",
+            "clover",
+            "bolt",
+            "curl",
+            "sheet",
+            "pebble",
+            "arch",
+            "tent",
+            "kite",
+            "ears",
+            "drop",
+            "loaf"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "The outline of the body."
+    },
+    "BotColor": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "iris",
+            "peach",
+            "mint",
+            "sky",
+            "leaf",
+            "sun",
+            "pitanga",
+            "sand",
+            "grape",
+            "ice"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "A bot's colour."
+    },
+    "Eyes": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "sparkle",
+            "moon",
+            "star",
+            "seed",
+            "round",
+            "oval",
+            "block",
+            "wide"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "line",
+          "description": "An upright stroke."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Mouth": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "smile",
+            "double",
+            "dot",
+            "straight",
+            "smirk",
+            "frown"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "none",
+          "description": "No mouth is drawn."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Cheek": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "dashes",
+            "freckles",
+            "spot",
+            "heart",
+            "glasses",
+            "brows"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "plain",
+          "description": "No mark is drawn."
+        },
+        {
+          "type": "string",
+          "const": "crease",
+          "description": "A darker strip down the left side."
+        },
+        {
+          "type": "string",
+          "const": "band",
+          "description": "A lighter band above the eyes."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ]
+    },
+    "Temperament": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "calm",
+            "shy",
+            "lively",
+            "curious"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "How the avatar moves and reacts to the owner."
+    },
+    "FolderChoice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FreshFolder",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "fresh"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/MakeFolder",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "make"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "$ref": "#/$defs/UseFolder",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "use"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "A kind this build does not know. Keeps every field that arrived. The service answers\n`unknownCommand`.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "fresh",
+                  "make",
+                  "use"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 4096
+        }
+      ],
+      "description": "Where a bot is to work, as the owner chose. Only the computer can say whether the folder will\ndo: it answers `folderRefused`, with a [`FolderProblem`]."
+    },
+    "NewFolderName": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$",
+      "description": "The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`]."
+    },
+    "FreshFolder": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/NewFolderName"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "A new, empty folder inside `FoldBots`, the folder of the owner's home where bots get theirs. One\nof that name may exist: the computer then puts a number after it, as in `convites-2`, and the\nanswer says the name it has."
+    },
+    "MakeFolder": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/FolderPath"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "A new, empty folder at a path the owner chose. It must not exist (`exists`), and the folder that\nis to hold it must (`missing`). It is made with the bot, and gone if the bot fails: no command\nonly makes a folder."
+    },
+    "UseFolder": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/FolderPath"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "description": "A folder that exists. The bot works on the owner's own files, not on a copy. It takes the\nability [`ExistingFolders`](crate::Ability::ExistingFolders), and leaves a [`FolderNotice`]."
+    },
+    "Acts": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "directly",
+          "description": "It works without asking."
+        },
+        {
+          "type": "string",
+          "const": "asksFirst",
+          "description": "It asks the owner before each thing it does. Takes the ability `asksFirst`."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Whether a bot asks before it acts on the computer. Either way it reaches only its own folder:\nasking is no wall."
+    },
+    "Publishes": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "asksAlways",
+          "description": "It asks before anything leaves."
+        },
+        {
+          "type": "string",
+          "const": "asksToSend",
+          "description": "It prepares by itself, and asks to send."
+        },
+        {
+          "type": "string",
+          "const": "onItsOwn",
+          "description": "It sends without asking. Takes the ability `publishOnItsOwn`, and is refused with\n`loginMayNotPublish` for a bot that works on the owner's own login."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What a bot does with what it could send out of the computer."
+    },
+    "Strength": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "strongest",
+            "fastest"
+          ]
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Which model a bot works with, by what the owner wants of it. No frame names a model."
+    },
+    "MakeBot": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "job": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "look": {
+          "$ref": "#/$defs/Look"
+        },
+        "folder": {
+          "$ref": "#/$defs/FolderChoice"
+        },
+        "acts": {
+          "$ref": "#/$defs/Acts"
+        },
+        "publishes": {
+          "$ref": "#/$defs/Publishes"
+        },
+        "strength": {
+          "$ref": "#/$defs/Strength"
+        },
+        "role": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 120,
+          "description": "What the bot is for, in its owner's words. Absent when the owner gave none: the service then\nwrites the job as the bot's `role`, which every [`Bot`](crate::Bot) has."
+        }
+      },
+      "required": [
+        "spaceId",
+        "name",
+        "job",
+        "look",
+        "folder",
+        "acts",
+        "publishes",
+        "strength"
+      ],
+      "description": "Make a bot, with its conversation and, when the choice says so, its folder. The service asks the\ncomputer, and answers with [`BotMade`](crate::BotMade), whole again to a resend. When it refuses,\nno bot was made and no folder is left behind.\n\nIt refuses with `nameTaken`, `tooMany`, `notFound` (the space), `folderRefused`,\n`loginMayNotPublish`, `computerFull`, or `computerUnreachable`, and with `invalid` a name or a\njob that is [blank](crate::is_blank)."
+    },
+    "ReadBotSettings": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Read how a bot works, to edit it. The service answers with `botSettingsRead`, without asking the\ncomputer. It answers `madeInFile` for a bot written by hand, whose folder may be one that no\n[`FolderPath`] names, and `notFound` for one that was removed."
+    },
+    "EditBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 40
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 24
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Look"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "folder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderChoice"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "acts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Acts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "publishes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Publishes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "strength": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Strength"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Change a bot. What the owner did not change stays absent, and stays as it is. All of it applies\nor none does: a name that is taken leaves the folder as it was.\n\nWith `folder` the bot starts over in the new one: it forgets the talk so far, which the owner\nstill reads, and no file is copied.\n\nWhile the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its\nactivity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also\nrefuses with `madeInFile` a bot written by hand, whatever changes (`renameBot` still names one),\nwith `invalid` a command that gives nothing to change or a text that is\n[blank](crate::is_blank), and with what [`MakeBot`] is refused with."
+    },
+    "NoticeBots": {
+      "type": "object",
+      "properties": {
+        "botIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "botIds"
+      ],
+      "description": "The owner saw the notice that these bots were put in a folder that already existed. The service\ndismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in\na `botRemoved` when it was removed.\n\nIt names several because a new device can find many. All of them are dismissed or none is. Any\nthat this device put there gets `invalid`: a device cannot dismiss its own notice, and the client\nsays to do it on another. Any that does not exist gets `notFound`. When none has a notice, the\nanswer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,\nis `invalid`."
+    },
+    "PauseBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it\nis sent waits, in order, until it is resumed. The computer need not be in reach. One already\npaused gets `commandAccepted` with `alreadyApplied`."
+    },
+    "ResumeBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Resume a bot the owner paused. What waited goes to it, in order. One that is not paused gets\n`commandAccepted` with `alreadyApplied`."
+    },
+    "RemoveBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves\nits channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The\nservice sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one\nwritten by hand `madeInFile`."
+    },
+    "ReadRemovedBots": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "description": "Read a page of the bots that were removed, older than those the state holds. The service answers\nwith `removedBotsRead`, at most [`REMOVED_BOTS_PAGE_MAX`](crate::bounds::REMOVED_BOTS_PAGE_MAX) of\nthem.\n\nWithout `before`, it is the newest page. With `before`, it holds those removed just before that\none. A client sends the first one it holds as `before`, until a page says `hasOlder: false`."
+    },
+    "MakeChannel": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "botIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 8
+        }
+      },
+      "required": [
+        "spaceId",
+        "name",
+        "botIds"
+      ],
+      "description": "Make a channel with 2 to [`CHANNEL_BOTS_MAX`](crate::bounds::CHANNEL_BOTS_MAX) bots, all of its\nown space. The service answers with [`ChannelMade`](crate::ChannelMade), whole again to a resend,\nand sends `channelChanged`.\n\nIt refuses with `nameTaken` when the space has a channel of that name, with `tooMany`, with\n`notFound` a space or a bot that is not there, and with `invalid` a [blank](crate::is_blank)\nname, fewer than 2 bots, one named twice, or one of another space."
+    },
+    "EditChannel": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 80
+        },
+        "botIds": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 8,
+          "description": "All the bots of the channel from now on, not only the new ones."
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation."
+    },
+    "RemoveChannel": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own\nconversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`."
+    },
+    "MakeSpace": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "description": "Make a space. The service answers with [`SpaceMade`](crate::SpaceMade), whole again to a resend,\nand sends `spacesChanged`. It refuses with `nameTaken`, with `tooMany`, and with `invalid` a\n[blank](crate::is_blank) name."
+    },
+    "RenameSpace": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "spaceId",
+        "name"
+      ],
+      "description": "Give a space another name. The service sends `spacesChanged`. It refuses as [`MakeSpace`] is\nrefused, and with `notFound` a space that is not there."
+    },
+    "RemoveSpace": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        }
+      },
+      "required": [
+        "spaceId"
+      ],
+      "description": "Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,\ngets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots\nmove to the first space."
+    },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
       "oneOf": [
@@ -1127,6 +2073,71 @@
           ]
         },
         {
+          "$ref": "#/$defs/ChannelChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "channelChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ChannelRemoved",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "channelRemoved"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotRemoved",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botRemoved"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/SpacesChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "spacesChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ComputerChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "computerChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -1155,7 +2166,12 @@
                   "awayDismissed",
                   "spaceFullChanged",
                   "devicesChanged",
-                  "deviceLinkEnded"
+                  "deviceLinkEnded",
+                  "channelChanged",
+                  "channelRemoved",
+                  "botRemoved",
+                  "spacesChanged",
+                  "computerChanged"
                 ]
               }
             }
@@ -1849,6 +2865,53 @@
         },
         "activity": {
           "$ref": "#/$defs/BotActivity"
+        },
+        "spaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpaceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The space it is in. No command moves it to another. Absent from a service older than\nversion 5, whose bots are all in the one space there is."
+        },
+        "paused": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The owner paused it, with [`PauseBot`](crate::PauseBot), and did not resume it. The activity\n`paused` cannot say so: it also means that the computer cannot be reached. Absent from a\nservice older than version 5, which does not tell."
+        },
+        "madeInFile": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The owner wrote it in a file on the computer. The app shows it, pauses it, and puts it in\nchannels, but neither edits nor removes it: those commands get `madeInFile`. Absent from a\nservice older than version 5, which does not tell."
+        },
+        "trouble": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotTrouble"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it cannot work until the owner does something. Absent when nothing is wrong, and from a\nservice older than version 5."
+        },
+        "folderNotice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A device put it in a folder that already existed, and no other dismissed the notice. Absent\nwhen there is none, and from a service older than version 5."
         }
       },
       "required": [
@@ -1860,200 +2923,6 @@
         "activity"
       ],
       "description": "A [Bot](crate#glossary) as its owner sees it."
-    },
-    "Look": {
-      "type": "object",
-      "properties": {
-        "shape": {
-          "$ref": "#/$defs/Shape"
-        },
-        "color": {
-          "$ref": "#/$defs/BotColor",
-          "description": "The body's colour. Request cards and the bot's name use it too."
-        },
-        "eyes": {
-          "$ref": "#/$defs/Eyes"
-        },
-        "mouth": {
-          "$ref": "#/$defs/Mouth"
-        },
-        "cheek": {
-          "$ref": "#/$defs/Cheek"
-        },
-        "temperament": {
-          "$ref": "#/$defs/Temperament"
-        }
-      },
-      "required": [
-        "shape",
-        "color",
-        "eyes",
-        "mouth",
-        "cheek",
-        "temperament"
-      ],
-      "description": "What a bot's avatar looks like and how it moves. Each part comes from a closed set. The\nclient draws the avatar from these values alone."
-    },
-    "Shape": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "sprout",
-            "cat",
-            "wave",
-            "flame",
-            "clover",
-            "bolt",
-            "curl",
-            "sheet",
-            "pebble",
-            "arch",
-            "tent",
-            "kite",
-            "ears",
-            "drop",
-            "loaf"
-          ]
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ],
-      "description": "The outline of the body."
-    },
-    "BotColor": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "iris",
-            "peach",
-            "mint",
-            "sky",
-            "leaf",
-            "sun",
-            "pitanga",
-            "sand",
-            "grape",
-            "ice"
-          ]
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ],
-      "description": "A bot's colour."
-    },
-    "Eyes": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "sparkle",
-            "moon",
-            "star",
-            "seed",
-            "round",
-            "oval",
-            "block",
-            "wide"
-          ]
-        },
-        {
-          "type": "string",
-          "const": "line",
-          "description": "An upright stroke."
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ]
-    },
-    "Mouth": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "smile",
-            "double",
-            "dot",
-            "straight",
-            "smirk",
-            "frown"
-          ]
-        },
-        {
-          "type": "string",
-          "const": "none",
-          "description": "No mouth is drawn."
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ]
-    },
-    "Cheek": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "dashes",
-            "freckles",
-            "spot",
-            "heart",
-            "glasses",
-            "brows"
-          ]
-        },
-        {
-          "type": "string",
-          "const": "plain",
-          "description": "No mark is drawn."
-        },
-        {
-          "type": "string",
-          "const": "crease",
-          "description": "A darker strip down the left side."
-        },
-        {
-          "type": "string",
-          "const": "band",
-          "description": "A lighter band above the eyes."
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ]
-    },
-    "Temperament": {
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "calm",
-            "shy",
-            "lively",
-            "curious"
-          ]
-        },
-        {
-          "type": "string",
-          "maxLength": 64,
-          "description": "A value this build does not know, sent by a newer one. Keeps the value."
-        }
-      ],
-      "description": "How the avatar moves and reacts to the owner."
     },
     "BotActivity": {
       "anyOf": [
@@ -2115,6 +2984,54 @@
       ],
       "description": "What a bot is doing now. The avatar shows it. A value this build does not know is shown\nas an activity it cannot name, never as `idle`."
     },
+    "BotTrouble": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "folderGone",
+          "description": "The computer does not find its folder."
+        },
+        {
+          "type": "string",
+          "const": "cannotStart",
+          "description": "The computer could not start it."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What keeps a bot from working. A client says of one it does not know only that the bot cannot\nwork."
+    },
+    "FolderNotice": {
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "The device that put the bot there. It shows no notice, and cannot dismiss it."
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "What that device called itself then. It may have left the list of devices since. A claim, as\nin [`Device`](crate::Device)."
+        },
+        "folderName": {
+          "$ref": "#/$defs/FolderName",
+          "description": "The folder, by its last name alone, as it was then. A removed bot has it nowhere else."
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "clientId",
+        "deviceName",
+        "folderName",
+        "at"
+      ],
+      "description": "A device put a bot in a folder that already existed, by making the bot or by changing its\nfolder. Who holds an authorised device can reach the files of every ordinary folder that way, so\nevery other device shows the notice until one of them dismisses it with\n[`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.\n\nIt is there also when the space has one device alone, which cannot dismiss it: the next one the\nowner authorises shows it. It outlives the bot's removal, on its\n[`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only."
+    },
     "BotChanged": {
       "type": "object",
       "properties": {
@@ -2125,7 +3042,7 @@
       "required": [
         "bot"
       ],
-      "description": "A bot was added, or its name, role, look, or pin changed. Replaces what the client held."
+      "description": "A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From\nversion 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused\nor resumed it, it got into trouble or out of it, or a device dismissed its folder's notice."
     },
     "BotActivityChanged": {
       "type": "object",
@@ -2641,6 +3558,250 @@
       ],
       "description": "A link that authorises a device is over. Every client gets this event, and it never holds the\nlink's code. A client that made the link closes what it shows of it and says how it ended. Any\nother client does not know the id, and ignores the event.\n\nOnly a link that a device made has this event. The service keeps links in memory alone, so one\nthat was open when the service stopped ends without it: see\n[`StateRead::open_link_id`](crate::StateRead)."
     },
+    "Channel": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 80
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. Null for a channel with one bot, which a client names after that bot."
+        },
+        "botIds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BotId"
+          },
+          "maxItems": 8,
+          "description": "A channel the owner made is left with one bot, or none, when the others are removed. It stays\nto be read, and with none it takes no message: `postMessage` gets `notFound`."
+        },
+        "unread": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Messages the owner has not read, as the service counts them. A client shows this number\nand never counts on its own."
+        },
+        "readUpTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessageId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The last message the owner read. Null when they read none."
+        },
+        "lastMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagePreview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The newest message that is not being written, as `channelPreviewChanged`\nlast set it. Null in a channel with no such message yet."
+        },
+        "spaceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpaceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The space it is in, which is that of its bots. Absent from a service older than version 5."
+        }
+      },
+      "required": [
+        "channelId",
+        "name",
+        "botIds",
+        "unread",
+        "readUpTo",
+        "lastMessage"
+      ],
+      "description": "A [Channel](crate#glossary) as the home screen lists it."
+    },
+    "ChannelChanged": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "$ref": "#/$defs/Channel"
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "description": "A channel was made, or its name or its bots changed. Replaces what the client held of it but the\npages of its history, which stay. One the client does not hold is new, and not an event it lost.\n\nA bot the owner makes is a `botChanged` and then a `channelChanged`, with its own conversation,\nbefore the reply to the command that made it."
+    },
+    "ChannelRemoved": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "The owner removed a channel, with its history. The client drops what it holds of it. A bot's own\nconversation is never removed: see [`BotRemoved`]."
+    },
+    "RemovedBot": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 24,
+          "description": "As in [`Bot`]. Absent when the owner gave none."
+        },
+        "look": {
+          "$ref": "#/$defs/Look"
+        },
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId",
+          "description": "The space its conversation is in: its own, or the first one once the owner removed that."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "Its own conversation with the owner. What it wrote in a channel stays in that channel."
+        },
+        "removedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "lastMessage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagePreview"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Always present. The newest message of its conversation. Null when there is none."
+        },
+        "folderNotice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As in [`Bot`]: a removal does not dismiss it, or whoever put the bot there could hide it."
+        }
+      },
+      "required": [
+        "botId",
+        "name",
+        "look",
+        "spaceId",
+        "channelId",
+        "removedAt",
+        "lastMessage"
+      ],
+      "description": "A bot the owner removed. Its conversation stays to be read, with\n[`ReadMessages`](crate::ReadMessages), and takes no message: `postMessage` gets `notFound`. It\nis not among the state's `bots`, nor its conversation among the `channels`, and neither counts\nagainst their number. Nothing brings it back, and its name is free for another."
+    },
+    "BotRemoved": {
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/$defs/RemovedBot"
+        }
+      },
+      "required": [
+        "bot"
+      ],
+      "description": "The owner removed a bot. The client takes it out of the bots, takes its own conversation out of\nthe channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and\ncan still read it, but writes nothing there.\n\nBefore it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After\nit, a `channelChanged` comes for each channel the bot was in, without it.\n\nIt comes again, for a bot the client holds as removed already, when a device dismisses the notice\nof its folder. It then replaces what the client held of it."
+    },
+    "Space": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 60
+        }
+      },
+      "required": [
+        "spaceId",
+        "name"
+      ],
+      "description": "One of the owner's [Spaces](crate#glossary), as the list of them shows it. Which one is on the\nscreen is each device's own to remember: no command says it."
+    },
+    "SpacesChanged": {
+      "type": "object",
+      "properties": {
+        "spaces": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Space"
+          },
+          "maxItems": 20
+        }
+      },
+      "required": [
+        "spaces"
+      ],
+      "description": "The owner made, renamed, or removed a space. Holds the whole list, in the order of the state's,\nand replaces the one the client held. When the first one changed, so did the name of the state's\n`space`."
+    },
+    "ComputerState": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "reachable"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "unreachable",
+          "description": "What asks the computer gets `computerUnreachable`. The rest works."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Whether the service reaches the computer the bots run on. A client takes one it does not know\nas `reachable`, and lets the service answer."
+    },
+    "ComputerChanged": {
+      "type": "object",
+      "properties": {
+        "computer": {
+          "$ref": "#/$defs/ComputerState"
+        }
+      },
+      "required": [
+        "computer"
+      ],
+      "description": "The computer the bots run on came within reach of the service, or went out of it."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -2782,6 +3943,84 @@
           ]
         },
         {
+          "$ref": "#/$defs/FoldersRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "foldersRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotMade",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botMade"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/BotSettingsRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "botSettingsRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/RemovedBotsRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removedBotsRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ChannelMade",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "channelMade"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/SpaceMade",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "spaceMade"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -2801,7 +4040,13 @@
                   "commandRejected",
                   "endedRequestsRead",
                   "devicesRemoved",
-                  "deviceLinkMade"
+                  "deviceLinkMade",
+                  "foldersRead",
+                  "botMade",
+                  "botSettingsRead",
+                  "removedBotsRead",
+                  "channelMade",
+                  "spaceMade"
                 ]
               }
             }
@@ -2850,70 +4095,6 @@
         "name"
       ],
       "description": "The [Space](crate#glossary) as its owner sees it."
-    },
-    "Channel": {
-      "type": "object",
-      "properties": {
-        "channelId": {
-          "$ref": "#/$defs/ChannelId"
-        },
-        "name": {
-          "anyOf": [
-            {
-              "type": "string",
-              "maxLength": 80
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Always present. Null for a channel with one bot, which a client names after that bot."
-        },
-        "botIds": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/BotId"
-          },
-          "maxItems": 8
-        },
-        "unread": {
-          "type": "integer",
-          "format": "uint32",
-          "minimum": 0,
-          "description": "Messages the owner has not read, as the service counts them. A client shows this number\nand never counts on its own."
-        },
-        "readUpTo": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MessageId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Always present. The last message the owner read. Null when they read none."
-        },
-        "lastMessage": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MessagePreview"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Always present. The newest message that is not being written, as `channelPreviewChanged`\nlast set it. Null in a channel with no such message yet."
-        }
-      },
-      "required": [
-        "channelId",
-        "name",
-        "botIds",
-        "unread",
-        "readUpTo",
-        "lastMessage"
-      ],
-      "description": "A [Channel](crate#glossary) as the home screen lists it."
     },
     "AwayNotice": {
       "type": "object",
@@ -2988,6 +4169,66 @@
         }
       ],
       "description": "What a notice after time away counts."
+    },
+    "Ability": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "makeBots",
+          "description": "`makeBot`, with a folder that is `fresh` or that it is to `make`; `readFolders`; and\n`readBotSettings`."
+        },
+        {
+          "type": "string",
+          "const": "existingFolders",
+          "description": "The choice `use` of a folder, in the commands that choose one."
+        },
+        {
+          "type": "string",
+          "const": "editBots",
+          "description": "`editBot`, but for its `folder`."
+        },
+        {
+          "type": "string",
+          "const": "changeFolder",
+          "description": "The `folder` of an `editBot`."
+        },
+        {
+          "type": "string",
+          "const": "pauseBots",
+          "description": "`pauseBot` and `resumeBot`."
+        },
+        {
+          "type": "string",
+          "const": "removeBots",
+          "description": "`removeBot` and `readRemovedBots`."
+        },
+        {
+          "type": "string",
+          "const": "channels",
+          "description": "`makeChannel`, `editChannel`, and `removeChannel`."
+        },
+        {
+          "type": "string",
+          "const": "spaces",
+          "description": "`makeSpace`, `renameSpace`, and `removeSpace`."
+        },
+        {
+          "type": "string",
+          "const": "asksFirst",
+          "description": "The value `asksFirst` of [`Acts`]."
+        },
+        {
+          "type": "string",
+          "const": "publishOnItsOwn",
+          "description": "The value `onItsOwn` of [`Publishes`]."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one. Two take none of their own: `noticeBots`, which works\nwhere a state shows a notice, and the field `to` of `postMessage`, which works where a channel\nhas more than one bot."
     },
     "StateRead": {
       "type": "object",
@@ -3064,6 +4305,64 @@
             }
           ],
           "description": "The link this client made, while it is open. Absent when it has none, and from a service\nolder than version 4. So a client that shows a link and reads a state without it knows that\nthe link ended while it was away.\n\nIt was used if the list has a device with this client as its `addedBy` that was not in the\nlist when the link was made, and every device that had this client as its `addedBy` then\nstill has it. The list to compare with is the one the client holds when `deviceLinkMade`\narrives, after it has read the state on that connection. It is not the list the client read\nlast: it may have heard of the device, and lost the connection before `deviceLinkEnded`.\n\nThe second condition is there because `addedBy` moves up. A device this client authorised\nearlier can make a link, which ends this one, let another in, and be removed or forgotten.\nThe new device then has this client as its `addedBy` and did not use its link. Nothing in the\nlist tells it from one that did, so the client does not say that the link was used.\n\nTabs that share a `ClientId` are one client here, and a device let in by another tab's link\nmeets both conditions: a client that cannot rule that out says only that the link is over.\n\nUnless both hold, the client says only that the link is over, and not that nobody used it: a\ndevice the list had all along may have used it to be authorised again."
+        },
+        "spaces": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Space"
+          },
+          "maxItems": 20,
+          "description": "The owner's spaces, the one made first first. `space` is the first of them. Absent from a\nservice older than version 5, which has that one alone."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/RemovedBot"
+          },
+          "maxItems": 30,
+          "description": "The bots removed last, the one removed first first. `readRemovedBots` reads the ones before.\nAbsent from a service older than version 5."
+        },
+        "olderRemovedBots": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Others were removed before the first of `removedBots`. Absent from a service older than\nversion 5."
+        },
+        "hadBots": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The owner had a bot once, one written by hand included. Once true it stays true. A client\nguides the owner through the first bot while it is false. Absent from a service older than\nversion 5, which does not tell."
+        },
+        "computer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ComputerState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether the service reaches the computer the bots run on. Absent from a service older than\nversion 5, which does not tell."
+        },
+        "abilities": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Ability"
+          },
+          "maxItems": 32,
+          "description": "The parts of version 5 that the service does, each once. Absent from an older service, which\ndoes none: a client offers what takes an [`Ability`] only when it is here. No event changes\nit: a service that comes to do more starts again, and the client reads the state again."
         }
       },
       "required": [
@@ -3076,6 +4375,35 @@
         "away"
       ],
       "description": "The state of the space as the owner sees it, in answer to `readState`. It holds no message\nhistory: a client reads that in pages with `readMessages`. The client replaces everything it\nholds with it, drops the pages it held, and takes `position` as the last `seq` it applied."
+    },
+    "BotFace": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 24,
+          "description": "As in [`Bot`]. Absent when the owner gave none."
+        },
+        "look": {
+          "$ref": "#/$defs/Look"
+        }
+      },
+      "required": [
+        "botId",
+        "name",
+        "look"
+      ],
+      "description": "The name and the face of a bot that was removed, for the messages it left in a channel."
     },
     "MessagesRead": {
       "type": "object",
@@ -3098,6 +4426,17 @@
         "hasOlder": {
           "type": "boolean",
           "description": "Older messages exist before the first one here."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 8,
+          "description": "Each removed bot that wrote a message of this page, once, so that the message keeps a name and\na face. A page with messages of more of them than this holds would not fit a frame, so the\nservice ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and\nfrom a service older than version 5."
         }
       },
       "required": [
@@ -3687,7 +5026,7 @@
         {
           "type": "string",
           "const": "notOffered",
-          "description": "An answer the request does not offer, to a request that still waits."
+          "description": "An answer the request does not offer, to a request that still waits. From version 5 also a\ncommand, or a value in one, whose [`Ability`](crate::Ability) the service does not list."
         },
         {
           "type": "string",
@@ -3721,6 +5060,56 @@
         },
         {
           "type": "string",
+          "const": "nameTaken",
+          "description": "A bot has the name, among all the owner's; or a channel has it, in the same space; or a\nspace has it. Capitals, accents, and extra spaces make no other name. The name of a\nremoved bot is free."
+        },
+        {
+          "type": "string",
+          "const": "folderRefused",
+          "description": "The computer does not take the folder for a bot. `folderProblem` says why."
+        },
+        {
+          "type": "string",
+          "const": "computerUnreachable",
+          "description": "The computer did not answer. Nothing changed. To try again is a new command."
+        },
+        {
+          "type": "string",
+          "const": "computerFull",
+          "description": "The computer has no memory, or no open files, for one bot more."
+        },
+        {
+          "type": "string",
+          "const": "botWorking",
+          "description": "The bot is working, and what the command changes waits until it stops."
+        },
+        {
+          "type": "string",
+          "const": "loginMayNotPublish",
+          "description": "A bot on the owner's own login may not send things out by itself: it could read that login\nand write it into what it sends."
+        },
+        {
+          "type": "string",
+          "const": "madeInFile",
+          "description": "The owner wrote the bot in a file on the computer, and only there is it changed."
+        },
+        {
+          "type": "string",
+          "const": "tooMany",
+          "description": "There are as many bots ([`BOTS_MAX`](crate::bounds::BOTS_MAX)), channels\n([`CHANNELS_MAX`](crate::bounds::CHANNELS_MAX)), or spaces\n([`SPACES_MAX`](crate::bounds::SPACES_MAX)) as the owner may have. A bot's own\nconversation is one of the channels. Removed bots do not count."
+        },
+        {
+          "type": "string",
+          "const": "waitingFull",
+          "description": "A bot that is paused or out of reach has as many messages waiting as the service keeps. The\nsame id stays refused. The text goes again, as a new command, once the bot is back."
+        },
+        {
+          "type": "string",
+          "const": "spaceNotEmpty",
+          "description": "The space has a bot or a channel, or is the last one."
+        },
+        {
+          "type": "string",
           "const": "busy",
           "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
         },
@@ -3732,11 +5121,78 @@
       ],
       "description": "Why the service did not apply a command. A client treats a reason it does not know as a\nrefusal it must not retry."
     },
+    "FolderProblem": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "missing",
+          "description": "It does not exist, or the one that is to hold it does not."
+        },
+        {
+          "type": "string",
+          "const": "exists",
+          "description": "It exists, and the owner asked for a new one."
+        },
+        {
+          "type": "string",
+          "const": "topFolder",
+          "description": "It is a folder of the first level of the home. The owner chooses one inside it."
+        },
+        {
+          "type": "string",
+          "const": "takenByBot",
+          "description": "A bot has it, or has one inside it or around it. `botId` says which."
+        },
+        {
+          "type": "string",
+          "const": "notAllowed",
+          "description": "The computer never gives it to a bot. A hidden folder gets this whether it exists or\nnot, so that nobody learns what is there by trying."
+        },
+        {
+          "type": "string",
+          "const": "othersCanWrite",
+          "description": "Another user of the computer can write in it, or in one around it."
+        },
+        {
+          "type": "string",
+          "const": "cannotWork",
+          "description": "A bot cannot work in it, for any other reason."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why the computer does not take a folder for a bot. A client says of one it does not know only\nthat this folder will not do."
+    },
     "CommandRejected": {
       "type": "object",
       "properties": {
         "reason": {
           "$ref": "#/$defs/CommandRejection"
+        },
+        "folderProblem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the computer does not take the folder. There with `folderRefused`, and absent otherwise."
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot in the way: the one that has the folder, with the problem `takenByBot`, or the name,\nwith `nameTaken`. Absent otherwise, and when no bot has the name but a channel or a space."
         }
       },
       "required": [
@@ -3844,6 +5300,203 @@
         "endsAt"
       ],
       "description": "The link that `makeDeviceLink` made. It opens at `<address>/pair#<code>`.\n\nThis reply is the only frame that ever holds a code, and only the connection that asked gets\nit: no event holds one, no other client's reply, no resend. A client keeps it only while it\nshows it. `deviceLinkEnded` says when the link is over, and never comes before this reply."
+    },
+    "FolderEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/FolderName",
+          "description": "Its name alone, not its path."
+        },
+        "state": {
+          "$ref": "#/$defs/FolderState"
+        },
+        "git": {
+          "type": "boolean",
+          "description": "It is a git project. The page then tells the owner to see what the bot changed before using\ngit in it. Nothing else about the repository is told."
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot that has it. There when the state is `takenByBot`, and absent otherwise."
+        }
+      },
+      "required": [
+        "name",
+        "state",
+        "git"
+      ],
+      "description": "One folder, as [`FoldersRead`](crate::FoldersRead) lists it."
+    },
+    "FolderState": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "free",
+          "description": "It can be opened, and chosen for a bot."
+        },
+        {
+          "type": "string",
+          "const": "holdsBot",
+          "description": "A folder inside it is a bot's. It can be opened, to choose one inside it, and not chosen."
+        },
+        {
+          "type": "string",
+          "const": "openOnly",
+          "description": "It can be opened, to choose one inside it, and not chosen, for any other reason: it is of\nthe first level of the home, for one."
+        },
+        {
+          "type": "string",
+          "const": "takenByBot",
+          "description": "A bot has it. It can be neither opened nor chosen."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What the owner can do with a folder of the list. One in a state the client does not know can\nbe neither opened nor chosen."
+    },
+    "FoldersRead": {
+      "type": "object",
+      "properties": {
+        "folders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderEntry"
+          },
+          "maxItems": 96
+        },
+        "more": {
+          "type": "boolean",
+          "description": "There are more, after the last one here: the client sends its name as `after`."
+        }
+      },
+      "required": [
+        "folders",
+        "more"
+      ],
+      "description": "A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer\nhad when it looked: no event says that a folder came or went, so a client reads again when the\nowner comes back to the list."
+    },
+    "BotMade": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "Its own conversation, for the client to open."
+        },
+        "folder": {
+          "$ref": "#/$defs/FolderPath",
+          "description": "The folder it has. For a `fresh` one, the name can differ from the one asked: see\n[`FreshFolder`](crate::FreshFolder)."
+        }
+      },
+      "required": [
+        "botId",
+        "channelId",
+        "folder"
+      ],
+      "description": "The bot that `makeBot` made. Its `botChanged` and the `channelChanged` of its conversation came\nbefore. A resend of the command gets this again, as it was."
+    },
+    "BotSettings": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "$ref": "#/$defs/FolderPath"
+        },
+        "acts": {
+          "$ref": "#/$defs/Acts"
+        },
+        "publishes": {
+          "$ref": "#/$defs/Publishes"
+        },
+        "strength": {
+          "$ref": "#/$defs/Strength"
+        }
+      },
+      "required": [
+        "folder",
+        "acts",
+        "publishes",
+        "strength"
+      ],
+      "description": "How a bot works, as the page that edits it shows. The state does not hold it."
+    },
+    "BotSettingsRead": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "settings": {
+          "$ref": "#/$defs/BotSettings"
+        }
+      },
+      "required": [
+        "botId",
+        "settings"
+      ],
+      "description": "How a bot works, in answer to `readBotSettings`."
+    },
+    "RemovedBotsRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "removedBots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemovedBot"
+          },
+          "maxItems": 20,
+          "description": "The one removed first comes first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "Others were removed before the first one here."
+        }
+      },
+      "required": [
+        "position",
+        "removedBots",
+        "hasOlder"
+      ],
+      "description": "A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at\n`position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client\nholds. An older page goes in front of the one it was read with, and is dropped when the client no\nlonger holds that one."
+    },
+    "ChannelMade": {
+      "type": "object",
+      "properties": {
+        "channelId": {
+          "$ref": "#/$defs/ChannelId"
+        }
+      },
+      "required": [
+        "channelId"
+      ],
+      "description": "The channel that `makeChannel` made. Its `channelChanged` came before. A resend gets this again."
+    },
+    "SpaceMade": {
+      "type": "object",
+      "properties": {
+        "spaceId": {
+          "$ref": "#/$defs/SpaceId"
+        }
+      },
+      "required": [
+        "spaceId"
+      ],
+      "description": "The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again."
     },
     "CloseReason": {
       "anyOf": [

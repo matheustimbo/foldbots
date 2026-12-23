@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 4;
+const contractVersion = 5;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -386,7 +386,17 @@ String _tag(Map<String, Object?> o, String key, String at) =>
 ///   `commandAccepted`, or `commandRejected`.
 /// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
 ///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
-///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again.
+///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,
+///   `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without
+///   it, a client that lost the answer could not open it.
+/// - Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an
+///   `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other
+///   commands meanwhile. The same id sent again while the first is under way gets the same answer,
+///   once there is one. When the computer does not answer, the client hears `computerUnreachable`, and
+///   then nothing changed.
+/// - A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a
+///   field one of them brought, only to a service whose `welcome` says version 5 or later and whose
+///   state lists the [`Ability`](crate::Ability) it takes.
 /// - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
 ///   never answers by a command id it read from a frame it refused. It closes the connection,
 ///   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
@@ -452,6 +462,21 @@ sealed class Command {
       'noticeDevice' => NoticeDevice.fromJson(o, at),
       'makeDeviceLink' => CommandMakeDeviceLink.fromJson(o, at),
       'endDeviceLink' => EndDeviceLink.fromJson(o, at),
+      'readFolders' => ReadFolders.fromJson(o, at),
+      'makeBot' => MakeBot.fromJson(o, at),
+      'readBotSettings' => ReadBotSettings.fromJson(o, at),
+      'editBot' => EditBot.fromJson(o, at),
+      'noticeBots' => NoticeBots.fromJson(o, at),
+      'pauseBot' => PauseBot.fromJson(o, at),
+      'resumeBot' => ResumeBot.fromJson(o, at),
+      'removeBot' => RemoveBot.fromJson(o, at),
+      'readRemovedBots' => ReadRemovedBots.fromJson(o, at),
+      'makeChannel' => MakeChannel.fromJson(o, at),
+      'editChannel' => EditChannel.fromJson(o, at),
+      'removeChannel' => RemoveChannel.fromJson(o, at),
+      'makeSpace' => MakeSpace.fromJson(o, at),
+      'renameSpace' => RenameSpace.fromJson(o, at),
+      'removeSpace' => RemoveSpace.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -472,12 +497,21 @@ final class PostMessage extends Command {
     required this.channelId,
     required this.text,
     required this.attachments,
+    this.to,
   });
   final ChannelId channelId;
   final String text;
 
   /// Uploaded beforehand. The message carries only references.
   final List<AttachmentRef> attachments;
+
+  /// The bots the message is for, among those of the channel. Only they answer: the others learn
+  /// what was said before their own next turn. Absent or empty, all of them answer. One that is not
+  /// in the channel, or is named twice, makes the command `invalid`.
+  ///
+  /// The client fills it from the bots the owner picked while writing. The service never looks for
+  /// a name in the text. A service older than version 5 ignores it, and every bot answers.
+  final List<BotId>? to;
   factory PostMessage.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'postMessage') {
@@ -496,6 +530,13 @@ final class PostMessage extends Command {
         ).indexed)
           AttachmentRef.fromJson(x0, '$at.attachments[$i0]'),
       ],
+      to: switch (o['to']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.to', 8).indexed)
+            BotId(_text(x0, '$at.to[$i0]', 64)),
+        ],
+      },
     );
   }
   @override
@@ -504,6 +545,7 @@ final class PostMessage extends Command {
     'channelId': channelId.value,
     'text': text,
     'attachments': [for (final x0 in attachments) x0.toJson()],
+    if (to case final v?) 'to': [for (final x0 in v) x0.value],
   };
 }
 
@@ -538,7 +580,7 @@ final class AnswerAuthorization extends Command {
   };
 }
 
-/// Give a bot a new display name.
+/// Give a bot a new display name. From version 5 a name another bot has gets `nameTaken`.
 final class RenameBot extends Command {
   const RenameBot({required this.botId, required this.name});
   final BotId botId;
@@ -931,6 +973,511 @@ final class EndDeviceLink extends Command {
   };
 }
 
+/// Read the folders inside one, for the owner to choose where a bot works. The service asks the
+/// computer, and answers with `foldersRead`, a page of at most
+/// [`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.
+///
+/// The list holds only what the owner may see there: no hidden folder, no link, no file, and not
+/// that something was left out. `FoldBots` is always in the first list, also before it exists. A
+/// path that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it
+/// exists or not.
+final class ReadFolders extends Command {
+  const ReadFolders({this.path, this.after});
+
+  /// The folder to look in. Absent for the owner's home.
+  final FolderPath? path;
+
+  /// The last name of the page before. Absent for the first page.
+  final FolderName? after;
+  factory ReadFolders.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readFolders') {
+      _fail('$at.type', 'expected readFolders');
+    }
+    return ReadFolders(
+      path: switch (o['path']) {
+        null => null,
+        final v => FolderPath(
+          _shaped(v, '$at.path', 0, 1024, FolderPath.shape),
+        ),
+      },
+      after: switch (o['after']) {
+        null => null,
+        final v => FolderName(
+          _shaped(v, '$at.after', 0, 255, FolderName.shape),
+        ),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readFolders',
+    if (path case final v?) 'path': v.value,
+    if (after case final v?) 'after': v.value,
+  };
+}
+
+/// Make a bot, with its conversation and, when the choice says so, its folder. The service asks the
+/// computer, and answers with [`BotMade`](crate::BotMade), whole again to a resend. When it refuses,
+/// no bot was made and no folder is left behind.
+///
+/// It refuses with `nameTaken`, `tooMany`, `notFound` (the space), `folderRefused`,
+/// `loginMayNotPublish`, `computerFull`, or `computerUnreachable`, and with `invalid` a name or a
+/// job that is [blank](crate::is_blank).
+final class MakeBot extends Command {
+  const MakeBot({
+    required this.spaceId,
+    required this.name,
+    required this.job,
+    required this.look,
+    required this.folder,
+    required this.acts,
+    required this.publishes,
+    required this.strength,
+    this.role,
+  });
+  final SpaceId spaceId;
+  final String name;
+  final String job;
+  final Look look;
+  final FolderChoice folder;
+  final Acts acts;
+  final Publishes publishes;
+  final Strength strength;
+
+  /// What the bot is for, in its owner's words. Absent when the owner gave none: the service then
+  /// writes the job as the bot's `role`, which every [`Bot`](crate::Bot) has.
+  final String? role;
+  factory MakeBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'makeBot') {
+      _fail('$at.type', 'expected makeBot');
+    }
+    return MakeBot(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      job: _text(_need(o, 'job', at), '$at.job', 24),
+      look: Look.fromJson(_need(o, 'look', at), '$at.look'),
+      folder: FolderChoice.fromJson(_need(o, 'folder', at), '$at.folder'),
+      acts: Acts.fromJson(_need(o, 'acts', at), '$at.acts'),
+      publishes: Publishes.fromJson(_need(o, 'publishes', at), '$at.publishes'),
+      strength: Strength.fromJson(_need(o, 'strength', at), '$at.strength'),
+      role: switch (o['role']) {
+        null => null,
+        final v => _text(v, '$at.role', 120),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'makeBot',
+    'spaceId': spaceId.value,
+    'name': name,
+    'job': job,
+    'look': look.toJson(),
+    'folder': folder.toJson(),
+    'acts': acts.toJson(),
+    'publishes': publishes.toJson(),
+    'strength': strength.toJson(),
+    if (role case final v?) 'role': v,
+  };
+}
+
+/// Read how a bot works, to edit it. The service answers with `botSettingsRead`, without asking the
+/// computer. It answers `madeInFile` for a bot written by hand, whose folder may be one that no
+/// [`FolderPath`] names, and `notFound` for one that was removed.
+final class ReadBotSettings extends Command {
+  const ReadBotSettings({required this.botId});
+  final BotId botId;
+  factory ReadBotSettings.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readBotSettings') {
+      _fail('$at.type', 'expected readBotSettings');
+    }
+    return ReadBotSettings(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readBotSettings',
+    'botId': botId.value,
+  };
+}
+
+/// Change a bot. What the owner did not change stays absent, and stays as it is. All of it applies
+/// or none does: a name that is taken leaves the folder as it was.
+///
+/// With `folder` the bot starts over in the new one: it forgets the talk so far, which the owner
+/// still reads, and no file is copied.
+///
+/// While the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its
+/// activity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also
+/// refuses with `madeInFile` a bot written by hand, whatever changes (`renameBot` still names one),
+/// with `invalid` a command that gives nothing to change or a text that is
+/// [blank](crate::is_blank), and with what [`MakeBot`] is refused with.
+final class EditBot extends Command {
+  const EditBot({
+    required this.botId,
+    this.name,
+    this.job,
+    this.look,
+    this.folder,
+    this.acts,
+    this.publishes,
+    this.strength,
+  });
+  final BotId botId;
+  final String? name;
+  final String? job;
+  final Look? look;
+  final FolderChoice? folder;
+  final Acts? acts;
+  final Publishes? publishes;
+  final Strength? strength;
+  factory EditBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'editBot') {
+      _fail('$at.type', 'expected editBot');
+    }
+    return EditBot(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      name: switch (o['name']) {
+        null => null,
+        final v => _text(v, '$at.name', 40),
+      },
+      job: switch (o['job']) {
+        null => null,
+        final v => _text(v, '$at.job', 24),
+      },
+      look: switch (o['look']) {
+        null => null,
+        final v => Look.fromJson(v, '$at.look'),
+      },
+      folder: switch (o['folder']) {
+        null => null,
+        final v => FolderChoice.fromJson(v, '$at.folder'),
+      },
+      acts: switch (o['acts']) {
+        null => null,
+        final v => Acts.fromJson(v, '$at.acts'),
+      },
+      publishes: switch (o['publishes']) {
+        null => null,
+        final v => Publishes.fromJson(v, '$at.publishes'),
+      },
+      strength: switch (o['strength']) {
+        null => null,
+        final v => Strength.fromJson(v, '$at.strength'),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'editBot',
+    'botId': botId.value,
+    if (name case final v?) 'name': v,
+    if (job case final v?) 'job': v,
+    if (look case final v?) 'look': v.toJson(),
+    if (folder case final v?) 'folder': v.toJson(),
+    if (acts case final v?) 'acts': v.toJson(),
+    if (publishes case final v?) 'publishes': v.toJson(),
+    if (strength case final v?) 'strength': v.toJson(),
+  };
+}
+
+/// The owner saw the notice that these bots were put in a folder that already existed. The service
+/// dismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in
+/// a `botRemoved` when it was removed.
+///
+/// It names several because a new device can find many. All of them are dismissed or none is. Any
+/// that this device put there gets `invalid`: a device cannot dismiss its own notice, and the client
+/// says to do it on another. Any that does not exist gets `notFound`. When none has a notice, the
+/// answer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,
+/// is `invalid`.
+final class NoticeBots extends Command {
+  const NoticeBots({required this.botIds});
+  final List<BotId> botIds;
+  factory NoticeBots.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'noticeBots') {
+      _fail('$at.type', 'expected noticeBots');
+    }
+    return NoticeBots(
+      botIds: [
+        for (final (i0, x0) in _list(
+          _need(o, 'botIds', at),
+          '$at.botIds',
+          50,
+        ).indexed)
+          BotId(_text(x0, '$at.botIds[$i0]', 64)),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'noticeBots',
+    'botIds': [for (final x0 in botIds) x0.value],
+  };
+}
+
+/// Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it
+/// is sent waits, in order, until it is resumed. The computer need not be in reach. One already
+/// paused gets `commandAccepted` with `alreadyApplied`.
+final class PauseBot extends Command {
+  const PauseBot({required this.botId});
+  final BotId botId;
+  factory PauseBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'pauseBot') {
+      _fail('$at.type', 'expected pauseBot');
+    }
+    return PauseBot(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'pauseBot', 'botId': botId.value};
+}
+
+/// Resume a bot the owner paused. What waited goes to it, in order. One that is not paused gets
+/// `commandAccepted` with `alreadyApplied`.
+final class ResumeBot extends Command {
+  const ResumeBot({required this.botId});
+  final BotId botId;
+  factory ResumeBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'resumeBot') {
+      _fail('$at.type', 'expected resumeBot');
+    }
+    return ResumeBot(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'resumeBot', 'botId': botId.value};
+}
+
+/// Remove a bot, for good. What it was doing stops now, what waited for it is dropped, and it leaves
+/// its channels. Its conversation and its files stay: see [`RemovedBot`](crate::RemovedBot). The
+/// service sends `botRemoved`. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// written by hand `madeInFile`.
+final class RemoveBot extends Command {
+  const RemoveBot({required this.botId});
+  final BotId botId;
+  factory RemoveBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removeBot') {
+      _fail('$at.type', 'expected removeBot');
+    }
+    return RemoveBot(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'removeBot', 'botId': botId.value};
+}
+
+/// Read a page of the bots that were removed, older than those the state holds. The service answers
+/// with `removedBotsRead`, at most [`REMOVED_BOTS_PAGE_MAX`](crate::bounds::REMOVED_BOTS_PAGE_MAX) of
+/// them.
+///
+/// Without `before`, it is the newest page. With `before`, it holds those removed just before that
+/// one. A client sends the first one it holds as `before`, until a page says `hasOlder: false`.
+final class ReadRemovedBots extends Command {
+  const ReadRemovedBots({this.before});
+
+  /// Absent for the newest page.
+  final BotId? before;
+  factory ReadRemovedBots.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readRemovedBots') {
+      _fail('$at.type', 'expected readRemovedBots');
+    }
+    return ReadRemovedBots(
+      before: switch (o['before']) {
+        null => null,
+        final v => BotId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readRemovedBots',
+    if (before case final v?) 'before': v.value,
+  };
+}
+
+/// Make a channel with 2 to [`CHANNEL_BOTS_MAX`](crate::bounds::CHANNEL_BOTS_MAX) bots, all of its
+/// own space. The service answers with [`ChannelMade`](crate::ChannelMade), whole again to a resend,
+/// and sends `channelChanged`.
+///
+/// It refuses with `nameTaken` when the space has a channel of that name, with `tooMany`, with
+/// `notFound` a space or a bot that is not there, and with `invalid` a [blank](crate::is_blank)
+/// name, fewer than 2 bots, one named twice, or one of another space.
+final class MakeChannel extends Command {
+  const MakeChannel({
+    required this.spaceId,
+    required this.name,
+    required this.botIds,
+  });
+  final SpaceId spaceId;
+  final String name;
+  final List<BotId> botIds;
+  factory MakeChannel.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'makeChannel') {
+      _fail('$at.type', 'expected makeChannel');
+    }
+    return MakeChannel(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 80),
+      botIds: [
+        for (final (i0, x0) in _list(
+          _need(o, 'botIds', at),
+          '$at.botIds',
+          8,
+        ).indexed)
+          BotId(_text(x0, '$at.botIds[$i0]', 64)),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'makeChannel',
+    'spaceId': spaceId.value,
+    'name': name,
+    'botIds': [for (final x0 in botIds) x0.value],
+  };
+}
+
+/// Change a channel's name, its bots, or both: what is absent stays as it is. It takes what
+/// [`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or
+/// names a bot's own conversation.
+final class EditChannel extends Command {
+  const EditChannel({required this.channelId, this.name, this.botIds});
+  final ChannelId channelId;
+  final String? name;
+
+  /// All the bots of the channel from now on, not only the new ones.
+  final List<BotId>? botIds;
+  factory EditChannel.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'editChannel') {
+      _fail('$at.type', 'expected editChannel');
+    }
+    return EditChannel(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      name: switch (o['name']) {
+        null => null,
+        final v => _text(v, '$at.name', 80),
+      },
+      botIds: switch (o['botIds']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.botIds', 8).indexed)
+            BotId(_text(x0, '$at.botIds[$i0]', 64)),
+        ],
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'editChannel',
+    'channelId': channelId.value,
+    if (name case final v?) 'name': v,
+    if (botIds case final v?) 'botIds': [for (final x0 in v) x0.value],
+  };
+}
+
+/// Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own
+/// conversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`.
+final class RemoveChannel extends Command {
+  const RemoveChannel({required this.channelId});
+  final ChannelId channelId;
+  factory RemoveChannel.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removeChannel') {
+      _fail('$at.type', 'expected removeChannel');
+    }
+    return RemoveChannel(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removeChannel',
+    'channelId': channelId.value,
+  };
+}
+
+/// Make a space. The service answers with [`SpaceMade`](crate::SpaceMade), whole again to a resend,
+/// and sends `spacesChanged`. It refuses with `nameTaken`, with `tooMany`, and with `invalid` a
+/// [blank](crate::is_blank) name.
+final class MakeSpace extends Command {
+  const MakeSpace({required this.name});
+  final String name;
+  factory MakeSpace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'makeSpace') {
+      _fail('$at.type', 'expected makeSpace');
+    }
+    return MakeSpace(name: _text(_need(o, 'name', at), '$at.name', 60));
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'makeSpace', 'name': name};
+}
+
+/// Give a space another name. The service sends `spacesChanged`. It refuses as [`MakeSpace`] is
+/// refused, and with `notFound` a space that is not there.
+final class RenameSpace extends Command {
+  const RenameSpace({required this.spaceId, required this.name});
+  final SpaceId spaceId;
+  final String name;
+  factory RenameSpace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'renameSpace') {
+      _fail('$at.type', 'expected renameSpace');
+    }
+    return RenameSpace(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 60),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'renameSpace',
+    'spaceId': spaceId.value,
+    'name': name,
+  };
+}
+
+/// Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,
+/// gets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots
+/// move to the first space.
+final class RemoveSpace extends Command {
+  const RemoveSpace({required this.spaceId});
+  final SpaceId spaceId;
+  factory RemoveSpace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removeSpace') {
+      _fail('$at.type', 'expected removeSpace');
+    }
+    return RemoveSpace(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removeSpace',
+    'spaceId': spaceId.value,
+  };
+}
+
 /// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
@@ -970,6 +1517,9 @@ final class AttachmentRef {
 /// Stored content that a message refers to instead of carrying it.
 extension type const AttachmentId(String value) {}
 
+/// A [Bot](crate#glossary).
+extension type const BotId(String value) {}
+
 /// An [Authorization](crate#glossary).
 extension type const AuthorizationId(String value) {}
 
@@ -1002,9 +1552,6 @@ final class DecisionUnknown implements Decision {
   @override
   String toJson() => raw;
 }
-
-/// A [Bot](crate#glossary).
-extension type const BotId(String value) {}
 
 /// A message in a channel.
 extension type const MessageId(String value) {}
@@ -1258,6 +1805,504 @@ extension type const ClientId(String value) {}
 /// from the link's code, and it tells nothing of it.
 extension type const DeviceLinkId(String value) {}
 
+/// A folder, by the names on the way down to it from the owner's home, with `/` between them, as
+/// in `Projetos/cartazes`. The home itself is not named: no path starts with `/`, and a client
+/// drops a `~/` or a `/` at either end that the owner typed. No name in it is empty, `.`, or
+/// `..`.
+///
+/// The shape says only that it is such a path. Whether the folder is there, and whether a bot may
+/// have it, the computer says.
+extension type const FolderPath(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(
+    r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$',
+  );
+}
+
+/// The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`.
+extension type const FolderName(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*$');
+}
+
+/// A [Space](crate#glossary).
+extension type const SpaceId(String value) {}
+
+/// What a bot's avatar looks like and how it moves. Each part comes from a closed set. The
+/// client draws the avatar from these values alone.
+final class Look {
+  const Look({
+    required this.shape,
+    required this.color,
+    required this.eyes,
+    required this.mouth,
+    required this.cheek,
+    required this.temperament,
+  });
+  final Shape shape;
+
+  /// The body's colour. Request cards and the bot's name use it too.
+  final BotColor color;
+  final Eyes eyes;
+  final Mouth mouth;
+  final Cheek cheek;
+  final Temperament temperament;
+  factory Look.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Look(
+      shape: Shape.fromJson(_need(o, 'shape', at), '$at.shape'),
+      color: BotColor.fromJson(_need(o, 'color', at), '$at.color'),
+      eyes: Eyes.fromJson(_need(o, 'eyes', at), '$at.eyes'),
+      mouth: Mouth.fromJson(_need(o, 'mouth', at), '$at.mouth'),
+      cheek: Cheek.fromJson(_need(o, 'cheek', at), '$at.cheek'),
+      temperament: Temperament.fromJson(
+        _need(o, 'temperament', at),
+        '$at.temperament',
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'shape': shape.toJson(),
+    'color': color.toJson(),
+    'eyes': eyes.toJson(),
+    'mouth': mouth.toJson(),
+    'cheek': cheek.toJson(),
+    'temperament': temperament.toJson(),
+  };
+}
+
+/// The outline of the body.
+sealed class Shape {
+  static Shape fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in ShapeKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return ShapeUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum ShapeKnown implements Shape {
+  sprout('sprout'),
+  cat('cat'),
+  wave('wave'),
+  flame('flame'),
+  clover('clover'),
+  bolt('bolt'),
+  curl('curl'),
+  sheet('sheet'),
+  pebble('pebble'),
+  arch('arch'),
+  tent('tent'),
+  kite('kite'),
+  ears('ears'),
+  drop('drop'),
+  loaf('loaf');
+
+  const ShapeKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class ShapeUnknown implements Shape {
+  const ShapeUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A bot's colour.
+sealed class BotColor {
+  static BotColor fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in BotColorKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return BotColorUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum BotColorKnown implements BotColor {
+  iris('iris'),
+  peach('peach'),
+  mint('mint'),
+  sky('sky'),
+  leaf('leaf'),
+  sun('sun'),
+  pitanga('pitanga'),
+  sand('sand'),
+  grape('grape'),
+  ice('ice');
+
+  const BotColorKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class BotColorUnknown implements BotColor {
+  const BotColorUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+sealed class Eyes {
+  static Eyes fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in EyesKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return EyesUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum EyesKnown implements Eyes {
+  sparkle('sparkle'),
+  moon('moon'),
+  star('star'),
+  seed('seed'),
+  round('round'),
+  oval('oval'),
+  block('block'),
+  wide('wide'),
+
+  /// An upright stroke.
+  line('line');
+
+  const EyesKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class EyesUnknown implements Eyes {
+  const EyesUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+sealed class Mouth {
+  static Mouth fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in MouthKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return MouthUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum MouthKnown implements Mouth {
+  smile('smile'),
+  double('double'),
+  dot('dot'),
+  straight('straight'),
+  smirk('smirk'),
+  frown('frown'),
+
+  /// No mouth is drawn.
+  none('none');
+
+  const MouthKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class MouthUnknown implements Mouth {
+  const MouthUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+sealed class Cheek {
+  static Cheek fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in CheekKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return CheekUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum CheekKnown implements Cheek {
+  dashes('dashes'),
+  freckles('freckles'),
+  spot('spot'),
+  heart('heart'),
+  glasses('glasses'),
+  brows('brows'),
+
+  /// No mark is drawn.
+  plain('plain'),
+
+  /// A darker strip down the left side.
+  crease('crease'),
+
+  /// A lighter band above the eyes.
+  band('band');
+
+  const CheekKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class CheekUnknown implements Cheek {
+  const CheekUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// How the avatar moves and reacts to the owner.
+sealed class Temperament {
+  static Temperament fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in TemperamentKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return TemperamentUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum TemperamentKnown implements Temperament {
+  calm('calm'),
+  shy('shy'),
+  lively('lively'),
+  curious('curious');
+
+  const TemperamentKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class TemperamentUnknown implements Temperament {
+  const TemperamentUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// Where a bot is to work, as the owner chose. Only the computer can say whether the folder will
+/// do: it answers `folderRefused`, with a [`FolderProblem`].
+sealed class FolderChoice {
+  const FolderChoice();
+  factory FolderChoice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'kind', at)) {
+      'fresh' => FreshFolder.fromJson(o, at),
+      'make' => MakeFolder.fromJson(o, at),
+      'use' => UseFolder.fromJson(o, at),
+      _ => FolderChoiceUnknown(_unknown(o, at, 4, 4096)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A kind this build does not know. Keeps every field that arrived. The service answers
+/// `unknownCommand`.
+final class FolderChoiceUnknown extends FolderChoice {
+  const FolderChoiceUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// A new, empty folder inside `FoldBots`, the folder of the owner's home where bots get theirs. One
+/// of that name may exist: the computer then puts a number after it, as in `convites-2`, and the
+/// answer says the name it has.
+final class FreshFolder extends FolderChoice {
+  const FreshFolder({required this.name});
+  final NewFolderName name;
+  factory FreshFolder.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'fresh') {
+      _fail('$at.kind', 'expected fresh');
+    }
+    return FreshFolder(
+      name: NewFolderName(
+        _shaped(_need(o, 'name', at), '$at.name', 0, 64, NewFolderName.shape),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'fresh', 'name': name.value};
+}
+
+/// A new, empty folder at a path the owner chose. It must not exist (`exists`), and the folder that
+/// is to hold it must (`missing`). It is made with the bot, and gone if the bot fails: no command
+/// only makes a folder.
+final class MakeFolder extends FolderChoice {
+  const MakeFolder({required this.path});
+  final FolderPath path;
+  factory MakeFolder.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'make') {
+      _fail('$at.kind', 'expected make');
+    }
+    return MakeFolder(
+      path: FolderPath(
+        _shaped(_need(o, 'path', at), '$at.path', 0, 1024, FolderPath.shape),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'make', 'path': path.value};
+}
+
+/// A folder that exists. The bot works on the owner's own files, not on a copy. It takes the
+/// ability [`ExistingFolders`](crate::Ability::ExistingFolders), and leaves a [`FolderNotice`].
+final class UseFolder extends FolderChoice {
+  const UseFolder({required this.path});
+  final FolderPath path;
+  factory UseFolder.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'use') {
+      _fail('$at.kind', 'expected use');
+    }
+    return UseFolder(
+      path: FolderPath(
+        _shaped(_need(o, 'path', at), '$at.path', 0, 1024, FolderPath.shape),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'use', 'path': path.value};
+}
+
+/// The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`].
+extension type const NewFolderName(String value) {
+  /// The shape every value has, as the schema writes it.
+  static final shape = RegExp(r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*$');
+}
+
+/// Whether a bot asks before it acts on the computer. Either way it reaches only its own folder:
+/// asking is no wall.
+sealed class Acts {
+  static Acts fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in ActsKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return ActsUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum ActsKnown implements Acts {
+  /// It works without asking.
+  directly('directly'),
+
+  /// It asks the owner before each thing it does. Takes the ability `asksFirst`.
+  asksFirst('asksFirst');
+
+  const ActsKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class ActsUnknown implements Acts {
+  const ActsUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// What a bot does with what it could send out of the computer.
+sealed class Publishes {
+  static Publishes fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in PublishesKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return PublishesUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum PublishesKnown implements Publishes {
+  /// It asks before anything leaves.
+  asksAlways('asksAlways'),
+
+  /// It prepares by itself, and asks to send.
+  asksToSend('asksToSend'),
+
+  /// It sends without asking. Takes the ability `publishOnItsOwn`, and is refused with
+  /// `loginMayNotPublish` for a bot that works on the owner's own login.
+  onItsOwn('onItsOwn');
+
+  const PublishesKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class PublishesUnknown implements Publishes {
+  const PublishesUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// Which model a bot works with, by what the owner wants of it. No frame names a model.
+sealed class Strength {
+  static Strength fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in StrengthKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return StrengthUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum StrengthKnown implements Strength {
+  strongest('strongest'),
+  fastest('fastest');
+
+  const StrengthKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class StrengthUnknown implements Strength {
+  const StrengthUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
 sealed class ServiceFrame {
@@ -1362,6 +2407,11 @@ sealed class Event {
       'spaceFullChanged' => SpaceFullChanged.fromJson(o, at),
       'devicesChanged' => DevicesChanged.fromJson(o, at),
       'deviceLinkEnded' => DeviceLinkEnded.fromJson(o, at),
+      'channelChanged' => ChannelChanged.fromJson(o, at),
+      'channelRemoved' => ChannelRemoved.fromJson(o, at),
+      'botRemoved' => BotRemoved.fromJson(o, at),
+      'spacesChanged' => SpacesChanged.fromJson(o, at),
+      'computerChanged' => ComputerChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1788,7 +2838,9 @@ final class UnreadChanged extends Event {
   };
 }
 
-/// A bot was added, or its name, role, look, or pin changed. Replaces what the client held.
+/// A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From
+/// version 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused
+/// or resumed it, it got into trouble or out of it, or a device dismissed its folder's notice.
 final class BotChanged extends Event {
   const BotChanged({required this.bot});
   final Bot bot;
@@ -1985,6 +3037,128 @@ final class DeviceLinkEnded extends Event {
     'type': 'deviceLinkEnded',
     'linkId': linkId.value,
     'ending': ending.toJson(),
+  };
+}
+
+/// A channel was made, or its name or its bots changed. Replaces what the client held of it but the
+/// pages of its history, which stay. One the client does not hold is new, and not an event it lost.
+///
+/// A bot the owner makes is a `botChanged` and then a `channelChanged`, with its own conversation,
+/// before the reply to the command that made it.
+final class ChannelChanged extends Event {
+  const ChannelChanged({required this.channel});
+  final Channel channel;
+  factory ChannelChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'channelChanged') {
+      _fail('$at.type', 'expected channelChanged');
+    }
+    return ChannelChanged(
+      channel: Channel.fromJson(_need(o, 'channel', at), '$at.channel'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'channelChanged',
+    'channel': channel.toJson(),
+  };
+}
+
+/// The owner removed a channel, with its history. The client drops what it holds of it. A bot's own
+/// conversation is never removed: see [`BotRemoved`].
+final class ChannelRemoved extends Event {
+  const ChannelRemoved({required this.channelId});
+  final ChannelId channelId;
+  factory ChannelRemoved.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'channelRemoved') {
+      _fail('$at.type', 'expected channelRemoved');
+    }
+    return ChannelRemoved(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'channelRemoved',
+    'channelId': channelId.value,
+  };
+}
+
+/// The owner removed a bot. The client takes it out of the bots, takes its own conversation out of
+/// the channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and
+/// can still read it, but writes nothing there.
+///
+/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After
+/// it, a `channelChanged` comes for each channel the bot was in, without it.
+///
+/// It comes again, for a bot the client holds as removed already, when a device dismisses the notice
+/// of its folder. It then replaces what the client held of it.
+final class BotRemoved extends Event {
+  const BotRemoved({required this.bot});
+  final RemovedBot bot;
+  factory BotRemoved.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'botRemoved') {
+      _fail('$at.type', 'expected botRemoved');
+    }
+    return BotRemoved(bot: RemovedBot.fromJson(_need(o, 'bot', at), '$at.bot'));
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'botRemoved', 'bot': bot.toJson()};
+}
+
+/// The owner made, renamed, or removed a space. Holds the whole list, in the order of the state's,
+/// and replaces the one the client held. When the first one changed, so did the name of the state's
+/// `space`.
+final class SpacesChanged extends Event {
+  const SpacesChanged({required this.spaces});
+  final List<Space> spaces;
+  factory SpacesChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'spacesChanged') {
+      _fail('$at.type', 'expected spacesChanged');
+    }
+    return SpacesChanged(
+      spaces: [
+        for (final (i0, x0) in _list(
+          _need(o, 'spaces', at),
+          '$at.spaces',
+          20,
+        ).indexed)
+          Space.fromJson(x0, '$at.spaces[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'spacesChanged',
+    'spaces': [for (final x0 in spaces) x0.toJson()],
+  };
+}
+
+/// The computer the bots run on came within reach of the service, or went out of it.
+final class ComputerChanged extends Event {
+  const ComputerChanged({required this.computer});
+  final ComputerState computer;
+  factory ComputerChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'computerChanged') {
+      _fail('$at.type', 'expected computerChanged');
+    }
+    return ComputerChanged(
+      computer: ComputerState.fromJson(
+        _need(o, 'computer', at),
+        '$at.computer',
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'computerChanged',
+    'computer': computer.toJson(),
   };
 }
 
@@ -2399,6 +3573,11 @@ final class Bot {
     required this.look,
     required this.pinned,
     required this.activity,
+    this.spaceId,
+    this.paused,
+    this.madeInFile,
+    this.trouble,
+    this.folderNotice,
   });
   final BotId botId;
   final String name;
@@ -2417,6 +3596,28 @@ final class Bot {
   /// The owner pinned it to the top of the home screen.
   final bool pinned;
   final BotActivity activity;
+
+  /// The space it is in. No command moves it to another. Absent from a service older than
+  /// version 5, whose bots are all in the one space there is.
+  final SpaceId? spaceId;
+
+  /// The owner paused it, with [`PauseBot`](crate::PauseBot), and did not resume it. The activity
+  /// `paused` cannot say so: it also means that the computer cannot be reached. Absent from a
+  /// service older than version 5, which does not tell.
+  final bool? paused;
+
+  /// The owner wrote it in a file on the computer. The app shows it, pauses it, and puts it in
+  /// channels, but neither edits nor removes it: those commands get `madeInFile`. Absent from a
+  /// service older than version 5, which does not tell.
+  final bool? madeInFile;
+
+  /// Why it cannot work until the owner does something. Absent when nothing is wrong, and from a
+  /// service older than version 5.
+  final BotTrouble? trouble;
+
+  /// A device put it in a folder that already existed, and no other dismissed the notice. Absent
+  /// when there is none, and from a service older than version 5.
+  final FolderNotice? folderNotice;
   factory Bot.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Bot(
@@ -2430,6 +3631,26 @@ final class Bot {
       look: Look.fromJson(_need(o, 'look', at), '$at.look'),
       pinned: _bool(_need(o, 'pinned', at), '$at.pinned'),
       activity: BotActivity.fromJson(_need(o, 'activity', at), '$at.activity'),
+      spaceId: switch (o['spaceId']) {
+        null => null,
+        final v => SpaceId(_text(v, '$at.spaceId', 64)),
+      },
+      paused: switch (o['paused']) {
+        null => null,
+        final v => _bool(v, '$at.paused'),
+      },
+      madeInFile: switch (o['madeInFile']) {
+        null => null,
+        final v => _bool(v, '$at.madeInFile'),
+      },
+      trouble: switch (o['trouble']) {
+        null => null,
+        final v => BotTrouble.fromJson(v, '$at.trouble'),
+      },
+      folderNotice: switch (o['folderNotice']) {
+        null => null,
+        final v => FolderNotice.fromJson(v, '$at.folderNotice'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -2440,285 +3661,12 @@ final class Bot {
     'look': look.toJson(),
     'pinned': pinned,
     'activity': activity.toJson(),
+    if (spaceId case final v?) 'spaceId': v.value,
+    if (paused case final v?) 'paused': v,
+    if (madeInFile case final v?) 'madeInFile': v,
+    if (trouble case final v?) 'trouble': v.toJson(),
+    if (folderNotice case final v?) 'folderNotice': v.toJson(),
   };
-}
-
-/// What a bot's avatar looks like and how it moves. Each part comes from a closed set. The
-/// client draws the avatar from these values alone.
-final class Look {
-  const Look({
-    required this.shape,
-    required this.color,
-    required this.eyes,
-    required this.mouth,
-    required this.cheek,
-    required this.temperament,
-  });
-  final Shape shape;
-
-  /// The body's colour. Request cards and the bot's name use it too.
-  final BotColor color;
-  final Eyes eyes;
-  final Mouth mouth;
-  final Cheek cheek;
-  final Temperament temperament;
-  factory Look.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return Look(
-      shape: Shape.fromJson(_need(o, 'shape', at), '$at.shape'),
-      color: BotColor.fromJson(_need(o, 'color', at), '$at.color'),
-      eyes: Eyes.fromJson(_need(o, 'eyes', at), '$at.eyes'),
-      mouth: Mouth.fromJson(_need(o, 'mouth', at), '$at.mouth'),
-      cheek: Cheek.fromJson(_need(o, 'cheek', at), '$at.cheek'),
-      temperament: Temperament.fromJson(
-        _need(o, 'temperament', at),
-        '$at.temperament',
-      ),
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'shape': shape.toJson(),
-    'color': color.toJson(),
-    'eyes': eyes.toJson(),
-    'mouth': mouth.toJson(),
-    'cheek': cheek.toJson(),
-    'temperament': temperament.toJson(),
-  };
-}
-
-/// The outline of the body.
-sealed class Shape {
-  static Shape fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in ShapeKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return ShapeUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum ShapeKnown implements Shape {
-  sprout('sprout'),
-  cat('cat'),
-  wave('wave'),
-  flame('flame'),
-  clover('clover'),
-  bolt('bolt'),
-  curl('curl'),
-  sheet('sheet'),
-  pebble('pebble'),
-  arch('arch'),
-  tent('tent'),
-  kite('kite'),
-  ears('ears'),
-  drop('drop'),
-  loaf('loaf');
-
-  const ShapeKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class ShapeUnknown implements Shape {
-  const ShapeUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
-/// A bot's colour.
-sealed class BotColor {
-  static BotColor fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in BotColorKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return BotColorUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum BotColorKnown implements BotColor {
-  iris('iris'),
-  peach('peach'),
-  mint('mint'),
-  sky('sky'),
-  leaf('leaf'),
-  sun('sun'),
-  pitanga('pitanga'),
-  sand('sand'),
-  grape('grape'),
-  ice('ice');
-
-  const BotColorKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class BotColorUnknown implements BotColor {
-  const BotColorUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
-sealed class Eyes {
-  static Eyes fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in EyesKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return EyesUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum EyesKnown implements Eyes {
-  sparkle('sparkle'),
-  moon('moon'),
-  star('star'),
-  seed('seed'),
-  round('round'),
-  oval('oval'),
-  block('block'),
-  wide('wide'),
-
-  /// An upright stroke.
-  line('line');
-
-  const EyesKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class EyesUnknown implements Eyes {
-  const EyesUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
-sealed class Mouth {
-  static Mouth fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in MouthKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return MouthUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum MouthKnown implements Mouth {
-  smile('smile'),
-  double('double'),
-  dot('dot'),
-  straight('straight'),
-  smirk('smirk'),
-  frown('frown'),
-
-  /// No mouth is drawn.
-  none('none');
-
-  const MouthKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class MouthUnknown implements Mouth {
-  const MouthUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
-sealed class Cheek {
-  static Cheek fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in CheekKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return CheekUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum CheekKnown implements Cheek {
-  dashes('dashes'),
-  freckles('freckles'),
-  spot('spot'),
-  heart('heart'),
-  glasses('glasses'),
-  brows('brows'),
-
-  /// No mark is drawn.
-  plain('plain'),
-
-  /// A darker strip down the left side.
-  crease('crease'),
-
-  /// A lighter band above the eyes.
-  band('band');
-
-  const CheekKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class CheekUnknown implements Cheek {
-  const CheekUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
-}
-
-/// How the avatar moves and reacts to the owner.
-sealed class Temperament {
-  static Temperament fromJson(Object? j, [String at = r'$']) {
-    final s = _text(j, at, 64);
-    for (final v in TemperamentKnown.values) {
-      if (v.wire == s) return v;
-    }
-    return TemperamentUnknown(s);
-  }
-
-  String toJson();
-}
-
-enum TemperamentKnown implements Temperament {
-  calm('calm'),
-  shy('shy'),
-  lively('lively'),
-  curious('curious');
-
-  const TemperamentKnown(this.wire);
-  final String wire;
-  @override
-  String toJson() => wire;
-}
-
-/// A value this build does not know, sent by a newer one. Keeps the value.
-final class TemperamentUnknown implements Temperament {
-  const TemperamentUnknown(this.raw);
-  final String raw;
-  @override
-  String toJson() => raw;
 }
 
 /// What a bot is doing now. The avatar shows it. A value this build does not know is shown
@@ -2779,6 +3727,94 @@ final class BotActivityUnknown implements BotActivity {
   final String raw;
   @override
   String toJson() => raw;
+}
+
+/// What keeps a bot from working. A client says of one it does not know only that the bot cannot
+/// work.
+sealed class BotTrouble {
+  static BotTrouble fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in BotTroubleKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return BotTroubleUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum BotTroubleKnown implements BotTrouble {
+  /// The computer does not find its folder.
+  folderGone('folderGone'),
+
+  /// The computer could not start it.
+  cannotStart('cannotStart');
+
+  const BotTroubleKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class BotTroubleUnknown implements BotTrouble {
+  const BotTroubleUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A device put a bot in a folder that already existed, by making the bot or by changing its
+/// folder. Who holds an authorised device can reach the files of every ordinary folder that way, so
+/// every other device shows the notice until one of them dismisses it with
+/// [`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.
+///
+/// It is there also when the space has one device alone, which cannot dismiss it: the next one the
+/// owner authorises shows it. It outlives the bot's removal, on its
+/// [`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only.
+final class FolderNotice {
+  const FolderNotice({
+    required this.clientId,
+    required this.deviceName,
+    required this.folderName,
+    required this.at,
+  });
+
+  /// The device that put the bot there. It shows no notice, and cannot dismiss it.
+  final ClientId clientId;
+
+  /// What that device called itself then. It may have left the list of devices since. A claim, as
+  /// in [`Device`](crate::Device).
+  final String deviceName;
+
+  /// The folder, by its last name alone, as it was then. A removed bot has it nowhere else.
+  final FolderName folderName;
+  final Timestamp at;
+  factory FolderNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return FolderNotice(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      deviceName: _text(_need(o, 'deviceName', at), '$at.deviceName', 40),
+      folderName: FolderName(
+        _shaped(
+          _need(o, 'folderName', at),
+          '$at.folderName',
+          0,
+          255,
+          FolderName.shape,
+        ),
+      ),
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'clientId': clientId.value,
+    'deviceName': deviceName,
+    'folderName': folderName.value,
+    'at': at.value,
+  };
 }
 
 /// A [Request](crate#glossary) that waits for its owner, as the home list shows it. The client
@@ -3287,6 +4323,226 @@ final class DeviceLinkEndingReplaced extends DeviceLinkEnding {
   Map<String, Object?> toJson() => {'how': 'replaced'};
 }
 
+/// A [Channel](crate#glossary) as the home screen lists it.
+final class Channel {
+  const Channel({
+    required this.channelId,
+    required this.name,
+    required this.botIds,
+    required this.unread,
+    required this.readUpTo,
+    required this.lastMessage,
+    this.spaceId,
+  });
+  final ChannelId channelId;
+
+  /// Always present. Null for a channel with one bot, which a client names after that bot.
+  final String? name;
+
+  /// A channel the owner made is left with one bot, or none, when the others are removed. It stays
+  /// to be read, and with none it takes no message: `postMessage` gets `notFound`.
+  final List<BotId> botIds;
+
+  /// Messages the owner has not read, as the service counts them. A client shows this number
+  /// and never counts on its own.
+  final int unread;
+
+  /// Always present. The last message the owner read. Null when they read none.
+  final MessageId? readUpTo;
+
+  /// Always present. The newest message that is not being written, as `channelPreviewChanged`
+  /// last set it. Null in a channel with no such message yet.
+  final MessagePreview? lastMessage;
+
+  /// The space it is in, which is that of its bots. Absent from a service older than version 5.
+  final SpaceId? spaceId;
+  factory Channel.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Channel(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      name: switch (_need(o, 'name', at)) {
+        null => null,
+        final v => _text(v, '$at.name', 80),
+      },
+      botIds: [
+        for (final (i0, x0) in _list(
+          _need(o, 'botIds', at),
+          '$at.botIds',
+          8,
+        ).indexed)
+          BotId(_text(x0, '$at.botIds[$i0]', 64)),
+      ],
+      unread: _int(_need(o, 'unread', at), '$at.unread', 0, 4294967295),
+      readUpTo: switch (_need(o, 'readUpTo', at)) {
+        null => null,
+        final v => MessageId(_text(v, '$at.readUpTo', 64)),
+      },
+      lastMessage: switch (_need(o, 'lastMessage', at)) {
+        null => null,
+        final v => MessagePreview.fromJson(v, '$at.lastMessage'),
+      },
+      spaceId: switch (o['spaceId']) {
+        null => null,
+        final v => SpaceId(_text(v, '$at.spaceId', 64)),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'channelId': channelId.value,
+    'name': switch (name) {
+      null => null,
+      final v => v,
+    },
+    'botIds': [for (final x0 in botIds) x0.value],
+    'unread': unread,
+    'readUpTo': switch (readUpTo) {
+      null => null,
+      final v => v.value,
+    },
+    'lastMessage': switch (lastMessage) {
+      null => null,
+      final v => v.toJson(),
+    },
+    if (spaceId case final v?) 'spaceId': v.value,
+  };
+}
+
+/// A bot the owner removed. Its conversation stays to be read, with
+/// [`ReadMessages`](crate::ReadMessages), and takes no message: `postMessage` gets `notFound`. It
+/// is not among the state's `bots`, nor its conversation among the `channels`, and neither counts
+/// against their number. Nothing brings it back, and its name is free for another.
+final class RemovedBot {
+  const RemovedBot({
+    required this.botId,
+    required this.name,
+    this.job,
+    required this.look,
+    required this.spaceId,
+    required this.channelId,
+    required this.removedAt,
+    required this.lastMessage,
+    this.folderNotice,
+  });
+  final BotId botId;
+  final String name;
+
+  /// As in [`Bot`]. Absent when the owner gave none.
+  final String? job;
+  final Look look;
+
+  /// The space its conversation is in: its own, or the first one once the owner removed that.
+  final SpaceId spaceId;
+
+  /// Its own conversation with the owner. What it wrote in a channel stays in that channel.
+  final ChannelId channelId;
+  final Timestamp removedAt;
+
+  /// Always present. The newest message of its conversation. Null when there is none.
+  final MessagePreview? lastMessage;
+
+  /// As in [`Bot`]: a removal does not dismiss it, or whoever put the bot there could hide it.
+  final FolderNotice? folderNotice;
+  factory RemovedBot.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RemovedBot(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      job: switch (o['job']) {
+        null => null,
+        final v => _text(v, '$at.job', 24),
+      },
+      look: Look.fromJson(_need(o, 'look', at), '$at.look'),
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      removedAt: Timestamp(
+        _shaped(
+          _need(o, 'removedAt', at),
+          '$at.removedAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
+      lastMessage: switch (_need(o, 'lastMessage', at)) {
+        null => null,
+        final v => MessagePreview.fromJson(v, '$at.lastMessage'),
+      },
+      folderNotice: switch (o['folderNotice']) {
+        null => null,
+        final v => FolderNotice.fromJson(v, '$at.folderNotice'),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'botId': botId.value,
+    'name': name,
+    if (job case final v?) 'job': v,
+    'look': look.toJson(),
+    'spaceId': spaceId.value,
+    'channelId': channelId.value,
+    'removedAt': removedAt.value,
+    'lastMessage': switch (lastMessage) {
+      null => null,
+      final v => v.toJson(),
+    },
+    if (folderNotice case final v?) 'folderNotice': v.toJson(),
+  };
+}
+
+/// One of the owner's [Spaces](crate#glossary), as the list of them shows it. Which one is on the
+/// screen is each device's own to remember: no command says it.
+final class Space {
+  const Space({required this.spaceId, required this.name});
+  final SpaceId spaceId;
+  final String name;
+  factory Space.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Space(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 60),
+    );
+  }
+  Map<String, Object?> toJson() => {'spaceId': spaceId.value, 'name': name};
+}
+
+/// Whether the service reaches the computer the bots run on. A client takes one it does not know
+/// as `reachable`, and lets the service answer.
+sealed class ComputerState {
+  static ComputerState fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in ComputerStateKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return ComputerStateUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum ComputerStateKnown implements ComputerState {
+  reachable('reachable'),
+
+  /// What asks the computer gets `computerUnreachable`. The rest works.
+  unreachable('unreachable');
+
+  const ComputerStateKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class ComputerStateUnknown implements ComputerState {
+  const ComputerStateUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
 /// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
 /// not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
 /// that reads the state or a page sits among the events.
@@ -3341,6 +4597,12 @@ sealed class Reply {
       'endedRequestsRead' => EndedRequestsRead.fromJson(o, at),
       'devicesRemoved' => DevicesRemoved.fromJson(o, at),
       'deviceLinkMade' => DeviceLinkMade.fromJson(o, at),
+      'foldersRead' => FoldersRead.fromJson(o, at),
+      'botMade' => BotMade.fromJson(o, at),
+      'botSettingsRead' => BotSettingsRead.fromJson(o, at),
+      'removedBotsRead' => RemovedBotsRead.fromJson(o, at),
+      'channelMade' => ChannelMade.fromJson(o, at),
+      'spaceMade' => SpaceMade.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -3421,6 +4683,12 @@ final class StateRead extends Reply {
     this.spaceFull,
     this.devices,
     this.openLinkId,
+    this.spaces,
+    this.removedBots,
+    this.olderRemovedBots,
+    this.hadBots,
+    this.computer,
+    this.abilities,
   });
 
   /// The `seq` of the newest event this state holds.
@@ -3469,6 +4737,32 @@ final class StateRead extends Reply {
   /// Unless both hold, the client says only that the link is over, and not that nobody used it: a
   /// device the list had all along may have used it to be authorised again.
   final DeviceLinkId? openLinkId;
+
+  /// The owner's spaces, the one made first first. `space` is the first of them. Absent from a
+  /// service older than version 5, which has that one alone.
+  final List<Space>? spaces;
+
+  /// The bots removed last, the one removed first first. `readRemovedBots` reads the ones before.
+  /// Absent from a service older than version 5.
+  final List<RemovedBot>? removedBots;
+
+  /// Others were removed before the first of `removedBots`. Absent from a service older than
+  /// version 5.
+  final bool? olderRemovedBots;
+
+  /// The owner had a bot once, one written by hand included. Once true it stays true. A client
+  /// guides the owner through the first bot while it is false. Absent from a service older than
+  /// version 5, which does not tell.
+  final bool? hadBots;
+
+  /// Whether the service reaches the computer the bots run on. Absent from a service older than
+  /// version 5, which does not tell.
+  final ComputerState? computer;
+
+  /// The parts of version 5 that the service does, each once. Absent from an older service, which
+  /// does none: a client offers what takes an [`Ability`] only when it is here. No event changes
+  /// it: a service that comes to do more starts again, and the client reads the state again.
+  final List<Ability>? abilities;
   factory StateRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'stateRead') {
@@ -3521,6 +4815,39 @@ final class StateRead extends Reply {
         null => null,
         final v => DeviceLinkId(_text(v, '$at.openLinkId', 64)),
       },
+      spaces: switch (o['spaces']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.spaces', 20).indexed)
+            Space.fromJson(x0, '$at.spaces[$i0]'),
+        ],
+      },
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 30).indexed)
+            RemovedBot.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
+      olderRemovedBots: switch (o['olderRemovedBots']) {
+        null => null,
+        final v => _bool(v, '$at.olderRemovedBots'),
+      },
+      hadBots: switch (o['hadBots']) {
+        null => null,
+        final v => _bool(v, '$at.hadBots'),
+      },
+      computer: switch (o['computer']) {
+        null => null,
+        final v => ComputerState.fromJson(v, '$at.computer'),
+      },
+      abilities: switch (o['abilities']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.abilities', 32).indexed)
+            Ability.fromJson(x0, '$at.abilities[$i0]'),
+        ],
+      },
     );
   }
   @override
@@ -3539,6 +4866,13 @@ final class StateRead extends Reply {
     if (spaceFull case final v?) 'spaceFull': v,
     if (devices case final v?) 'devices': [for (final x0 in v) x0.toJson()],
     if (openLinkId case final v?) 'openLinkId': v.value,
+    if (spaces case final v?) 'spaces': [for (final x0 in v) x0.toJson()],
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
+    if (olderRemovedBots case final v?) 'olderRemovedBots': v,
+    if (hadBots case final v?) 'hadBots': v,
+    if (computer case final v?) 'computer': v.toJson(),
+    if (abilities case final v?) 'abilities': [for (final x0 in v) x0.toJson()],
   };
 }
 
@@ -3556,6 +4890,7 @@ final class MessagesRead extends Reply {
     required this.channelId,
     required this.messages,
     required this.hasOlder,
+    this.removedBots,
   });
 
   /// The `seq` of the newest event this page holds. Every event sent before this reply on the
@@ -3569,6 +4904,12 @@ final class MessagesRead extends Reply {
 
   /// Older messages exist before the first one here.
   final bool hasOlder;
+
+  /// Each removed bot that wrote a message of this page, once, so that the message keeps a name and
+  /// a face. A page with messages of more of them than this holds would not fit a frame, so the
+  /// service ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and
+  /// from a service older than version 5.
+  final List<BotFace>? removedBots;
   factory MessagesRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'messagesRead') {
@@ -3588,6 +4929,13 @@ final class MessagesRead extends Reply {
           Message.fromJson(x0, '$at.messages[$i0]'),
       ],
       hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 8).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
     );
   }
   @override
@@ -3597,6 +4945,8 @@ final class MessagesRead extends Reply {
     'channelId': channelId.value,
     'messages': [for (final x0 in messages) x0.toJson()],
     'hasOlder': hasOlder,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
   };
 }
 
@@ -3665,8 +5015,15 @@ final class CommandAccepted extends Reply {
 /// The service did not apply the command, and never will under this id, except when the reason
 /// is `busy`.
 final class CommandRejected extends Reply {
-  const CommandRejected({required this.reason});
+  const CommandRejected({required this.reason, this.folderProblem, this.botId});
   final CommandRejection reason;
+
+  /// Why the computer does not take the folder. There with `folderRefused`, and absent otherwise.
+  final FolderProblem? folderProblem;
+
+  /// The bot in the way: the one that has the folder, with the problem `takenByBot`, or the name,
+  /// with `nameTaken`. Absent otherwise, and when no bot has the name but a channel or a space.
+  final BotId? botId;
   factory CommandRejected.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'commandRejected') {
@@ -3674,12 +5031,22 @@ final class CommandRejected extends Reply {
     }
     return CommandRejected(
       reason: CommandRejection.fromJson(_need(o, 'reason', at), '$at.reason'),
+      folderProblem: switch (o['folderProblem']) {
+        null => null,
+        final v => FolderProblem.fromJson(v, '$at.folderProblem'),
+      },
+      botId: switch (o['botId']) {
+        null => null,
+        final v => BotId(_text(v, '$at.botId', 64)),
+      },
     );
   }
   @override
   Map<String, Object?> toJson() => {
     'type': 'commandRejected',
     'reason': reason.toJson(),
+    if (folderProblem case final v?) 'folderProblem': v.toJson(),
+    if (botId case final v?) 'botId': v.value,
   };
 }
 
@@ -3828,6 +5195,197 @@ final class DeviceLinkMade extends Reply {
   };
 }
 
+/// A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer
+/// had when it looked: no event says that a folder came or went, so a client reads again when the
+/// owner comes back to the list.
+final class FoldersRead extends Reply {
+  const FoldersRead({required this.folders, required this.more});
+  final List<FolderEntry> folders;
+
+  /// There are more, after the last one here: the client sends its name as `after`.
+  final bool more;
+  factory FoldersRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'foldersRead') {
+      _fail('$at.type', 'expected foldersRead');
+    }
+    return FoldersRead(
+      folders: [
+        for (final (i0, x0) in _list(
+          _need(o, 'folders', at),
+          '$at.folders',
+          96,
+        ).indexed)
+          FolderEntry.fromJson(x0, '$at.folders[$i0]'),
+      ],
+      more: _bool(_need(o, 'more', at), '$at.more'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'foldersRead',
+    'folders': [for (final x0 in folders) x0.toJson()],
+    'more': more,
+  };
+}
+
+/// The bot that `makeBot` made. Its `botChanged` and the `channelChanged` of its conversation came
+/// before. A resend of the command gets this again, as it was.
+final class BotMade extends Reply {
+  const BotMade({
+    required this.botId,
+    required this.channelId,
+    required this.folder,
+  });
+  final BotId botId;
+
+  /// Its own conversation, for the client to open.
+  final ChannelId channelId;
+
+  /// The folder it has. For a `fresh` one, the name can differ from the one asked: see
+  /// [`FreshFolder`](crate::FreshFolder).
+  final FolderPath folder;
+  factory BotMade.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'botMade') {
+      _fail('$at.type', 'expected botMade');
+    }
+    return BotMade(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      folder: FolderPath(
+        _shaped(
+          _need(o, 'folder', at),
+          '$at.folder',
+          0,
+          1024,
+          FolderPath.shape,
+        ),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'botMade',
+    'botId': botId.value,
+    'channelId': channelId.value,
+    'folder': folder.value,
+  };
+}
+
+/// How a bot works, in answer to `readBotSettings`.
+final class BotSettingsRead extends Reply {
+  const BotSettingsRead({required this.botId, required this.settings});
+  final BotId botId;
+  final BotSettings settings;
+  factory BotSettingsRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'botSettingsRead') {
+      _fail('$at.type', 'expected botSettingsRead');
+    }
+    return BotSettingsRead(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      settings: BotSettings.fromJson(_need(o, 'settings', at), '$at.settings'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'botSettingsRead',
+    'botId': botId.value,
+    'settings': settings.toJson(),
+  };
+}
+
+/// A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at
+/// `position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client
+/// holds. An older page goes in front of the one it was read with, and is dropped when the client no
+/// longer holds that one.
+final class RemovedBotsRead extends Reply {
+  const RemovedBotsRead({
+    required this.position,
+    required this.removedBots,
+    required this.hasOlder,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+
+  /// The one removed first comes first.
+  final List<RemovedBot> removedBots;
+
+  /// Others were removed before the first one here.
+  final bool hasOlder;
+  factory RemovedBotsRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removedBotsRead') {
+      _fail('$at.type', 'expected removedBotsRead');
+    }
+    return RemovedBotsRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      removedBots: [
+        for (final (i0, x0) in _list(
+          _need(o, 'removedBots', at),
+          '$at.removedBots',
+          20,
+        ).indexed)
+          RemovedBot.fromJson(x0, '$at.removedBots[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removedBotsRead',
+    'position': position.toString(),
+    'removedBots': [for (final x0 in removedBots) x0.toJson()],
+    'hasOlder': hasOlder,
+  };
+}
+
+/// The channel that `makeChannel` made. Its `channelChanged` came before. A resend gets this again.
+final class ChannelMade extends Reply {
+  const ChannelMade({required this.channelId});
+  final ChannelId channelId;
+  factory ChannelMade.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'channelMade') {
+      _fail('$at.type', 'expected channelMade');
+    }
+    return ChannelMade(
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'channelMade',
+    'channelId': channelId.value,
+  };
+}
+
+/// The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again.
+final class SpaceMade extends Reply {
+  const SpaceMade({required this.spaceId});
+  final SpaceId spaceId;
+  factory SpaceMade.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'spaceMade') {
+      _fail('$at.type', 'expected spaceMade');
+    }
+    return SpaceMade(
+      spaceId: SpaceId(_text(_need(o, 'spaceId', at), '$at.spaceId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'spaceMade',
+    'spaceId': spaceId.value,
+  };
+}
+
 /// The [Space](crate#glossary) as its owner sees it.
 final class SpaceProfile {
   const SpaceProfile({required this.name});
@@ -3837,80 +5395,6 @@ final class SpaceProfile {
     return SpaceProfile(name: _text(_need(o, 'name', at), '$at.name', 60));
   }
   Map<String, Object?> toJson() => {'name': name};
-}
-
-/// A [Channel](crate#glossary) as the home screen lists it.
-final class Channel {
-  const Channel({
-    required this.channelId,
-    required this.name,
-    required this.botIds,
-    required this.unread,
-    required this.readUpTo,
-    required this.lastMessage,
-  });
-  final ChannelId channelId;
-
-  /// Always present. Null for a channel with one bot, which a client names after that bot.
-  final String? name;
-  final List<BotId> botIds;
-
-  /// Messages the owner has not read, as the service counts them. A client shows this number
-  /// and never counts on its own.
-  final int unread;
-
-  /// Always present. The last message the owner read. Null when they read none.
-  final MessageId? readUpTo;
-
-  /// Always present. The newest message that is not being written, as `channelPreviewChanged`
-  /// last set it. Null in a channel with no such message yet.
-  final MessagePreview? lastMessage;
-  factory Channel.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return Channel(
-      channelId: ChannelId(
-        _text(_need(o, 'channelId', at), '$at.channelId', 64),
-      ),
-      name: switch (_need(o, 'name', at)) {
-        null => null,
-        final v => _text(v, '$at.name', 80),
-      },
-      botIds: [
-        for (final (i0, x0) in _list(
-          _need(o, 'botIds', at),
-          '$at.botIds',
-          8,
-        ).indexed)
-          BotId(_text(x0, '$at.botIds[$i0]', 64)),
-      ],
-      unread: _int(_need(o, 'unread', at), '$at.unread', 0, 4294967295),
-      readUpTo: switch (_need(o, 'readUpTo', at)) {
-        null => null,
-        final v => MessageId(_text(v, '$at.readUpTo', 64)),
-      },
-      lastMessage: switch (_need(o, 'lastMessage', at)) {
-        null => null,
-        final v => MessagePreview.fromJson(v, '$at.lastMessage'),
-      },
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'channelId': channelId.value,
-    'name': switch (name) {
-      null => null,
-      final v => v,
-    },
-    'botIds': [for (final x0 in botIds) x0.value],
-    'unread': unread,
-    'readUpTo': switch (readUpTo) {
-      null => null,
-      final v => v.value,
-    },
-    'lastMessage': switch (lastMessage) {
-      null => null,
-      final v => v.toJson(),
-    },
-  };
 }
 
 /// What happened while the owner was away, counted by kind.
@@ -4006,6 +5490,105 @@ final class AwayKindUnknown implements AwayKind {
   final String raw;
   @override
   String toJson() => raw;
+}
+
+/// A part of the contract that a service does now, so that parts can arrive one at a time. A
+/// client shows closed what it takes and the service does not list. The service answers
+/// `notOffered` to a command, or to a value in one, whose ability it does not list.
+///
+/// Every command of version 5 takes one. Two take none of their own: `noticeBots`, which works
+/// where a state shows a notice, and the field `to` of `postMessage`, which works where a channel
+/// has more than one bot.
+sealed class Ability {
+  static Ability fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in AbilityKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return AbilityUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum AbilityKnown implements Ability {
+  /// `makeBot`, with a folder that is `fresh` or that it is to `make`; `readFolders`; and
+  /// `readBotSettings`.
+  makeBots('makeBots'),
+
+  /// The choice `use` of a folder, in the commands that choose one.
+  existingFolders('existingFolders'),
+
+  /// `editBot`, but for its `folder`.
+  editBots('editBots'),
+
+  /// The `folder` of an `editBot`.
+  changeFolder('changeFolder'),
+
+  /// `pauseBot` and `resumeBot`.
+  pauseBots('pauseBots'),
+
+  /// `removeBot` and `readRemovedBots`.
+  removeBots('removeBots'),
+
+  /// `makeChannel`, `editChannel`, and `removeChannel`.
+  channels('channels'),
+
+  /// `makeSpace`, `renameSpace`, and `removeSpace`.
+  spaces('spaces'),
+
+  /// The value `asksFirst` of [`Acts`].
+  asksFirst('asksFirst'),
+
+  /// The value `onItsOwn` of [`Publishes`].
+  publishOnItsOwn('publishOnItsOwn');
+
+  const AbilityKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class AbilityUnknown implements Ability {
+  const AbilityUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// The name and the face of a bot that was removed, for the messages it left in a channel.
+final class BotFace {
+  const BotFace({
+    required this.botId,
+    required this.name,
+    this.job,
+    required this.look,
+  });
+  final BotId botId;
+  final String name;
+
+  /// As in [`Bot`]. Absent when the owner gave none.
+  final String? job;
+  final Look look;
+  factory BotFace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return BotFace(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      job: switch (o['job']) {
+        null => null,
+        final v => _text(v, '$at.job', 24),
+      },
+      look: Look.fromJson(_need(o, 'look', at), '$at.look'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'botId': botId.value,
+    'name': name,
+    if (job case final v?) 'job': v,
+    'look': look.toJson(),
+  };
 }
 
 /// A [Request](crate#glossary) that waits for its owner, whole.
@@ -4634,7 +6217,8 @@ enum CommandRejectionKnown implements CommandRejection {
   /// It names something that does not exist, or that this client cannot see.
   notFound('notFound'),
 
-  /// An answer the request does not offer, to a request that still waits.
+  /// An answer the request does not offer, to a request that still waits. From version 5 also a
+  /// command, or a value in one, whose [`Ability`](crate::Ability) the service does not list.
   notOffered('notOffered'),
 
   /// The request no longer waits: another client, the engine's app, or time ended it. The
@@ -4667,6 +6251,43 @@ enum CommandRejectionKnown implements CommandRejection {
   /// owner removes one first.
   tooManyDevices('tooManyDevices'),
 
+  /// A bot has the name, among all the owner's; or a channel has it, in the same space; or a
+  /// space has it. Capitals, accents, and extra spaces make no other name. The name of a
+  /// removed bot is free.
+  nameTaken('nameTaken'),
+
+  /// The computer does not take the folder for a bot. `folderProblem` says why.
+  folderRefused('folderRefused'),
+
+  /// The computer did not answer. Nothing changed. To try again is a new command.
+  computerUnreachable('computerUnreachable'),
+
+  /// The computer has no memory, or no open files, for one bot more.
+  computerFull('computerFull'),
+
+  /// The bot is working, and what the command changes waits until it stops.
+  botWorking('botWorking'),
+
+  /// A bot on the owner's own login may not send things out by itself: it could read that login
+  /// and write it into what it sends.
+  loginMayNotPublish('loginMayNotPublish'),
+
+  /// The owner wrote the bot in a file on the computer, and only there is it changed.
+  madeInFile('madeInFile'),
+
+  /// There are as many bots ([`BOTS_MAX`](crate::bounds::BOTS_MAX)), channels
+  /// ([`CHANNELS_MAX`](crate::bounds::CHANNELS_MAX)), or spaces
+  /// ([`SPACES_MAX`](crate::bounds::SPACES_MAX)) as the owner may have. A bot's own
+  /// conversation is one of the channels. Removed bots do not count.
+  tooMany('tooMany'),
+
+  /// A bot that is paused or out of reach has as many messages waiting as the service keeps. The
+  /// same id stays refused. The text goes again, as a new command, once the bot is back.
+  waitingFull('waitingFull'),
+
+  /// The space has a bot or a channel, or is the last one.
+  spaceNotEmpty('spaceNotEmpty'),
+
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.
   busy('busy');
@@ -4680,6 +6301,57 @@ enum CommandRejectionKnown implements CommandRejection {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class CommandRejectionUnknown implements CommandRejection {
   const CommandRejectionUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// Why the computer does not take a folder for a bot. A client says of one it does not know only
+/// that this folder will not do.
+sealed class FolderProblem {
+  static FolderProblem fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in FolderProblemKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return FolderProblemUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum FolderProblemKnown implements FolderProblem {
+  /// It does not exist, or the one that is to hold it does not.
+  missing('missing'),
+
+  /// It exists, and the owner asked for a new one.
+  exists('exists'),
+
+  /// It is a folder of the first level of the home. The owner chooses one inside it.
+  topFolder('topFolder'),
+
+  /// A bot has it, or has one inside it or around it. `botId` says which.
+  takenByBot('takenByBot'),
+
+  /// The computer never gives it to a bot. A hidden folder gets this whether it exists or
+  /// not, so that nobody learns what is there by trying.
+  notAllowed('notAllowed'),
+
+  /// Another user of the computer can write in it, or in one around it.
+  othersCanWrite('othersCanWrite'),
+
+  /// A bot cannot work in it, for any other reason.
+  cannotWork('cannotWork');
+
+  const FolderProblemKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class FolderProblemUnknown implements FolderProblem {
+  const FolderProblemUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
@@ -4715,6 +6387,126 @@ final class EndedRequest {
 extension type const DeviceLinkCode(String value) {
   /// The shape every value has, as the schema writes it.
   static final shape = RegExp(r'^[A-Za-z0-9_-]*$');
+}
+
+/// One folder, as [`FoldersRead`](crate::FoldersRead) lists it.
+final class FolderEntry {
+  const FolderEntry({
+    required this.name,
+    required this.state,
+    required this.git,
+    this.botId,
+  });
+
+  /// Its name alone, not its path.
+  final FolderName name;
+  final FolderState state;
+
+  /// It is a git project. The page then tells the owner to see what the bot changed before using
+  /// git in it. Nothing else about the repository is told.
+  final bool git;
+
+  /// The bot that has it. There when the state is `takenByBot`, and absent otherwise.
+  final BotId? botId;
+  factory FolderEntry.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return FolderEntry(
+      name: FolderName(
+        _shaped(_need(o, 'name', at), '$at.name', 0, 255, FolderName.shape),
+      ),
+      state: FolderState.fromJson(_need(o, 'state', at), '$at.state'),
+      git: _bool(_need(o, 'git', at), '$at.git'),
+      botId: switch (o['botId']) {
+        null => null,
+        final v => BotId(_text(v, '$at.botId', 64)),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'name': name.value,
+    'state': state.toJson(),
+    'git': git,
+    if (botId case final v?) 'botId': v.value,
+  };
+}
+
+/// What the owner can do with a folder of the list. One in a state the client does not know can
+/// be neither opened nor chosen.
+sealed class FolderState {
+  static FolderState fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in FolderStateKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return FolderStateUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum FolderStateKnown implements FolderState {
+  /// It can be opened, and chosen for a bot.
+  free('free'),
+
+  /// A folder inside it is a bot's. It can be opened, to choose one inside it, and not chosen.
+  holdsBot('holdsBot'),
+
+  /// It can be opened, to choose one inside it, and not chosen, for any other reason: it is of
+  /// the first level of the home, for one.
+  openOnly('openOnly'),
+
+  /// A bot has it. It can be neither opened nor chosen.
+  takenByBot('takenByBot');
+
+  const FolderStateKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class FolderStateUnknown implements FolderState {
+  const FolderStateUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// How a bot works, as the page that edits it shows. The state does not hold it.
+final class BotSettings {
+  const BotSettings({
+    required this.folder,
+    required this.acts,
+    required this.publishes,
+    required this.strength,
+  });
+  final FolderPath folder;
+  final Acts acts;
+  final Publishes publishes;
+  final Strength strength;
+  factory BotSettings.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return BotSettings(
+      folder: FolderPath(
+        _shaped(
+          _need(o, 'folder', at),
+          '$at.folder',
+          0,
+          1024,
+          FolderPath.shape,
+        ),
+      ),
+      acts: Acts.fromJson(_need(o, 'acts', at), '$at.acts'),
+      publishes: Publishes.fromJson(_need(o, 'publishes', at), '$at.publishes'),
+      strength: Strength.fromJson(_need(o, 'strength', at), '$at.strength'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'folder': folder.value,
+    'acts': acts.toJson(),
+    'publishes': publishes.toJson(),
+    'strength': strength.toJson(),
+  };
 }
 
 /// Why the service closed a connection: the reason of the WebSocket close frame. A client

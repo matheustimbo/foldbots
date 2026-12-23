@@ -26,7 +26,7 @@ import {
   type StateRead,
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { recorded, sequences } from "../../mock/sequences.ts";
+import { notYetPlayed, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
 
 const outcome = (reply: Reply): string =>
@@ -34,8 +34,10 @@ const outcome = (reply: Reply): string =>
 
 describe("the recorded sequences", () => {
   it("are all here", () => {
-    expect(Object.keys(sequences).map((path) => path.split("/").at(-1)).sort()).toEqual([
+    expect(recordedNames).toEqual([
       "approve_with_token.json",
+      "bot_made_again.json",
+      "bot_removed_while_read.json",
       "device_chain.json",
       "ended_older_than_page.json",
       "failed_message.json",
@@ -45,6 +47,7 @@ describe("the recorded sequences", () => {
       "request_place.json",
       "silent_peer.json",
     ]);
+    expect(Object.keys(sequences)).toHaveLength(recordedNames.length - notYetPlayed.length);
   });
 
   it.each(Object.entries(sequences))("%s ends in its recorded state", (_, { steps, expected }) => {
@@ -63,9 +66,10 @@ describe("the recorded sequences", () => {
       }
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    // The devices and their links are of version 4, and this app holds none of them yet.
-    const { liveness, devices, links } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, devices, links }).toEqual(expected);
+    // The devices and their links are of version 4, the removed bots and what a command made of
+    // version 5, and this app holds none of them yet.
+    const { liveness, devices, links, removedBots, made } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, devices, links, removedBots, made }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });

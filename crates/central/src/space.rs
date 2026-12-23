@@ -430,6 +430,13 @@ impl<'a> Tx<'a> {
             // For a device alone, whose connection the caller knows.
             devices: None,
             open_link_id: None,
+            // Version 5, which this service does not serve. Without `abilities` a client offers none of it.
+            spaces: None,
+            removed_bots: None,
+            older_removed_bots: None,
+            had_bots: None,
+            computer: None,
+            abilities: None,
         })
     }
 
@@ -453,6 +460,7 @@ impl<'a> Tx<'a> {
                     unread: r.get(1)?,
                     read_up_to: r.get::<_, Option<String>>(2)?.map(MessageId),
                     last_message,
+                    space_id: None,
                 })
             },
         )
@@ -481,6 +489,7 @@ impl<'a> Tx<'a> {
             channel_id: channel.clone(),
             messages: fits(List::new(messages))?,
             has_older,
+            removed_bots: None,
         })
     }
 
@@ -655,6 +664,11 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
         look: parse(&r.get::<_, String>("look")?)?,
         pinned: r.get("pinned")?,
         activity: parse(&r.get::<_, String>("activity")?)?,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     })
 }
 

@@ -1,5 +1,5 @@
 {
-  "contractVersion": 4,
+  "contractVersion": 5,
   "about": "A device makes a link and a second one comes in by it. The second makes a link of its own, and a third comes in by that. The first dismisses their notices, loses its connection with a link open, ends that link, and loses another to a service that starts again. It removes the second, and the third stays and passes to the first. In another branch, a device is not used for 90 days and is forgotten, and the one it authorised passes to the first too.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 4
+          "contractVersion": 5
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 4,
+          "contractVersion": 5,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -493,7 +493,7 @@
         "commandId": "hello-2-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 4
+          "contractVersion": 5
         }
       }
     },
@@ -504,7 +504,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 4,
+          "contractVersion": 5,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -691,7 +691,7 @@
         "commandId": "hello-3-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 4
+          "contractVersion": 5
         }
       }
     },
@@ -702,7 +702,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 4,
+          "contractVersion": 5,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -1006,6 +1006,8 @@
       "link_4": "cancelled",
       "link_5": "over"
     },
+    "removedBots": null,
+    "made": {},
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",
       "state-1-7c1e44b09a2d4f63": "answered",
