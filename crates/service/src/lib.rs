@@ -12,7 +12,8 @@
 //!
 //! With an `app` section in the configuration it also takes bots while it runs, each made, changed,
 //! stopped and forgotten beside the others ([`app`]), and finds them again by their records
-//! ([`records`]). Nothing outside this process can ask for that yet.
+//! ([`records`]). The service of the app asks for that over a socket of this user's alone
+//! ([`socket`]), and gets for a bot only an ordinary folder of the owner's home ([`folders`]).
 //!
 //! # What it guarantees
 //!
@@ -93,9 +94,10 @@
 //!   socket, also while the node starts: then the programs this start wrote go too. SIGHUP
 //!   reloads the policy.
 //! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>` and in the home of
-//!   the `app` section. Of a bot from the app that is taken back or forgotten it removes the
-//!   launcher's folder and the state it made there, whatever the bot left in them, and never the
-//!   folder the bot worked in. In `run/<bot>` it replaces or removes only its own names
+//!   the `app` section, and makes in the owner's home the new folder a bot from the app asks for. Of
+//!   such a bot that is taken back or forgotten it removes the launcher's folder and the state it made
+//!   there, whatever the bot left in them. The folder the bot worked in stays, but for one the node
+//!   made for a bot whose making is taken back: that goes if it is empty. In `run/<bot>` it replaces or removes only its own names
 //!   (`launch.json`, `provider` and their `.new`), each only when it is a regular file of this
 //!   user's with one name. In a bot's `private/refused` it removes each refusal the launcher left
 //!   once it told it. A bot whose folder holds anything else is refused, and that entry stays.
@@ -186,9 +188,11 @@ pub mod app;
 pub mod bot;
 pub mod config;
 pub mod fds;
+pub mod folders;
 pub mod memory;
 mod policy;
 pub mod records;
+pub mod socket;
 pub mod steps;
 
 use std::collections::{HashSet, VecDeque};
@@ -212,13 +216,18 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How often [`run`] looks for what the launcher refused.
 const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 
+/// How often [`run`] goes on with a removal that was cut short.
+const GO_ON_EVERY: Duration = Duration::from_secs(10);
+
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
 
 use app::AppBots;
 pub use bot::{OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
 use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal};
+use node_protocol::Question;
 use policy::Joint;
+use socket::{Asked, Door};
 
 /// The engine, shared by the broker, which asks it about threads, and the node, which registers
 /// each bot's provider with it.
@@ -338,6 +347,8 @@ pub struct Node<E: Engine> {
     withdrawn: Vec<BotId>,
     unproven: Vec<(BotId, PathBuf)>,
     warnings: Vec<String>,
+    /// What there is to say of the bots from the app since [`Node::said`] was asked.
+    said: Vec<String>,
 }
 
 /// What a start has made so far. Dropped before the start ends, as when a stop signal cuts it
@@ -512,8 +523,8 @@ impl<E: Engine + Provision> Node<E> {
             .await;
             match started {
                 Ok(running) => partial.running.push(running),
-                Err(reason) => {
-                    let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
+                Err(failed) => {
+                    let reason = undo(run, bot, &folder, engine.as_ref(), failed.why).await;
                     partial.folders.pop();
                     refused.say(bot.id.as_str(), reason);
                     // Its share goes to the first bot that waits for room.
@@ -547,6 +558,7 @@ impl<E: Engine + Provision> Node<E> {
             withdrawn,
             unproven,
             warnings,
+            said: Vec::new(),
         };
         node.finish(unfinished.unwrap_or_default()).await;
         partial.folders.clear();
@@ -866,6 +878,15 @@ where
                 "raised the soft limit on open files from {from} to the hard limit, {to}"
             ));
         }
+        // Before anything of the node is touched: another node may have it.
+        let mut door = match config.app.as_ref().map(|app| Door::open(app.home.path())) {
+            None => None,
+            Some(Ok(door)) => Some(door),
+            Some(Err(e)) => {
+                say(&format!("the socket the app asks this node by: {e}"));
+                return ExitCode::from(2);
+            }
+        };
         let ids = config.bots.iter().map(|b| b.id.clone()).collect();
         let owner = config.owner.clone();
         let starting = async {
@@ -934,8 +955,33 @@ where
         say("ready");
         let mut look = tokio::time::interval(REFUSED_RUNS_EVERY);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut go_on = tokio::time::interval(GO_ON_EVERY);
+        go_on.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last = String::new();
         loop {
+            // A caller that asks again and again is told once.
+            for line in node.said() {
+                if line != last {
+                    say(&line);
+                    last = line;
+                }
+            }
             tokio::select! {
+                asked = next(&mut door) => {
+                    // Dropped at a signal, a step leaves what a kill there would.
+                    tokio::select! {
+                        _ = term.recv() => break,
+                        _ = int.recv() => break,
+                        () = answered(&mut node, door.as_ref(), asked, say) => {}
+                    }
+                }
+                _ = go_on.tick() => {
+                    tokio::select! {
+                        _ = term.recv() => break,
+                        _ = int.recv() => break,
+                        () = node.go_on() => {}
+                    }
+                }
                 _ = look.tick() => {
                     // Off the runtime's workers: it reads a small folder for each bot.
                     tokio::task::block_in_place(|| {
@@ -970,4 +1016,32 @@ where
     // A bot's checks may still wait on a file that never answers: the process ends without them.
     runtime.shutdown_timeout(STOP_GRACE);
     code
+}
+
+/// The next question at `door`, if there is one.
+async fn next(door: &mut Option<Door>) -> Asked {
+    let asked = match door {
+        Some(door) => door.next().await,
+        None => None,
+    };
+    match asked {
+        Some(asked) => asked,
+        None => std::future::pending().await,
+    }
+}
+
+/// Answers `asked`: a list of folders beside the node, and anything else before it goes on.
+async fn answered<E: Engine + Provision>(
+    node: &mut Node<E>,
+    door: Option<&Door>,
+    asked: Asked,
+    say: impl Fn(&str) + Send + 'static,
+) {
+    if let (Question::Folders { path, after }, Some(door)) = (&asked.question, door)
+        && let Ok(listing) = node.listing(path.clone(), after.clone())
+    {
+        return door.list(asked, listing, say);
+    }
+    let answer = node.answer(asked.question.clone(), asked.limit).await;
+    asked.answer(answer);
 }

@@ -3,6 +3,9 @@
 
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod app;
+pub mod process;
+
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -289,7 +292,9 @@ pub fn private(path: &Path) {
 impl Lab {
     pub fn new() -> Lab {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        // Not the temporary folder's own entry: a home is in no folder others can write.
+        let root = dir.path().canonicalize().unwrap().join("h");
+        private(&root);
         private(&root.join("run"));
         private(&root.join("exits"));
         std::fs::write(root.join("key"), "lab-key-not-a-credential\n").unwrap();

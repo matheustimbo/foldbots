@@ -5,8 +5,8 @@
 //!
 //! A caller sends one line of JSON, a [`Question`], and reads one line, its [`Answer`]. It may then
 //! send the next on the same connection. It may also leave the connection open and idle: its end
-//! says that the node went. Questions of different connections are answered as they come. The node
-//! does one step at a time, in the order they reached it, and lists folders meanwhile.
+//! says that the node went. The node answers one question at a time, in the order they reached it. A
+//! list of folders that has begun holds up no other question.
 //!
 //! - A question is at most [`QUESTION_MAX`] bytes with its line end, and an answer
 //!   [`ANSWER_MAX`]. A question that is longer, or whose line does not end within
@@ -14,6 +14,7 @@
 //! - A line that is no question of this page is answered [`No::NotUnderstood`].
 //! - Every question is answered within [`ANSWER_WITHIN`] of its line, the wait for its turn
 //!   included.
+//! - At most [`CONNECTIONS_MAX`] connections are open at a time. One more is closed at once.
 //! - A caller that leaves does not end what it asked for. It asks again to learn how it went.
 //!
 //! # The questions
@@ -31,8 +32,8 @@
 //! | [`forget`](Question::Forget) | Removes a stopped bot for good, and not the folder it worked in | `done` |
 //!
 //! Each names the bot and its generation, and is safe to repeat: what is done already is answered as
-//! done. `forbid` comes first: until one came since the node started, `folders`, `make` and `change`
-//! are answered [`No::ForbidFirst`].
+//! done. `forbid` comes first: until one came since the node started, `folders` and `make` are
+//! answered [`No::ForbidFirst`].
 //!
 //! # What a step does in each state
 //!
@@ -46,7 +47,9 @@
 //! | `forgetting` | refused | refused | refused | done | refused | goes |
 //! | `undoing` | refused | refused | goes | refused | refused | refused |
 //!
-//! "Refused" is [`No::InState`] with that state, and the bot stays as it is. For a `kept` bot that
+//! "Refused" is [`No::InState`] with that state, and the bot stays as it is. While the bots are on
+//! the owner's own login, what would leave one of them publishing by itself is refused in any state,
+//! `keep` and `takeBack` too, with [`No::LoginMayNotPublish`] or [`No::CannotGoBack`]. For a `kept` bot that
 //! does not run, `list` says why. What the node has begun to remove (`forgetting`, `undoing`) it
 //! goes on with by itself.
 //!
@@ -57,6 +60,7 @@
 //! the owner's home on, with `/` between: `Projetos/cartazes`.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::time::Duration;
 
 /// The socket's file name, in the folder `node` of the node's home for the bots from the app.
@@ -67,6 +71,9 @@ pub const QUESTION_MAX: usize = 64 * 1024;
 
 /// The most bytes of an answer's line.
 pub const ANSWER_MAX: usize = 1024 * 1024;
+
+/// The most connections open at a time.
+pub const CONNECTIONS_MAX: usize = 16;
 
 /// How long the line of a question may take, from its first byte.
 pub const QUESTION_WITHIN: Duration = Duration::from_secs(5);
@@ -117,6 +124,22 @@ pub enum Question {
     Keep(BotAt),
     TakeBack(BotAt),
     Forget(BotAt),
+}
+
+impl Question {
+    /// The question `line` is. None when it is none, or has a field no question of its kind has: what
+    /// the node does not know it does not leave out in silence.
+    pub fn read(line: &[u8]) -> Option<Question> {
+        let line: Value = serde_json::from_slice(line).ok()?;
+        let question = Question::deserialize(&line).ok()?;
+        let known = serde_json::to_value(&question).ok()?;
+        let known = known.as_object()?;
+        let all_known = line
+            .as_object()?
+            .keys()
+            .all(|name| known.contains_key(name));
+        all_known.then_some(question)
+    }
 }
 
 /// A bot, and which of its places are meant.

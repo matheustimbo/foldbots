@@ -64,9 +64,32 @@ fn the_questions_on_the_wire() {
 
 #[test]
 fn what_is_optional_in_a_question_may_be_left_out() {
-    let folders: Question = serde_json::from_str(r#"{"ask":"folders"}"#).unwrap();
+    let folders = Question::read(br#"{"ask":"folders"}"#).unwrap();
     let (path, after) = (None, None);
     assert_eq!(folders, Question::Folders { path, after });
+    let at = bia();
+    let (folder, publishes) = (None, None);
+    let change = Question::Change {
+        at,
+        folder,
+        publishes,
+    };
+    let text = br#"{"ask":"change","bot":"bia","generation":2}"#;
+    assert_eq!(Question::read(text), Some(change));
+}
+
+#[test]
+fn a_field_no_question_of_its_kind_has_makes_it_none() {
+    for text in [
+        r#"{"ask":"list","more":1}"#,
+        r#"{"ask":"folders","paht":"a"}"#,
+        r#"{"ask":"stop","bot":"bia","generation":2,"now":true}"#,
+        r#"{"ask":"make","bot":"bia","generation":2,"folder":{"kind":"use","path":"a"},"publishes":"asksToSend","model":"x"}"#,
+        r#"{"ask":"make","bot":"bia","generation":2,"folder":{"kind":"use","path":"a","x":1},"publishes":"asksToSend"}"#,
+        r#"["list"]"#,
+    ] {
+        assert_eq!(Question::read(text.as_bytes()), None, "{text}");
+    }
 }
 
 #[test]
