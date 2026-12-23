@@ -30,7 +30,7 @@ FETCH="FOLDBOTS_FETCH=$folder"
 # Says which step ended, for `status` and for the tests, which kill it there.
 step() {
   [ "$command" = update ] || [ "$command" = back ] || [ -n "${FOLDBOTS_UPDATE-}" ] || return 0
-  say "$1" >"$updates/step"
+  say "$1" 2>/dev/null >"$updates/step" || true
   # Once: whoever puts right what was killed here goes through the same steps.
   { [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] && [ ! -e "$updates/held" ]; } || return 0
   touch "$updates/held"
@@ -111,13 +111,17 @@ show_version() {
 # The group of processes that this script waits for, and whether a signal came meanwhile.
 child='' heard=''
 
-# Runs a command with its words in the log, and gives its status. It has a group of its own, so a key on the terminal does not reach
-# it, and this script hears signals while it waits. Give it to `if` or `||`: a function it runs goes on after
+# Where the words go of what takes long. A look has a log of its own: that of the last update is where `status`
+# sends the owner.
+log_of=update
+
+# Runs a command with its words in the log, and gives its status. It has a group of its own, so a key on the
+# terminal does not reach it, and this script hears signals while it waits. Give it to `if` or `||`: a function it runs goes on after
 # a command in it that failed, so each looks for that itself.
 heed() {
   local code
   set -m
-  { set +m; "$@"; } </dev/null >>"$folder/logs/update.log" 2>&1 &
+  { set +m; "$@"; } </dev/null >>"$folder/logs/$log_of.log" 2>&1 &
   child=$!
   set +m
   while :; do
@@ -182,15 +186,15 @@ version_start() {
 
 # --- A version that never ran yet -------------------------------------------------------------------
 
-# Whether the version in use is one that an update began to start, and nobody knows yet if it does.
-on_trial() { [ "$version" != 0 ] && [ "$(cat -- "$updates/trial" 2>/dev/null)" = "$version" ]; }
+# Whether the version in use is one that an update began to start, and nobody knows yet if it does. One that ran
+# has what was said in it, and nothing goes back from it but `back`.
+on_trial() { [ "$version" != 0 ] && [ ! -e "$here/ran" ] && [ "$(cat -- "$updates/trial" 2>/dev/null)" = "$version" ]; }
 
 # Starts the version that `current` names, by its own script. One that is on trial gets one try: if it does
 # not start, the version from before it does. It fails if neither does, or if there is no other.
 bring_up() {
   local before
   before="$(fact before)"
-  : >"$folder/logs/update.log"
   ! heed of_version "$(script_of "$version")" version-start "$version" || return 0
   on_trial && [ -n "$before" ] && is_whole "$before" || return 1
   say "It did not start. Going back to the version from before..."
@@ -257,6 +261,7 @@ fetch() {
 
 # Ends an update that changed nothing. $1 is why, in a word of docs/update-files.md, and $2 in a sentence.
 nothing_changed() {
+  read_state
   case "${state[phase]}" in fetching | building) update_ended failed "$1" ;; esac
   fail "$2 Nothing changed: everything goes on as it was."
 }
@@ -279,15 +284,19 @@ lacks_room() {
 }
 
 # An update, or a look, that is told to end while nothing changed yet. $1 is `left` when the owner said so to
-# this very update, here or in the app.
+# this very update here, `app` when it was in the app, and else `interrupted`. A signal can come between a
+# write and the reading of it, so the file is what counts.
 called_off() {
   trap '' INT TERM HUP PIPE USR1
   [ -z "$child" ] || kill -TERM -- "-$child" 2>/dev/null || true
   end_all "$BUILD"
   drop_halves
+  read_state
   case "$1/${state[phase]}" in
-    */looking) note_state phase=idle looked="$(stamp)" look_failed=yes ;;
-    left/fetching | left/building) note_state phase=idle ;;
+    # It found nothing out, and that is not the same as a look that got no answer.
+    */looking) note_state phase=idle || true ;;
+    left/fetching | left/building) update_left ;;
+    app/fetching | app/building) update_left app ;;
     */fetching | */building) update_ended failed interrupted ;;
   esac
   say "The update was ended before it changed anything. Everything goes on as it was."
@@ -310,17 +319,18 @@ confirm() {
 # goes to the state in the same write that says that the look began.
 commit='' date='' barred=''
 look() {
-  local address branch running log="$folder/logs/update.log"
+  local address branch running log_of=look log="$folder/logs/look.log"
   address="$(known address)" branch="$(known branch)" commit='' date='' barred=''
-  note_state phase=looking "$@"
+  note_state phase=looking "$@" ||
+    fail "Nothing was done: $updates/state could not be written. Is the disk full?"
   : >"$log"
   [[ "$address" =~ ^(https:/)?/[^[:cntrl:]]+$ ]] || {
-    note_state phase=idle looked="$(stamp)" look_failed=yes
+    note_state phase=idle looked="$(stamp)" look_failed=yes || true
     nothing_changed networkLost "There is no address to get a newer version from. Write one that begins with https:// after \"address=\" in $updates/from."
   }
   heed fetch "$address" "$branch" || {
-    note_state phase=idle looked="$(stamp)" look_failed=yes
-    last_lines update 5 >&2
+    note_state phase=idle looked="$(stamp)" look_failed=yes || true
+    last_lines look 5 >&2
     nothing_changed networkLost "It could not be fetched from $address. git's own words are above."
   }
   step fetched
@@ -339,12 +349,12 @@ look() {
   if [ -n "$commit" ] && [ -z "$barred" ]; then
     note_offer "$commit"
   else
-    note_state phase=idle looked="$(stamp)" look_failed= "${NO_OFFER[@]}"
+    note_state phase=idle looked="$(stamp)" look_failed= "${NO_OFFER[@]}" || true
   fi
 }
 
 # Whether commit $2 is $1 or comes after it. Of a version whose commit nobody knows, every commit does.
-comes_after() { [ -z "$1" ] || in_source merge-base --is-ancestor "$1" "$2" 2>>"$folder/logs/update.log"; }
+comes_after() { [ -z "$1" ] || in_source merge-base --is-ancestor "$1" "$2" 2>>"$folder/logs/$log_of.log"; }
 
 update() {
   local room running
@@ -360,7 +370,8 @@ update() {
     exec "$BASH" "$(script_of "$version")" update ${typed[@]+"${typed[@]}"}
   fi
   # An SSH connection that drops ends it too, until the yes.
-  trap 'called_off left' INT USR1 HUP PIPE
+  trap 'called_off left' INT HUP PIPE
+  trap 'called_off app' USR1
   trap 'called_off interrupted' TERM
   drop_halves
 
@@ -384,14 +395,15 @@ update() {
     say "There is a newer version, of $date (${commit:0:7}). The one that runs is of $(dated "$running")."
   fi
   say "It is prepared while everything runs, which takes some minutes. Then everything stops, and starts again with every conversation."
-  ! at_work || say "The bot is at work, or was in the last two minutes. What it does when the new version is ready stops in the middle, and goes on by itself after that."
+  ! at_work || say "The bot is at work, or was in the last two minutes. What it does when the new version is ready stops in the middle. An answer that it was writing goes on by itself after that. If it waits for a permission, what it was doing ends there and does not go on. A question still waits for you. A message that it had not begun to answer waits until you write another one."
   confirm "Update?"
 
   # From here on it goes on by itself when the connection drops, though its words reach nobody.
   trap 'heard=yes' HUP PIPE
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   say "Preparing the new version. If you close this, it goes on. To end it: Ctrl-C, or $ME stop"
-  note_state phase=fetching "${NO_LAST[@]}"
+  update_begins || nothing_changed noRoom "$updates/state could not be written. Is the disk full?"
+  : >"$folder/logs/update.log"
   bring
   say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
   say "To go back to the one from before: $ME back"
@@ -407,9 +419,9 @@ bring() {
     drop_source
     nothing_changed cannotBuild "The files of the new version could not be written. Run it once more: $ME update. Why is in $log."
   }
-  note_state phase=building
+  note_state phase=building || nothing_changed noRoom "$updates/state could not be written. Is the disk full?"
   new="$(next_version)" || exit 1
-  find_mise
+  find_mise || true
   heed prepare "$new" || code=$?
   if [ "$code" != 0 ] || ! is_whole "$new"; then
     drop_halves
@@ -417,7 +429,7 @@ bring() {
     last_lines update 25 >&2
     nothing_changed cannotBuild "The new version could not be built. The last lines are above, and all of them in $log."
   fi
-  : >"$updates/built"
+  : >"$updates/built" || true
   step made
   change
 }
@@ -442,11 +454,14 @@ old='' new=''
 
 # From here to the end of the change no signal ends this script, and an error that nothing looks for goes
 # back too. The handlers do something, since what this starts would inherit a signal that is ignored. The
-# state gets what is in "$@" too.
+# state says it first: if it cannot, nothing changes, since nobody could put right an update that was cut off.
 change_begins() {
   trap 'heard=yes; say "It is changing the version now, and goes on to its end. That is some minutes at most."' INT TERM
   trap 'heard=yes' HUP PIPE USR1
-  note_state phase=changing "$@"
+  note_state phase=changing || {
+    drop_halves
+    nothing_changed noRoom "$updates/state could not be written. Is the disk full?"
+  }
   trap 'go_back "The change of version failed."' EXIT
   say "Stopping everything..."
   heed stop_all || go_back "Something of the version that ran did not stop."
@@ -486,7 +501,7 @@ go_back() {
   last_lines update 15 >&2 2>/dev/null || true
   heed of_version "$(script_of "$old")" version-start "$old" ||
     fail "$1 The version that ran before did not start again either. It is whole, with every conversation. Why is in $folder/logs/update.log. When it is cured: $ME start"
-  if [ "$command" = update ]; then update_ended wentBack; else note_state phase=idle; fi
+  if [ "$command" = update ]; then update_ended wentBack; else note_state phase=idle || true; fi
   fail "$1 So the version from before runs again, and $lost Why is above, and in $folder/logs/update.log"
 }
 
@@ -523,15 +538,15 @@ back() {
   confirm "Go back?"
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   : >"$folder/logs/update.log"
-  # What was offered to the version that runs is not for the other.
-  change_begins "${NO_OFFER[@]}" "${NO_LAST[@]}"
+  change_begins
   say "Taking every device out..."
   heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."
   step closed
   say "Starting the version from before..."
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The version from before did not start."
   change_ends
-  note_state phase=idle
+  # What was offered to the version that ran is not for this one, and goes here.
+  note_state phase=idle || true
   say "Went back. What you left is kept until the next update is done, which brings the newest version again."
   trap - INT TERM HUP PIPE
   exec 9>&-

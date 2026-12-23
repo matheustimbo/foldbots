@@ -60,11 +60,11 @@ watches() {
 watched() {
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z' phase left="$1 " strange
   touch "$at/orders/seen-enough"
-  strange="$(grep -vE -e "^(since|running_made|looked|offer_made|last_at)=$time\$" -e '^(order|running|more_changes|failures)=[0-9]+$' \
+  strange="$(grep -vE -e "^(since|running_made|run_at|looked|offer_made|last_at|last_run_at|left_at|left_run_at)=$time\$" -e '^(order|running|run_order|more_changes|failures|last_run_order|left_run_order|left_order)=[0-9]+$' \
     -e '^(running_commit|offer|last_offer)=[0-9a-f]{40}$' -e '^phase=(idle|looking|fetching|building|changing)$' -e '^(format=1|look_failed=yes)$' \
     -e '^answer=(taken|offerGone|needsComputer|updateOpen|tooLate|tooSoon|busy)$' -e '^needs_computer=(failedThreeTimes|needsAnswer|historyChanged)$' \
     -e '^last_result=(updated|failed|wentBack)$' -e '^last_problem=(noRoom|networkLost|cannotBuild|interrupted|historyChanged|needsComputer)$' \
-    -e '^change[123]=([^/]|[[:alnum:]]/)+$' "$at/orders/states" | sort -u)" || true
+    -e '^change[1-5]=([^/]|[[:alnum:]]/)+$' "$at/orders/states" | sort -u)" || true
   [ -z "$strange" ] || die "the state held: $strange"
   for phase in $(sed -n 's/^phase=//p' "$at/orders/states" | uniq); do
     case "$left" in *"$phase "*) left="${left#*"$phase "}" ;; *) die "the phases were: $(sed -n 's/^phase=//p' "$at/orders/states" | uniq | tr '\n' ' ')" ;; esac
@@ -79,6 +79,7 @@ updater_brings_what_a_file_asks_for() {
   updater_runs || die "start brought up no updater"
   must_tell running 1
   must_tell order 0
+  [ "$(stat -c %a "$test/update/state")" = 600 ] || die "others can read the state"
   changes $'[\n  "O \\"botão\\" novo.",\n  "Duas e/ou três."\n]\n'
   publish 2
   looks 1
@@ -100,6 +101,10 @@ updater_brings_what_a_file_asks_for() {
   rests
   must_tell last_result updated
   must_tell last_offer "$(newest)"
+  must_tell last_run_order 3
+  [ -n "$(told_of last_run_at)" ] || die "the state does not say when the update began"
+  must_tell run_at ""
+  must_tell run_order ""
   must_tell running 2
   must_tell running_commit "$(newest)"
   must_tell offer ""
@@ -168,6 +173,7 @@ updater_ignores_what_is_no_order() {
   words "a number with a sum in it" 'format=1\nnumber=order[$(touch x)]\nword=look\n'
   words "a zero in front" 'format=1\nnumber=050\nword=look\n'
   words "a number that is too big" 'format=1\nnumber=99999999999999999999\nword=look\n'
+  words "a number that is far away" 'format=1\nnumber=1000006\nword=look\n'
   words "another format" 'format=2\nnumber=50\nword=look\n'
   words "a line too many" 'format=1\nnumber=50\nword=look\nbranch=other\n'
   words "a start with no offer" 'format=1\nnumber=50\nword=start\n'
@@ -213,6 +219,7 @@ updater_leaves_an_update_until_the_change() {
   asks 2 start "$offer"
   until_true tells phase building
   until_true test -e "$at/orders/build-began"
+  must_tell run_order 2
   asks 3 leave "$(own_git -C "$at/tree" rev-parse HEAD~)"
   answers 3 offerGone
   must_tell phase building
@@ -222,6 +229,10 @@ updater_leaves_an_update_until_the_change() {
   must_tell offer "$offer"
   must_tell last_result ""
   must_tell failures ""
+  must_tell run_at ""
+  must_tell left_run_order 2
+  must_tell left_order 4
+  [ -n "$(told_of left_at)" ] && [ -n "$(told_of left_run_at)" ] || die "the state does not say when it was left"
   [ -z "$(of_update)" ] || die "the build still runs"
   [ "$running" = "$(pids)" ] && [ "$before" = "$(whole "$test/v/1")" ] || die "something changed"
   [ "$(cd "$test/v" && echo *)" = 1 ] || die "a part of the new version is there"
@@ -239,6 +250,8 @@ updater_leaves_an_update_until_the_change() {
   rm "$at/orders/node-waits-2"
   rests
   must_tell last_result updated
+  must_tell left_at ""
+  must_tell left_order ""
   page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
@@ -268,6 +281,8 @@ cut_at() {
     page_says "{\"version\":\"$version\",$all_of_it"
     all_run
     updater_runs || die "$step: no updater runs"
+    # A version that ran is on trial no more: the next \`start\` would go back from it, without what was said.
+    [ ! -e "$test/update/trial" ] || die "$step: version $(cat "$test/update/trial") is still on trial"
   }
   up_to_it 2 1 2
   # shellcheck disable=SC2046 # PIDs, one per word.
@@ -348,24 +363,47 @@ updater_is_not_needed_by_what_it_began() {
 # A look that gets no answer and does not end: a command that is typed goes first, and so does `stop`.
 updater_looks_and_holds_nobody_up() {
   talked
+  # It has a minute, and would wait for the look for ever.
+  in_a_minute() {
+    local one
+    (as_owner "$script" "$1") </dev/null >"$at/said" 2>&1 &
+    one=$!
+    over() { ! runs "$one"; }
+    patience=60
+    until_true over
+    patience=120
+    wait "$one" || die "$1 failed: $(cat "$at/said")"
+  }
   mv "$at/published" "$at/away"
   cp -R "$at/away" "$at/published"
   rm "$at/published/HEAD"
   mkfifo "$at/published/HEAD"
   asks 1 look
   until_true tells phase looking
-  run restart-server
-  is 0
+  in_a_minute restart-server
   rests
-  must_tell look_failed yes
+  # Nobody knows how a look that was cut off would have ended.
+  must_tell look_failed ""
+  must_tell looked ""
   must_tell last_result ""
   sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
   asks 2 look
   until_true tells phase looking
-  run stop
-  is 0
+  in_a_minute stop
   must_tell phase idle
   nothing_left || die "something still runs"
+  # A look that ended at a time that is still to come is not one of a moment ago: a clock was wrong.
+  rm -r "$at/published"
+  mv "$at/away" "$at/published"
+  run start
+  is 0
+  echo looked=2099-01-01T00:00:00Z >>"$test/update/state"
+  asks 3 look
+  answers 3 taken
+  rests
+  [[ "$(told_of looked)" != 2099* ]] || die "it did not look"
+  run stop
+  is 0
 }
 
 # The new version does not start, and the owner is told that the old one runs.
@@ -429,7 +467,10 @@ updater_and_a_typed_update_take_turns() {
   answers 6 taken
   ! wait "$one" || die "an update that was left says that it is well"
   grep -q "ended before it changed anything" "$at/said" || die "it does not say what became of it: $(cat "$at/said")"
-  must_tell last_result ""
+  must_tell last_result updated
+  must_tell last_run_order 2
+  must_tell left_run_order ""
+  must_tell left_order 6
   rm "$at/orders/build-waits"
   # One that is typed and has not begun yet is a command like any other.
   hold=checked
@@ -442,6 +483,8 @@ updater_and_a_typed_update_take_turns() {
   wait "$one" || die "the typed update failed: $(cat "$at/said")"
   hold=
   must_tell last_result updated
+  must_tell last_run_order ""
+  [ -n "$(told_of last_run_at)" ] || die "the state does not say when the typed update began"
   must_tell running 3
   page_says "{\"version\":\"3\",$all_of_it"
   run stop
@@ -499,26 +542,28 @@ updater_says_why_it_failed() {
   must_tell failures ""
   fails 8 needsComputer 1
   must_tell needs_computer needsAnswer
+  looks 9
+  must_tell needs_computer needsAnswer
   # The offer is taken back, and the history is another one.
   publish 4
   offer="$(newest)"
-  looks 9
+  looks 10
   must_tell needs_computer ""
   own_git -C "$at/tree" reset -q --hard "$first"
   publish other
-  fails 10 historyChanged 1
+  fails 11 historyChanged 1
   must_tell needs_computer historyChanged
   # Nor is one offered that does not come after what runs.
   own_git -C "$at/tree" checkout -q --orphan alone
   publish alone
-  looks 11
+  looks 12
   must_tell offer "$(newest)"
   must_tell needs_computer historyChanged
-  asks 12 start "$(newest)"
-  answers 12 needsComputer
+  asks 13 start "$(newest)"
+  answers 13 needsComputer
   # A look that gets no answer leaves the offer.
   mv "$at/published" "$at/away"
-  looks 13
+  looks 14
   must_tell look_failed yes
   must_tell offer "$(newest)"
   [ "$running" = "$(pids)" ] || die "something was started again"
@@ -568,6 +613,8 @@ updater_deletes_old_versions_later() {
   is 0
   must_tell running 2
   must_tell offer ""
+  # The next look is not one too many: what the last one found went with the offer.
+  must_tell looked ""
   must_tell last_result ""
   must_tell order 41
   updater_runs || die "no updater runs"
@@ -584,36 +631,55 @@ updater_reads_what_changed() {
   talked
   local order=0 long
   long="$(printf 'ã%.0s' {1..200})"
-  # The offer has the sentences $2, $3 and $4, and $5 more, when the file is $1.
+  # The offer has the sentences $3 and on, and $2 more, when the file is $1.
   offers() {
+    local more="$2" nth
     order=$((order + 1))
     changes "$1"
+    shift 2
     publish "$((order + 1))"
     looks "$order"
     must_tell offer "$(newest)"
-    must_tell change1 "${2-}"
-    must_tell change2 "${3-}"
-    must_tell change3 "${4-}"
-    must_tell more_changes "${5:-0}"
+    for nth in 1 2 3 4 5; do must_tell "change$nth" "${!nth-}"; done
+    must_tell more_changes "$more"
   }
-  offers '["Nova.", "Já está."]' Nova.
-  offers '["Um.","Dois.","Um.","Três.","Quatro.","Já está.","Cinco."]' Um. Dois. Três. 2
-  offers "[\"$long\", \"Uma \\\\ barra, \\\"aspas\\\" & um \$(touch $at/ran | cat).\"]"
-  offers "[\"$long\", \"Uma \\\\ barra, \\\"aspas\\\" & \$(id) \`id\` * %s.\"]" "$long" "Uma \\ barra, \"aspas\" & \$(id) \`id\` * %s."
-  offers "[\"Boa.\", \"${long}a\"]"
-  offers '["Boa.", "Em /home/planted/arquivo."]'
-  offers '["Boa.", "Veja https://example.invalid."]'
-  offers '["Boa.",]'
-  offers '["Boa." "Outra."]'
-  offers '["Boa.", 7]'
-  offers '{"a": "Boa."}'
-  offers '["Boa.", "Com \u0041."]'
-  offers $'["Boa.", "Duas\nlinhas."]'
-  offers $'["Boa.", "\xff."]'
-  offers '["Boa."] x'
-  offers '["Boa."'
-  offers ''
-  offers "[\"Boa.\"$(printf '%070000d' 0 | tr 0 ' ')]"
+  none() { offers "$1" 0; }
+  offers '["Nova.", "Já está."]' 0 Nova.
+  offers '["Um.","Dois.","Um.","Três.","Quatro.","Já está.","Cinco.","Seis.","Sete."]' 2 Um. Dois. Três. Quatro. Cinco.
+  offers "[\"$long\", \"Uma \\\\ barra, \\\"aspas\\\" & \$(id) \`id\` * %s.\"]" 0 "$long" "Uma \\ barra, \"aspas\" & \$(id) \`id\` * %s."
+  offers '["Pedro e/ou Ana, em 23/12/2026.", "A versão 2.0... ficou 1.5 vez mais rápida."]' 0 "Pedro e/ou Ana, em 23/12/2026." "A versão 2.0... ficou 1.5 vez mais rápida."
+  none "[\"$long\", \"Uma \\\\ barra, \\\"aspas\\\" & um \$(touch $at/ran | cat).\"]"
+  none "[\"Boa.\", \"${long}a\"]"
+  none '["Boa.", "Em /home/planted/arquivo."]'
+  none '["Boa.", "Em home/planted/arquivo."]'
+  none '["Boa.", "Em main.rs."]'
+  none '["Boa.", "Veja https://example.invalid."]'
+  none '["Boa.", "Veja exemplo.com/entrar"]'
+  none '["Boa.", "Veja exemplo.com"]'
+  none '["Boa.", "Escreva a alguem@exemplo"]'
+  none '["Boa.",]'
+  none '["Boa." "Outra."]'
+  none '["Boa.", 7]'
+  none '{"a": "Boa."}'
+  none '["Boa.", "Com \u0041."]'
+  none $'["Boa.", "Duas\nlinhas."]'
+  none $'["Boa.", "Um\ttab."]'
+  none $'["Boa.", "Um \x1b[31mvermelho."]'
+  none $'["Boa.", "\xff."]'
+  # What turns the direction of a text, and what shows as nothing.
+  none $'["Boa.", "Um \u202etxet."]'
+  none $'["Boa.", "Um \u200bnada."]'
+  none $'["Boa.", "Um \u3164nada."]'
+  none '["Boa."] x'
+  none '["Boa."'
+  none ''
+  none "[\"Boa.\"$(printf '%070000d' 0 | tr 0 ' ')]"
+  # A zero byte, which bash drops.
+  printf '["Boa.", "Um \0nada."]' >"$at/tree/apps/web/changes.pt-BR.json"
+  publish zero
+  looks 80
+  must_tell offer "$(newest)"
+  must_tell change1 ""
   rm "$at/tree/apps/web/changes.pt-BR.json"
   ln -s /etc/hostname "$at/tree/apps/web/changes.pt-BR.json"
   publish link
@@ -636,7 +702,7 @@ updater_reads_what_changed() {
 # out of that one.
 updater_stays_out_of_the_repository_above() {
   local up before how number=0 next=1
-  a_repository_above
+  puts_a_repository_above
   talked
   own_git clone -q "$at/published" "$test/update/source"
   before="$(above)"
@@ -692,18 +758,56 @@ updater_keeps_what_back_left() {
   local left
   left="$(whole "$test/v/2")"
   is_kept() { [ "$left" = "$(whole "$test/v/2")" ] || die "$1: what back left is not as it was"; }
-  looks 1
+  # A look that is cut off, and one that gets no answer.
+  mv "$at/published" "$at/away"
+  cp -R "$at/away" "$at/published"
+  rm "$at/published/HEAD"
+  mkfifo "$at/published/HEAD"
+  asks 1 look
+  until_true tells phase looking
+  run restart-server
+  is 0
+  rests
+  is_kept "a look that is cut off"
+  sed -i '/^looked=/d' "$test/update/state"
+  asks 2 look
+  until_true tells phase looking
+  run stop
+  is 0
+  is_kept "a look that \`stop\` ends"
+  run start
+  is 0
+  rm -r "$at/published"
+  looks 3
+  must_tell look_failed yes
+  is_kept "a look that gets no answer"
+  mv "$at/away" "$at/published"
+  looks 4
+  mv "$at/published" "$at/away"
+  asks 5 start "$(newest)"
+  answers 5 taken
+  rests
+  must_tell last_problem networkLost
+  is_kept "a fetch that fails"
+  mv "$at/away" "$at/published"
+  holds_the_build
+  asks 6 start "$(newest)"
+  until_true test -e "$at/orders/build-began"
+  asks 7 leave "$(newest)"
+  answers 7 taken
+  is_kept "an update that is left"
+  rm "$at/orders/build-waits"
   touch "$at/orders/build-fails"
-  asks 2 start "$(newest)"
-  answers 2 taken
+  asks 8 start "$(newest)"
+  answers 8 taken
   rests
   must_tell last_problem cannotBuild
   is_kept "a build that fails"
   rm "$at/orders/build-fails"
   # The page's service says that it listens, and dies a moment later.
   touch "$at/orders/server-dies-2"
-  asks 3 start "$(newest)"
-  answers 3 taken
+  asks 9 start "$(newest)"
+  answers 9 taken
   rests
   must_tell last_result wentBack
   must_tell running 1
@@ -712,16 +816,18 @@ updater_keeps_what_back_left() {
   # The updater that is there now had its time to delete what is old.
   sleep $((keep + 5))
   is_kept "a while later"
-  rm "$at/orders/server-dies-2"
-  asks 4 start "$(newest)"
-  answers 4 taken
+  # This offer failed three times. Another one ends well.
+  publish 3
+  looks 10
+  asks 11 start "$(newest)"
+  answers 11 taken
   rests
   must_tell last_result updated
   must_tell running 4
   is_kept "just after an update"
   they_went() { [ "$(cd "$test/v" && echo *)" = "1 4" ]; }
   until_true they_went
-  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  page_says '{"version":"3","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
 }
@@ -805,7 +911,7 @@ updater_tries_again_what_did_not_start() {
   looks 1
   touch "$at/orders/node-refuses-1" "$at/orders/node-refuses-2"
   asks 2 start "$(newest)"
-  until_true grep -q "Nothing starts after an update" "$test/logs/updater.log"
+  until_true grep -q "Nothing starts" "$test/logs/updater.log"
   must_tell phase changing
   [ -z "$(pieces)" ] || die "something runs"
   rm "$at/orders/node-refuses-1"
@@ -856,4 +962,406 @@ updater_waits_for_no_fetch_of_a_killed_update() {
   wait "$one" || die "stop failed: $(cat "$at/stopped")"
   nothing_left || die "something still runs after stop"
   kill "$silent"
+}
+
+# --- With nobody at the computer ----------------------------------------------------------------------
+
+# The state is whole, whenever somebody looks.
+stays_whole() {
+  while [ -d "$test" ] && [ ! -e "$at/orders/seen-enough" ]; do
+    [ "$(sed -n '1p;/^phase=/p;/^order=/p;/^running=/p' "$test/update/state" | wc -l)" = 4 ] || { cp "$test/update/state" "$at/broken"; return; }
+    sleep 0.05
+  done &
+}
+# How many bytes process $1 can write to a file: 0, or unlimited. The files that there are stay as they are.
+may_write() { prlimit --pid "$1" --fsize="$2":unlimited; }
+# `start`, for a case where no byte can be written: the signal that says so is not to end what writes.
+starts_for_a_full_disk() {
+  run stop
+  is 0
+  code=0
+  said="$(as_owner /usr/bin/env --ignore-signal=XFSZ "$script" start 2>&1 </dev/null)" || code=$?
+  is 0
+}
+
+# The disk gets full at step $1 of an update that was asked for, when one before it failed already. With $2,
+# what brings it is killed too. When there is room again it ends as in $3.
+disk_full_at() {
+  local step="$1" how="$2" end="$3" one two running
+  hold="$step" keep=5
+  talked
+  starts_for_a_full_disk
+  publish 2
+  looks 1
+  touch "$at/orders/build-fails"
+  asks 2 start "$(newest)"
+  # That one goes past the step.
+  goes_on() { rm -f "$test/update/held"; tells last_result failed; }
+  until_true goes_on
+  must_tell failures 1
+  rm -f "$at/orders/build-fails" "$test/update/held"
+  asks 3 start "$(newest)"
+  until_true test -e "$test/update/held"
+  stays_whole
+  two="$(worker)" running="$(pids 2>/dev/null || true)"
+  for one in "$two" $(naming "FOLDBOTS_UPDATER=$test") $(of_update); do may_write "$one" 0 2>/dev/null || true; done
+  [ "$how" != killed ] || kill -KILL "$two"
+  rm "$test/update/held"
+  it_ended() { ! runs "$two"; }
+  until_true it_ended
+  sleep 5
+  must_tell order 3
+  must_tell failures 1
+  [ ! -e "$at/broken" ] || die "the state was: $(cat "$at/broken")"
+  # There is room again.
+  for one in $(naming "FOLDBOTS_UPDATER=$test") $(pieces); do may_write "$one" unlimited 2>/dev/null || true; done
+  # Whoever puts it right goes past the step again.
+  it_rests() { rm -f "$test/update/held"; tells phase idle; }
+  until_true it_rests
+  [ ! -e "$at/broken" ] || die "the state was: $(cat "$at/broken")"
+  all_run
+  updater_runs || die "no updater runs"
+  must_tell order 3
+  must_tell answer taken
+  must_tell last_offer "$(newest)"
+  must_tell last_result "$end"
+  must_tell last_run_order 3
+  must_tell running "$(number)"
+  must_tell running_commit "$(sed -n 's/^commit=//p' "$test/v/$(number)/version")"
+  if [ "$end" = updated ]; then
+    must_tell failures ""
+    page_says "{\"version\":\"2\",$all_of_it"
+  else
+    must_tell failures 2
+    page_says "{\"version\":\"1\",$all_of_it"
+  fi
+  [ "$end" != failed ] || [ "$running" = "$(pids)" ] || die "something was started again before the change"
+  touch "$at/orders/seen-enough"
+  run stop
+  is 0
+  nothing_left || die "something still runs"
+}
+updater_disk_full_once_it_fetched() { disk_full_at fetched alive failed; }
+updater_disk_full_once_it_checked() { disk_full_at checked alive failed; }
+updater_disk_full_once_the_version_is_made() { disk_full_at made alive failed; }
+updater_disk_full_once_everything_stopped() { disk_full_at stopped alive wentBack; }
+updater_disk_full_once_the_data_are_copied() { disk_full_at copied alive wentBack; }
+updater_disk_full_once_the_version_changed_its_name() { disk_full_at renamed alive updated; }
+updater_disk_full_at_its_end() { disk_full_at changed alive updated; }
+updater_disk_full_and_killed_once_it_fetched() { disk_full_at fetched killed failed; }
+updater_disk_full_and_killed_once_it_checked() { disk_full_at checked killed failed; }
+updater_disk_full_and_killed_once_the_version_is_made() { disk_full_at made killed failed; }
+updater_disk_full_and_killed_once_everything_stopped() { disk_full_at stopped killed wentBack; }
+updater_disk_full_and_killed_once_the_data_are_copied() { disk_full_at copied killed wentBack; }
+updater_disk_full_and_killed_once_the_version_changed_its_name() { disk_full_at renamed killed updated; }
+updater_disk_full_and_killed_at_its_end() { disk_full_at changed killed updated; }
+
+# The state is empty, or gone, or cut in the middle, and nothing runs. Nobody knows what was being done, so
+# what runs is looked at first, and the order that is there is not done again.
+updater_begins_again_with_no_whole_state() {
+  talked
+  publish 2
+  looks 1
+  asks 2 leave "$(newest)"
+  answers 2 taken
+  local how number=2 one
+  for how in empty gone cut; do
+    asks $((number += 1)) start "$(own_git -C "$at/tree" rev-parse HEAD~)"
+    answers "$number" offerGone
+    # shellcheck disable=SC2046 # PIDs, one per word.
+    kill -KILL $(pids)
+    case "$how" in
+      empty) : >"$test/update/state" ;;
+      gone) rm "$test/update/state" ;;
+      cut) head -c 40 "$test/update/state" >"$at/cut" && cp "$at/cut" "$test/update/state" ;;
+    esac
+    back_again() { tells phase idle && tells answer busy && [ -z "$(for one in $(pids); do runs "$one" || echo "$one"; done)" ]; }
+    patience=60
+    until_true back_again
+    patience=120
+    must_tell order "$number"
+    must_tell answer busy
+    must_tell running 1
+    must_tell last_result ""
+    page_says "{\"version\":\"1\",$all_of_it"
+    updater_runs || die "$how: no updater runs"
+  done
+  # The way out for the owner when the numbers are stuck.
+  run stop
+  is 0
+  rm "$test/update/asked" "$test/update/state"
+  run start
+  is 0
+  must_tell order 0
+  asks 1 look
+  answers 1 taken
+  run stop
+  is 0
+}
+
+# The state cannot be written. What was asked for is not begun, and not tried without end.
+updater_begins_nothing_it_cannot_write_down() {
+  talked
+  publish 2
+  looks 1
+  local state began
+  state="$(cat "$test/update/state")"
+  mkdir "$test/update/state.new"
+  rm -f "$at/orders/build-began" "$test/update/step"
+  asks 2 start "$(newest)"
+  # Who had the lock while the case looked.
+  local until=$((SECONDS + 25))
+  while [ "$SECONDS" -lt "$until" ]; do cat "$test/lock" 2>/dev/null; sleep 0.05; done | grep -a app | sort -u >"$at/tries" || true
+  [ "$state" = "$(cat "$test/update/state")" ] || die "the state changed"
+  [ ! -e "$at/orders/build-began" ] && [ ! -e "$test/update/step" ] || die "it begins an update that is not written down"
+  began="$(wc -l <"$at/tries")"
+  [ "$began" -le 4 ] || die "it tried $began times in 25 seconds"
+  rmdir "$test/update/state.new"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  run stop
+  is 0
+}
+
+# Nobody typed `stop`, and a part is gone. Everything is started again, but not again and again.
+updater_starts_again_what_is_gone() {
+  talked
+  local before
+  before="$(told_of order)"
+  kill -KILL "$(pid server)"
+  back_again() { runs "$(pid server)" && tells phase idle && [ -e "$test/update/raised" ]; }
+  until_true back_again
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  must_tell order "$before"
+  must_tell last_result ""
+  must_tell run_at ""
+  updater_runs || die "no updater runs"
+  # A second time in the same five minutes it waits.
+  kill -KILL "$(pid server)"
+  sleep 40
+  ! runs "$(pid server)" || die "it starts it again and again"
+  touch -d '10 minutes ago' "$test/update/raised"
+  until_true back_again
+  # What the owner stopped stays so.
+  run stop
+  is 0
+  sleep 3
+  nothing_left || die "something still runs"
+}
+
+# The updater starts everything again, and somebody types `start` meanwhile. That one waits for it.
+updater_is_waited_for_when_it_puts_things_right() {
+  talked
+  touch "$at/orders/node-waits-1"
+  rm -f "$at/orders/node-began"
+  kill -KILL "$(pid server)"
+  until_true test -e "$at/orders/node-began"
+  (as_owner "$script" start) </dev/null >"$at/started" 2>&1 &
+  local one=$!
+  sleep 9
+  runs "$one" || die "start did not wait: $(cat "$at/started")"
+  rm "$at/orders/node-waits-1"
+  ! wait "$one" || die "it started everything a second time"
+  grep -q "The test is running already" "$at/started" || die "it says: $(cat "$at/started")"
+  all_run
+  run stop
+  is 0
+}
+
+# Nothing starts, and it goes on so: the times between two tries get longer.
+updater_does_not_try_without_end() {
+  talked
+  publish 2
+  looks 1
+  touch "$at/orders/node-refuses-1" "$at/orders/node-refuses-2"
+  asks 2 start "$(newest)"
+  until_true grep -q "Nothing starts" "$test/logs/updater.log"
+  sleep 80
+  local tries
+  tries="$(grep -c "Nothing starts" "$test/logs/updater.log")"
+  [ "$tries" -ge 2 ] && [ "$tries" -le 4 ] || die "it tried $tries times"
+  must_tell phase changing
+  run stop
+  is 0
+  nothing_left || die "something still runs"
+}
+
+# git waits for a server that says nothing. Every order has its answer in the time that the page says.
+updater_answers_while_git_waits() {
+  talked
+  publish 2
+  looks 1
+  local silent offer
+  offer="$(newest)"
+  from_a_silent_server
+  patience=12
+  sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
+  asks 2 look
+  until_true test -e "$at/silent.asked"
+  answers 2 taken
+  asks 3 start "$offer"
+  answers 3 busy
+  asks 4 look
+  answers 4 taken
+  asks 5 leave "$offer"
+  answers 5 taken
+  must_tell phase looking
+  run stop
+  is 0
+  must_tell phase idle
+  must_tell look_failed ""
+  must_tell offer "$offer"
+  run start
+  is 0
+  rm "$at/silent.asked"
+  asks 6 start "$offer"
+  until_true test -e "$at/silent.asked"
+  answers 6 taken
+  asks 7 look
+  answers 7 updateOpen
+  asks 8 leave "$offer"
+  answers 8 taken
+  must_tell phase idle
+  must_tell left_run_order 6
+  must_tell left_order 8
+  must_tell failures ""
+  run stop
+  is 0
+  nothing_left || die "something still runs"
+  kill "$silent"
+}
+
+# A signal comes after the state was written, and before the script knows that it was.
+updater_hears_a_signal_at_any_moment() {
+  printf '#!/bin/bash\n/usr/bin/mv "$@" || exit\ncase "$*" in *update/state) ! grep -qE "^phase=(looking|fetching)" "${@: -1}" || sleep 2 ;; esac\n' >"$at/path/mv"
+  chmod 755 "$at/path/mv"
+  talked
+  publish 2
+  asks 1 look
+  until_true tells phase looking
+  run stop
+  is 0
+  must_tell phase idle
+  must_tell look_failed ""
+  run start
+  is 0
+  looks 2
+  asks 3 start "$(newest)"
+  until_true tells phase fetching
+  asks 4 leave "$(newest)"
+  answers 4 taken
+  rests
+  must_tell left_order 4
+  must_tell last_result ""
+  must_tell failures ""
+  # The same on the computer, with Ctrl-C.
+  local one
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  one=$!
+  until_true tells phase fetching
+  kill -INT "$one"
+  ! wait "$one" || die "an update that was left says that it is well"
+  must_tell phase idle
+  must_tell left_order ""
+  [ -n "$(told_of left_at)" ] || die "it was not left: $(cat "$test/update/state")"
+  must_tell failures ""
+  # What brings it is asked to leave, and dies before it writes that.
+  rm "$at/path/mv"
+  holds_the_build
+  asks 5 start "$(newest)"
+  until_true test -e "$at/orders/build-began"
+  one="$(worker)"
+  kill -STOP "$one"
+  asks 6 leave "$(newest)"
+  sleep 3
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL "$one" $(of_update) 2>/dev/null || true
+  answers 6 taken
+  must_tell left_order 6
+  must_tell last_result ""
+  must_tell failures ""
+  # And \`stop\` is no leave.
+  rm -f "$at/orders/build-began"
+  asks 7 start "$(newest)"
+  until_true test -e "$at/orders/build-began"
+  run stop
+  is 0
+  must_tell phase idle
+  must_tell last_result failed
+  must_tell last_problem interrupted
+  nothing_left || die "something still runs"
+}
+
+# How the last update ended, and its log, stay until another one ends or begins.
+updater_keeps_how_the_last_one_ended() {
+  talked
+  publish 2
+  looks 1
+  touch "$at/orders/build-fails"
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_problem cannotBuild
+  local ended log
+  ended="$(grep -E '^(last_|failures)' "$test/update/state")" log="$(cat "$test/logs/update.log")"
+  is_kept() { [ "$ended" = "$(grep -E '^(last_|failures)' "$test/update/state")" ] || die "$1: the state says: $(cat "$test/update/state")"; }
+  [ -n "$log" ] || die "the log is empty"
+  mv "$at/published" "$at/away"
+  looks 3
+  mv "$at/away" "$at/published"
+  must_tell look_failed yes
+  is_kept "a look"
+  [ "$log" = "$(cat "$test/logs/update.log")" ] || die "a look changed the log of the last update"
+  rm "$at/orders/build-fails" "$at/orders/build-began"
+  holds_the_build
+  asks 4 start "$(newest)"
+  until_true test -e "$at/orders/build-began"
+  is_kept "an update that began"
+  asks 5 leave "$(newest)"
+  answers 5 taken
+  is_kept "an update that was left"
+  rm "$at/orders/build-waits"
+  asks 6 start "$(newest)"
+  answers 6 taken
+  rests
+  must_tell last_result updated
+  # Going back fails: what was offered and how the last one ended are said of the version that runs still.
+  publish 3
+  looks 7
+  ended="$(grep -E '^(last_|offer)' "$test/update/state")"
+  touch "$at/orders/node-refuses-1"
+  run back --yes
+  is 1
+  must_tell running 2
+  [ "$ended" = "$(grep -E '^(last_|offer)' "$test/update/state")" ] || die "a back that failed changed the state: $(cat "$test/update/state")"
+  run stop
+  is 0
+}
+
+# There is one updater. A second one goes, and so does that of a version that runs no more.
+updater_leaves_when_it_is_not_the_one() {
+  talked
+  local one two
+  one="$(pid updater)"
+  (as_owner "$script" updater) </dev/null >"$at/second" 2>&1 &
+  two=$!
+  second_ended() { ! runs "$two"; }
+  patience=20
+  until_true second_ended
+  runs "$one" || die "the first one ended"
+  patience=120
+  publish 2
+  run update --yes
+  is 0
+  one="$(pid updater)"
+  echo 1 >"$test/current"
+  first_ended() { ! runs "$one"; }
+  patience=30
+  until_true first_ended
+  patience=120
+  echo 2 >"$test/current"
+  run stop
+  is 0
 }

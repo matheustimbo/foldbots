@@ -1670,7 +1670,7 @@ END
 # A test folder inside a repository of the owner's, as in a home whose settings are kept in git, and a clone
 # that a death in the middle left as $1 makes it. git looks for a repository in the folders above, so without
 # care the update would fetch into the owner's, and write over the files there.
-a_repository_above() {
+puts_a_repository_above() {
   up="$at/up" test="$at/up/test"
   above() { (cd "$up" && find . -path ./test -prune -o -printf '%p %y %m %s %T@\n' | sort && find . -path ./test -prune -o -type f -exec sha256sum {} + | sort); }
   mkdir "$up"
@@ -1684,7 +1684,7 @@ a_repository_above() {
 }
 below_a_repository() {
   local up before
-  a_repository_above
+  puts_a_repository_above
   talked
   publish 2
   own_git clone -q "$at/published" "$test/update/source"

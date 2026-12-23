@@ -273,7 +273,7 @@ drop_halves() {
   local at number
   for at in "$folder"/v/*; do
     number="${at##*/}"
-    if is_whole "$number" && { [ "$number" -le "$version" ] || [ -n "$(ls -A -- "$at/central")" ]; }; then continue; fi
+    if is_whole "$number" && { [ "$number" -le "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; }; then continue; fi
     rm -rf --one-file-system -- "${at:?}"
   done
 }
@@ -357,8 +357,8 @@ take_lock() {
         *)
           # Nobody waits for a look: it changes nothing, and the network can make it long.
           [ "$what" != look ] || ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true
-          # What a killed command had begun ends by itself.
-          if holds_lock "$who"; then patience=5; else patience=300; fi
+          # What a killed command had begun ends by itself, and so does the updater when it puts things right.
+          if holds_lock "$who" && [ "$what $whose" != "start app" ]; then patience=5; else patience=300; fi
           wait_for_lock "$patience" || busy "${what:-unknown}" "$whose"
           ;;
       esac
@@ -1313,11 +1313,12 @@ start() {
   if [ "${state[phase]}" = changing ] && ! all_run; then stop_all || fail "The lines above are what a killed update left. Stop it first: $ME stop"; fi
   if ! none_marked; then
     need_all
-    settle
     if ! piece_pid updater >/dev/null; then
       start_updater
       say "The updater had ended, and runs again."
     fi
+    # An update can have been cut off when all of this ran already.
+    mend || fail "A part of the test ended. Stop it all, and start again: $ME stop, and then $ME start"
     fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
   fi
   may_start
@@ -1391,6 +1392,9 @@ stop() {
   end_all "$UPDATER"
   rm -f -- "$folder/pids/updater"
   none_carries "$UPDATER" || fail "The updater does not end. Run it once more: $ME stop"
+  # One that was killed while it prepared. A change that was cut off is what `start` puts right.
+  read_state
+  case "${state[phase]}" in looking | fetching | building) settle ;; esac
   if stop_all; then
     say "Stopped: no process and no mount of the test is left."
   else

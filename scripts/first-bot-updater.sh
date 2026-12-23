@@ -12,47 +12,60 @@
 
 # --- The state --------------------------------------------------------------------------------------
 
-KEYS="phase since order answer running running_commit running_made looked look_failed offer offer_made
-  change1 change2 change3 more_changes needs_computer failures last_offer last_result last_problem last_at"
-NO_OFFER=(offer= offer_made= change1= change2= change3= more_changes= needs_computer= failures=)
-NO_LAST=(last_offer= last_result= last_problem= last_at=)
+KEYS="phase since order answer running running_commit running_made run_at run_order looked look_failed
+  offer offer_made change1 change2 change3 change4 change5 more_changes needs_computer failures
+  last_offer last_result last_problem last_at last_run_at last_run_order left_at left_run_at left_run_order left_order"
+NO_RUN=(run_at= run_order=)
+NO_LOOK=(looked= look_failed=)
+NO_OFFER=(offer= offer_made= change1= change2= change3= change4= change5= more_changes= needs_computer= failures=)
+NO_LAST=(last_offer= last_result= last_problem= last_at= last_run_at= last_run_order=)
+NO_LEFT=(left_at= left_run_at= left_run_order= left_order=)
 
-# As it was last read or written here.
-declare -A state=([phase]=idle [order]=0)
+# As it was last read or written here. The phase `lost` is in no file: it says that there is none, or one that
+# is not whole, so nobody knows what was being done.
+declare -A state=([phase]=lost [order]=0)
 
 # An instant as the client contract writes it: $1, in seconds, or now.
 stamp() { TZ=UTC printf '%(%Y-%m-%dT%H:%M:%SZ)T' "${1:--1}"; }
 
 read_state() {
-  local line
-  state=([phase]=idle [order]=0)
-  [ -f "$updates/state" ] || return 0
-  while IFS= read -r line; do
-    [ -z "${line%%=*}" ] || state["${line%%=*}"]="${line#*=}"
-  done <"$updates/state"
+  local line whole=''
+  state=()
+  if [ -f "$updates/state" ]; then
+    while IFS= read -r line; do
+      [ "$line" != format=1 ] || whole=yes
+      [ -z "${line%%=*}" ] || state["${line%%=*}"]="${line#*=}"
+    done <"$updates/state"
+  fi
+  case "${state[phase]-}" in idle | looking | fetching | building | changing) ;; *) whole= ;; esac
+  [[ "$whole${state[order]-}" =~ ^yes(0|[1-9][0-9]{0,17})$ ]] || state=([phase]=lost [order]=0)
 }
 
 # Changes the state by the `key=value` given, whole or not at all. An empty value takes the line away. A new
-# phase begins now, and what runs is looked at each time. It never fails: a disk that is full ends no update.
+# phase begins now, and what runs is looked at each time. When it cannot be written, as on a disk that is
+# full, the file stays as it was and this fails. Who goes on after that says so with `|| true`.
 note_state() {
-  mkdir -p "$updates"
+  local code=0
+  mkdir -p "$updates" || return 1
   (
     exec 7>>"$updates/state.lock"
     flock 7
     read_state
-    was="${state[phase]}"
+    # What became of the order that is there now, nobody knows. It is not done again.
+    if [ "${state[phase]}" = lost ] && read_order; then state[order]="$number" state[answer]=busy; fi
     note_running
     for pair in "$@"; do
       [ "${pair%%=*}" != phase ] || state[since]="$(stamp)"
       state["${pair%%=*}"]="${pair#*=}"
     done
-    [ -n "${state[since]-}" ] || state[since]="$(stamp)"
+    [ "${state[phase]}" != lost ] || exit 1
     {
-      echo format=1
-      for key in $KEYS; do [ -z "${state[$key]-}" ] || printf '%s=%s\n' "$key" "${state[$key]}"; done
+      printf 'format=1\n' &&
+        for key in $KEYS; do [ -z "${state[$key]-}" ] || printf '%s=%s\n' "$key" "${state[$key]}" || exit 1; done
     } >"$updates/state.new" && sync -- "$updates/state.new" && mv -fT -- "$updates/state.new" "$updates/state"
-  ) || true
+  ) 2>/dev/null || code=1
   read_state
+  return "$code"
 }
 
 # Which version runs. When it is another one by a way that is no update, what was offered and how the last
@@ -62,25 +75,45 @@ note_running() {
   now="$(current read 2>/dev/null)" || return 0
   use_version "$now"
   commit="$(fact commit)" made="$(fact made)"
-  if [ "$was" = idle ] && [ "$now $commit" != "${state[running]-} ${state[running_commit]-}" ]; then
-    for pair in "${NO_OFFER[@]}" "${NO_LAST[@]}"; do state["${pair%=}"]=; done
+  if [ -z "${state[run_at]-}" ] && [ "$now $commit" != "${state[running]-} ${state[running_commit]-}" ]; then
+    for pair in "${NO_LOOK[@]}" "${NO_OFFER[@]}" "${NO_LAST[@]}" "${NO_LEFT[@]}"; do state["${pair%=}"]=; done
   fi
+  [ -n "$made" ] || made="$(stamp "$(stat -c %Y -- "$here/central.json" 2>/dev/null || echo 0)")"
   state[running]="$now" state[running_commit]="$commit" state[running_made]="$made"
+}
+
+# Says that an update begins, to what is offered. $1 is the number of the order that asked for it, if one did.
+# An update that cannot be written down does not begin: nobody could put right what became of it.
+update_begins() {
+  local by=()
+  [ -z "${1-}" ] || by=(order="$1" answer=taken)
+  note_state phase=fetching run_at="$(stamp)" run_order="${1-}" ${by[@]+"${by[@]}"}
 }
 
 # How an update ended: `updated`, `failed` and why, or `wentBack`. The third time that one ends badly, the
 # offer needs the computer.
 update_ended() {
-  local needs="${state[needs_computer]-}" failures="${state[failures]:-0}"
-  local last=(last_offer="${state[offer]-}" last_result="$1" last_problem="${2-}" last_at="$(stamp)")
+  local needs="${state[needs_computer]-}" failures="${state[failures]:-0}" offer=()
+  local last=(last_offer="${state[offer]-}" last_result="$1" last_problem="${2-}" last_at="$(stamp)"
+    last_run_at="${state[run_at]-}" last_run_order="${state[run_order]-}")
   if [ "$1" = updated ]; then
-    note_state phase=idle "${NO_OFFER[@]}" "${last[@]}"
-    return
+    offer=("${NO_OFFER[@]}")
+  else
+    failures=$((failures + 1))
+    [ -n "$needs" ] || [ "$failures" -lt 3 ] || needs=failedThreeTimes
+    case "${2-}" in historyChanged) needs=historyChanged ;; needsComputer) needs=needsAnswer ;; esac
+    offer=(failures="$failures" needs_computer="$needs")
   fi
-  failures=$((failures + 1))
-  [ -n "$needs" ] || [ "$failures" -lt 3 ] || needs=failedThreeTimes
-  case "${2-}" in historyChanged) needs=historyChanged ;; needsComputer) needs=needsAnswer ;; esac
-  note_state phase=idle failures="$failures" needs_computer="$needs" "${last[@]}"
+  note_state phase=idle "${NO_RUN[@]}" "${NO_LEFT[@]}" "${offer[@]}" "${last[@]}" || true
+}
+
+# That it was left before the change: on the computer, or, with `app`, by the order that is there. That is no
+# failure, and how the update before it ended stays.
+update_left() {
+  local by=(left_order=)
+  if [ "${1-}" = app ] && read_order && [ "$word" = leave ]; then by=(left_order="$number" order="$number" answer=taken); fi
+  note_state phase=idle left_at="$(stamp)" left_run_at="${state[run_at]-}" left_run_order="${state[run_order]-}" \
+    "${NO_RUN[@]}" "${by[@]}" || true
 }
 
 # Writes down commit $1 as what is offered, and that the look for it ended. $2 is `historyChanged` when the followed
@@ -93,11 +126,11 @@ note_offer() {
     [ -n "$needs" ] || [ "${failures:-0}" -lt 3 ] || needs=failedThreeTimes
   fi
   while IFS= read -r line; do new+=("$line"); done < <(news "$(fact commit)" "$1")
-  more=$((${#new[@]} > 3 ? ${#new[@]} - 3 : 0))
+  more=$((${#new[@]} > 5 ? ${#new[@]} - 5 : 0))
   note_state phase=idle looked="$(stamp)" look_failed= offer="$1" \
     offer_made="$(stamp "$(in_source show -s --format=%ct "$1")")" \
-    change1="${new[0]-}" change2="${new[1]-}" change3="${new[2]-}" more_changes="$((more > 999 ? 999 : more))" \
-    needs_computer="$needs" failures="$failures"
+    change1="${new[0]-}" change2="${new[1]-}" change3="${new[2]-}" change4="${new[3]-}" change5="${new[4]-}" \
+    more_changes="$((more > 999 ? 999 : more))" needs_computer="$needs" failures="$failures" || true
 }
 
 # --- What changed ---------------------------------------------------------------------------------------
@@ -112,7 +145,10 @@ news() { sentences "$2" | awk '!seen[$0]++' | { grep -vxF -f <(sentences "$1") |
 sentences() {
   local size text part sentence='' inside='' closed='' list=() blank=$'[ \t\n\r]*'
   [ -n "$1" ] && size="$(in_source cat-file -s "$1:$CHANGES" 2>/dev/null)" && [ "$size" -le 65536 ] || return 0
+  # A zero byte would be dropped here without a word.
+  [ "$(in_source cat-file blob "$1:$CHANGES" 2>/dev/null | LC_ALL=C tr -cd '\0' | wc -c)" = 0 ] || return 0
   text="$(in_source cat-file blob "$1:$CHANGES" 2>/dev/null | iconv -f UTF-8 -t UTF-8 2>/dev/null)" || return 0
+  is_visible "$text" || return 0
   # From one quote to the next. What is outside a string is a bracket or a comma.
   while [ -z "$closed" ]; do
     IFS= read -r -d '"' part || closed=yes
@@ -141,9 +177,17 @@ sentences() {
   printf '%s\n' "${list[@]}"
 }
 
+# Whether text $1 has only characters that can be seen, and spaces, tabs and line ends. The rest are those of
+# control, of format (which can turn the direction of a text), of nobody yet, and some that show as nothing.
+is_visible() {
+  local code=0
+  grep -qP '(?![\t\r])[\p{C}\p{Zl}\p{Zp}\x{34F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2800}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{E0100}-\x{E01EF}]' <<<"$1" 2>/dev/null || code=$?
+  [ "$code" = 1 ]
+}
+
 # Whether $sentence, as the file has it, is one that may be shown. It is as it reads afterwards.
 is_sentence() {
-  local pairs="${sentence//\\\\/}" hold=$'\x01'
+  local pairs="${sentence//\\\\/}" hold=$'\x01' one
   [[ "$sentence" != *[[:cntrl:]]* ]] || return 1
   # No escape but the two.
   [[ "${pairs//\\\"/}" != *\\* ]] || return 1
@@ -152,8 +196,13 @@ is_sentence() {
   sentence="${sentence//$hold/\\}"
   [ "${#sentence}" -ge 1 ] && [ "${#sentence}" -le 200 ] || return 1
   [[ "$sentence" != [[:space:]]* && "$sentence" != *[[:space:]] ]] || return 1
-  [[ "$sentence" != *://* && "${sentence,,}" != *www.* ]] || return 1
-  ! [[ "$sentence" =~ (^|[^[:alnum:]])/ ]]
+  # An address, a file's name, or a path, as far as this can tell.
+  [[ "$sentence" != *://* && "$sentence" != *@* && "${sentence,,}" != *www.* ]] || return 1
+  ! [[ "$sentence" =~ \.[[:alpha:]] || "$sentence" =~ (^|[^[:alnum:]])/ ]] || return 1
+  # Only a date has two slashes in one word.
+  for one in ${sentence//[*?[]/ }; do
+    [[ "$one" != */*/* || "$one" =~ ^[0-9]+/[0-9]+/[0-9]+[^[:alnum:]/]*$ ]] || return 1
+  done
 }
 
 # --- What a killed update left -----------------------------------------------------------------------
@@ -162,36 +211,42 @@ is_sentence() {
 # began, everything runs again before this says how it ended.
 settle() {
   read_state
+  # What runs is no trial any more. It goes first: whoever reads `idle` finds nothing left to do.
+  rm -f -- "$updates/trial"
   case "${state[phase]}" in
     idle) ;;
-    looking) note_state phase=idle looked="$(stamp)" look_failed=yes ;;
-    fetching | building) update_ended failed interrupted ;;
-    *)
+    fetching | building)
+      # Whoever asked to leave it did not ask in vain, however it ended.
+      if [ -n "$leaving" ] && [ "$leaving" = "${state[run_at]-}" ]; then update_left app; else update_ended failed interrupted; fi
+      ;;
+    changing)
       now_uses
-      if [ -z "${state[offer]-}" ]; then
-        note_state phase=idle
-      elif [ "$(fact commit)" = "${state[offer]}" ]; then
+      if [ -z "${state[run_at]-}" ]; then
+        note_state phase=idle || true
+      elif [ "$(fact commit)" = "${state[offer]-}" ]; then
         update_ended updated
       else
         update_ended wentBack
       fi
       ;;
+    # A look that was cut off found nothing out. And of what is lost nothing is known.
+    *) note_state phase=idle || true ;;
   esac
 }
 
-# The same, and brings up what `current` names if the change was cut off. It fails if nothing starts.
+# The same, and brings up what `current` names if the change was cut off, or, with $1, if anything does not run.
+# It fails if nothing starts.
 mend() {
   read_state
   now_uses
-  if [ "${state[phase]}" = changing ] || on_trial; then
+  if [ -n "${1-}" ] || [ "${state[phase]}" = changing ] || on_trial; then
     # A page's service that cannot go on ends right after it listened.
     if all_run && { ! on_trial || { sleep 1; all_run; }; }; then
       it_ran
-      rm -f -- "$updates/trial"
       # That of the version that runs may never have started.
       has_updater || start_updater
     else
-      say "The last update was cut off while it changed the version. Starting version $version..."
+      say "Not everything runs. Starting version $version..."
       { heed stop_all && bring_up; } || return 1
     fi
   fi
@@ -222,27 +277,35 @@ has_updater() {
   pid="$(piece_pid updater)" && grep -qzxF -e "$(script_of "$version")" "/proc/$pid/cmdline" 2>/dev/null
 }
 
-# How long the version that runs has to run before those from before the last go, in seconds. And how long the
-# updater waits before it tries again to start what did not start: nobody may be there to do it.
+# How long the version that runs has to run before those from before the last go, in seconds.
 KEEP="${FOLDBOTS_TEST_KEEP:-600}"
-AGAIN="${FOLDBOTS_TEST_KEEP:-300}"
+# How long a part has to be gone before the updater starts everything again, and how long from one time to the
+# next. A version that ends again and again is not started without end.
+GONE=20
+AGAIN=300
 
-# The process that does something for the updater and what that is, and the order that waits: its number, its
-# word, and the commit it names.
-worker='' doing='' number='' word='' wanted=''
+# The process that does something for the updater, what that is, and for which order. And the order that waits:
+# its number, its word, and the commit it names.
+worker='' doing='' did='' number='' word='' wanted=''
+
+# The update that an order asked to leave, by when it began.
+leaving=''
+# An order that got no answer, and until when it is not tried again.
+tried='' later=0
 
 hand_to() {
-  doing="$1"
+  doing="$1" did="$number"
   "$1" &
   worker=$!
 }
 
 updater() {
-  local me nap rests=0 swept='' touched=0 running
+  local me nap wait=30 rests=0 since='' swept='' touched=0 running tick
   need_set_up
   running="$version"
   exec {nap}<> <(:)
-  note_state
+  # With no state there is something to put right first.
+  note_state || true
   say "The updater waits for orders."
   while :; do
     # A second, with no process for it.
@@ -252,76 +315,105 @@ updater() {
     me=
     { read -r me <"$folder/pids/updater"; } 2>/dev/null || true
     [ -z "$me" ] || [ "$me" = "$$" ] || exit 0
+    tick=
     if [ $((SECONDS - touched)) -ge 10 ]; then
-      touched="$SECONDS"
-      touch -c -- "$updates/state" || true
+      touched="$SECONDS" tick=yes
+      [ ! -f "$updates/state" ] || touch -c -- "$updates/state" || true
     fi
     if [ -n "$worker" ] && ! kill -0 "$worker" 2>/dev/null; then
       if wait "$worker"; then
         [ "$doing" != sweep ] || swept=yes
-      elif [ "$?" = "$NOTHING_STARTS" ]; then
-        rests=$((SECONDS + AGAIN))
+      elif [ "$doing" = put_right ]; then
+        # What does not start now, or cannot be written down, is tried again: nobody may be there to do it. But
+        # not each second.
+        rests=$((SECONDS + wait)) wait=$((wait < 300 ? wait * 2 : 600))
       fi
+      # An order that this did not get to is tried again, and not each second.
+      if [ "$doing" = obey ]; then tried="$did" later=$((SECONDS + 10)); fi
       worker=
     fi
     read_state
     if [ "${state[phase]}" = idle ]; then
-      rests=0
       # A `back` can lead to a version that has no updater to take this one's place.
-      [ "$touched" != "$SECONDS" ] || [ -n "$worker" ] || [ "$(current read 2>/dev/null)" = "$running" ] || exit 0
+      [ -z "$tick" ] || [ -n "$worker" ] || [ "$(current read 2>/dev/null)" = "$running" ] || exit 0
+      [ "$wait" = 30 ] || { [ -n "$tick" ] && all_run && rests=0 wait=30; } || true
+      if [ -n "$tick" ] && [ -z "$worker" ]; then
+        if all_run || locked; then since=; else since="${since:-$SECONDS}"; fi
+        if [ -n "$since" ] && [ $((SECONDS - since)) -ge "$GONE" ] && [ "$SECONDS" -ge "$rests" ] && ! raised_lately; then
+          since=
+          hand_to put_right
+        fi
+      fi
     elif [ -z "$worker" ] && [ "$SECONDS" -ge "$rests" ] && { ! locked || ! somebody_works; }; then
       hand_to put_right
-      continue
     fi
-    if read_order; then answer_order; fi
+    if [ "${state[phase]}" != lost ] && read_order; then answer_order; fi
     if [ -z "$worker$swept" ] && [ "$SECONDS" -ge "$KEEP" ] && [ "${state[phase]}" = idle ] && ! locked; then hand_to sweep; fi
   done
 }
 
-# The order in `asked`, if it is one: a plain file of this user that nobody else can open, of the one shape,
-# and with a number that had no answer yet. Anything else is as if it were not there.
-ASKED=$'^format=1\nnumber=([1-9][0-9]{0,17})\nword=(look\n|(start|leave)\noffer=([0-9a-f]{40,64})\n)$'
-read_order() {
-  local file="$updates/asked" text='' about
-  [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  { IFS= read -r -N 257 text <"$file"; } 2>/dev/null || true
-  [[ "$text" =~ $ASKED ]] || return 1
-  number="${BASH_REMATCH[1]}" word="${BASH_REMATCH[3]:-look}" wanted="${BASH_REMATCH[4]}"
-  [ "$number" -gt "${state[order]}" ] || return 1
-  about="$(stat -c '%f %u %h %s' -- "$file" 2>/dev/null)" || return 1
-  # 8180 is a plain file with mode 0600. A character that `read` drops still counts in the size.
-  [ "$about" = "8180 $UID 1 ${#text}" ]
+# Whether everything was started again a short while ago. The updater that did it is another one than this.
+raised_lately() {
+  local at
+  at="$(stat -c %Y -- "$updates/raised" 2>/dev/null)" && [ $((EPOCHSECONDS - at)) -ge 0 ] && [ $((EPOCHSECONDS - at)) -lt "$AGAIN" ]
 }
 
-reply() { note_state order="$number" answer="$1"; }
+# The order in `asked`, if it is one: a plain file of this user that nobody else can open, of the one shape.
+# Anything else is as if it were not there. The file is opened once, in a way that waits for nobody, and what
+# was opened is what is looked at.
+ASKED=$'^format=1\nnumber=([1-9][0-9]{0,17})\nword=(look\n|(start|leave)\noffer=([0-9a-f]{40,64})\n)$'
+# With $1, only one whose number had no answer yet.
+parse_order() {
+  local file="$updates/asked" text='' about in
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  { exec {in}<>"$file"; } 2>/dev/null || return 1
+  IFS= read -r -t 1 -N 257 -u "$in" text 2>/dev/null || true
+  if [[ "$text" =~ $ASKED ]]; then
+    number="${BASH_REMATCH[1]}" word="${BASH_REMATCH[3]:-look}" wanted="${BASH_REMATCH[4]}"
+    [ -z "${1-}" ] || [ "$number" -gt "${state[order]}" ] || text=
+    [ -z "$text" ] || about="$(stat -L -c '%f %u %h %s' -- "/proc/$BASHPID/fd/$in" 2>/dev/null)" || about=
+  fi
+  exec {in}<&-
+  # 8180 is a plain file with mode 0600. A character that `read` drops still counts in the size.
+  [ -n "$text" ] && [ "${about-}" = "8180 $UID 1 ${#text}" ]
+}
+
+# The same, when its number had no answer yet. One that is far away would use up all the others.
+FAR=1000000
+read_order() { parse_order new && [ "$number" -le $((state[order] + FAR)) ]; }
+
+# If that cannot be written, the order is here again a while later.
+reply() { note_state order="$number" answer="$1" || { tried="$number" later=$((SECONDS + 10)); }; }
 
 # Answers the order in hand, or gives it to a process of its own. One that has no answer yet is here again a
 # second later.
 answer_order() {
   local what='' who=''
+  [ "$number" != "$tried" ] || [ "$SECONDS" -ge "$later" ] || return 0
   case "$word/${state[phase]}" in
-    */changing | */fetching | */building)
-      if [ "$word" != leave ]; then
-        reply updateOpen
-      elif [ "$wanted" != "${state[offer]-}" ]; then
+    leave/changing)
+      if [ -z "${state[run_at]-}" ]; then reply taken; elif [ "$wanted" = "${state[offer]-}" ]; then reply tooLate; else reply offerGone; fi
+      ;;
+    leave/fetching | leave/building)
+      if [ "$wanted" != "${state[offer]-}" ]; then
         reply offerGone
-      elif [ "${state[phase]}" = changing ]; then
-        reply tooLate
       else
-        # Whoever brings it hears this, also one that was typed. If the change begins first, it goes on, and
-        # the phase says so at the next look.
+        # Whoever brings it hears this, also one that was typed, and writes the answer. If the change begins
+        # first, it goes on, and the phase says so at the next look.
+        leaving="${state[run_at]-}"
         read -r what who _ <"$folder/lock" || true
         if [ "$what" = update ] && holds_lock "$who"; then kill -USR1 "$who" 2>/dev/null || true; fi
       fi
       ;;
-    leave/*)
-      # An update that was asked for a moment ago can still begin.
-      [ -z "$worker" ] || return 0
-      if [ "$wanted" = "${state[offer]-}" ]; then reply taken; else reply offerGone; fi
-      ;;
+    */changing) if [ -n "${state[run_at]-}" ]; then reply updateOpen; else reply busy; fi ;;
+    */fetching | */building) reply updateOpen ;;
+    look/looking) reply taken ;;
+    start/looking) reply busy ;;
+    leave/looking) reply taken ;;
     *)
+      # What was asked for a moment ago can still begin.
       [ -z "$worker" ] || return 0
-      hand_to obey
+      if [ "$word" = leave ]; then reply taken; else hand_to obey; fi
       ;;
   esac
 }
@@ -338,15 +430,14 @@ as_command() {
 obey() {
   busy() {
     read_state
-    case "${state[phase]}" in fetching | building | changing) reply updateOpen ;; *) reply busy ;; esac
+    if [ -n "${state[run_at]-}" ]; then reply updateOpen; else reply busy; fi
     exit 0
   }
   if [ "$word" = look ]; then as_command look; else as_command update; fi
-  trap 'called_off left' USR1
+  trap 'called_off app' USR1
   trap 'called_off interrupted' TERM
-  # Something was killed while this waited. After a change, another updater does the order.
-  if [ "${state[phase]}" = changing ]; then mend && exit 0 || exit "$NOTHING_STARTS"; fi
-  settle
+  # Something was killed while this waited. The updater puts that right first, and then does the order.
+  [ "${state[phase]}" = idle ] || exit 0
   if [ "$word" = look ]; then
     if [ -n "${state[looked]-}" ] && [ "$(stamp $((EPOCHSECONDS - 60)))" \< "${state[looked]}" ] && ! [ "${state[looked]}" \> "$(stamp)" ]; then
       reply tooSoon
@@ -370,7 +461,7 @@ obey() {
 bring_offer() {
   local room address branch
   address="$(known address)" branch="$(known branch)"
-  note_state phase=fetching order="$number" answer=taken "${NO_LAST[@]}"
+  update_begins "$number" || fail "The update could not be written down. Is the disk full? Nothing was done."
   : >"$folder/logs/update.log"
   heed fetch "$address" "$branch" || nothing_changed networkLost "The new version could not be fetched."
   step fetched
@@ -384,20 +475,19 @@ bring_offer() {
   bring
 }
 
-# After an update that was killed, however far it was. What does not start now, or cannot be written down on a
-# disk that is full, is tried again after a while, and not each second.
-NOTHING_STARTS=3
+# After an update that was killed, however far it was, and when a part of what should run is gone.
 put_right() {
   busy() { exit 0; }
   trap let_go TERM
   as_command start
-  if mend; then
-    [ "${state[phase]}" != idle ] || return 0
-    say "How the update ended could not be written down. Is the disk full?"
-    exit "$NOTHING_STARTS"
+  if [ "${state[phase]}" = idle ]; then
+    ! all_run || return 0
+    say "A part of the test is gone, and nobody stopped it."
+    touch -- "$updates/raised"
+    note_state phase=changing || true
   fi
-  say "Nothing starts after an update that was cut off. Why is in $folder/logs/update.log"
-  exit "$NOTHING_STARTS"
+  mend all || fail "Nothing starts. Why is in $folder/logs/update.log"
+  [ "${state[phase]}" = idle ] || fail "It could not be written down. Is the disk full?"
 }
 
 # Deletes the versions that nothing leads to any more.
