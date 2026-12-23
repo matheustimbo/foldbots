@@ -44,7 +44,8 @@ export const isolate = (text: string): string => `\u2068${text}\u2069`;
  * The state with every name and label the service or a bot chose cleaned for display. The core
  * keeps what the service sent; the views see only this.
  */
-export function forDisplay(state: ClientState, unnamed: string): ClientState {
+export function forDisplay(state: ClientState, unnamed: string, unnamedDevice: string): ClientState {
+  const cleanDevice = <T extends { readonly name: string }>(device: T): T => ({ ...device, name: displayName(device.name) || unnamedDevice });
   const cleanBot = ({ job = "", ...bot }: Bot): Bot => {
     const does = displayName(job);
     return { ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role), ...(does === "" ? {} : { job: does }) };
@@ -55,6 +56,8 @@ export function forDisplay(state: ClientState, unnamed: string): ClientState {
     space: state.space && { name: displayName(state.space.name) },
     bots: state.bots.map(cleanBot),
     channels: state.channels.map(cleanChannel),
+    devices: state.devices && state.devices.map(cleanDevice),
+    removed: state.removed.map(cleanDevice),
   };
 }
 

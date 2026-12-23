@@ -5,7 +5,7 @@ import { CommandId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MS, decodeCommandEnvelope, ty
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { BENTO, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
-import { recorded, sequences } from "../../mock/sequences.ts";
+import { noteLink, recorded, sequences } from "../../mock/sequences.ts";
 import { MockService } from "../../mock/service.ts";
 import { serveSilence, serveSockets, type ConnectionHandlers, type ServerConnection, type SocketServer } from "../../mock/socket-server.mjs";
 import { BUSY_FIRST_MS, CONNECT_TIMEOUT_MS, FoldClient, RECONNECT_FIRST_MS, REPLY_TIMEOUT_MS } from "./client.ts";
@@ -61,11 +61,8 @@ function start(address: string, setTimer = hurried) {
 const until = <T>(check: () => T) => vi.waitFor(check, { timeout: 4000, interval: 5 });
 
 describe("the recorded sequences over a socket", () => {
-  /** Commands of the sequences this client cannot make: it checks them itself before sending. */
-  const neverMade = new Set(["answer-1 approve_with_token", "answer-3 approve_with_token", "unknown-1 lost_piece"]);
-
-  /** Commands of version 4, for the devices and their links, which this app does not send yet. */
-  const notYetSent = new Set<string>(["removeDevice", "noticeDevice", "makeDeviceLink", "endDeviceLink"]);
+  /** Commands of the sequences this client cannot make: it checks them itself before sending. It removes no device that already left. */
+  const neverMade = new Set(["answer-1 approve_with_token", "answer-3 approve_with_token", "unknown-1 lost_piece", "remove-2 device_chain"]);
 
   it.each(Object.entries(sequences))("%s: the client sends each command of it, and ends in its recorded state", async (path, { steps, expected }) => {
     const name = path.split("/").at(-1)?.replace(".json", "") ?? "";
@@ -91,6 +88,7 @@ describe("the recorded sequences over a socket", () => {
     let connected = 0;
     let taken = 0;
     let told = 0;
+    const links: Record<string, string> = {};
 
     for (const { step, envelope, ms = 0 } of steps) {
       if (step === "silence") {
@@ -108,7 +106,7 @@ describe("the recorded sequences over a socket", () => {
       } else if (step === "disconnect") connections.at(-1)?.drop();
       else if (step === "send") {
         const { commandId, command } = decodeCommandEnvelope(JSON.stringify(envelope));
-        if (notYetSent.has(command.type) || neverMade.has(`${commandId.split("-", 2).join("-")} ${name}`)) {
+        if (neverMade.has(`${commandId.split("-", 2).join("-")} ${name}`)) {
           ids.set(commandId, null);
           continue;
         }
@@ -132,10 +130,11 @@ describe("the recorded sequences over a socket", () => {
         told++;
         await until(() => expect(frames()).toBe(told));
       }
+      noteLink(links, client.getState());
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored, devices, links, removedBots, notices, made } = expected;
-    expect({ ...recorded(client.getState()), liveness, commands, ignored, devices, links, removedBots, notices, made }).toEqual(expected);
+    const { commands, ignored, removedBots, notices, made } = expected;
+    expect({ ...recorded(client.getState()), liveness, commands, ignored, links, removedBots, notices, made }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */
@@ -156,6 +155,18 @@ describe("the recorded sequences over a socket", () => {
         return;
       case "dismissAway":
         client.dismissAway();
+        return;
+      case "removeDevice":
+        client.removeDevice(command.clientId);
+        return;
+      case "noticeDevice":
+        client.noticeDevice(command.clientId);
+        return;
+      case "makeDeviceLink":
+        client.askForLink();
+        return;
+      case "endDeviceLink":
+        client.endLink();
         return;
       default:
     }

@@ -28,14 +28,20 @@ export async function confirm(page, locator) {
   await steady(page);
   const control = await locator.elementHandle();
   await control.click();
-  await page.waitForFunction((el) => el.dataset.asking === "ready", control, { polling: 50 });
-  await control.click();
+  // In one step: on a loaded machine the question is over before a second message to the page. The presses of a
+  // pointer, a finger and a key that confirm are in confirms.mjs.
+  await page.waitForFunction((el) => el.dataset.asking === "ready" && (el.click(), true), control, { polling: 50 });
 }
 
 /** The page has drawn what it shows. */
 const drawn = (page) => page.evaluate(async () => { for (let i = 0; i < 4; i++) await new Promise((done) => requestAnimationFrame(done)); });
 
 const answers = (page) => page.evaluate(() => window.mock.service.received("answerBotRequest").map((c) => `${c.requestId} ${c.reply.answer}`));
+/** The same, where one is to come: a loaded machine takes its time to give it. */
+const answered = async (page) => {
+  await page.waitForFunction(() => window.mock.service.received("answerBotRequest").length > 0, null, { polling: 50, timeout: 5000 }).catch(() => {});
+  return answers(page);
+};
 const asks = (page, id, command) =>
   page.evaluate(
     ([id, command]) => window.mock.service.ask(window.mock.request(id, "bot-bento", new Date().toISOString(), { kind: "runCommand", command, directory: null, destination: [] })),
@@ -67,7 +73,7 @@ const inTime = async (page) => {
   if (await page.evaluate(() => window.late)) throw new Late("a press came after the second, or there was no lock");
 };
 /** Runs it, again when it was late. A lock that is not there makes it late each time, and that is a failure. */
-async function inTheEnd(job, tries = 4) {
+async function inTheEnd(job, tries = 12) {
   for (let left = tries; ; left--) {
     try {
       return await job();
@@ -229,7 +235,7 @@ export async function movingLetters(anyPage, base) {
             await steady(page);
             await Promise.all(press(page));
             await wait(200);
-            add(`${at}: and one by ${by} after the second approves`, (await answers(page)).length, 1);
+            add(`${at}: and one by ${by} after the second approves`, (await answered(page)).length, 1);
             await page.context().close();
           },
           async () => {
@@ -293,7 +299,7 @@ export async function movingLetters(anyPage, base) {
         await again.scrollIntoViewIfNeeded();
         await tap(...(await middle(again)));
         await wait(300);
-        add(`${at}: and a tap after the second, when the owner ${then} before, approves`, (await answers(page)).length, 1);
+        add(`${at}: and a tap after the second, when the owner ${then} before, approves`, (await answered(page)).length, 1);
         await page.context().close();
       }),
       async () => {
@@ -314,9 +320,15 @@ export async function movingLetters(anyPage, base) {
         await last.scrollIntoViewIfNeeded();
         await steady(page);
         const spot = await middle(last);
+        await page.evaluate(() => {
+          new MutationObserver(() => (window.asked ??= performance.now())).observe(document, { subtree: true, attributeFilter: ["data-asking"] });
+          window.addEventListener("pointerdown", (e) => (window.pressed = e.timeStamp), true);
+        });
         await page.mouse.dblclick(...spot, { delay: 30 });
         await wait(200);
         await again(page, spot);
+        const since = await page.evaluate(() => window.pressed - window.asked);
+        if (since >= GUARD - 50) throw new Late(`the last press came ${since} ms after the question`); // it is an answer then
         await wait(300);
         add(`${at}: a double click on ${name}, and one more, only ask`, await answers(page), []);
         await wait(1100);
@@ -324,7 +336,7 @@ export async function movingLetters(anyPage, base) {
         await wait(200);
         await again(page, spot);
         await wait(300);
-        add(`${at}: a moment later a press on ${name} answers one request`, (await answers(page)).length, 1);
+        add(`${at}: a moment later a press on ${name} answers one request`, (await answered(page)).length, 1);
         await page.context().close();
       }),
       async () => {
@@ -341,7 +353,7 @@ export async function movingLetters(anyPage, base) {
         add(`${at}: a request answered on another device moves no answer under a click`, await answers(page), []);
         await confirm(page, button(page, "Negar"));
         await wait(100);
-        add(`${at}: a moment later the click counts`, (await answers(page)).length, 1);
+        add(`${at}: a moment later the click counts`, (await answered(page)).length, 1);
         await page.context().close();
       },
     ];
@@ -458,7 +470,7 @@ function shortConversations(anyPage, base, add) {
           add(`${at}: and it is on screen`, shown, true);
           await confirm(page, button(page, "Negar").last());
           await wait(200);
-          add(`${at}: a moment later it does`, await answers(page), ["request-remove deny"]);
+          add(`${at}: a moment later it does`, await answered(page), ["request-remove deny"]);
         }
         await page.context().close();
       },

@@ -47,6 +47,8 @@ test("every text meets WCAG AA (4.5:1) on every surface it sits on, in the three
     for (const surface of ["top", "menuBottom", "menuSide", "placeMarkBottom", "placeMarkSide"]) check(`${theme} topText/${surface}`, c.topText, c[surface]);
     for (const surface of ["top", "menuBottom", "menuSide"]) check(`${theme} place/${surface}`, c.place, c[surface]);
     check(`${theme} count`, c.countText, c.countBackground);
+    check(`${theme} toast`, c.toastText, c.toast);
+    for (const surface of ["plate", "removeButton"]) check(`${theme} text/${surface}`, c.text, c[surface]);
     for (const [bot, row] of Object.entries(rows)) {
       for (const text of ["text", "hintStrong", "hint", "faintSelected", "question", "stoppedTalk", "finished", "working"]) check(`${theme} ${bot} row ${text}`, c[text], row.selected);
       if (bot !== "channel") check(`${theme} ${bot} speaker`, row.speaker, talks.channel.background);
@@ -61,10 +63,16 @@ test("every text meets WCAG AA (4.5:1) on every surface it sits on, in the three
       check(`${theme} ${bot} own`, talk.ownText, talk.own);
       check(`${theme} ${bot} answer`, talk.answerText, talk.answer);
       check(`${theme} ${bot} strong`, talk.strongText, talk.strong);
-      if (bot !== "channel") check(`${theme} ${bot} letter title`, talk.letterTitle, talk.balloon);
+      check(`${theme} ${bot} letter title`, talk.letterTitle, talk.balloon);
     }
   }
   assert.deepEqual(low, []);
+});
+
+test("the line around a field and the one of a pressed choice are told from what they sit on (3:1), in the three themes", () => {
+  for (const [theme, { color: c, talks }] of Object.entries(themes)) {
+    for (const surface of [talks.channel.balloon, c.sheet]) assert.ok(contrast(c.line, surface) >= 3, `${theme} line on ${surface}: ${contrast(c.line, surface).toFixed(2)}`);
+  }
 });
 
 test("each theme names its scheme with only, so no browser repaints it, and light and dark change with the device", () => {
