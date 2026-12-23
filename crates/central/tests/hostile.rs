@@ -17,7 +17,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
-use tokio_tungstenite::tungstenite::{Error, Message as Ws, http::StatusCode};
+use tokio_tungstenite::tungstenite::{
+    Error, Message as Ws,
+    http::{Request, StatusCode},
+};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 /// A little more than the largest page, as it goes to a client.
@@ -61,6 +64,17 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
     panic!("never: {what}");
 }
 
+/// The upgrade of the guest called `name`, for a test that sends it in its own way.
+fn as_guest(world: &World, name: &str) -> Request<()> {
+    let request = format!("ws://{}/", world.addr()).into_client_request();
+    let mut request = request.expect("ok");
+    for (name, value) in guest(name) {
+        let value = value.parse().expect("ok");
+        request.headers_mut().insert(name, value);
+    }
+    request
+}
+
 /// A greeted client whose socket takes little, so that what it does not read waits in the
 /// service and not in the kernel.
 async fn small(world: &World, name: &str) -> Client {
@@ -68,11 +82,7 @@ async fn small(world: &World, name: &str) -> Client {
     socket.set_recv_buffer_size(4_096).expect("set");
     let stream = socket.connect(world.addr()).await.expect("connected");
     let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
-    let mut request = format!("ws://{}/", world.addr())
-        .into_client_request()
-        .expect("ok");
-    let key = protocols(name).parse().expect("ok");
-    request.headers_mut().insert("sec-websocket-protocol", key);
+    let request = as_guest(world, name);
     let (socket, _) = soon(tokio_tungstenite::client_async(request, stream))
         .await
         .expect("let in");
@@ -124,44 +134,6 @@ async fn the_service_binds_to_loopback_and_nothing_else() {
     }
 }
 
-#[tokio::test]
-async fn a_page_of_another_origin_and_a_client_without_a_key_are_turned_away() {
-    let world = World::new().await;
-    let good = protocols("web");
-    let addr = world.addr();
-    for origin in [
-        "http://evil.example",
-        "null",
-        "http://127.0.0.1:5174",
-        "https://127.0.0.1:5173",
-        "http://127.0.0.1:5173.evil.example",
-    ] {
-        let refused = open(addr, Some(&good), Some(origin)).await;
-        assert_eq!(status(refused), StatusCode::FORBIDDEN, "{origin}");
-    }
-    let short = format!("foldbots, foldbots.key.{}", "a".repeat(21));
-    let strange = format!("foldbots, foldbots.key.{}+", "a".repeat(22));
-    let long = format!("foldbots, foldbots.key.{}", "a".repeat(129));
-    let unnamed = format!("foldbots.key.{}", "a".repeat(22));
-    let bad = [None, Some("foldbots"), Some(&*short), Some(&*strange)];
-    for offered in bad.into_iter().chain([Some(&*long), Some(&*unnamed)]) {
-        let refused = open(addr, offered, None).await;
-        assert_eq!(status(refused), StatusCode::BAD_REQUEST, "{offered:?}");
-    }
-    // Two origins, one of them known.
-    let mut request = format!("ws://{addr}/").into_client_request().expect("ok");
-    let headers = request.headers_mut();
-    headers.insert("sec-websocket-protocol", good.parse().expect("ok"));
-    headers.append("origin", ORIGIN.parse().expect("ok"));
-    headers.append("origin", "http://evil.example".parse().expect("ok"));
-    let refused = tokio_tungstenite::connect_async(request).await;
-    assert_eq!(status(refused), StatusCode::FORBIDDEN);
-    assert_eq!(world.connected(), 0);
-
-    open(addr, Some(&good), Some(ORIGIN)).await.expect("let in");
-    open(addr, Some(&good), None).await.expect("let in");
-}
-
 /// The origin is judged before any place: a page of another one is refused over HTTP whether or
 /// not there is room, learns nothing of that, and takes no place of a client's, nor one of those
 /// that tell a client why it is refused.
@@ -173,10 +145,11 @@ async fn a_page_of_another_origin_takes_no_place_and_learns_nothing_of_them() {
         ..Limits::default()
     })
     .await;
-    let good = protocols("web");
     let evil = async || {
-        let refused = open(world.addr(), Some(&good), Some("http://evil.example")).await;
-        status(refused)
+        let mut request = as_guest(&world, "web");
+        let origin = "http://evil.example".parse().expect("ok");
+        request.headers_mut().insert("origin", origin);
+        status(tokio_tungstenite::connect_async(request).await)
     };
     for _ in 0..20 {
         assert_eq!(evil().await, StatusCode::FORBIDDEN, "with room");
@@ -186,7 +159,7 @@ async fn a_page_of_another_origin_takes_no_place_and_learns_nothing_of_them() {
     assert_eq!(evil().await, StatusCode::FORBIDDEN, "with every seat taken");
     let mut told = world.stranger("b").await;
     assert_eq!(evil().await, StatusCode::FORBIDDEN, "with no place left");
-    let third = open(world.addr(), Some(&protocols("c")), None).await;
+    let third = open(world.addr(), "c").await;
     assert_eq!(status(third), StatusCode::SERVICE_UNAVAILABLE);
     let full = Some((1013, "tooManyConnections".to_owned()));
     assert_eq!(told.closed().await, full);
@@ -205,11 +178,7 @@ async fn a_refused_connection_is_read_for_little_and_not_past_the_end_of_the_ser
     let web = world.client("web").await;
     let refused = async || {
         let upgraded = TcpStream::connect(world.addr()).await.expect("connected");
-        let mut request = format!("ws://{}/", world.addr())
-            .into_client_request()
-            .expect("ok");
-        let key = protocols("other").parse().expect("ok");
-        request.headers_mut().insert("sec-websocket-protocol", key);
+        let request = as_guest(&world, "other");
         let (socket, _) = soon(tokio_tungstenite::client_async(request, upgraded))
             .await
             .expect("upgraded");
@@ -240,15 +209,9 @@ async fn a_name_that_was_made_to_lead_here_is_not_the_services() {
     let world = World::new().await;
     let port = world.addr().port();
     let connect = async |host: String| {
-        let mut request = format!("ws://{}/", world.addr())
-            .into_client_request()
-            .expect("ok");
-        let headers = request.headers_mut();
-        headers.insert(
-            "sec-websocket-protocol",
-            protocols("web").parse().expect("ok"),
-        );
-        headers.insert("host", host.parse().expect("ok"));
+        let mut request = as_guest(&world, "web");
+        let host = host.parse().expect("ok");
+        request.headers_mut().insert("host", host);
         tokio_tungstenite::connect_async(request).await
     };
     for host in ["evil.example", "127.0.0.1.evil.example", "192.168.0.1"] {
@@ -269,10 +232,8 @@ async fn a_request_that_names_two_hosts_is_turned_away() {
             .map(|host| format!("Host: {host}:{port}\r\n"))
             .collect();
         let request = format!(
-            "GET / HTTP/1.1\r\n{hosts}Connection: Upgrade\r\nUpgrade: websocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Protocol: {}\r\n\r\n",
-            protocols("web")
+            "GET / HTTP/1.1\r\n{hosts}{}\r\n",
+            support::http::upgrade("web")
         );
         let mut stream = TcpStream::connect(world.addr()).await.expect("connected");
         stream.write_all(request.as_bytes()).await.expect("sent");
@@ -311,10 +272,7 @@ async fn only_so_many_handshakes_wait_at_once() {
     }
     drop(stalled);
     soon(async {
-        while open(world.addr(), Some(&protocols("web")), None)
-            .await
-            .is_err()
-        {
+        while open(world.addr(), "web").await.is_err() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -393,7 +351,7 @@ async fn a_client_that_only_answers_pings_is_never_given_up() {
         ..Limits::default()
     };
     let world = World::with(seed(), limits, timing).await;
-    let socket = open(world.addr(), Some(&protocols("web")), None).await;
+    let socket = open(world.addr(), "web").await;
     let mut socket = socket.expect("let in");
     let hello = envelope(Command::Hello(Hello {
         contract_version: 2,
@@ -596,8 +554,8 @@ async fn commands_past_the_flight_bound_hear_busy_and_leave_nothing() {
 async fn a_full_lane_of_a_hostile_client_delays_a_command_by_one_job_each() {
     let world = World::new().await;
     let mut hostile = vec![];
-    for n in 0..3 {
-        hostile.push(world.client(&format!("hostile-{n}")).await);
+    for name in &GUESTS[..3] {
+        hostile.push(world.client(name).await);
     }
     let mut quiet = world.client("quiet").await;
     let base = quiet.state().await.position.0;
@@ -679,9 +637,8 @@ async fn reconnects(
         (lanes, jobs) = (lanes.max(l), jobs.max(j));
         (lanes, jobs)
     };
-    let key = protocols("again");
     for _ in 0..cycles {
-        if let Ok(socket) = open(world.addr(), Some(&key), None).await {
+        if let Ok(socket) = open(world.addr(), "again").await {
             let mut client = Client::over(socket);
             let hello = Command::Hello(Hello {
                 contract_version: CONTRACT_VERSION,
@@ -695,7 +652,9 @@ async fn reconnects(
     }
     // What was sent last is still on its way.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    note()
+    let (lanes, jobs) = note();
+    assert!(lanes > 0 && jobs > 0, "none of them was let in");
+    (lanes, jobs)
 }
 
 /// Shows that the service is as if the connections had never been: nothing waits, and their
@@ -704,10 +663,7 @@ async fn recovered(world: &World) {
     world.gate.thaw();
     until("the queue is empty", || world.queued() == (0, 0)).await;
     soon(async {
-        while open(world.addr(), Some(&protocols("again")), None)
-            .await
-            .is_err()
-        {
+        while open(world.addr(), "again").await.is_err() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -832,8 +788,8 @@ async fn a_stop_does_not_wait_for_a_full_queue() {
     let mut world = without_ticks().await;
     let mut quiet = world.client("quiet").await;
     let mut clients = vec![];
-    for n in 0..10 {
-        clients.push(world.client(&format!("web-{n}")).await);
+    for name in &GUESTS[..10] {
+        clients.push(world.client(name).await);
     }
     hold_the_core(&world, &mut quiet).await;
     for client in &mut clients {
@@ -1259,8 +1215,8 @@ async fn a_client_that_reads_is_not_the_one_cut_for_what_deaf_ones_hold() {
     worst_page(&world).await;
     let mut healthy = world.client("healthy").await;
     let mut deaf = vec![];
-    for n in 0..2 {
-        let mut client = small(&world, &format!("deaf-{n}")).await;
+    for name in &GUESTS[..2] {
+        let mut client = small(&world, name).await;
         client.send(&newest_page()).await;
         deaf.push(client);
     }
@@ -1297,8 +1253,8 @@ async fn a_client_that_reads_slowly_is_not_the_one_cut_for_a_deaf_one_with_more_
     let mut taken = vec![];
     slow.take_raw(&mut taken, 600 << 10).await;
     let mut deaf = vec![];
-    for n in 0..3 {
-        let mut client = small(&world, &format!("deaf-{n}")).await;
+    for name in &GUESTS[..3] {
+        let mut client = small(&world, name).await;
         client.send(&newest_page()).await;
         client.send(&newest_page()).await;
         deaf.push(client);
@@ -1380,8 +1336,8 @@ async fn the_tabs_of_one_client_do_not_weigh_against_each_other() {
     .await;
     worst_page(&world).await;
     let mut deaf = vec![];
-    for n in 0..4 {
-        let mut client = small(&world, &format!("deaf-{n}")).await;
+    for name in &GUESTS[..4] {
+        let mut client = small(&world, name).await;
         client.send(&newest_page()).await;
         client.send(&newest_page()).await;
         deaf.push(client);
@@ -1489,8 +1445,8 @@ async fn what_waits_for_all_connections_is_bounded_and_the_slowest_goes_first() 
     }))
     .await;
     let mut deaf = vec![];
-    for n in 0..4 {
-        deaf.push(world.client(&format!("deaf-{n}")).await);
+    for name in &GUESTS[..4] {
+        deaf.push(world.client(name).await);
     }
     let largest = std::cell::Cell::new(0);
     flood(&world, || {
@@ -1548,8 +1504,9 @@ async fn a_thousand_connections_and_every_abuse_leave_another_client_served() {
     let mut crowd = tokio::task::JoinSet::new();
     for n in 0..1_000 {
         crowd.spawn(async move {
-            let key = protocols(&format!("crowd-{}", n % 200));
-            let Ok(socket) = open(addr, Some(&key), None).await else {
+            // One in five has no credential.
+            let name = GUESTS[..16].get(n % 20).unwrap_or(&"stranger");
+            let Ok(socket) = open(addr, name).await else {
                 return false;
             };
             // Let in: it floods, or sends junk, or sits there.

@@ -219,7 +219,6 @@ pub(crate) async fn start<E: Engine>(
         store.seed(&seed.unwrap_or_else(empty))?;
     }
     let mut options = Options::new(config.listen);
-    options.origins = config.origins;
     options.web = web;
     options.bots = config.bots;
     options.on_step = on_step;

@@ -156,8 +156,7 @@ fn another_program_runs_the_service_with_its_own_engine() {
         let install = install(json!({ "start": "now", "more": [1, null] }));
         let service = serving(&install).await;
         let addr = service.addr();
-        let mut client = Client::connect(addr, "web").await;
-        client.hello().await;
+        let mut client = install.let_in(&service, "web").await.client(addr).await;
         while client.state().await.bots[0].activity != BotActivity::Working {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

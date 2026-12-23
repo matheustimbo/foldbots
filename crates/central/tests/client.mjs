@@ -1,13 +1,19 @@
 // A client of the service in another language, over the contract's generated TypeScript package
 // (packages/client-contract-ts). `program.rs` starts the service with the lab's bots and runs
 //
-//   node client.mjs ws://127.0.0.1:<port>/
+//   node client.mjs ws://127.0.0.1:<port>/ <the control socket>
+//
+// Each device gets in by a link it asks for at that socket, as the computer's own command does. No code and
+// no token is printed.
 //
 // Every frame goes through the package's own decoder. Each check prints a line; the last line is
 // a JSON summary. A failed check ends the run with an error.
 
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { request } from "node:http";
+import { connect } from "node:net";
+import { createInterface } from "node:readline";
 import {
   CONTRACT_VERSION,
   ChannelId,
@@ -17,8 +23,7 @@ import {
   encodeMessageState,
 } from "../../../packages/client-contract-ts/src/index.ts";
 
-const url = process.argv[2];
-const newKey = () => `foldbots.key.${randomBytes(24).toString("base64url")}`;
+const [url, control] = process.argv.slice(2);
 const newId = () => CommandId(randomBytes(18).toString("base64url"));
 let passed = 0;
 const check = async (name, run) => {
@@ -27,12 +32,43 @@ const check = async (name, run) => {
   console.log(`ok ${name}`);
 };
 
+/** Asks for a link, and gives its code. The link lives until `end`. */
+async function link() {
+  const call = connect(control);
+  call.write('{"order":"pair"}\n');
+  for await (const line of createInterface({ input: call })) {
+    const told = JSON.parse(line);
+    assert.equal(told.told, "link");
+    return { code: told.code, end: () => call.destroy() };
+  }
+  throw new Error("the control socket gave no link");
+}
+
+/** Lets a new device in: the headers and the subprotocols that open its connections. */
+async function letIn(name) {
+  const key = randomBytes(24).toString("base64url");
+  const { code, end } = await link();
+  const answer = await new Promise((resolve, reject) => {
+    const post = request(new URL("/pair", url.replace("ws:", "http:")), { method: "POST" });
+    post.on("error", reject);
+    post.on("response", async (response) => {
+      const body = await response.toArray();
+      resolve({ status: response.statusCode, body: Buffer.concat(body).toString() });
+    });
+    post.end(JSON.stringify({ code, name, key }));
+  });
+  end();
+  assert.equal(answer.status, 200);
+  const { clientId, token } = JSON.parse(answer.body);
+  return { clientId, protocols: ["foldbots", `foldbots.key.${key}`], headers: { authorization: `Bearer ${token}` } };
+}
+
 /** One connection: what it received, in order, and a way to wait for more. */
 class Connection {
-  constructor(key) {
+  constructor({ protocols, headers }) {
     this.frames = [];
     this.waiting = [];
-    this.socket = new WebSocket(url, ["foldbots", key]);
+    this.socket = new WebSocket(url, { protocols, headers });
     this.closed = new Promise((resolve) => {
       this.socket.addEventListener("close", (e) => resolve([e.code, e.reason]));
     });
@@ -88,8 +124,8 @@ const newestPage = { type: "readMessages", channelId };
 const post = (text) => ({ type: "postMessage", channelId, text, attachments: [] });
 const shown = (m) => ({ id: m.messageId, text: m.text, state: encodeMessageState(m.state) });
 
-const key = newKey();
-let connection = new Connection(key);
+const own = await letIn("connection");
+let connection = new Connection(own);
 let clientId;
 
 await check("connects and is welcomed", async () => {
@@ -97,6 +133,7 @@ await check("connects and is welcomed", async () => {
   assert.equal(welcome.type, "welcome");
   assert.equal(connection.socket.protocol, "foldbots");
   clientId = welcome.clientId;
+  assert.equal(clientId, own.clientId);
 });
 
 await check("reads the state and a page", async () => {
@@ -107,7 +144,12 @@ await check("reads the state and a page", async () => {
   assert.deepEqual(page.messages.map((m) => m.text), ["Good morning", "Can you fix the HEIC test?"]);
 });
 
-const steady = new Connection(newKey());
+await check("is kept out without its credential", async () => {
+  const stranger = new Connection({ protocols: own.protocols });
+  await assert.rejects(stranger.opened);
+});
+
+const steady = new Connection(await letIn("steady"));
 await steady.hello();
 
 let postId;
@@ -124,7 +166,7 @@ await check("posts, and drops while the reply streams in", async () => {
 });
 
 await check("comes back to the state of a client that never dropped", async () => {
-  connection = new Connection(key);
+  connection = new Connection(own);
   assert.equal((await connection.hello()).clientId, clientId);
   // It never learned whether the post was applied, say: it sends it again.
   assert.deepEqual(await connection.ask(post("Olá 🌍, how are the tests?"), postId), {
@@ -215,7 +257,7 @@ await check("marks what it read", async () => {
 });
 
 await check("is refused in words", async () => {
-  const early = new Connection(newKey());
+  const early = new Connection(await letIn("early"));
   await early.opened;
   assert.deepEqual(await early.ask({ type: "readState" }), { type: "commandRejected", reason: "helloFirst" });
   early.socket.close();
