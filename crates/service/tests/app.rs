@@ -514,7 +514,9 @@ async fn a_path_the_engine_said_is_the_owners_is_no_bots_folder() {
     let config = app.lab.config(&app.file);
     let owners = app.folder("engine-keeps");
     let engine = LabEngine::default();
-    { config.owner.clone() }
+    config
+        .owner
+        .clone()
         .check("engine folder", &owners, service::config::OwnerKind::Folder)
         .unwrap();
     let mut node = Node::start(config, engine.clone()).await.unwrap();
@@ -1092,11 +1094,13 @@ fn all_known(app: &App, engine: &LabEngine, at: &str) {
         let Ok(entries) = std::fs::read_dir(app.lab.root.join(folder)) else {
             return BTreeSet::new();
         };
-        { entries.flatten() }
+        entries
+            .flatten()
             .map(|e| e.file_name().into_string().unwrap())
             .collect()
     };
-    let known: BTreeSet<String> = { names("fb/node/bots").into_iter() }
+    let known: BTreeSet<String> = names("fb/node/bots")
+        .into_iter()
         .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
         .collect();
     let places = names("fb/bots");

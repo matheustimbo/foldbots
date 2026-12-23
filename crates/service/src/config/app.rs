@@ -114,7 +114,10 @@ impl App {
         let fail = |what: String| ConfigError(format!("the app section: {what}"));
         let (home, mould) = (file.home, file.bot);
         let named = MADE_FOR_EACH.iter().chain(&SERVICE_OWNED);
-        if let Some(field) = { named }.find(|field| mould.launch.contains_key(**field)) {
+        if let Some(field) = named
+            .into_iter()
+            .find(|field| mould.launch.contains_key(**field))
+        {
             return Err(fail(format!(
                 "bot.launch names {field:?}, which the node makes for each bot"
             )));
@@ -275,7 +278,10 @@ impl Config {
         }
         let all = others.iter().flat_map(|other| &other.places);
         let owner = Owner {
-            places: { self.owner.places.iter() }
+            places: self
+                .owner
+                .places
+                .iter()
                 .chain(all)
                 .chain(&claim.places)
                 .cloned()

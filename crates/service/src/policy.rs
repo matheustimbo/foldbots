@@ -160,7 +160,9 @@ mod tests {
 
     fn alone(joint: &Joint) -> Vec<String> {
         let policy = joint.read().unwrap();
-        { policy.publishing_alone().into_iter() }
+        policy
+            .publishing_alone()
+            .into_iter()
             .map(|bot| bot.as_str().to_owned())
             .collect()
     }

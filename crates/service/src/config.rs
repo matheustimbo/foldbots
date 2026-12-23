@@ -942,7 +942,9 @@ impl Config {
             places,
             known: Arc::default(),
         };
-        let mut login_folders: Vec<PathBuf> = { file.bots.iter() }
+        let mut login_folders: Vec<PathBuf> = file
+            .bots
+            .iter()
             .flat_map(|bot| {
                 let home = bot.launch.get("home").and_then(Value::as_str);
                 login_folders_of(bot.claude_config_dir.as_ref(), home.map(Path::new))

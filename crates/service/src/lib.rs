@@ -404,10 +404,12 @@ impl<E: Engine + Provision> Node<E> {
             app = Some(bots);
         }
         let app_on_login = app.as_ref().is_some_and(|app| app.app().on_login());
-        let steps = { app.as_ref() }
+        let steps = app
+            .as_ref()
             .map(|app| app.app().steps.clone())
             .unwrap_or_default();
-        let rules = { from_app.iter() }
+        let rules = from_app
+            .iter()
             .filter_map(|bot| Some((bot.id.clone(), app.as_ref()?.mode(bot.id.as_str())?)))
             .collect();
         let joint = Arc::new(Joint::new(
@@ -566,7 +568,9 @@ fn is_ours(run: &Path, bot: &BotId, start: &ProviderStart) -> bool {
 
 /// Why `bot` does not run while the engine lists a registration of its name that is not this node's.
 fn another_program(run: &Path, listed: &[(BotId, ProviderStart)], bot: &BotId) -> Option<String> {
-    let (_, start) = { listed.iter() }.find(|(b, start)| b == bot && !is_ours(run, b, start))?;
+    let (_, start) = listed
+        .iter()
+        .find(|(b, start)| b == bot && !is_ours(run, b, start))?;
     Some(format!(
         "the engine holds a registration under this bot's name that this node cannot prove its own \
          (it starts {}): it is left as it is",

@@ -201,7 +201,8 @@ impl AppBots {
         order.sort_by_key(|bot| matches!(&known[bot], Ok(record) if record.state == State::Held));
         let mut bots = AppBots {
             records,
-            known: { known.into_iter() }
+            known: known
+                .into_iter()
                 .map(|(bot, record)| (bot, Known::of(record)))
                 .collect(),
         };
@@ -250,14 +251,19 @@ impl AppBots {
         may_publish(app, record.now.publishes)?;
         // One that was for good and lost its places is not given empty ones in silence.
         if record.state == State::Held {
-            { self.records.make_places(bot, *generation) }.map_err(No::Stays)?;
+            self.records
+                .make_places(bot, *generation)
+                .map_err(No::Stays)?;
         }
-        { config.judge(app, &claim, &self.others(bot)) }.map_err(No::Refused)
+        config
+            .judge(app, &claim, &self.others(bot))
+            .map_err(No::Refused)
     }
 
     /// What every bot from the app but `bot` has.
     fn others(&self, bot: &str) -> Vec<&Claim> {
-        { self.known.iter() }
+        self.known
+            .iter()
             .filter(|(other, _)| *other != bot)
             .filter_map(|(_, known)| known.claim.as_ref())
             .collect()
@@ -284,7 +290,8 @@ impl AppBots {
 
     /// The bots whose removal a stop cut short.
     pub(crate) fn unfinished(&self) -> Vec<String> {
-        { self.known.iter() }
+        self.known
+            .iter()
             .filter_map(|(bot, known)| Some((bot, known.record.as_ref().ok()?)))
             .filter(|(_, record)| record.state == State::Leaving { forgetting: true })
             .map(|(bot, _)| bot.clone())
@@ -524,7 +531,7 @@ impl<E: Engine + Provision> Node<E> {
         match &started {
             Ok(()) => self.refused.retain(|refusal| refusal.bot != bot),
             Err(no) => {
-                if let Some(known) = { self.app.as_mut() }.and_then(|app| app.known.get_mut(bot)) {
+                if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
                     known.why = no.to_string();
                 }
             }

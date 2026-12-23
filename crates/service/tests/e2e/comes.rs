@@ -79,7 +79,8 @@ fn ask(world: &mut World, line: &str) -> String {
     let mut answer = None;
     let answered = eventually(Duration::from_secs(60), || {
         let log = world.log();
-        answer = { log[before..].lines() }
+        answer = log[before..]
+            .lines()
             .find_map(|l| l.strip_prefix(&format!("{line}: ")).map(str::to_owned));
         answer.is_some()
     });
@@ -143,7 +144,9 @@ pub fn a_third_bot_comes_and_goes() {
 
     let mut children = decoys(&world);
     let counts = |world: &World| -> Vec<u64> {
-        { world.bots.iter() }
+        world
+            .bots
+            .iter()
             .map(|bot| decoy_status(bot).unwrap().0)
             .collect()
     };
@@ -195,7 +198,8 @@ pub fn a_third_bot_comes_and_goes() {
 
 fn running(bot: &Bot) -> Child {
     let mark = format!("decoy-mark-{}", nonce());
-    let child = { bot.command(&["calling-decoy", &bot.name, &mark]) }
+    let child = bot
+        .command(&["calling-decoy", &bot.name, &mark])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
