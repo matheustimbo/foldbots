@@ -9,13 +9,14 @@
 //! |---|---|
 //! | waits | takes it back: that instance got nothing. This comes before any interrupt, which lets what waits begin |
 //! | began | interrupts it, and only it. That instance may still have got nothing: what is told is what T3 Code says became of it |
-//! | ended without having begun, and not by this program | nothing, and tells nothing: that instance got nothing |
+//! | ended without having begun, and not by this program | nothing, and tells nothing: that instance got nothing of the conversation |
 //! | ended before this program looked, as while it was off or reconnecting | nothing is left to stop but what it left in the background |
 //!
 //! Each other is told on the terminal, once, unless its thread was deleted before this program looked:
 //! no turn of it can be read then, and only the deletion is told. A turn is judged by the instance it
 //! names, so one that names none, or does not read, is not taken for the bot's. What it said is not
-//! shown in the app.
+//! shown in the app. While what T3 Code sends by itself waits, it is judged by the instance the thread
+//! is on: T3 Code begins it there.
 //!
 //! After a start of this program, a turn that ended before is told again unless the app has something
 //! the bot said in a later one: nothing keeps what the terminal said.
@@ -36,7 +37,7 @@ use tokio::time::Instant;
 use super::desk::{self, At, Desk, Waits};
 use super::link::{Held, Link, Place, Trouble, View};
 use super::sight::{Sight, SubscribeSight};
-use super::story::{Note, Stands, Story};
+use super::story::{Note, Stands, Story, Stranger};
 use super::teller::Teller;
 use crate::client::Subscription;
 use crate::ids::{RunId, ThreadId};
@@ -366,47 +367,68 @@ impl<'a> Thread<'a> {
     /// once. One that waits is taken back, before anything else is done: as soon as the turn before
     /// it is stopped, it begins. One that ended while this program did not look is told all the same:
     /// the wall was open.
+    ///
+    /// What stands in the way of one does not keep the others from being ended: to leave the one that
+    /// runs would be worse than to let one that waits begin, which is then stopped.
     async fn end_foreign_turns(&mut self, teller: &Teller<'_>) -> Result<(), Trouble> {
-        for stranger in self.story.strangers() {
-            let over = stranger.stands == Stands::Over;
-            let Some(run) = stranger.id else {
-                if stranger.stands != Stands::Never {
-                    self.end_nameless(over).await?;
-                }
-                continue;
-            };
-            let about = format!("turn {}", run.as_str());
-            if over && self.place.was_told(&about) {
-                continue;
-            }
-            if over && self.is_old(stranger.ended_at.as_deref(), teller).await {
-                self.place.count_as_told(about);
-                continue;
-            }
-            let line = match stranger.stands {
-                Stands::Waits if self.end(&run).await? => {
-                    "a message in its thread waited for another provider instance than its own, \
-                     outside its confinement, and was taken back. In T3 Code, write in its thread \
-                     only with its own instance picked"
-                        .to_owned()
-                }
-                Stands::Begins => {
-                    // Whether that instance got anything of it shows when it ended.
-                    self.end(&run).await?;
-                    continue;
-                }
-                Stands::Never if self.was_ended(&run) => {
-                    "a message in its thread was for another provider instance than its own, \
-                     outside its confinement, and was stopped before it began: that instance got \
-                     nothing. In T3 Code, write in its thread only with its own instance picked"
-                        .to_owned()
-                }
-                Stands::Runs if self.end(&run).await? => ran_elsewhere(true),
-                Stands::Over => ran_elsewhere(self.was_ended(&run) || self.end(&run).await?),
-                Stands::Waits | Stands::Runs | Stands::Never => continue,
-            };
-            self.place.tell_once(about, &line);
+        let about = self.about.as_ref();
+        let on = about.map(|about| about.model_selection.instance_id.clone());
+        let mut all = Ok(());
+        for stranger in self.story.strangers(on.as_ref()) {
+            all = all.and(self.end_foreign_turn(stranger, teller).await);
         }
+        all
+    }
+
+    async fn end_foreign_turn(
+        &mut self,
+        stranger: Stranger,
+        teller: &Teller<'_>,
+    ) -> Result<(), Trouble> {
+        let over = stranger.stands == Stands::Over;
+        let Some(run) = stranger.id else {
+            if stranger.stands != Stands::Never {
+                self.end_nameless(over).await?;
+            }
+            return Ok(());
+        };
+        let about = format!("turn {}", run.as_str());
+        if over && self.place.was_told(&about) {
+            return Ok(());
+        }
+        if over && self.is_old(stranger.ended_at.as_deref(), teller).await {
+            self.place.count_as_told(about);
+            return Ok(());
+        }
+        let line = match stranger.stands {
+            Stands::Waits if self.end(&run).await? => if stranger.by_itself {
+                "something T3 Code tells the bot by itself, as that a task the bot gave away is \
+                 over, waited in its thread for another provider instance than its own, outside its \
+                 confinement, and was taken back. The bot does not hear of it from T3 Code: write \
+                 to it if it should go on"
+            } else {
+                "a message in its thread waited for another provider instance than its own, \
+                 outside its confinement, and was taken back. In T3 Code, write in its thread \
+                 only with its own instance picked"
+            }
+            .to_owned(),
+            Stands::Begins => {
+                // Whether that instance got anything of it shows when it ended.
+                self.end(&run).await?;
+                return Ok(());
+            }
+            Stands::Never if self.was_ended(&run) => {
+                "a message in its thread was for another provider instance than its own, \
+                 outside its confinement, and was stopped before it began: that instance got \
+                 nothing of the conversation. In T3 Code, write in its thread only with its own \
+                 instance picked"
+                    .to_owned()
+            }
+            Stands::Runs if self.end(&run).await? => ran_elsewhere(true),
+            Stands::Over => ran_elsewhere(self.was_ended(&run) || self.end(&run).await?),
+            Stands::Waits | Stands::Runs | Stands::Never => return Ok(()),
+        };
+        self.place.tell_once(about, &line);
         Ok(())
     }
 

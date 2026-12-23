@@ -6,6 +6,7 @@ use crate::ids::{
 };
 use crate::secret::SignedPath;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -223,6 +224,37 @@ pub struct Message {
     pub created_by: Actor,
     pub creation_source: CreationSource,
     pub attachments: Vec<Attachment>,
+    #[serde(default, deserialize_with = "is_true")]
+    follows_thread_selection: bool,
+    /// It says that a delegated task is over.
+    #[serde(default, rename = "delegatedCompletion", deserialize_with = "is_there")]
+    of_a_task: bool,
+    #[serde(default, rename = "notification", deserialize_with = "is_of_a_monitor")]
+    of_a_monitor: bool,
+}
+
+// These read any shape: a new one must not hide the message.
+
+fn is_true<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(value)? == true)
+}
+
+fn is_there<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(!Value::deserialize(value)?.is_null())
+}
+
+fn is_of_a_monitor<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(value)?["source"]["kind"] == "monitor")
+}
+
+impl Message {
+    /// Whether its turn, while it waits, begins on the instance the thread is on by then, and not on
+    /// the one the turn's record names. So it is with what T3 Code sends by itself.
+    pub fn follows_the_thread(&self) -> bool {
+        let of_the_provider =
+            self.created_by == Actor::Agent && self.creation_source == CreationSource::Provider;
+        self.follows_thread_selection || self.of_a_task || self.of_a_monitor && !of_the_provider
+    }
 }
 
 /// A file on a message. The same shape goes out on `message.dispatch` and comes back in a

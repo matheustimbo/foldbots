@@ -736,17 +736,9 @@ async fn what_waits_for_another_instance_behind_a_turn_there_never_begins() {
     let server = lab.server().await;
     server.says(RAN_ELSEWHERE).await;
     server.says("and was taken back").await;
-    let done = lab.t3.state().done.clone();
-    let ends = ["queued-run.cancel", "run.interrupt"];
-    let ends = done
-        .iter()
-        .filter(|c| ends.iter().any(|kind| c["type"] == *kind));
-    let ends: Vec<_> = ends
-        .map(|c| (c["type"].clone(), c["runId"].clone()))
-        .collect();
     let end = |kind: &str, run: &str| (json!(kind), json!(run));
     assert_eq!(
-        ends,
+        ends(&lab),
         [
             end("queued-run.cancel", "run-3"),
             end("run.interrupt", "run-2")
@@ -765,6 +757,106 @@ async fn what_waits_for_another_instance_behind_a_turn_there_never_begins() {
     assert_eq!(stand, ["completed", "interrupted", "cancelled", "starting"]);
     let said = clean(server.stop().await);
     assert_eq!(said.matches(RAN_ELSEWHERE).count(), 1, "{said}");
+}
+
+/// The turns this program ended, and how.
+fn ends(lab: &Lab) -> Vec<(Value, Value)> {
+    let kinds = ["queued-run.cancel", "run.interrupt"];
+    let state = lab.t3.state();
+    let ends = state.done.iter();
+    let ends = ends.filter(|c| kinds.iter().any(|kind| c["type"] == *kind));
+    ends.map(|c| (c["type"].clone(), c["runId"].clone()))
+        .collect()
+}
+
+/// What T3 Code sends by itself begins where the thread is by then, whatever the record of its turn
+/// says.
+#[tokio::test]
+async fn what_t3_code_sends_by_itself_does_not_begin_on_another_instance() {
+    let lab = Lab::new().await;
+    let (server, _) = lab.at_work().await;
+    clean(server.kill().await);
+    let notice = |id: &str| json!({ "type": "message.dispatch", "messageId": id, "text": "4711" });
+    lab.t3.other("c1", says("codex", "away")).expect("taken");
+    lab.t3.other("c2", notice("notice")).expect("taken");
+    lab.t3.run(1, "completed");
+    lab.t3.run(2, "running");
+    let thread = lab.t3.thread();
+    let waits = lab.t3.state().threads[&thread].runs[2].clone();
+    assert_eq!(waits["providerInstanceId"], instance("lia"));
+    let server = lab.server().await;
+    let line = "something T3 Code tells the bot by itself";
+    server.says(line).await;
+    server.says("was put back on its own").await;
+    let end = |kind: &str, run: &str| (json!(kind), json!(run));
+    let ended = [
+        end("queued-run.cancel", "run-3"),
+        end("run.interrupt", "run-2"),
+    ];
+    assert_eq!(ends(&lab), ended);
+
+    // On the bot's own instance it is the bot's.
+    let own = says(&instance("lia"), "own");
+    lab.t3.other("c3", own).expect("taken");
+    lab.t3.run(4, "running");
+    lab.t3.other("c4", notice("another")).expect("taken");
+    // Long enough for the program to see that it waits.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.t3.run(4, "completed");
+    lab.t3.run(5, "running");
+    assert_eq!(ends(&lab), ended);
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(line).count(), 1, "{said}");
+    assert_eq!(said.matches(RAN_ELSEWHERE).count(), 1, "{said}");
+    assert!(!said.contains("4711"), "{said}");
+}
+
+/// Whatever keeps one that waits from being taken back, the turn that runs elsewhere is stopped. The
+/// one that waited begins then, and is stopped too.
+#[tokio::test]
+async fn a_turn_elsewhere_is_stopped_also_when_what_waits_cannot_be_taken_back() {
+    let lab = Lab::new().await;
+    let (server, _) = lab.at_work().await;
+    clean(server.kill().await);
+    lab.t3.run(1, "completed");
+    lab.t3.other("c1", says("codex", "away")).expect("taken");
+    lab.t3.run(2, "running");
+    lab.t3.other("c2", says("codex", "too")).expect("taken");
+    lab.t3.state().garbled = Some("queued-run.cancel".into());
+    let server = lab.server().await;
+    server.says(STOPPED_EARLY).await;
+    server
+        .says("bot lia: T3 Code said something this program does not read")
+        .await;
+    assert_eq!(interrupts(&lab), ["run-2", "run-3"]);
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(RAN_ELSEWHERE).count(), 1, "{said}");
+}
+
+/// Only what this program stopped is told as stopped. A turn that failed by itself before it began gave
+/// that instance nothing.
+#[tokio::test]
+async fn a_turn_elsewhere_that_fails_by_itself_before_it_began_is_not_told() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    let end = "run.interrupt";
+    let why = vec!["Run x is not interruptible.".to_owned(); 100];
+    lab.t3.state().refuse.insert(end.into(), why);
+    lab.t3.foreign(2, "starting", "codex");
+    lab.t3
+        .until(|state| state.refused.iter().any(|c| c["type"] == end))
+        .await;
+    lab.t3.foreign(2, "failed", "codex");
+    // What was sent since is answered, so that all before it was read.
+    owner.write("lia", "two").await;
+    lab.t3.until_asked(2).await;
+    lab.t3.run(3, "running");
+    lab.t3.say(3, "m3", "here", false);
+    lab.t3.run(3, "completed");
+    owner.until_reads_just("lia", &[Said::whole("here")]).await;
+    let said = clean(server.stop().await);
+    assert!(!said.contains("another provider instance"), "{said}");
 }
 
 /// It had not begun when this program looked, and it had when T3 Code took the interrupt. What is told is
@@ -914,6 +1006,24 @@ async fn a_turn_elsewhere_without_an_id_that_ended_stops_nothing() {
     assert_eq!(run["status"], "running");
     let said = clean(server.stop().await);
     assert_eq!(said.matches(ENDED_BEFORE).count(), 1, "{said}");
+}
+
+/// The same of one that never began, and there is nothing to tell.
+#[tokio::test]
+async fn a_turn_elsewhere_without_an_id_that_never_began_stops_nothing() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    let nameless = json!({ "id": null, "providerInstanceId": "codex", "status": "interrupted" });
+    lab.t3.tell("run.updated", nameless);
+    lab.t3.say(1, "m1", "on it", true);
+    owner
+        .until_reads_just("lia", &[Said::growing("on it")])
+        .await;
+    assert!(lab.t3.done("thread.stop").is_empty());
+    let run = lab.t3.state().threads.values().next().expect("it").runs[0].clone();
+    assert_eq!(run["status"], "running");
+    let said = clean(server.stop().await);
+    assert!(!said.contains("another provider instance"), "{said}");
 }
 
 /// It ran, and maybe to its end, while this program was off or had no connection. The owner hears of

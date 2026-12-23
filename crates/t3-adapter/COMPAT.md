@@ -537,11 +537,22 @@ command, and hold a message of the owner's. It is sent only for a turn that come
 0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
 
 An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
-another instance before it interrupts one.
+another instance before it interrupts one. When T3 Code gives no answer to that which can be read, the
+connector interrupts all the same: the one that waited then begins, and is stopped too.
+
+**A turn that was taken back counts as the last one** (read in the source). After that, T3 Code refuses
+to interrupt the turn before it once that one is over, also when it left something in the background.
+The connector then tells that the turn ended before it could be stopped, and what is left there runs on
+until someone stops it in T3 Code. It takes a turn elsewhere that is over, with something in the
+background and another that waits behind it, which T3 Code lets begin by itself unless it is held.
 
 T3 Code writes `startedAt` with the status `running`, before it gives the turn to the provider, and
-gives it nothing when the turn is no longer `starting` by then (read in the source). A turn that ended
-without one gave its instance nothing. (`a_turn_that_never_began_gave_its_instance_nothing`)
+gives it nothing of the conversation when the turn is no longer `starting` by then (read in the
+source). A turn that ended without one gave its instance no word of the thread.
+(`a_turn_that_never_began_gave_its_instance_nothing`) **It is not true that nothing happened there**:
+T3 Code opens or resumes the session of that instance, in the folder and the mode of the thread, while
+the turn is still `starting` (read in the source). Not verified: whether to open one runs anything from
+the bot's folder, as a hook or a tool server that a file there names.
 
 A refusal is for ever under its id, so each later try goes under the next of the chain.
 
@@ -588,10 +599,20 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   turn that goes on after a restart runs on the instance of the one that was cut, and does not go on
   when the thread is on another by then. The connector keeps the thread on the bot's instance.
   (`what_begins_without_the_owner_runs_on_the_bots_instance`)
+- **What T3 Code sends by itself while another turn runs.** The end of a delegated task, the notice of
+  a monitor and a scheduled task without a selection of its own wait like a message. The record of
+  their turn names the instance the thread was on when they came, and T3 Code begins them on the one it
+  is on by then: `queuedRunModelSelection` (read in the source). The message says which these are, by
+  `delegatedCompletion`, `followsThreadSelection`, or a `notification` of a monitor that the provider
+  did not write. While the thread is on another instance, the connector takes them back before it
+  interrupts the turn there, and says so on the terminal. **The bot is then not woken by them.** That
+  T3 Code does so with a real one waits for a run:
+  `what_t3_code_sends_by_itself_behind_a_turn_elsewhere_never_begins`.
 - **A message for another instance**, from any client with `orchestration:operate`. The provider
   there gets the whole conversation with it, and works without the bot's confinement in the mode the
   thread has, which is `full-access`. The thread itself moves to that instance when the turn begins.
-  The connector takes such a message back while it waits, also one that T3 Code held over a restart.
+  The connector takes such a message back while it waits, also one that T3 Code held over a restart, and
+  with it every other turn that waits for another instance or would begin on one.
   One that begins at once is stopped as soon as the connector sees it, and by then the conversation may
   be out and something done. **While the connector is off, or has no connection, nothing stops it**: the
   turn can run to its end, and others after it. Nothing in this program closes that. At the next

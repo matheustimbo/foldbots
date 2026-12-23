@@ -40,6 +40,8 @@ pub(super) enum Note {
 pub(super) struct Stranger {
     pub id: Option<RunId>,
     pub stands: Stands,
+    /// T3 Code sent what it answers by itself, and begins it on the instance the thread is on.
+    pub by_itself: bool,
     pub ended_at: Option<String>,
 }
 
@@ -47,12 +49,12 @@ pub(super) struct Stranger {
 pub(super) enum Stands {
     /// That instance got nothing yet.
     Waits,
-    /// It waits no longer, and that instance still got nothing: T3 Code writes when a turn started
-    /// just before it gives the turn to its provider.
+    /// It waits no longer, and that instance still got nothing of the conversation: T3 Code writes
+    /// when a turn started just before it gives the turn to its provider.
     Begins,
     Runs,
     Over,
-    /// It ended before that instance got anything.
+    /// It ended before that instance got anything of the conversation.
     Never,
 }
 
@@ -98,6 +100,8 @@ pub(super) struct Story {
     failures: HashMap<RunId, FailureClass>,
     /// The turns whose failure and whose hold were noted.
     noted: HashSet<RunId>,
+    /// The messages whose turn begins where the thread is by then.
+    follow: HashSet<MessageId>,
     /// The requests whose answer may not have reached the bot, and their turns.
     unconfirmed: Vec<(RuntimeRequestId, Option<RunId>)>,
     unread: HashMap<Record, Unread>,
@@ -123,6 +127,7 @@ impl Story {
             rests: BotActivity::Idle,
             failures: HashMap::new(),
             noted: HashSet::new(),
+            follow: HashSet::new(),
             unconfirmed: Vec::new(),
             unread: HashMap::new(),
             settled: HashSet::new(),
@@ -163,7 +168,13 @@ impl Story {
                     self.unconfirmed.push((request, run_id));
                 }
             }
-            TurnChange::Message(_) | TurnChange::Tool(_) | TurnChange::Request(_) => {}
+            TurnChange::Message(message) if message.follows_the_thread() => {
+                self.follow.insert(message.id);
+            }
+            TurnChange::Message(message) => {
+                self.follow.remove(&message.id);
+            }
+            TurnChange::Tool(_) | TurnChange::Request(_) => {}
         }
         Vec::new()
     }
@@ -241,10 +252,21 @@ impl Story {
         turns.filter(|(id, _)| !id.as_ref().is_some_and(|id| self.at.contains_key(id)))
     }
 
-    /// The turns that are not the bot's, those that wait first: T3 Code begins the next of them as
-    /// soon as the one that runs is stopped.
-    pub fn strangers(&self) -> Vec<Stranger> {
-        let strangers = self.all().filter(|(_, told)| !self.owns(told));
+    /// Whether the turn, while it waits, begins on the instance the thread is on by then.
+    fn follows_the_thread(&self, run: Option<&RunId>) -> bool {
+        let at = run.and_then(|run| self.at.get(run));
+        at.is_some_and(|at| self.follow.contains(&self.turns[*at].run.message_id))
+    }
+
+    /// The turns that are not the bot's, or would not be once they begin, with the thread on the
+    /// instance `on`. Those that wait come first: T3 Code begins the next of them as soon as the one
+    /// that runs is stopped.
+    pub fn strangers(&self, on: Option<&ProviderInstanceId>) -> Vec<Stranger> {
+        let away = on.is_some_and(|on| *on != self.own);
+        let strangers = self.all().filter(|(id, told)| {
+            let waits = told.status == Some(RunStatus::Queued);
+            !self.owns(told) || away && waits && self.follows_the_thread(id.as_ref())
+        });
         let stands = |told: &Told| match &told.status {
             Some(RunStatus::Queued) => Stands::Waits,
             Some(RunStatus::Completed) => Stands::Over,
@@ -256,6 +278,7 @@ impl Story {
             _ => Stands::Runs,
         };
         let told = strangers.map(|(id, told)| Stranger {
+            by_itself: self.follows_the_thread(id.as_ref()),
             id,
             stands: stands(&told),
             ended_at: told.completed_at,
@@ -787,7 +810,7 @@ mod tests {
         for (run, stands) in strange {
             let mut story = Story::new(own());
             sees(&mut story, event_of("run.updated", run.clone()));
-            let found: Vec<_> = story.strangers().iter().map(|s| s.stands).collect();
+            let found: Vec<_> = story.strangers(None).iter().map(|s| s.stands).collect();
             assert_eq!(found, Vec::from_iter(stands), "{run}");
             let id = run["id"].as_str().expect("an id");
             let said = json!({ "kind": "event", "event": {
@@ -802,10 +825,10 @@ mod tests {
         sees(&mut story, event_of("run.updated", known.clone()));
         let hidden = json!({ "id": "r", "status": "completed" });
         sees(&mut story, event_of("run.updated", hidden));
-        assert_eq!(story.strangers(), []);
+        assert_eq!(story.strangers(None), []);
         let moved = json!({ "id": "r", "status": "running", "providerInstanceId": "other" });
         sees(&mut story, event_of("run.updated", moved));
-        assert_eq!(story.strangers()[0].stands, Stands::Runs);
+        assert_eq!(story.strangers(None)[0].stands, Stands::Runs);
     }
 
     #[test]
@@ -819,10 +842,60 @@ mod tests {
         turns[3]["id"] = json!("last");
         let mut story = Story::new(own());
         snapshot(&mut story, &turns, &[], &[]);
-        let strangers = story.strangers();
+        let strangers = story.strangers(None);
         let ids = strangers.iter().filter_map(|s| s.id.as_ref());
         let ids: Vec<_> = ids.map(RunId::as_str).collect();
         assert_eq!(ids, ["queued-6", "last", "running-7", "starting-8"]);
+    }
+
+    /// The record of its turn names the bot's own instance, and T3 Code begins it where the thread is.
+    #[test]
+    fn what_t3_code_sends_by_itself_begins_where_the_thread_is() {
+        let monitor = json!({ "source": { "kind": "monitor" }, "outcome": "unknown" });
+        let command = json!({ "source": { "kind": "command" }, "outcome": "completed" });
+        let by_provider = json!({
+            "createdBy": "agent", "creationSource": "provider", "notification": monitor
+        });
+        let other = ProviderInstanceId::new("other");
+        for (more, follows) in [
+            (json!({}), false),
+            (json!({ "followsThreadSelection": true }), true),
+            (json!({ "delegatedCompletion": { "taskIds": [] } }), true),
+            (json!({ "notification": monitor }), true),
+            (json!({ "notification": command }), false),
+            (by_provider, false),
+        ] {
+            let mut asks = said("asks-r", "r", "x", false);
+            asks["role"] = json!("user");
+            asks["createdBy"] = json!("system");
+            for (field, value) in more.as_object().expect("fields") {
+                asks[field] = value.clone();
+            }
+            for (status, stands) in [("queued", follows), ("running", false)] {
+                let mut story = Story::new(own());
+                snapshot(&mut story, &[run("r", status)], &[asks.clone()], &[]);
+                let strangers = story.strangers(Some(&other));
+                assert_eq!(!strangers.is_empty(), stands, "{status}: {more}");
+                assert!(
+                    strangers
+                        .iter()
+                        .all(|s| s.by_itself && s.stands == Stands::Waits)
+                );
+                assert_eq!(story.strangers(Some(&own())), [], "{status}: {more}");
+            }
+            // T3 Code says of a message that someone changed that it goes elsewhere.
+            let mut story = Story::new(own());
+            snapshot(&mut story, &[run("r", "queued")], &[asks.clone()], &[]);
+            for field in [
+                "followsThreadSelection",
+                "delegatedCompletion",
+                "notification",
+            ] {
+                asks[field] = Value::Null;
+            }
+            event(&mut story, "message.updated", asks);
+            assert_eq!(story.strangers(Some(&other)), [], "{more}");
+        }
     }
 
     /// What is said in a turn that does not read is shown once that turn is known to be the bot's.

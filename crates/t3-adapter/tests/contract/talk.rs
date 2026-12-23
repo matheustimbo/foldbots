@@ -941,6 +941,56 @@ async fn a_turn_that_never_began_gave_its_instance_nothing() {
     .await;
 }
 
+/// What T3 Code sends by itself waits behind a turn elsewhere. Its record names the bot's own instance,
+/// and it would begin on the one the thread is on.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_t3_code_sends_by_itself_behind_a_turn_elsewhere_never_begins() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let (first, all, steps) = in_two("now");
+        talk.play(&mut owner, "talk", &steps).await;
+        owner.until_reads(BOT, growing_like(&first)).await;
+        talk.clean(server.kill().await);
+        let (_, _, steps) = in_two("never");
+        let play = talk.lab.dir().join("outside/away.play");
+        write(&play, &(steps.join("\n") + "\n"), 0o600);
+        talk.other_says(&thread, "lab-play:away", on_outside())
+            .await;
+        let notice = json!({ "notification": {
+            "source": { "kind": "monitor" }, "outcome": "unknown", "summary": "It is over."
+        }});
+        talk.other_says(&thread, "by itself", notice).await;
+        let raw = talk.raw_thread(&thread).await;
+        let own = &talk.own()["instanceId"];
+        assert_eq!(raw["runs"][2]["providerInstanceId"], *own);
+        talk.cue("now");
+        talk.until_run(&thread, 1, "running").await;
+
+        let server = talk.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        server
+            .says("something T3 Code tells the bot by itself")
+            .await;
+        server.says(RAN_ELSEWHERE).await;
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["runs"][1]["status"], "interrupted");
+        assert_eq!(raw["runs"][2]["status"], "cancelled");
+        assert_eq!(raw["runs"][2]["startedAt"], Value::Null);
+        assert!(!talk.outside_heard().contains("by itself"));
+        owner.write(BOT, "and you?").await;
+        let both = |read: &[Said]| {
+            read.len() == 2 && read[0].text.trim() == all && read[1] == Said::whole("ok")
+        };
+        owner.until_reads(BOT, both).await;
+        assert_eq!(talk.selection(&thread).await, talk.own());
+        talk.outside_may_hear = true;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
 /// Two turns run elsewhere to their end while `foldbots-server` is off, and the second leaves a
 /// command in the background. Both are told at the start, what was left is stopped, and the owner
 /// reads none of it.

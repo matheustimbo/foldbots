@@ -51,6 +51,8 @@ pub struct State {
     /// The next commands of this type to take without doing them, as when someone undoes them at
     /// once.
     pub undo: HashMap<String, u32>,
+    /// The commands of this type get an answer that does not read, and are not done.
+    pub garbled: Option<String>,
     /// A thread that was deleted still reads, with the time of it.
     pub shows_deleted: bool,
     hold: Option<Hold>,
@@ -99,7 +101,7 @@ impl Thread {
     }
 
     /// The turn an interrupt can end: one under way, or the last with something of it in the
-    /// background.
+    /// background. For the real one too, a turn taken back from the queue is then the last.
     fn interruptible(&self, id: &Value) -> bool {
         let last = self.runs.iter().rfind(|run| began(run));
         self.under_way().is_some_and(|run| run["id"] == *id)
@@ -459,6 +461,9 @@ impl Shared {
                     state.holds = true;
                     return None;
                 }
+                if state.garbled.as_deref() == Some(kind) {
+                    return Some(Ok(json!({ "sequence": "none" })));
+                }
                 let done = self.command(&mut state, payload);
                 if hold.is_some() {
                     state.holds = true;
@@ -582,20 +587,28 @@ impl Shared {
                 let held = state.threads.get_mut(&thread).expect("a thread");
                 let n = held.runs.len() + 1;
                 let selection = &command["modelSelection"];
-                if !selection.is_null() {
+                // What names none begins where the thread is by then. Its record says where that was.
+                let follows = selection.is_null();
+                let instance = if follows {
+                    held.about["modelSelection"]["instanceId"].clone()
+                } else {
                     held.moves.insert(format!("run-{n}"), selection.clone());
-                }
+                    selection["instanceId"].clone()
+                };
                 let run = json!({
                     "id": format!("run-{n}"), "threadId": thread, "status": "queued",
                     "userMessageId": command["messageId"],
-                    "providerInstanceId": command["modelSelection"]["instanceId"]
+                    "providerInstanceId": instance
                 });
                 self.tell(state, &thread, "run.updated", run);
-                let message = json!({
+                let mut message = json!({
                     "id": command["messageId"], "threadId": thread, "runId": format!("run-{n}"),
                     "role": "user", "text": command["text"], "createdBy": "user",
                     "creationSource": "web", "attachments": [], "streaming": false
                 });
+                if follows {
+                    message["followsThreadSelection"] = json!(true);
+                }
                 self.tell(state, &thread, "message.updated", message);
             }
             "thread.stop" => {
@@ -719,6 +732,13 @@ impl Shared {
         let next = held.runs.iter().find(waits).cloned();
         if let (None, Some(mut run)) = (held.under_way(), next) {
             run["status"] = json!("starting");
+            let mut asks = held
+                .messages
+                .iter()
+                .filter(|m| m["id"] == run["userMessageId"]);
+            if asks.any(|m| m["followsThreadSelection"] == true) {
+                run["providerInstanceId"] = held.about["modelSelection"]["instanceId"].clone();
+            }
             self.tell(state, thread, "run.updated", run);
         }
     }
