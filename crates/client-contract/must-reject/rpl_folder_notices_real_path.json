@@ -1,0 +1,18 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "folderNoticesRead",
+    "botId": "bot_1",
+    "notices": [
+      {
+        "noticeId": "notice_21",
+        "clientId": "cl_phone",
+        "deviceName": "Safari on iPhone",
+        "folderName": "/home/owner/Projetos/cartazes",
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 0
+      }
+    ]
+  }
+}

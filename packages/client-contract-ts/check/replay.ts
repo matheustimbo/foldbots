@@ -15,12 +15,15 @@ import {
   encodeFailureReason,
   encodeMessageState,
   encodeRequestKind,
+  type Channel,
   type Device,
   type DeviceLinkEnding,
   type EndedRequest,
   type Event,
   type FailureReason,
+  type FolderNotice,
   type Message,
+  type RemovedBot,
   type RequestPlace,
   type RequestSummary,
 } from "../src/index.ts";
@@ -49,6 +52,34 @@ interface HeldChannel {
   ended: EndedLine[] | null;
 }
 
+interface RemovedLine {
+  botId: string;
+  channelId: string;
+  /** The last name of the folder its notice is about. */
+  notice: string | null;
+  /** The history of its conversation, as a channel's. */
+  page: HeldMessage[] | null;
+}
+
+interface NoticeLine {
+  noticeId: string;
+  /** The last name of the folder. */
+  folder: string;
+  waiting: number;
+  /** The folders of those that wait. Null until the client reads them, and once the notice or the count is another. */
+  behind: string[] | null;
+}
+
+/** The notices the client was told of, by the id of their bot. */
+interface Notices {
+  live: Map<string, FolderNotice>;
+  removed: Map<string, FolderNotice>;
+  /** Of removed bots, told of apart from them. */
+  apart: Map<string, FolderNotice>;
+  /** All of a bot, as the client last read them. */
+  all: Map<string, readonly FolderNotice[]>;
+}
+
 /** The channels whose page of ended requests says that older ones exist. */
 type OlderEnded = Set<string>;
 
@@ -71,6 +102,12 @@ export interface ReplayState {
   devices: unknown[] | null;
   /** How each link this client made stands, by its id: `open`, how it ended, or `over`. */
   links: Record<string, string>;
+  /** The one removed first first. Null while no service said. */
+  removedBots: RemovedLine[] | null;
+  /** The notices the client shows, by the id of their bot. */
+  notices: Record<string, NoticeLine>;
+  /** The ids of what a command made, by the command's. */
+  made: Record<string, string>;
   /** The outcome of each command, by its id. */
   commands: Record<string, string>;
 }
@@ -93,6 +130,28 @@ const inFront = <T>(items: T[] | null, page: T[], isAnchor: (item: T) => boolean
 const endingOf = (ending: DeviceLinkEnding): string =>
   ending.how === "$unknown" ? String(ending.raw.how) : ending.how === "used" ? `used ${ending.clientId}` : ending.how;
 const devicesOf = (devices: readonly Device[] | undefined): unknown[] | null => devices?.map(encodeDevice) ?? null;
+const channelOf = (c: Channel, now?: HeldChannel): HeldChannel => ({
+  unread: c.unread,
+  readUpTo: c.readUpTo,
+  lastMessageId: c.lastMessage?.messageId ?? null,
+  page: now?.page ?? null,
+  ended: now?.ended ?? null,
+});
+const removedOf = (b: RemovedBot, page: HeldMessage[] | null = null): RemovedLine => ({
+  botId: b.botId,
+  channelId: b.channelId,
+  notice: b.folderNotice?.folderName ?? null,
+  page,
+});
+const setNotice = (notices: Map<string, FolderNotice>, { botId, folderNotice }: Pick<RemovedBot, "botId" | "folderNotice">): void => {
+  if (folderNotice) notices.set(botId, folderNotice);
+  else notices.delete(botId);
+};
+const noticesOf = (bots: readonly Pick<RemovedBot, "botId" | "folderNotice">[] = []): Map<string, FolderNotice> => {
+  const notices = new Map<string, FolderNotice>();
+  for (const bot of bots) setNotice(notices, bot);
+  return notices;
+};
 const codePoints = (s: string): number => [...s].length;
 
 export function replay(steps: readonly unknown[]): ReplayState {
@@ -110,6 +169,9 @@ export function replay(steps: readonly unknown[]): ReplayState {
     away: null,
     devices: null,
     links: {},
+    removedBots: null,
+    notices: {},
+    made: {},
     commands: {},
   };
   // When each request was opened, for the order of those that ended. The recordings write every
@@ -124,6 +186,11 @@ export function replay(steps: readonly unknown[]): ReplayState {
   let patience = GIVE_UP_AFTER_MS;
   const stale = new Set<string>();
   const olderEnded: OlderEnded = new Set();
+  const notices: Notices = { live: new Map(), removed: new Map(), apart: new Map(), all: new Map() };
+  // What the next `readRemovedBotNotices` sends as `before`, and none when there is no more to read,
+  // with the pages asked since the last state.
+  let noticesBefore: string | undefined;
+  const noticePages = new Set<string>();
   // The `before` of each page asked, by command id, null for the newest one: the newest page replaces what the client holds; an older one goes in front of its anchor, or is dropped
   // when the client no longer holds the anchor.
   const anchors = new Map<string, string | null>();
@@ -132,9 +199,16 @@ export function replay(steps: readonly unknown[]): ReplayState {
     const step = raw as { step: string; envelope?: unknown; ms?: number };
     if (step.step === "send") {
       const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
-      if (command.type === "readMessages" || command.type === "readEndedRequests") anchors.set(commandId, command.before ?? null);
+      if (command.type === "readMessages" || command.type === "readEndedRequests" || command.type === "readRemovedBots")
+        anchors.set(commandId, command.before ?? null);
+      if (command.type === "readRemovedBotNotices") {
+        if (command.before === undefined || command.before !== noticesBefore)
+          throw new Error(`${commandId} asks before ${command.before}, and the rules say ${noticesBefore}`);
+        noticePages.add(commandId);
+      }
       continue;
     }
+    if (step.step === "holds") continue; // replay.mjs checks it
     if (step.step === "silence") {
       if (!connected) continue;
       quiet += step.ms ?? NaN;
@@ -169,12 +243,13 @@ export function replay(steps: readonly unknown[]): ReplayState {
           position = reply.position;
           stale.clear();
           state.bots = Object.fromEntries(reply.bots.map((b) => [b.botId, encodeBotActivity(b.activity)]));
-          state.channels = Object.fromEntries(
-            reply.channels.map((c) => [
-              c.channelId,
-              { unread: c.unread, readUpTo: c.readUpTo, lastMessageId: c.lastMessage?.messageId ?? null, page: null, ended: null },
-            ]),
-          );
+          state.channels = Object.fromEntries(reply.channels.map((c) => [c.channelId, channelOf(c)]));
+          state.removedBots = reply.removedBots?.map((b) => removedOf(b)) ?? null;
+          notices.live = noticesOf(reply.bots);
+          notices.removed = noticesOf(reply.removedBots);
+          notices.apart = new Map(reply.removedBotNotices?.map((n) => [n.bot.botId, n.notice]));
+          noticesBefore = reply.olderRemovedBotNotices ? reply.removedBotNotices?.[0]?.bot.botId : undefined;
+          noticePages.clear();
           state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
           for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
           state.spaceFull = reply.spaceFull ?? null;
@@ -185,7 +260,7 @@ export function replay(steps: readonly unknown[]): ReplayState {
           state.away = reply.away && { since: reply.away.since, dismissed: reply.away.dismissed };
           break;
         case "messagesRead": {
-          const channel = state.channels[reply.channelId];
+          const channel = state.channels[reply.channelId] ?? state.removedBots?.find((b) => b.channelId === reply.channelId);
           if (!channel) break;
           const page = reply.messages.map(held);
           const anchor = anchors.get(commandId) ?? null;
@@ -214,6 +289,29 @@ export function replay(steps: readonly unknown[]): ReplayState {
           if (found) found.detail = reply.request.detail.kind === "$unknown" ? String(reply.request.detail.raw.kind) : reply.request.detail.kind;
           break;
         }
+        case "removedBotsRead": {
+          const page = reply.removedBots.map((b) => removedOf(b));
+          const anchor = anchors.get(commandId) ?? null;
+          state.removedBots = anchor === null ? page : inFront(state.removedBots, page, (b) => b.botId === anchor);
+          for (const bot of reply.removedBots) setNotice(notices.removed, bot);
+          break;
+        }
+        case "removedBotNoticesRead":
+          for (const { bot, notice } of reply.notices) notices.apart.set(bot.botId, notice);
+          if (noticePages.has(commandId)) noticesBefore = reply.hasOlder ? reply.notices[0]?.bot.botId : undefined;
+          break;
+        case "folderNoticesRead":
+          notices.all.set(reply.botId, reply.notices);
+          break;
+        case "botMade":
+          state.made[commandId] = `${reply.botId} ${reply.channelId}`;
+          break;
+        case "channelMade":
+          state.made[commandId] = reply.channelId;
+          break;
+        case "spaceMade":
+          state.made[commandId] = reply.spaceId;
+          break;
         case "deviceLinkMade":
           state.links[reply.linkId] = "open";
           break;
@@ -235,14 +333,21 @@ export function replay(steps: readonly unknown[]): ReplayState {
       continue;
     }
     position = seq;
-    apply(state, stale, openedAt, olderEnded, event);
+    apply(state, stale, openedAt, olderEnded, notices, event);
   }
   state.position = position === null ? "" : position.toString();
   state.stale = [...stale].sort();
+  for (const id of notices.removed.keys()) if (!state.removedBots?.some((b) => b.botId === id)) notices.removed.delete(id);
+  for (const [botId, { noticeId, clientId, folderName, waiting }] of [...notices.apart, ...notices.live, ...notices.removed])
+    if (clientId !== state.clientId || waiting > 0) {
+      const all = notices.all.get(botId);
+      const current = all?.[0]?.noticeId === noticeId && all[0].waiting === waiting;
+      state.notices[botId] = { noticeId, folder: folderName, waiting, behind: current ? all.slice(1).map((n) => n.folderName) : null };
+    }
   return state;
 }
 
-function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, string>, olderEnded: OlderEnded, event: Event): void {
+function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, string>, olderEnded: OlderEnded, notices: Notices, event: Event): void {
   // An event that names a bot, channel, or request the client should hold and does not.
   const lost = () => stale.add("state");
   const message = (channelId: string, messageId: string): HeldMessage | undefined =>
@@ -289,6 +394,7 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       return;
     }
     case "botChanged":
+      setNotice(notices.live, event.bot);
       state.bots[event.bot.botId] = encodeBotActivity(event.bot.activity);
       return;
     case "botActivityChanged":
@@ -314,6 +420,26 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       list.splice(at < 0 ? list.length : at, 0, { ...line, resolution: resolutionOf(event) });
       return;
     }
+    case "channelChanged":
+      state.channels[event.channel.channelId] = channelOf(event.channel, state.channels[event.channel.channelId]);
+      return;
+    case "channelRemoved":
+      delete state.channels[event.channelId];
+      return;
+    case "botRemoved": {
+      const { bot } = event;
+      const removed = (state.removedBots ??= []);
+      const held = removed.find((b) => b.botId === bot.botId);
+      if (held) Object.assign(held, removedOf(bot, held.page));
+      else if (bot.botId in state.bots) removed.push(removedOf(bot, state.channels[bot.channelId]?.page));
+      // Or it was removed before those the client holds, and comes with their page.
+      if (removed.some((b) => b.botId === bot.botId)) setNotice(notices.removed, bot);
+      if (notices.apart.has(bot.botId)) setNotice(notices.apart, bot);
+      notices.live.delete(bot.botId);
+      delete state.bots[bot.botId];
+      delete state.channels[bot.channelId];
+      return;
+    }
     case "spaceFullChanged":
       state.spaceFull = event.full;
       return;
@@ -327,6 +453,6 @@ function apply(state: ReplayState, stale: Set<string>, openedAt: Map<string, str
       if (state.away?.since === event.since) state.away.dismissed = true;
       return;
     default:
-      return; // version 1 kinds, and kinds this build does not know: nothing the state holds
+      return; // version 1 kinds, kinds this build does not know, and what the state does not hold
   }
 }

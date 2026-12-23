@@ -117,6 +117,14 @@ pub fn all() -> Vec<Fixture> {
                 space_full: Some(true),
                 devices: None,
                 open_link_id: None,
+                spaces: None,
+                removed_bots: None,
+                older_removed_bots: None,
+                removed_bot_notices: None,
+                older_removed_bot_notices: None,
+                had_bots: None,
+                computer: None,
+                abilities: None,
             }),
         ),
         reply(
@@ -134,6 +142,14 @@ pub fn all() -> Vec<Fixture> {
                 space_full: Some(false),
                 devices: None,
                 open_link_id: None,
+                spaces: None,
+                removed_bots: None,
+                older_removed_bots: None,
+                removed_bot_notices: None,
+                older_removed_bot_notices: None,
+                had_bots: None,
+                computer: None,
+                abilities: None,
             }),
         ),
         reply(
@@ -156,6 +172,14 @@ pub fn all() -> Vec<Fixture> {
                 space_full: None,
                 devices: None,
                 open_link_id: None,
+                spaces: None,
+                removed_bots: None,
+                older_removed_bots: None,
+                removed_bot_notices: None,
+                older_removed_bot_notices: None,
+                had_bots: None,
+                computer: None,
+                abilities: None,
             }),
         ),
         command(
@@ -205,6 +229,7 @@ pub fn all() -> Vec<Fixture> {
                     ),
                 ]),
                 has_older: true,
+                removed_bots: None,
             }),
         ),
         reply(
@@ -216,6 +241,7 @@ pub fn all() -> Vec<Fixture> {
                 channel_id: ChannelId("ch_deps".into()),
                 messages: list(vec![]),
                 has_older: false,
+                removed_bots: None,
             }),
         ),
         command(
@@ -318,6 +344,8 @@ pub fn all() -> Vec<Fixture> {
             "cmd_answer_bot_request_approve_once",
             Reply::CommandRejected(CommandRejected {
                 reason: CommandRejection::Unknown(text("x-unknown-rejection")),
+                folder_problem: None,
+                bot_id: None,
             }),
         ),
         reply(
@@ -617,6 +645,7 @@ pub fn all() -> Vec<Fixture> {
                     ),
                 ]),
                 has_older: true,
+                removed_bots: None,
             }),
         ),
         reply(
@@ -628,6 +657,7 @@ pub fn all() -> Vec<Fixture> {
                 channel_id: ChannelId("ch_deps".into()),
                 requests: list(vec![]),
                 has_older: false,
+                removed_bots: None,
             }),
         ),
     ];
@@ -724,7 +754,11 @@ pub fn all() -> Vec<Fixture> {
             name,
             &[Enum],
             "cmd_answer_bot_request_approve_once",
-            Reply::CommandRejected(CommandRejected { reason }),
+            Reply::CommandRejected(CommandRejected {
+                reason,
+                folder_problem: None,
+                bot_id: None,
+            }),
         )
     }));
     fixtures
@@ -984,6 +1018,11 @@ pub fn bots() -> Vec<Bot> {
             },
             pinned: i < 3,
             activity,
+            space_id: None,
+            paused: None,
+            made_in_file: None,
+            trouble: None,
+            folder_notice: None,
         },
     )
     .collect()
@@ -1021,6 +1060,7 @@ pub fn channel(
         unread,
         read_up_to: last.as_ref().map(|l| l.message_id.clone()),
         last_message: last,
+        space_id: None,
     }
 }
 

@@ -1,0 +1,11 @@
+{
+  "seq": "133",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "deviceLinkEnded",
+    "linkId": "link_1",
+    "ending": {
+      "how": "expired"
+    }
+  }
+}

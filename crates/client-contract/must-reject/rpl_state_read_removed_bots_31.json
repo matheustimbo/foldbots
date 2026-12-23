@@ -1,0 +1,526 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "1",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "spaces": [
+      {
+        "spaceId": "sp_1",
+        "name": "Lume"
+      }
+    ],
+    "removedBots": [
+      {
+        "botId": "bot_1",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_2",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_3",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_4",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_5",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_6",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_7",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_8",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_9",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_10",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_11",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_12",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_13",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_14",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_15",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_16",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_17",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_18",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_19",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_20",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_21",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_22",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_23",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_24",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_25",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_26",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_27",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_28",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_29",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_30",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      },
+      {
+        "botId": "bot_31",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        },
+        "spaceId": "sp_1",
+        "channelId": "ch_1",
+        "removedAt": "2026-12-23T10:00:00Z",
+        "lastMessage": null
+      }
+    ],
+    "olderRemovedBots": false,
+    "hadBots": false,
+    "computer": "reachable",
+    "abilities": [
+      "makeBots"
+    ]
+  }
+}

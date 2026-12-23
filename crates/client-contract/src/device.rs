@@ -30,15 +30,16 @@ pub struct Device {
     pub noticed: bool,
     /// Where the device stands: its author, whose link authorised it, and once that one left the
     /// list, the author's own author. Absent when the computer's own command authorised it, or when
-    /// every device above it left. The list does not tell a device that moved up from one its author
-    /// let in, so a client words this as where the device stands, not as proof of who let it in.
+    /// every device above it left. By this alone the list does not tell a device that moved up from
+    /// one its author let in, so a client words it as where the device stands, not as proof of who let
+    /// it in. `authorRemoved` tells, from version 5 on.
     ///
     /// A device leaves the list when it is removed, and when the service forgets it because it was
     /// not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
     /// this field moves up to it, or goes absent if it had none. The service sends
     /// `devicesChanged` then, and never leaves a device here whose author is not in the list.
-    /// A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
-    /// stays.
+    /// A removal changes nothing in another device but its `addedBy` and its `authorRemoved`: a
+    /// notice not yet dismissed stays.
     ///
     /// A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
     /// loop.
@@ -49,6 +50,13 @@ pub struct Device {
     /// still shows every device of such a list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<ClientId>,
+    /// The device that let this one in is no longer among the owner's devices, whether the owner
+    /// removed it or the service forgot it after 90 days without use. In both, `addedBy` no longer
+    /// names the one that authorised this device: it names the device this one passed to, or none.
+    /// Absent from a service older than version 5, which does not tell: a client takes that for not
+    /// known, and not for false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_removed: Option<bool>,
 }
 
 open_enum!(

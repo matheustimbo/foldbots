@@ -40,7 +40,7 @@ fn every_kind(length: usize) -> String {
 }
 
 /// `start`, then a filler up to `length` characters.
-fn fill(start: &str, length: usize) -> String {
+pub(super) fn fill(start: &str, length: usize) -> String {
     format!("{start}{}", "x".repeat(length - start.len()))
 }
 
@@ -75,6 +75,7 @@ fn most_devices() -> Vec<Device> {
         way: DeviceWay::Network,
         noticed: true,
         added_by: n.checked_sub(1).map(longest_id),
+        author_removed: Some(false),
     };
     let mut devices: Vec<Device> = (0..last).map(device).collect();
     devices.push(Device {
@@ -121,6 +122,7 @@ fn devices() -> Vec<Device> {
         way,
         noticed: true,
         added_by: added_by.map(client),
+        author_removed: None,
     };
     vec![
         device(
@@ -153,6 +155,18 @@ fn devices() -> Vec<Device> {
     ]
 }
 
+/// The same as version 5 tells of them, once a device between the phone and the laptop was removed,
+/// and the one that let the last in.
+fn devices_after_removals() -> Vec<Device> {
+    let removed = [false, true, false, true];
+    let told = devices().into_iter().zip(removed);
+    told.map(|(device, removed)| Device {
+        author_removed: Some(removed),
+        ..device
+    })
+    .collect()
+}
+
 fn state(devices: Vec<Device>, open_link_id: Option<DeviceLinkId>) -> Reply {
     Reply::StateRead(StateRead {
         position: Uint64(130),
@@ -165,6 +179,14 @@ fn state(devices: Vec<Device>, open_link_id: Option<DeviceLinkId>) -> Reply {
         space_full: Some(false),
         devices: Some(list(devices)),
         open_link_id,
+        spaces: None,
+        removed_bots: None,
+        older_removed_bots: None,
+        removed_bot_notices: None,
+        older_removed_bot_notices: None,
+        had_bots: None,
+        computer: None,
+        abilities: None,
     })
 }
 
@@ -219,6 +241,14 @@ pub fn all() -> Vec<Fixture> {
             131,
             Event::DevicesChanged(DevicesChanged {
                 devices: list(devices()),
+            }),
+        ),
+        event(
+            "evt_devices_changed_author_removed",
+            &[Absent, Enum, UnknownEnumValue],
+            132,
+            Event::DevicesChanged(DevicesChanged {
+                devices: list(devices_after_removals()),
             }),
         ),
         reply(
@@ -358,6 +388,8 @@ pub fn all() -> Vec<Fixture> {
             "cmd_make_device_link",
             Reply::CommandRejected(CommandRejected {
                 reason: CommandRejection::TooManyDevices,
+                folder_problem: None,
+                bot_id: None,
             }),
         ),
         command(

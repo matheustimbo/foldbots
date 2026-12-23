@@ -1,0 +1,20 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "command": {
+    "type": "makeBot",
+    "spaceId": "sp_1",
+    "name": "Pipa",
+    "job": "Invitations",
+    "look": {
+      "shape": "cat",
+      "color": "peach",
+      "eyes": "round",
+      "mouth": "smile",
+      "cheek": "plain",
+      "temperament": "calm"
+    },
+    "acts": "directly",
+    "publishes": "asksAlways",
+    "strength": "strongest"
+  }
+}

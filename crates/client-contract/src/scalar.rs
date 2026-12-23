@@ -3,7 +3,8 @@
 use crate::bounded::fits;
 use crate::bounds::{
     APPROVAL_TOKEN_MAX, APPROVAL_TOKEN_MIN, COMMAND_LINE_MAX, DEVICE_LINK_CODE_LENGTH,
-    DEVICE_TOKEN_LENGTH, ID_MAX, NAME_MAX, PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
+    DEVICE_TOKEN_LENGTH, FOLDER_NAME_MAX, FOLDER_PATH_MAX, ID_MAX, NAME_MAX, NEW_FOLDER_NAME_MAX,
+    PATH_MAX, REASON_MAX, SUMMARY_MAX, TIMESTAMP_MAX,
 };
 use crate::connection::{CLIENT_KEY_MAX, CLIENT_KEY_MIN};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -24,11 +25,12 @@ macro_rules! shown {
 // An entry is `Name: MAX`, then `; min MIN` for a least length, then `; shape "PATTERN" check` for a
 // shape: the pattern goes into the schema, which TypeScript and Dart test with their own regular
 // expressions, and `check` is the same test written by hand. The differential set holds both.
-// `Name (secret)` is a credential, or half of one: its `Debug` shows nothing of it. A secret in the
-// wrong field stays unseen too, as far as this goes: no error of a `from_text` shows a text it found,
-// and an unknown union member shows none in its `Debug`. What it does not cover: a secret written in
-// a field of text (a device's name, say), in an id (`commandId`, `clientId`, `linkId`), or as an
-// unknown value of an enum is that field's own value, and `Debug` shows it.
+// `Name (secret)` is a credential, or half of one, or names a folder of the owner's: its `Debug`
+// shows nothing of it. A secret in the wrong field stays unseen too, as far as this goes: no
+// error of a `from_text` shows a text it found, and an unknown union member shows none in its
+// `Debug`. What it does not cover: a secret written in a field of text (a device's name, say), in
+// an id (`commandId`, `clientId`, `linkId`), or as an unknown value of an enum is that field's
+// own value, and `Debug` shows it.
 macro_rules! branded_strings {
     ($($(#[doc = $doc:literal])* $name:ident $(($secret:ident))?: $max:expr $(; min $min:expr)? $(; shape $pattern:literal $shape:path)?),* $(,)?) => {$(
         $(#[doc = $doc])*
@@ -119,6 +121,11 @@ branded_strings!(
     ChannelId: ID_MAX,
     /// A [Bot](crate#glossary).
     BotId: ID_MAX,
+    /// A [Space](crate#glossary).
+    SpaceId: ID_MAX,
+    /// One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the
+    /// same twice.
+    FolderNoticeId: ID_MAX,
     /// A person who uses the service.
     PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).
@@ -162,6 +169,38 @@ branded_strings!(
     /// is one half of what a browser on the service's own computer proves itself with.
     ClientKey (secret): CLIENT_KEY_MAX; min CLIENT_KEY_MIN; shape "^[A-Za-z0-9_-]*$" base64url,
 );
+
+// The owner's folders. Each shape leaves out what a real path begins with, so one that slips into a
+// frame is refused where it stands, and each `Debug` shows nothing, so none reaches a log.
+branded_strings!(
+    /// A folder, by the names on the way down to it from the owner's home, with `/` between them, as
+    /// in `Projetos/cartazes`. The home itself is not named: no path starts with `/`, and a client
+    /// drops a `~/` or a `/` at either end that the owner typed. No name in it is empty, `.`, or
+    /// `..`.
+    ///
+    /// The shape says only that it is such a path. Whether the folder is there, and whether a bot may
+    /// have it, the computer says. It holds each name to what [`FolderName`] says of one.
+    FolderPath (secret): FOLDER_PATH_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*([/]([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*)*$" folder_path,
+    /// The name of one folder, without the path to it: no `/`, no NUL, and neither empty, `.`, nor
+    /// `..`.
+    ///
+    /// The bound counts characters, and a file system counts bytes: the computer refuses a name too
+    /// long for it with `cannotWork`. Nobody normalises a name, on either side, so two that look the
+    /// same can be two folders. A character that only looks like a `/` is one of the name.
+    FolderName (secret): FOLDER_NAME_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$" folder_name,
+    /// The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`].
+    NewFolderName (secret): NEW_FOLDER_NAME_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$" folder_name,
+);
+
+/// Whether `s` has the shape of a [`FolderPath`].
+fn folder_path(s: &str) -> bool {
+    s.split('/').all(folder_name)
+}
+
+/// Whether `s` has the shape of a [`FolderName`].
+fn folder_name(s: &str) -> bool {
+    !matches!(s, "" | "." | "..") && !s.contains(['/', '\0'])
+}
 
 /// Whether `s` has the shape of a [`Timestamp`].
 fn timestamp(s: &str) -> bool {

@@ -1,14 +1,14 @@
 //! The history the service sends every client: what happened in the space, in order.
 
-use crate::bot::{Bot, BotActivity};
+use crate::bot::{Bot, BotActivity, ComputerState, RemovedBot, Space};
 use crate::bounded::{List, Text, TextMap};
 use crate::bounds::{
     ATTACHMENTS_MAX, AWAY_COUNTS_MAX, DEVICES_MAX, EMOJI_MAX, MESSAGE_TEXT_MAX, REACTIONS_MAX,
-    SUMMARY_MAX,
+    SPACES_MAX, SUMMARY_MAX,
 };
 use crate::command::AttachmentRef;
 use crate::device::{Device, DeviceLinkEnding};
-use crate::message::{FailureReason, Message, MessagePreview};
+use crate::message::{Channel, FailureReason, Message, MessagePreview};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{RequestSummary, Resolution};
 use crate::scalar::{
@@ -70,6 +70,11 @@ pub enum Event {
     SpaceFullChanged(SpaceFullChanged),
     DevicesChanged(DevicesChanged),
     DeviceLinkEnded(DeviceLinkEnded),
+    ChannelChanged(ChannelChanged),
+    ChannelRemoved(ChannelRemoved),
+    BotRemoved(BotRemoved),
+    SpacesChanged(SpacesChanged),
+    ComputerChanged(ComputerChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -303,7 +308,11 @@ pub struct UnreadChanged {
     pub read_up_to: Option<MessageId>,
 }
 
-/// A bot was added, or its name, role, look, or pin changed. Replaces what the client held.
+/// A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From
+/// version 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused
+/// or resumed it, it got into trouble or out of it, or its notices changed. When a device dismissed
+/// one, this carries the next that waited, or none. When one more came, it carries the same as before,
+/// with one more waiting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotChanged {
@@ -380,6 +389,62 @@ pub struct DeviceLinkEnded {
     pub ending: DeviceLinkEnding,
 }
 
+/// A channel was made, or its name or its bots changed. Replaces what the client held of it but the
+/// pages of its history, which stay. One the client does not hold is new, and not an event it lost.
+///
+/// A bot the owner makes is a `botChanged` and then a `channelChanged`, with its own conversation,
+/// before the reply to the command that made it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelChanged {
+    pub channel: Channel,
+}
+
+/// The owner removed a channel, with its history. The client drops what it holds of it. Before it, a
+/// `botRequestResolved` with `taskCancelled` ends each request open there, and a `messageFailed` with
+/// `stopped` each message being written there. A bot's own conversation is never removed: see
+/// [`BotRemoved`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelRemoved {
+    pub channel_id: ChannelId,
+}
+
+/// The owner removed a bot. The client takes it out of the bots, takes its own conversation out of
+/// the channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and
+/// can still read it, but writes nothing there.
+///
+/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open, and a
+/// `messageFailed` with `stopped` each message it was writing. After it, a `channelChanged` comes for
+/// each channel the bot was in, without it.
+///
+/// It comes again, for a bot removed before, when a device dismisses a notice of its folder, and
+/// carries the next that waited, or none. A client that holds the bot as a removed one replaces it. One
+/// that does not leaves it out: it was removed before those the client holds, and comes with their
+/// page. Either way the notice here takes the place of the one the client holds in a
+/// [`RemovedBotNotice`](crate::RemovedBotNotice) of the bot, or takes it away.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRemoved {
+    pub bot: RemovedBot,
+}
+
+/// The owner made, renamed, or removed a space. Holds the whole list, in the order of the state's,
+/// and replaces the one the client held. When the first one changed, so did the name of the state's
+/// `space`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SpacesChanged {
+    pub spaces: List<Space, SPACES_MAX>,
+}
+
+/// The computer the bots run on came within reach of the service, or went out of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerChanged {
+    pub computer: ComputerState,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -423,6 +488,11 @@ impl<'de> Deserialize<'de> for Event {
             "spaceFullChanged" => Self::SpaceFullChanged(member.known()?),
             "devicesChanged" => Self::DevicesChanged(member.known()?),
             "deviceLinkEnded" => Self::DeviceLinkEnded(member.known()?),
+            "channelChanged" => Self::ChannelChanged(member.known()?),
+            "channelRemoved" => Self::ChannelRemoved(member.known()?),
+            "botRemoved" => Self::BotRemoved(member.known()?),
+            "spacesChanged" => Self::SpacesChanged(member.known()?),
+            "computerChanged" => Self::ComputerChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }
