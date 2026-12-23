@@ -45,6 +45,10 @@ async fn still_world(change: impl FnOnce(&mut Limits)) -> World {
     change(&mut limits);
     let timing = Timing {
         tick: HOUR,
+        // No test of this world is about a client that is slow, and on a busy machine each of them is.
+        asks_within: HANG,
+        request_within: HANG,
+        close_hurried: HANG,
         ..Timing::default()
     };
     World::alone(seed(), limits, timing).await

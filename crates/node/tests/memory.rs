@@ -107,7 +107,7 @@ async fn peak_growth(socket: &std::path::Path, len: usize, chunked: bool) -> usi
         bot.write_all(b"0\r\n\r\n").await.expect("write last chunk");
     }
     let mut answer = Vec::new();
-    within("the answer", async {
+    within_for("the answer", HUNG, async {
         let mut buffer = [0u8; 1024];
         while complete_answers(&answer) < 1 {
             match bot.read(&mut buffer).await {

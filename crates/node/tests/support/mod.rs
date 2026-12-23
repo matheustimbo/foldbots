@@ -27,6 +27,14 @@ use tokio::sync::{Barrier, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
+/// When a call whose body takes the exit long to judge counts as hung. Judging the largest body is
+/// over a second's work in a debug build, so how long the answer takes is the machine's to say. It is
+/// less than the exit's own waits of a minute, so an exit that sits one of those out still fails. It
+/// says nothing of a shorter wait, such as the silence a test configures or the ten seconds to connect
+/// upstream: a call of a small body has [`LIMIT`].
+pub const HUNG: Duration = Duration::from_secs(50);
+const _: () = assert!(HUNG.as_secs() < node::BODY_READ_TIMEOUT.as_secs());
+const _: () = assert!(HUNG.as_secs() < node::BUDGET_WAIT.as_secs());
 /// The host's credential in tests. It looks like no real key, and [`shown`] hides it anyway.
 pub const SECRET: &str = "host-credential-for-tests";
 
@@ -415,12 +423,25 @@ impl ToolsEndpoint for Tools {
 
 /// Sends one request on a new connection to the socket, the way a well-behaved client would.
 pub async fn send(socket: &Path, request: Request<Full<Bytes>>) -> Response<Incoming> {
+    send_for(LIMIT, socket, request).await
+}
+
+/// Like [`send`], for a body that takes the exit long to judge: see [`HUNG`].
+pub async fn send_large(socket: &Path, request: Request<Full<Bytes>>) -> Response<Incoming> {
+    send_for(HUNG, socket, request).await
+}
+
+async fn send_for(
+    limit: Duration,
+    socket: &Path,
+    request: Request<Full<Bytes>>,
+) -> Response<Incoming> {
     let stream = UnixStream::connect(socket).await.expect("connect");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .expect("handshake");
     tokio::spawn(connection);
-    within("response head", sender.send_request(request))
+    within_for("response head", limit, sender.send_request(request))
         .await
         .expect("send request")
 }
