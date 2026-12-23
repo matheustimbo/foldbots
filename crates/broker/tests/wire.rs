@@ -160,7 +160,7 @@ async fn everything_else_gets_one_refusal() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_slow_call_streams_keep_alives_then_its_result() {
     let timing = Timing {
         call_deadline: Duration::from_secs(5),
@@ -428,7 +428,7 @@ fn authorized(lab: &Lab, bot: &str, project: &str, prompt: &str) -> Value {
 /// Every refused tool call gets the same status, headers and bytes, whatever the reason, in the
 /// framing the client asked for. A launch the engine failed or did not confirm in time reads as
 /// a refusal too.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn every_refusal_reads_the_same_in_each_framing() {
     for accept in [JSON_ONLY, BOTH] {
         let timing = Timing {

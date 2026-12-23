@@ -120,7 +120,7 @@ async fn pending_authorizations_are_bounded_and_expired_ones_make_room() {
 
 /// A bot with as many engine calls running as it may have gets its next one refused at once, and
 /// another bot is not slowed by it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_bot_at_its_engine_bound_does_not_delay_another() {
     let mut lab = Lab::new(&strict_policy(1, 100));
     lab.engine
@@ -159,7 +159,7 @@ async fn a_bot_at_its_engine_bound_does_not_delay_another() {
         lab.broker.decisions().last().map(|d| d.verdict),
         Some(Verdict::Refused(Reason::Busy))
     );
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let other = blue
         .tool("thread_read", json!({ "threadId": "t-blue" }))
         .await;
@@ -426,7 +426,7 @@ async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
 
 /// A launch refused as busy spends nothing: not the bot's budget, not the authorization it
 /// carried.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn a_launch_refused_as_busy_spends_nothing() {
     let budget = u32::try_from(broker::MAX_ENGINE_CALLS_PER_BOT + 1).expect("fits");
     let mut lab = Lab::new(&strict_policy(1, budget));
