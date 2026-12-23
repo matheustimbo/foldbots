@@ -6,14 +6,15 @@ use crate::core::{Job, Lane, Shared};
 use crate::making::say;
 use client_contract::{BotId, ReadFolders};
 use std::sync::Arc;
-use tokio::sync::{mpsc, watch};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 /// What the core wants of the computer, sent once the commit that asks for it is on the disk.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Errand {
-    /// Asked until it answers, or its time is over.
+    /// Asked until what came of it is written: an answer, or that its time is over.
     Make(Box<Make>),
     /// A client's read of folders, by the number the core knows it by.
     Folders(u64, ReadFolders),
@@ -85,12 +86,16 @@ pub(crate) async fn run(
     settling.shutdown().await;
 }
 
-/// The computer's answer, however often it takes to ask, or `None` once its time is over.
+/// The computer's answer, however often it takes to ask, or `None` once it is `until`.
 async fn within<'a, T>(
     shared: &Shared,
     computer: &'a dyn Computer,
+    until: Instant,
     ask: impl Fn() -> Asked<'a, T>,
 ) -> Option<T> {
+    if Instant::now() >= until {
+        return None;
+    }
     let answer = async {
         let mut near = computer.near();
         loop {
@@ -109,14 +114,30 @@ async fn within<'a, T>(
             sleep(shared.timing.retry).await;
         }
     };
-    timeout(shared.timing.computer, answer).await.ok()
+    timeout_at(until, answer).await.ok()
 }
 
+/// Asks for a bot until the core wrote what came of it, so that no wish is left with nobody at work on it.
+/// While the store fails it asks again, each time after a longer wait, because the answer may be another by
+/// then. Once the computer's time is over it says so, and the core ends the wish.
 async fn ask_make(shared: Arc<Shared>, computer: Arc<dyn Computer>, make: Make) {
-    let came = within(&shared, &*computer, || computer.make(make.clone())).await;
-    // Refused only when the service is stopping. The next one asks again.
-    let job = Job::Made(make.at.bot, came);
-    shared.queue.push(Lane::House, job).ok();
+    let until = Instant::now() + shared.timing.computer;
+    let mut wait = shared.timing.retry;
+    loop {
+        let came = within(&shared, &*computer, until, || computer.make(make.clone())).await;
+        let (answer, written) = oneshot::channel();
+        let job = Job::Made(make.at.bot.clone(), came, answer);
+        // Refused only when the service is stopping. The next one asks again.
+        if shared.queue.push(Lane::House, job).is_err() || written.await.unwrap_or(false) {
+            return;
+        }
+        let now = Instant::now();
+        let again = now + wait;
+        sleep_until(if now < until { again.min(until) } else { again }).await;
+        wait = (wait * 2)
+            .min(shared.timing.retry * 64)
+            .max(Duration::from_millis(1));
+    }
 }
 
 async fn ask_folders(
@@ -125,7 +146,11 @@ async fn ask_folders(
     number: u64,
     read: ReadFolders,
 ) {
-    let came = within(&shared, &*computer, || computer.folders(read.clone())).await;
+    let until = Instant::now() + shared.timing.computer;
+    let came = within(&shared, &*computer, until, || {
+        computer.folders(read.clone())
+    })
+    .await;
     shared
         .queue
         .push(Lane::House, Job::Folders(number, came))
@@ -231,14 +256,19 @@ async fn settled(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Timing;
     use crate::computer::{Made, NotMade, OutOfReach, Standing};
     use client_contract::{Ability, FolderProblem, FoldersRead};
     use std::future::ready;
 
-    /// A computer that says yes to these questions, and no to the others.
-    struct Says(&'static [&'static str]);
+    /// A computer that says yes to these questions, and no to the others. It has no room for a bot.
+    struct Says(&'static [&'static str], watch::Sender<bool>);
 
     impl Says {
+        fn yes(to: &'static [&'static str]) -> Arc<dyn Computer> {
+            Arc::new(Self(to, watch::Sender::new(true)))
+        }
+
         fn to(&self, question: &str) -> Asked<'_, Result<(), Cannot>> {
             let yes = self.0.contains(&question);
             Box::pin(ready(Ok(if yes { Ok(()) } else { Err(Cannot) })))
@@ -250,7 +280,7 @@ mod tests {
             vec![]
         }
         fn near(&self) -> watch::Receiver<bool> {
-            watch::Sender::new(true).subscribe()
+            self.1.subscribe()
         }
         fn list(&self) -> Asked<'_, Vec<Standing>> {
             Box::pin(ready(Err(Away)))
@@ -259,7 +289,7 @@ mod tests {
             Box::pin(ready(Err(Away)))
         }
         fn make(&self, _: Make) -> Asked<'_, Result<Made, NotMade>> {
-            Box::pin(ready(Err(Away)))
+            Box::pin(ready(Ok(Err(NotMade::Full))))
         }
         fn keep(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
             self.to("keep")
@@ -270,6 +300,43 @@ mod tests {
         fn stop(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
             self.to("stop")
         }
+    }
+
+    /// Not even the end of a wish can be written, and still somebody is at work on it.
+    #[tokio::test(start_paused = true)]
+    async fn a_wish_is_never_left_alone_while_the_store_fails() {
+        let mut shared = crate::courier::tests::shared();
+        Arc::get_mut(&mut shared)
+            .expect("nobody else has it")
+            .timing = Timing::default();
+        let make = Make {
+            at: BotAt {
+                bot: BotId("b".into()),
+                generation: 1,
+            },
+            folder: serde_json::from_value(serde_json::json!({ "kind": "fresh", "name": "a" }))
+                .expect("a folder"),
+            publishes: client_contract::Publishes::AsksToSend,
+        };
+        let computer = Says::yes(&[]);
+        let asking = tokio::spawn(ask_make(shared.clone(), computer, make));
+        let began = Instant::now();
+        let mut came = vec![];
+        for written in [false, false, false, false, false, false, false, false, true] {
+            while shared.queue.size().1 == 0 {
+                sleep(Duration::from_millis(1)).await;
+            }
+            let Some(Job::Made(_, said, answer)) = shared.queue.pop() else {
+                panic!("not what came of a bot");
+            };
+            came.push((began.elapsed().as_millis() / 100, said.is_some()));
+            answer.send(written).expect("it waits for that");
+        }
+        asking.await.expect("it ends once that is written");
+        // In tenths of a second, with whether the computer was asked.
+        let asked = [0, 5, 15, 35, 75, 155].map(|at| (at, true));
+        let over = [200, 520, 840].map(|at| (at, false));
+        assert_eq!(came, [&asked[..], &over].concat());
     }
 
     #[tokio::test]
@@ -298,7 +365,7 @@ mod tests {
             (&stop(true), &["stop"], Some("refuses to stop it")),
             (&stop(true), &["keep"], Some("refuses to stop it")),
         ] {
-            let computer: Arc<dyn Computer> = Arc::new(Says(yes));
+            let computer = Says::yes(yes);
             let said = settled(&shared, &computer, errand).await;
             let said = said.expect("it was within reach");
             assert_eq!(said.is_some(), told.is_some(), "{errand:?} {yes:?}");

@@ -112,8 +112,8 @@ pub(crate) enum Job {
     Near(bool),
     /// The two met again, and the computer said what it has. With the bots there were when it was asked.
     Met(Vec<Standing>, BTreeSet<BotId>),
-    /// What the computer said of a bot it was asked to make.
-    Made(BotId, Came),
+    /// What the computer said of a bot it was asked to make. The answer is whether that is written.
+    Made(BotId, Came, oneshot::Sender<bool>),
     /// The computer took back what it did for a bot.
     TakenBack(BotId),
     /// What the computer said to a read of folders, by its number. `None` when it said nothing in time.
@@ -402,7 +402,7 @@ impl Core {
                     .ok();
                 self.step(Step::Told);
             }
-            Job::Made(bot, came) => self.made(bot, came),
+            Job::Made(bot, came, answer) => self.made(bot, came, answer),
             Job::TakenBack(bot) => {
                 // A failure is logged, and the next meeting asks for it again.
                 self.run_tx(|tx, _| Ok(((), making::forget(tx, &bot)?)))
@@ -497,20 +497,11 @@ impl Core {
         self.step(Step::Told);
     }
 
-    fn made(&mut self, bot: BotId, came: Came) {
-        let reply = match self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true))) {
-            Ok(reply) => reply,
-            Err(_) => {
-                // The wish stands, so whoever waits may send it again, and the computer is asked again.
-                self.run_tx(|tx, _| {
-                    making::go_on(tx)?;
-                    Ok(((), true))
-                })
-                .ok();
-                Some(busy())
-            }
-        };
-        if let Some(reply) = reply {
+    fn made(&mut self, bot: BotId, came: Came, answer: oneshot::Sender<bool>) {
+        let written = self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true)));
+        // When it is not, the wish stands and its errand goes on, so whoever waits may send it again.
+        answer.send(written.is_ok()).ok();
+        if let Some(reply) = written.unwrap_or_else(|_| Some(busy())) {
             self.answer_waiting(&On::Bot(bot), &reply);
         }
         self.step(Step::Told);

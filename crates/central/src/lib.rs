@@ -100,7 +100,9 @@
 //!
 //! A computer that says nothing in its time is `computerUnreachable`: the bot is not there, and the wish
 //! stays, marked as off, until the computer took back what it did. A service that starts again asks again for
-//! each wish with no result. The same command sent again, meanwhile or later, hears the one answer.
+//! each wish with no result. While the store cannot write what the computer said, the service asks again about
+//! that bot, each time after a longer wait, and at the end of the same 20 seconds the wish ends in this way
+//! too. The same command sent again, meanwhile or later, hears the one answer.
 //!
 //! What a removed device sent does nothing unless the service had come to it before the removal. Once the wish
 //! is written, it goes on: the bot is made, the device hears nothing of it, and the notice names it.

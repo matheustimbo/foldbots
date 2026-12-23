@@ -647,6 +647,83 @@ async fn every_client_hears_that_the_computer_came_and_went() {
     assert_eq!(heard(&mut client).await, ComputerState::Reachable);
 }
 
+// ---------- a store that fails ----------
+
+/// Has the store refuse, from its next start on, what `on` says.
+fn fails(world: &World, on: &str) {
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    let trigger = format!("CREATE TRIGGER fails {on} BEGIN SELECT RAISE(ABORT, 'no'); END;");
+    sql.execute_batch(&trigger).expect("a trigger");
+}
+
+/// Each write of the bot fails. The computer is asked again, ever later, about that bot alone, and in the
+/// time a computer has the wish ends as if it had not answered.
+#[tokio::test]
+async fn a_bot_the_store_does_not_take_is_asked_for_again_ever_later_and_then_undone() {
+    let tower = Tower::default();
+    let mut world = World::empty();
+    world.timing = Timing {
+        computer: Duration::from_millis(1500),
+        retry: Duration::from_millis(50),
+        ..Timing::default()
+    };
+    world.tower = Some(tower.clone());
+    fails(&world, "BEFORE INSERT ON app_bots");
+    world.start().await;
+    let mut client = world.client("web").await;
+    // Another wish is open meanwhile, and the failures of the first ask nothing about it.
+    tower.makes(Makes::Mute);
+    let other = asks_for(&mut client, "Bento", fresh("b")).await;
+    client.send(&envelope(Command::MakeBot(other))).await;
+    let other = tower.until_made(1).await;
+    tower.makes(Makes::Says);
+    let asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    let began = std::time::Instant::now();
+    assert_eq!(client.ask_with(&asked).await, rejected(Why::Busy));
+    let bot = tower.until_made(2).await;
+    let undo = Question::TakeBack(bot.clone());
+    tower.until_asked(&undo, 1).await;
+    assert!(began.elapsed() >= Duration::from_millis(1400), "too early");
+    // After 50 ms, 100, 200, 400, and 800 at the most.
+    let asks = times(&tower, &Question::Make(bot));
+    assert!((3..=6).contains(&asks), "asked {asks} times");
+    assert_eq!(times(&tower, &Question::Make(other)), 1);
+    let unreachable = rejected(Why::ComputerUnreachable);
+    assert_eq!(client.ask_with(&asked).await, unreachable);
+    assert!(client.state().await.bots.is_empty());
+    assert!(!tower.has_folder("FoldBots/a"));
+}
+
+/// The store fails once, and the next answer of the computer is written.
+#[tokio::test]
+async fn a_bot_the_store_takes_the_second_time_is_made() {
+    let tower = Tower::default();
+    let mut world = World::empty();
+    world.timing = timing(HANG * 2);
+    world.tower = Some(tower.clone());
+    fails(
+        &world,
+        "BEFORE INSERT ON app_bots WHEN NEW.folder = 'FoldBots/bad'",
+    );
+    world.start().await;
+    let mut client = world.client("web").await;
+    tower.says_folder("FoldBots/bad");
+    let asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    assert_eq!(client.ask_with(&asked).await, rejected(Why::Busy));
+    tower.says_folder("FoldBots/good");
+    // Nobody but the service asks again.
+    let shown = client.event(|e| match e {
+        Event::BotChanged(e) => Some(e.bot.bot_id.clone()),
+        _ => None,
+    });
+    let bot = shown.await;
+    let made = made(client.ask_with(&asked).await);
+    assert_eq!((made.bot_id, &made.folder.0[..]), (bot, "FoldBots/good"));
+    assert_eq!(states(&tower).len(), 1);
+}
+
 // ---------- killed at each step ----------
 
 /// Where the service is killed.
