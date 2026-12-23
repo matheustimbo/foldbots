@@ -110,7 +110,10 @@ const server = () => {
     });
   });
   control.listen(socket, () => {
-    createServer((_, response) => response.end(JSON.stringify({ version, said: read(said), devices: read(devices) }))).listen(Number(port), host, () => console.log(`listening on ws://${listen}`));
+    createServer((_, response) => response.end(JSON.stringify({ version, said: read(said), devices: read(devices) }))).listen(Number(port), host, () => {
+      console.log(`listening on ws://${listen}`);
+      if (told("server-dies")) setTimeout(() => process.exit(1), 100);
+    });
   });
   process.on("exit", () => control.close());
 };

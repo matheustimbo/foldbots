@@ -82,7 +82,7 @@ Read the line `The bot will use the Claude login in ...`. If it names the wrong 
 scripts/first-bot.sh setup --login /path/to/the/folder
 ```
 
-Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then.
+Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then. After an `update` (part 10), run `git pull` in this folder first. `setup` takes the programs from here, and refuses when what is here does not come after what your test has, or when it cannot tell: older programs may not read the newer conversations.
 
 ## 3. Start
 
@@ -254,9 +254,9 @@ At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
 If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
 
-**If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again.
+**If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
 
-`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does.
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
 
 The other commands act on the version that runs, whatever is in this folder.
 
@@ -274,7 +274,7 @@ This brings back the version from before the last update, with the conversations
 - What the bots did in their folders stays, so the files can be ahead of the conversation.
 - Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
 
-Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until the next `update`, which brings the newest version again.
+Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until ten minutes after the next `update` is done, which brings the newest version again.
 
 ## What is not proven
 

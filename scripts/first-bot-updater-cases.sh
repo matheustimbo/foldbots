@@ -44,7 +44,7 @@ holds_the_build() {
 
 updater_runs() { local one; one="$(pid updater 2>/dev/null)" && [ -n "$one" ] && runs "$one"; }
 of_update() { naming "FOLDBOTS_UPDATE=$test"; }
-nothing_left() { [ -z "$(pieces; of_update; naming "FOLDBOTS_UPDATER=$test")" ]; }
+nothing_left() { [ -z "$(pieces; of_update; naming "FOLDBOTS_UPDATER=$test"; naming "FOLDBOTS_FETCH=$test")" ]; }
 worker() { cut -d' ' -f2 "$test/lock"; }
 
 # Keeps every state that is there while the case goes on.
@@ -127,6 +127,11 @@ updater_brings_what_a_file_asks_for() {
   run stop
   is 0
   nothing_left || die "something still runs"
+  # Nobody touched the checkout, so it is older than what runs now.
+  run setup
+  is 1
+  says "Nothing was changed"
+  [ "$(number)" = 2 ] || die "an older checkout was set up over it"
 }
 
 updater_ignores_what_is_no_order() {
@@ -623,4 +628,232 @@ updater_reads_what_changed() {
   [ ! -e "$at/ran" ] || die "it ran a word of the file"
   run stop
   is 0
+}
+
+# --- What holds for a typed update holds here, where nobody is at the computer ------------------------
+
+# Clones that a death in the middle left, below a repository of the owner's. A look and an update both keep
+# out of that one.
+updater_stays_out_of_the_repository_above() {
+  local up before how number=0 next=1
+  a_repository_above
+  talked
+  own_git clone -q "$at/published" "$test/update/source"
+  before="$(above)"
+  for how in is_empty has_an_empty_head has_no_git; do
+    next=$((next + 1))
+    publish "$next"
+    "$how" "$test/update/source"
+    looks $((number += 1))
+    [ "$before" = "$(above)" ] || die "$how: a look changed the repository above: $(diff <(echo "$before") <(above))"
+    must_tell offer "$(newest)"
+    "$how" "$test/update/source"
+    asks $((number += 1)) start "$(newest)"
+    answers "$number" taken
+    rests
+    [ "$before" = "$(above)" ] || die "$how: the repository above changed: $(diff <(echo "$before") <(above))"
+    must_tell last_result updated
+    page_says "{\"version\":\"$next\",$all_of_it"
+  done
+  run stop
+  is 0
+}
+
+# git's settings could send the fetch anywhere, also those in the home that the updater itself has.
+updater_uses_no_git_settings_but_its_own() {
+  talked
+  publish 2
+  local where
+  for where in "$at/home" "$test/engine-home" "$test/update/home"; do
+    mkdir -p "$where/.config/git"
+    printf '[url "/nowhere/"]\n\tinsteadOf = %s\n' "$at/published" | tee "$where/.gitconfig" >"$where/.config/git/config"
+  done
+  looks 1
+  must_tell look_failed ""
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  run stop
+  is 0
+}
+
+# What `back` left has the messages since the update. It outlives the updates that fail, before the change and
+# in it, and goes a while after one that ends well.
+updater_keeps_what_back_left() {
+  keep=15
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run back --yes
+  is 0
+  local left
+  left="$(whole "$test/v/2")"
+  is_kept() { [ "$left" = "$(whole "$test/v/2")" ] || die "$1: what back left is not as it was"; }
+  looks 1
+  touch "$at/orders/build-fails"
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_problem cannotBuild
+  is_kept "a build that fails"
+  rm "$at/orders/build-fails"
+  # The page's service says that it listens, and dies a moment later.
+  touch "$at/orders/server-dies-2"
+  asks 3 start "$(newest)"
+  answers 3 taken
+  rests
+  must_tell last_result wentBack
+  must_tell running 1
+  all_run
+  is_kept "a page that dies"
+  # The updater that is there now had its time to delete what is old.
+  sleep $((keep + 5))
+  is_kept "a while later"
+  rm "$at/orders/server-dies-2"
+  asks 4 start "$(newest)"
+  answers 4 taken
+  rests
+  must_tell last_result updated
+  must_tell running 4
+  is_kept "just after an update"
+  they_went() { [ "$(cd "$test/v" && echo *)" = "1 4" ]; }
+  until_true they_went
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
+# `current` is empty, or gone, while everything runs. The highest version is what `back` left.
+updater_finds_the_version_when_current_is_lost() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  run back --yes
+  is 0
+  publish 3
+  local how one number=0
+  one="$(pid updater)"
+  for how in emptied gone; do
+    if [ "$how" = gone ]; then rm "$test/current"; else : >"$test/current"; fi
+    # It looks at `current` every ten seconds.
+    sleep 12
+    runs "$one" || die "$how: the updater ended"
+    looks $((number += 1))
+    must_tell running 1
+    must_tell offer "$(newest)"
+    [ "$(number)" = 1 ] || die "$how: the version is $(number)"
+  done
+  : >"$test/current"
+  asks 3 start "$(newest)"
+  answers 3 taken
+  rests
+  must_tell last_result updated
+  [ "$(sed -n 's/^before=//p' "$test/v/3/version")" = 1 ] || die "it was made from another version"
+  page_says '{"version":"3","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
+# No byte can be written once the new version has the name, and that version does not start. `current` stays
+# whole, and when there is room again everything runs, with nobody at the computer.
+updater_brings_all_back_when_there_is_room_again() {
+  keep=5
+  talked
+  run stop
+  is 0
+  code=0
+  said="$(as_owner /usr/bin/env --ignore-signal=XFSZ "$script" start 2>&1 </dev/null)" || code=$?
+  is 0
+  publish 2
+  looks 1
+  touch "$at/orders/node-waits-2" "$at/orders/server-dies-2"
+  rm -f "$at/orders/node-began"
+  local one two
+  one="$(pid updater)"
+  asks 2 start "$(newest)"
+  until_true test -e "$at/orders/node-began"
+  two="$(worker)"
+  prlimit --pid "$one" --fsize=0:unlimited
+  prlimit --pid "$two" --fsize=0:unlimited
+  rm "$at/orders/node-waits-2"
+  it_ended() { ! runs "$two"; }
+  until_true it_ended
+  sleep 5
+  [ "$(number)" = 2 ] || die "\`current\` holds '$(number)'"
+  must_tell phase changing
+  runs "$one" || die "the updater ended"
+  prlimit --pid "$one" --fsize=unlimited:unlimited
+  rests
+  must_tell last_result wentBack
+  must_tell running 1
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+  nothing_left || die "something still runs"
+}
+
+# Neither version starts. What kept them from it goes away, and nobody is there to type `start`.
+updater_tries_again_what_did_not_start() {
+  keep=5
+  talked
+  publish 2
+  looks 1
+  touch "$at/orders/node-refuses-1" "$at/orders/node-refuses-2"
+  asks 2 start "$(newest)"
+  until_true grep -q "Nothing starts after an update" "$test/logs/updater.log"
+  must_tell phase changing
+  [ -z "$(pieces)" ] || die "something runs"
+  rm "$at/orders/node-refuses-1"
+  rests
+  must_tell last_result wentBack
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+# git waits for a server that says nothing, and what waits for git is killed. Nobody waits for that git: not
+# the updater, and not `stop` when the updater is gone too.
+updater_waits_for_no_fetch_of_a_killed_update() {
+  talked
+  publish 2
+  looks 1
+  local silent
+  from_a_silent_server
+  no_fetch() { [ -z "$(naming "FOLDBOTS_FETCH=$test")" ]; }
+  asks 2 start "$(newest)"
+  until_true test -e "$at/silent.asked"
+  kill -KILL "$(worker)"
+  patience=40
+  rests
+  must_tell last_problem interrupted
+  no_fetch || die "the fetch still waits"
+  rm "$at/silent.asked"
+  asks 3 start "$(newest)"
+  until_true test -e "$at/silent.asked"
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL "$(pid updater)" "$(worker)" $(of_update) 2>/dev/null || true
+  (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+  local one=$!
+  over() { ! runs "$one"; }
+  until_true over
+  wait "$one" || die "stop failed: $(cat "$at/stopped")"
+  nothing_left || die "something still runs"
+  # And one that waits is ended with everything else.
+  run start
+  is 0
+  rm "$at/silent.asked"
+  asks 4 start "$(newest)"
+  until_true test -e "$at/silent.asked"
+  (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+  one=$!
+  until_true over
+  wait "$one" || die "stop failed: $(cat "$at/stopped")"
+  nothing_left || die "something still runs after stop"
+  kill "$silent"
 }

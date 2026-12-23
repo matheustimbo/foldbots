@@ -197,11 +197,12 @@ const asks = async (page, control) => {
   await page.locator("[data-asking=ready]").waitFor();
 };
 
-/** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. */
+/** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. `from`: the least width that has it. */
 const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
   { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
   { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Conversas"); } },
+  { name: "home-closed-open-row", from: 600, query: "scenario=busy", hash: channel("bot-iris"), ready: (page) => page.locator("[data-message]").first().waitFor() },
   { name: "home-away", query: "scenario=away" },
   { name: "home-nobody", query: "scenario=ordinary" },
   { name: "home-full", query: "scenario=busy&full" },
@@ -367,7 +368,7 @@ const show = async (page, { path, query, hash, link, ready }) => {
 async function pictures() {
   const least = { dark: Infinity, blue: Infinity, light: Infinity };
   // The design draws a phone and a desktop: between them the layout changes, and the colours do not.
-  const drawn = ({ width, theme, state }) => state.day !== true || width === 390 || width === 1440 || theme === "dark";
+  const drawn = ({ width, theme, state }) => width >= (state.from ?? 0) && (state.day !== true || width === 390 || width === 1440 || theme === "dark");
   const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state })))).filter(drawn);
   const take = async (label, { width, height, theme, state }) => {
     const page = await newPage(width, height, { theme, day: state.day });

@@ -165,13 +165,44 @@ need_set_up() {
 # no `current`.
 version='' here=''
 
+# With $1 this only reads: for whoever has not the lock, and could write over what another one writes.
 current() {
-  local now
-  [ -e "$folder/current" ] || { say 0; return; }
-  now="$(cat -- "$folder/current")"
-  { [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; } ||
-    fail "$folder/current does not name a version that is there. Nothing was done. The versions are in $folder/v, and each keeps its own conversations."
+  local now='' why="the one that ran last"
+  [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
+  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
+  now="$(last_that_ran)"
+  # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
+  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
+  [ -n "$now" ] || { now="$(highest)" why="the newest one, and none ran yet"; }
+  [ -n "$now" ] ||
+    fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
+  if [ -z "${1-}" ]; then
+    say "$folder/current does not say which version runs. Version $now is taken: $why." >&2
+    set_current "$now" || true
+  fi
   say "$now"
+}
+
+# The version that ran last, by when its start ended well. Nothing, when none did.
+last_that_ran() {
+  local at one last='' newest=''
+  for at in "$folder"/ran "$folder"/v/*/ran; do
+    [ -e "$at" ] || continue
+    if [ "$at" = "$folder/ran" ]; then one=0; else one="${at%/ran}" one="${one##*/}"; fi
+    is_whole "$one" || continue
+    if [ -z "$newest" ] || [ "$at" -nt "$newest" ]; then newest="$at" last="$one"; fi
+  done
+  say "$last"
+}
+it_ran() { touch -- "$here/ran" || true; }
+
+highest() {
+  local at last=0
+  for at in "$folder"/v/*/version; do
+    at="${at%/version}" at="${at##*/}"
+    if [[ "$at" =~ ^[1-9][0-9]*$ ]] && [ "$at" -gt "$last" ]; then last="$at"; fi
+  done
+  [ "$last" = 0 ] || say "$last"
 }
 
 folder_of() { if [ "$1" = 0 ]; then say "$folder"; else say "$folder/v/$1"; fi; }
@@ -188,15 +219,20 @@ use_version() {
   engine_port="$(fact engine_port)"
 }
 
-# Makes version $1 the one that runs. It is on the disk before this returns, and so is all it names.
+# Makes version $1 the one that runs. It is on the disk before this returns, and so is all it names. On a
+# disk that is full `current` stays as it was, and this fails. `say` may not tell, so it is not used here.
 set_current() {
   [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
   if [ "$1" = 0 ]; then
+    # First, since with no `current` the one that ran last is taken, and that is another one until this starts.
+    touch -- "$folder/ran" || true
     rm -f -- "$folder/current"
   else
-    say "$1" >"$folder/current.new"
-    sync -- "$folder/current.new"
-    mv -fT -- "$folder/current.new" "$folder/current"
+    { printf '%s\n' "$1" >"$folder/current.new" && sync -- "$folder/current.new" &&
+      mv -fT -- "$folder/current.new" "$folder/current"; } || {
+      printf '%s\n' "$folder/current could not be written. Is the disk full?" >&2 || true
+      return 1
+    }
   fi
   sync -- "$folder"
 }
@@ -231,25 +267,32 @@ copy_data() {
   sync -- "$to"
 }
 
-# Deletes versions, and never the one in use or the one from before it. With `new`: half ones, and those that
-# are newer than the one in use, which a killed update or a `back` left. With `old`: those from before the
-# one before.
-tidy() {
+# Deletes what a setup or an update that did not end left of a version. A newer one that is whole and never got
+# the data is of these too: there is nothing in it that anybody said.
+drop_halves() {
+  local at number
+  for at in "$folder"/v/*; do
+    number="${at##*/}"
+    if is_whole "$number" && { [ "$number" -le "$version" ] || [ -n "$(ls -A -- "$at/central")" ]; }; then continue; fi
+    rm -rf --one-file-system -- "${at:?}"
+  done
+}
+
+# Deletes the versions that nothing leads to any more: the whole ones that are older than the one in use, but
+# for the one that `back` goes to. A newer one is what a `back` left, with all that was said in it. It gets
+# old, and goes, with the next update that ends well.
+drop_old() {
   local at number before part
   before="$(fact before)"
   for at in "$folder"/v/*; do
     number="${at##*/}"
     if [ "$number" = "$version" ] || [ "$number" = "$before" ]; then continue; fi
-    if is_whole "$number" && [ "$number" -lt "$version" ]; then
-      [ "$1" = old ] || continue
-    else
-      [ "$1" = new ] || continue
-    fi
+    if ! is_whole "$number" || [ "$number" -gt "$version" ]; then continue; fi
     rm -rf --one-file-system -- "${at:?}"
   done
-  [ "$1" = old ] && [ "$version" != 0 ] && [ "$before" != 0 ] || return 0
+  [ "$version" != 0 ] && [ "$before" != 0 ] || return 0
   # First what says that version 0 is there.
-  for part in central.json node.json policy.json bin web engine-program engine-tools central engine; do
+  for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
     rm -rf --one-file-system -- "${folder:?}/${part:?}"
   done
 }
@@ -281,6 +324,21 @@ busy() {
   fail "Another command is at work in this test: \`$1\`. Nothing was done. See: $ME status. To end it: $ME stop"
 }
 
+# Waits $1 seconds at most for the lock. When the command that took it was killed, something it had begun has
+# the lock now, and goes on to its end. But nobody waits for a fetch, which can wait long for a
+# server. And who types `stop` waits for nothing: a version that is being started stops what it started.
+wait_for_lock() {
+  local until=$((SECONDS + $1))
+  until flock -w 1 9; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    # Asked each time: another command can have had its turn meanwhile.
+    somebody_works || case "$command" in
+      stop | clean) end_softly "$FETCH" "$BUILD" ;;
+      *) end_softly "$FETCH" ;;
+    esac
+  done
+}
+
 take_lock() {
   local what='' who='' whose='' patience
   while :; do
@@ -290,18 +348,18 @@ take_lock() {
       read -r what who whose <"$folder/lock" || true
       case "$command" in
         stop | clean)
-          # A `start` ends when it is told to, and so does an update that only prepares. One that changes
-          # the version goes on to its end, some minutes at most.
+          # A `start` ends when it is told to, and so do an update that only prepares and a `back` that asks.
+          # What changes the version goes on to its end, some minutes at most.
           say "Waiting for \`${what:-another command}\` to end..."
-          case "$what" in start | update | look) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
-          flock -w 1800 9 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
+          case "$what" in start | update | look | back) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
+          wait_for_lock 1800 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
           ;;
         *)
           # Nobody waits for a look: it changes nothing, and the network can make it long.
           [ "$what" != look ] || ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true
           # What a killed command had begun ends by itself.
           if holds_lock "$who"; then patience=5; else patience=300; fi
-          flock -w "$patience" 9 || busy "${what:-unknown}" "$whose"
+          wait_for_lock "$patience" || busy "${what:-unknown}" "$whose"
           ;;
       esac
     fi
@@ -312,6 +370,13 @@ take_lock() {
   say "$command $BASHPID $for_app" >"$folder/lock"
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
   end_all "$BUILD"
+}
+
+# Whether the command that wrote that it has the lock still does. If not, what it began may.
+somebody_works() {
+  local who=''
+  read -r _ who _ <"$folder/lock" || true
+  holds_lock "$who"
 }
 
 # Whether somebody has the lock.
@@ -350,13 +415,14 @@ open_ancestor() {
 # starts right now is not yet an end: `ended` tells that.
 is_marked() { grep -qzxF -e "$MARK" -e "$UPDATER" "/proc/$1/environ" 2>/dev/null; }
 
-# Every process that has the line $1 in its environment, and the end of them all.
-carrying() { { grep -lazxF -e "$1" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
+# Every process that has one of these lines in its environment, and the end of them all.
+carrying() { { grep -lazxF "${@/#/--regexp=}" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
 none_carries() { [ -z "$(carrying "$1")" ]; }
+# shellcheck disable=SC2046 # PIDs, one per word.
+end_softly() { kill -TERM $(carrying "$@") 2>/dev/null || true; }
 end_all() {
   ! none_carries "$1" || return 0
-  # shellcheck disable=SC2046 # PIDs, one per word.
-  kill -TERM $(carrying "$1") 2>/dev/null || true
+  end_softly "$1"
   # shellcheck disable=SC2046
   within 5 none_carries "$1" || kill -KILL $(carrying "$1") 2>/dev/null || true
   within 5 none_carries "$1" || true
@@ -674,7 +740,7 @@ check_project() {
   # Said now, and not after the build. git's own words, if it has any, come before these.
   if at="$(repository_of "$project")"; then
     # Its files, without the submodules (160000): of those a repository has only the name.
-    [ -n "$(plain_git -C "$at" ls-tree -r "HEAD:$(path_in "$project" "$at")" | grep -av '^160000 ' | head -n 1)" ] ||
+    [ -n "$(read_git "$at" ls-tree -r "HEAD:$(path_in "$project" "$at")" | grep -av '^160000 ' | head -n 1)" ] ||
       fail "Nothing in $project is in the last commit of the git repository at $at, and this script copies only what is. What git does not have can be private, such as a .env file. Commit what the bot may have, or name another folder."
   else
     at="$(repository_below "$project")"
@@ -682,17 +748,31 @@ check_project() {
   fi
 }
 
-# git with none of the owner's settings, and with no maintenance that goes on after it ends.
+# git with no settings of anybody's, and with no maintenance that goes on after it ends. By itself it
+# looks for a repository in the folders above too, and there may be one of the owner's. So what reads a
+# repository goes by `read_git`, and what writes in one by `write_git`.
 plain_git() {
-  env -i PATH=/usr/bin:/bin HOME="$folder/engine-home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
+  env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GIT_OPTIONAL_LOCKS=0 "${git_has[@]}" \
     /usr/bin/git -c maintenance.auto=false -c gc.auto=0 -c user.name="First bot test" -c user.email=first-bot@example.invalid -c init.defaultBranch=main "$@"
 }
+git_has=()
+
+# git in the repository of folder $1, or in none. git still finds it by itself, since only then does it look
+# whose it is, and a checkout can be a worktree, whose .git is a file.
+read_git() {
+  local git_has=(GIT_CEILING_DIRECTORIES="$(dirname -- "$1")")
+  plain_git -C "$1" "${@:2}"
+}
+
+# git in the repository that this script made in folder $1, which is named to it: it looks nowhere.
+write_git() { plain_git -C "$1" --git-dir="$1/.git" --work-tree="$1" "${@:2}"; }
 
 # Makes folder $1 a repository with one commit. The rest goes to `git add`.
 commit_all() {
-  plain_git -C "$1" init -q
-  plain_git -C "$1" add -A "${@:2}"
-  plain_git -C "$1" commit -q --allow-empty -m "The project as the bot got it"
+  plain_git init -q -- "$1"
+  write_git "$1" add -A "${@:2}"
+  write_git "$1" commit -q --allow-empty -m "The project as the bot got it"
 }
 
 make_project() {
@@ -715,7 +795,7 @@ make_project() {
     # A repository keeps what was taken out of it: deleted files, stashes, commits that were amended,
     # other branches. So the bot gets the files of the last commit, in a repository that begins there.
     if ! plain_git clone -q --no-local --depth 1 --no-tags --no-checkout -- "$top" "$whole" ||
-      ! plain_git -C "$whole" checkout -q HEAD -- ":(top,literal)$inside"; then
+      ! write_git "$whole" checkout -q HEAD -- ":(top,literal)$inside"; then
       fail "git could not copy $project. Its own words are above."
     fi
     rm -rf -- "$whole/.git"
@@ -914,10 +994,10 @@ make_version() {
   version="$1" here="$(folder_of "$1")"
   rm -rf -- "${here:?}"
   mkdir -p "$here"/{bin,central,engine}
-  if [ -e "$root/.git" ] && commit="$(plain_git -C "$root" rev-parse -q --verify HEAD)"; then
-    date="$(plain_git -C "$root" show -s --format=%cs HEAD)"
-    made="$(stamp "$(plain_git -C "$root" show -s --format=%ct HEAD)")"
-    [ -z "$(plain_git -C "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
+  if [ -e "$root/.git" ] && commit="$(read_git "$root" rev-parse -q --verify HEAD)"; then
+    date="$(read_git "$root" show -s --format=%cs HEAD)"
+    made="$(stamp "$(read_git "$root" show -s --format=%ct HEAD)")"
+    [ -z "$(read_git "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
   fi
   build
   wrap_engine
@@ -935,6 +1015,28 @@ page_port=$page_port
 engine_port=$engine_port
 END
   sync -- "$here/version" "$here" "$folder/v"
+}
+
+# Refuses a setup that would put older programs over newer conversations: after an `update`, a checkout that
+# nobody touched is older than what runs. Version 0 is from before this script was.
+refuse_older() {
+  local running mine='' what
+  [ "$version" != 0 ] || return 0
+  running="$(fact commit)"
+  [ ! -e "$root/.git" ] || mine="$(read_git "$root" rev-parse -q --verify HEAD 2>/dev/null || true)"
+  if [ -n "$running" ] && [ "$running" = "$mine" ]; then return; fi
+  if [ -z "$running" ]; then
+    what="This script cannot tell whether what is in $root comes after version $version, the one in use: that was set up from a folder with no git, and nobody wrote down what it is of."
+  elif [ -z "$mine" ]; then
+    what="This script cannot tell whether what is in $root comes after version $version, the one in use, of $(dated "$running"): there is no git repository there that says what it is of."
+  elif ! read_git "$root" cat-file -e "$running^{commit}" 2>/dev/null; then
+    what="This script cannot tell whether what is in $root (${mine:0:7}) comes after version $version, the one in use, of $(dated "$running"): the git repository there does not know that one."
+  elif ! read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
+    what="What is in $root (${mine:0:7}) does not come after version $version, the one in use, of $(dated "$running")."
+  else
+    return 0
+  fi
+  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. Get the newest in that folder, with: git pull. Then run setup again. Or let the test get it by itself: $ME update"
 }
 
 write_answers() {
@@ -971,7 +1073,12 @@ setup() {
       fail "This test already has a project, with the bot's work in it. To begin with another one, delete the test first: $ME clean"
     fi
     before="$(current)" || exit 1
-    is_whole "$before" || before=
+    if is_whole "$before"; then
+      version="$before" here="$(folder_of "$before")"
+      refuse_older
+    else
+      before=
+    fi
     project="${project:-$(remembered project)}"
     [ -n "$name_given" ] || name="$(remembered name)" name_given=yes
     model="${model:-$(remembered model)}"
@@ -1020,7 +1127,7 @@ setup() {
   say "The bot is called $name and runs $model."
   place_claude "$found"
   # What a setup that did not end left.
-  for next in "$folder"/v/*; do is_whole "${next##*/}" || rm -rf --one-file-system -- "${next:?}"; done
+  drop_halves
   next="$(next_version)" || exit 1
   make_version "$next" "$before"
   say "The bot will use the Claude login in $login. This script did not open it."
@@ -1030,8 +1137,7 @@ setup() {
   write_answers
   rm -f -- "$updates/trial"
   set_current "$next"
-  tidy new
-  tidy old
+  drop_old
   say ""
   say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
   say "Next: $ME start"
@@ -1081,6 +1187,14 @@ told_or_ended() { grep -qE -- "$2" "$folder/logs/$1.log" || ended "$1"; }
 began() {
   within 60 told_or_ended "$1" "$2" || did_not_start "$1" "It said nothing for a minute."
   grep -qE -- "$2" "$folder/logs/$1.log" || did_not_start "$1" "It ended by itself."
+}
+
+# Ends the start if one of these pieces, that were all ready, is no more.
+still_up() {
+  local piece
+  for piece in "$@"; do
+    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
+  done
 }
 
 start_engine() {
@@ -1168,7 +1282,6 @@ may_start() {
 # Starts the three pieces of the version in use. No device can reach the first two, so until the page's
 # service listens nobody can write anything, and until just before that `current` can name another version.
 start_pieces() {
-  local piece
   say "Starting T3 Code..."
   start_engine
   session engine-node orchestration:read orchestration:operate settings:write providers:manage
@@ -1176,9 +1289,7 @@ start_pieces() {
   say "Starting the node service..."
   launch node "$here/bin/foldbots-node" "$here/node.json"
   began node '^foldbots-node: ready$'
-  for piece in engine node; do
-    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
-  done
+  still_up engine node
   step started
   set_current "$version"
   step renamed
@@ -1193,9 +1304,10 @@ all_run() {
 }
 
 start() {
-  local piece
   need_set_up
   [ -e "$updates/from" ] || note_source
+  # Here the owner's PATH is there, and an update that the app asks for has none.
+  find_mise
   read_state
   # An update that was killed in its last steps leaves a part of a version.
   if [ "${state[phase]}" = changing ] && ! all_run; then stop_all || fail "The lines above are what a killed update left. Stop it first: $ME stop"; fi
@@ -1215,9 +1327,8 @@ start() {
   trap 'cut_short "$?"' EXIT
   start_pieces
   make_link || did_not_start server "It runs, and made no link."
-  for piece in $PIECES; do
-    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
-  done
+  still_up engine node server
+  it_ran
   settle
   start_updater
   print_link

@@ -59,7 +59,7 @@ note_state() {
 # update ended were said of the one from before.
 note_running() {
   local now commit made pair
-  now="$(current 2>/dev/null)" || return 0
+  now="$(current read 2>/dev/null)" || return 0
   use_version "$now"
   commit="$(fact commit)" made="$(fact made)"
   if [ "$was" = idle ] && [ "$now $commit" != "${state[running]-} ${state[running_commit]-}" ]; then
@@ -182,13 +182,16 @@ settle() {
 # The same, and brings up what `current` names if the change was cut off. It fails if nothing starts.
 mend() {
   read_state
-  if [ "${state[phase]}" = changing ]; then
-    now_uses
-    if all_run; then
+  now_uses
+  if [ "${state[phase]}" = changing ] || on_trial; then
+    # A page's service that cannot go on ends right after it listened.
+    if all_run && { ! on_trial || { sleep 1; all_run; }; }; then
+      it_ran
       rm -f -- "$updates/trial"
       # That of the version that runs may never have started.
-      start_updater
+      has_updater || start_updater
     else
+      say "The last update was cut off while it changed the version. Starting version $version..."
       { heed stop_all && bring_up; } || return 1
     fi
   fi
@@ -213,8 +216,16 @@ start_updater() {
     say "The updater did not start, so the app cannot bring an update. Everything else runs. Why is in $folder/logs/updater.log" >&2
 }
 
-# How long the version that runs has to run before those from before the last go, in seconds.
+# Whether the updater of the version in use runs, and not that of another.
+has_updater() {
+  local pid
+  pid="$(piece_pid updater)" && grep -qzxF -e "$(script_of "$version")" "/proc/$pid/cmdline" 2>/dev/null
+}
+
+# How long the version that runs has to run before those from before the last go, in seconds. And how long the
+# updater waits before it tries again to start what did not start: nobody may be there to do it.
 KEEP="${FOLDBOTS_TEST_KEEP:-600}"
+AGAIN="${FOLDBOTS_TEST_KEEP:-300}"
 
 # The process that does something for the updater and what that is, and the order that waits: its number, its
 # word, and the commit it names.
@@ -227,7 +238,7 @@ hand_to() {
 }
 
 updater() {
-  local me nap gave_up='' swept='' touched=0 running
+  local me nap rests=0 swept='' touched=0 running
   need_set_up
   running="$version"
   exec {nap}<> <(:)
@@ -249,16 +260,16 @@ updater() {
       if wait "$worker"; then
         [ "$doing" != sweep ] || swept=yes
       elif [ "$?" = "$NOTHING_STARTS" ]; then
-        gave_up=yes
+        rests=$((SECONDS + AGAIN))
       fi
       worker=
     fi
     read_state
     if [ "${state[phase]}" = idle ]; then
-      gave_up=
+      rests=0
       # A `back` can lead to a version that has no updater to take this one's place.
-      [ "$touched" != "$SECONDS" ] || [ -n "$worker" ] || [ "$(current 2>/dev/null)" = "$running" ] || exit 0
-    elif [ -z "$worker$gave_up" ] && ! locked; then
+      [ "$touched" != "$SECONDS" ] || [ -n "$worker" ] || [ "$(current read 2>/dev/null)" = "$running" ] || exit 0
+    elif [ -z "$worker" ] && [ "$SECONDS" -ge "$rests" ] && { ! locked || ! somebody_works; }; then
       hand_to put_right
       continue
     fi
@@ -369,17 +380,22 @@ bring_offer() {
   [ -z "$room" ] || nothing_changed noRoom "There is not enough room on the disk: $room MB more are needed."
   step checked
   date="$(in_source show -s --format=%cs "$commit")"
-  tidy new
+  drop_halves
   bring
 }
 
-# After an update that was killed, however far it was. What does not start now is not tried again and again.
+# After an update that was killed, however far it was. What does not start now, or cannot be written down on a
+# disk that is full, is tried again after a while, and not each second.
 NOTHING_STARTS=3
 put_right() {
   busy() { exit 0; }
   trap let_go TERM
   as_command start
-  mend && return
+  if mend; then
+    [ "${state[phase]}" != idle ] || return 0
+    say "How the update ended could not be written down. Is the disk full?"
+    exit "$NOTHING_STARTS"
+  fi
   say "Nothing starts after an update that was cut off. Why is in $folder/logs/update.log"
   exit "$NOTHING_STARTS"
 }
@@ -388,7 +404,7 @@ put_right() {
 sweep() {
   busy() { exit 1; }
   as_command sweep
-  tidy old
+  drop_old
 }
 
 # --- What `status` says of it -------------------------------------------------------------------------
