@@ -322,7 +322,7 @@ describe("the page", () => {
     });
     await pass();
     expect(says()).toContain("Nenhum bot está trabalhando agora.");
-    expect(says()).toContain("O bot que estiver trabalhando na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.");
+    expect(says()).toContain("O bot que estiver trabalhando na hora da troca para no meio. Talvez ele continue quando o FoldBots voltar. Se não continuar, peça de novo.");
   });
 });
 

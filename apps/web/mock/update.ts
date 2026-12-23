@@ -103,8 +103,9 @@ export class MockUpdater {
     return [...(first ? [first] : []), ...(other ? [other] : [])];
   }
 
+  /** Now, and always later than the phase of now began. */
   #at(): Timestamp {
-    return Timestamp(this.#around.now().toISOString());
+    return Timestamp(new Date(Math.max(this.#around.now().getTime(), Date.parse(this.#seed.since) + 1)).toISOString());
   }
 
   #is(change: Partial<UpdateSeed>): void {
@@ -112,9 +113,10 @@ export class MockUpdater {
     this.#around.tell(this.update);
   }
 
-  #enter(phase: UpdatePhase, change: Partial<UpdateSeed> = {}): void {
+  /** `at`: the time of what ended the phase before, when that is told too. */
+  #enter(phase: UpdatePhase, change: Partial<UpdateSeed> = {}, at = this.#at()): void {
     this.#turn++;
-    this.#is({ ...change, phase, since: this.#at() });
+    this.#is({ ...change, phase, since: at });
     this.#follow();
   }
 
@@ -194,10 +196,11 @@ export class MockUpdater {
     const { offer } = this.#seed;
     if (offer === undefined) throw new Error("mock: there is no offer to bring");
     const { offerId } = offer;
+    const at = this.#at();
     if (device !== null && !this.#notices.some((n) => n.clientId === device.clientId && n.offerId === offerId)) {
-      this.#notices = [...this.#notices, { noticeId: UpdateNoticeId(`update_notice_${this.#nextId++}`), clientId: device.clientId, deviceName: device.name, at: this.#at(), offerId }];
+      this.#notices = [...this.#notices, { noticeId: UpdateNoticeId(`update_notice_${this.#nextId++}`), clientId: device.clientId, deviceName: device.name, at, offerId }];
     }
-    this.#enter("fetching", { run: { runId: UpdateRunId(`update_run_${this.#nextId++}`), ...by(device), at: this.#at() } });
+    this.#enter("fetching", { run: { runId: UpdateRunId(`update_run_${this.#nextId++}`), ...by(device), at } }, at);
   }
 
   /** A device leaves the update, or null somebody at the computer. The computer then puts an end to it (`next`). */
@@ -223,9 +226,10 @@ export class MockUpdater {
     switch (phase) {
       case "looking": {
         const found = finds ?? offer ?? "nothing";
-        const look: UpdateLook = { at: this.#at(), failed: found === "noAnswer" };
+        const at = this.#at();
+        const look: UpdateLook = { at, failed: found === "noAnswer" };
         if (found === "nothing") this.#drop("offer");
-        this.#enter("idle", { look, ...(typeof found === "string" ? {} : { offer: found }) });
+        this.#enter("idle", { look, ...(typeof found === "string" ? {} : { offer: found }) }, at);
         return;
       }
       case "fetching":
@@ -236,11 +240,13 @@ export class MockUpdater {
         if (ends !== undefined && ends !== "wentBack") this.fail(ends);
         else this.change();
         return;
-      case "leaving":
+      case "leaving": {
         if (run === undefined) return;
+        const at = this.#at();
         this.#drop("run");
-        this.#enter("idle", { left: { run, ...by(this.#leaver), at: this.#at() } });
+        this.#enter("idle", { left: { run, ...by(this.#leaver), at } }, at);
         return;
+      }
       case "changing":
         this.comeBack(ends === "wentBack" ? "wentBack" : "updated");
         return;
@@ -252,9 +258,10 @@ export class MockUpdater {
   fail(problem: UpdateProblem): void {
     const { offer, run } = this.#seed;
     if (offer === undefined || run === undefined) return;
+    const at = this.#at();
     this.#drop("run");
     this.#drop("left");
-    this.#enter("idle", { offer: this.#tried(offer, problem), last: { run, offerId: offer.offerId, result: "failed", problem, at: this.#at() } });
+    this.#enter("idle", { offer: this.#tried(offer, problem), last: { run, offerId: offer.offerId, result: "failed", problem, at } }, at);
   }
 
   /** The offer after one more try that did not end well. */
@@ -334,26 +341,27 @@ export function updateOf(name: UpdateName, now: Date, other: MockDevice = ELSEWH
   // One that ended is newer than the last look.
   const lookedLong = { at: ago(40 * MINUTE), failed: false };
   const idle = { running, phase: "idle", since: ago(20 * MINUTE) } as const;
-  const looked = { ...idle, look: { at: ago(5_000), failed: false } };
+  const looked = { ...idle, since: ago(5_000), look: { at: ago(5_000), failed: false } };
+  const ended = { ...idle, since: ago(MINUTE), look: lookedLong };
   const notice = (device: MockDevice, n = 1): SeedUpdateNotice => ({ noticeId: UpdateNoticeId(`update_notice_seed_${n}`), clientId: device.clientId, deviceName: device.name, at: ago(MINUTE), offerId: OFFER });
   const run = (device: MockDevice | null, since: number): UpdateRun => ({ runId: UpdateRunId("update_run_seed"), ...by(device), at: ago(since) });
   const going = (phase: UpdatePhase, device: MockDevice | null = HERE, since = MINUTE): UpdateSeed => ({ running, phase, since: ago(since), run: run(device, since), look, offer: offer() });
-  const left = (device: MockDevice | null): UpdateSeed => ({ ...idle, look, offer: offer(), left: { run: run(HERE, 5 * MINUTE), ...by(device), at: ago(MINUTE) } });
+  const left = (device: MockDevice | null): UpdateSeed => ({ ...ended, offer: offer(), left: { run: run(HERE, 5 * MINUTE), ...by(device), at: ago(MINUTE) } });
   const last = (over: Pick<EndedUpdate, "result" | "problem">, device: MockDevice = HERE): EndedUpdate => ({ run: run(device, 5 * MINUTE), offerId: OFFER, at: ago(MINUTE), ...over });
-  const failed = (problem: UpdateProblem, needsComputer?: NeedsComputer, device?: MockDevice): UpdateSeed => ({ ...idle, look: lookedLong, offer: offer(1, needsComputer && { needsComputer }), last: last({ result: "failed", problem }, device) });
+  const failed = (problem: UpdateProblem, needsComputer?: NeedsComputer, device?: MockDevice): UpdateSeed => ({ ...ended, offer: offer(1, needsComputer && { needsComputer }), last: last({ result: "failed", problem }, device) });
   switch (name) {
     case "current":
       return looked;
     case "neverLooked":
       return { ...idle, finds: "nothing" };
     case "noAnswer":
-      return { ...idle, look: { at: ago(5_000), failed: true } };
+      return { ...looked, look: { at: ago(5_000), failed: true } };
     case "looking":
       return { ...idle, phase: "looking" };
     case "lookSilent":
       return idle;
     case "finds":
-      return { ...idle, look, finds: offer() };
+      return { ...idle, since: look.at, look, finds: offer() };
     case "offer":
       return { ...looked, offer: offer() };
     case "offerFive":
@@ -367,7 +375,7 @@ export function updateOf(name: UpdateName, now: Date, other: MockDevice = ELSEWH
     case "offerSameDay":
       return { ...looked, running: { versionId: RUNNING, madeAt: day(0, 9, 15) }, offer: offer(2) };
     case "offerOld":
-      return { ...idle, look: { at: ago(5_000), failed: true }, offer: offer(2) };
+      return { ...looked, look: { at: ago(5_000), failed: true }, offer: offer(2) };
     case "fetching":
       return going("fetching");
     case "building":
@@ -405,9 +413,9 @@ export function updateOf(name: UpdateName, now: Date, other: MockDevice = ELSEWH
     case "historyFound":
       return { ...looked, offer: offer(1, { needsComputer: "historyChanged" }) };
     case "wentBack":
-      return { ...idle, look: lookedLong, offer: offer(), last: last({ result: "wentBack" }) };
+      return { ...ended, offer: offer(), last: last({ result: "wentBack" }) };
     case "endedUnknown":
-      return { ...idle, look: lookedLong, last: last({ result: { raw: "x-half" } }) };
+      return { ...ended, last: last({ result: { raw: "x-half" } }) };
     case "computer":
       return { ...looked, offer: offer(1, { needsComputer: "needsAnswer" }) };
     case "computerUnknown":

@@ -1,11 +1,11 @@
 // Updates: what the owner is told and can ask for, and the client against the mock service of version 6.
-import { Timestamp, UpdateNoticeId, UpdateRunId, decodeAbility, decodeBotActivity, decodeUpdate, type Bot } from "@foldbots/client-contract";
+import { Timestamp, UpdateNoticeId, UpdateRunId, decodeAbility, decodeBotActivity, decodeUpdate, type Bot, type Update } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";
 import cases from "../../../../crates/client-contract/cases.json" with { type: "json" };
 import { Clock } from "../../mock/clock.ts";
 import { scenario } from "../../mock/scenario.ts";
 import { MockService, type MockOptions } from "../../mock/service.ts";
-import { ELSEWHERE, HERE, NEWER, OFFER, RUNNING, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
+import { ELSEWHERE, HERE, NEWER, OFFER, RUNNING, TABLET, updateNames, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
 import { FoldClient, RECONNECT_MAX_MS, type ClientOptions } from "./client.ts";
 import { awaitsAnswer, initialState, type ClientState } from "./model.ts";
 import { CHANGE_LATE_MS, LOOK_AGAIN_MS, START_LASTS_MS, atWork, canUpdate, hasNewPage, isChanging, noUpdate, noticesBehind, ownEnd, shownNotice, updatePresses, updateView, whoOf, withUpdate } from "./update.ts";
@@ -619,4 +619,38 @@ it("a service of an unknown phase that then ends is followed as any other", asyn
   updater.fail("interrupted");
   await clock.settle();
   expect(view()).toMatchObject({ is: "failed", problem: "interrupted" });
+});
+
+describe("the mock keeps the times as the recorded runs do", () => {
+  const newestEnd = ({ last, left }: Update) => left?.at ?? last?.at;
+
+  it.each(updateNames)("in the state %s", async (name) => {
+    const { now } = (await open(name)).state().update;
+    if (now === null) return;
+    const ended = newestEnd(now);
+    if (now.phase === "idle" && ended !== undefined && (now.look === undefined || now.look.at < ended)) expect(now.since).toBe(ended);
+    if (now.run !== undefined) expect(now.run.at <= now.since).toBe(true);
+  });
+
+  it("idle begins at the end before it, and each phase after the one before, also with a clock that stands still", async () => {
+    const { updater } = await open("offer");
+    const times: string[] = [];
+    const next = (does: () => void) => {
+      does();
+      times.push(updater.update.since);
+      if (updater.update.phase === "idle") expect(updater.update.since).toBe(newestEnd(updater.update));
+    };
+    next(() => updater.start(HERE));
+    expect(updater.update.run?.at).toBe(updater.update.since);
+    next(() => updater.next());
+    next(() => updater.fail("cannotBuild"));
+    next(() => updater.start(HERE));
+    next(() => updater.leave(HERE));
+    next(() => updater.next());
+    next(() => updater.start(HERE));
+    next(() => updater.next());
+    next(() => updater.change());
+    next(() => updater.comeBack("wentBack"));
+    expect(times).toEqual([...new Set(times)].sort());
+  });
 });

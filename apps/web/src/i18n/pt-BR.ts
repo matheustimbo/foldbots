@@ -296,9 +296,10 @@ export const ptBR = {
       waiting: (n: number) => `${n} ${plural(n, "bot espera", "bots esperam")} sua resposta agora.`,
       both: (working: number, waiting: number) => `${working} ${plural(working, "bot está", "bots estão")} trabalhando agora, e ${waiting} ${plural(waiting, "espera", "esperam")} sua resposta.`,
       nobody: "Nenhum bot está trabalhando agora.",
-      // The engine may take up again by itself what the change cut. It depends on how it is set, so neither is promised.
-      stops: "O bot que estiver trabalhando na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.",
-      stopsWaiting: "O bot que estiver trabalhando ou esperando sua resposta na hora da troca para no meio. Ele pode continuar sozinho quando o FoldBots voltar. Se não continuar, peça de novo.",
+      // The engine may take up a turn that the change cut, by how it is set. It never does an approval that was open, nor a turn
+      // that had not begun. So that a bot goes on is no more than possible.
+      stops: "O bot que estiver trabalhando na hora da troca para no meio. Talvez ele continue quando o FoldBots voltar. Se não continuar, peça de novo.",
+      stopsWaiting: "O bot que estiver trabalhando ou esperando sua resposta na hora da troca para no meio. Talvez ele continue quando o FoldBots voltar. Se não continuar, peça de novo.",
       then: "Preparar leva alguns minutos, e tudo continua funcionando. No fim, o FoldBots para por mais alguns minutos e volta sozinho. Depois, só dá para voltar à versão de antes pelo computador.",
       start: "Atualizar",
       confirm: "Confirmar: atualizar",
