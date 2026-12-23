@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+// The owner's part of docs/first-bot.md in headless Chromium: opens the link that `start` printed and
+// types the five things, against the test that scripts/first-bot.sh runs. scripts/first-bot-model.mjs
+// plays the model, and answers by a word of each message. Judged by what the page shows and by what is
+// in the bot's folder. scripts/first-bot-rehearsal.sh runs this.
+// Usage: node scripts/first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], with the
+// link on standard input: it lets a device in, and a command line is no place for it.
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { promisify } from "node:util";
+import { chromium } from "playwright-core";
+
+const [lab, test, script, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
+if (!script) throw new Error("usage: first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], the link on standard input");
+const link = readFileSync(0, "utf8").trim();
+const project = join(test, "bots/lia/project");
+/** For what must happen: a session starts in it, on a loaded machine. */
+const WITHIN = 45_000;
+/** T3 Code ends a session it can resume after two minutes with nothing to do. */
+const IDLE = 125_000;
+
+const began = Date.now();
+const tell = (what) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${what}`);
+const command = async (name) => (await promisify(execFile)(script, [name], { env: process.env })).stdout;
+
+/** The processes of the bot's session, as the host sees them: those whose home is the bot's. */
+const session = () =>
+  readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${test}/bots/lia/state`);
+    } catch {
+      return false; // it ended, or is another user's
+    }
+  });
+
+const until = async (what, read, limit = WITHIN) => {
+  const deadline = Date.now() + limit;
+  for (;;) {
+    const value = await read();
+    if (value) return value;
+    assert.ok(Date.now() < deadline, `${what}: not in ${limit / 1000} s`);
+    await wait(100);
+  }
+};
+
+/** The messages on the page, in order: the text of each, and why it was cut if it was. */
+const messages = (page) =>
+  page.evaluate(() => [...document.querySelectorAll("[data-message]")].map((el) => ({ text: el.querySelector(".message-text")?.textContent ?? "", cut: el.querySelector(".message-stopped")?.textContent ?? null })));
+const say = async (page, text) => {
+  await page.getByRole("textbox", { name: /^Mensagem para/ }).fill(text);
+  await page.keyboard.press("Enter");
+};
+const answer = (page, words) => until(`the answer "${words}"`, async () => (await messages(page)).find(({ text, cut }) => cut === null && text.includes(words))?.text);
+/** Waits until the bot is done, and says what the page called its state since the last time this was asked. */
+const rests = async (page) => {
+  await page.locator(".conversation-header .situation").getByText("Terminou", { exact: true }).waitFor();
+  const seen = await page.evaluate(() => window.states.splice(0));
+  tell(`     its states: ${seen.join(", ")}`);
+  return seen;
+};
+
+const browser = await chromium.launch({ executablePath, headless: true, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
+const device = async (viewport) => {
+  const context = await browser.newContext({ viewport, locale: "pt-BR", timezoneId: "America/Sao_Paulo" });
+  context.setDefaultTimeout(WITHIN);
+  await context.addInitScript(() => {
+    window.states = [];
+    new MutationObserver(() => {
+      const now = document.querySelector(".conversation-header .situation")?.textContent;
+      if (now && now !== window.last) window.states.push((window.last = now));
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  return context.newPage();
+};
+const enter = async (page, at) => {
+  await page.goto(at);
+  await page.getByText(/^Pronto\. Este aparelho foi autorizado como /).waitFor();
+  await page.locator(".app").waitFor();
+};
+
+let page;
+try {
+  page = await device({ width: 1280, height: 860 });
+  await enter(page, link);
+  if (!(await page.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await page.locator(".row").first().click();
+  await page.locator(".conversation-header .situation").getByText("Livre", { exact: true }).waitFor();
+  tell("the link let this browser in, and the page shows the bot, Livre");
+
+  await say(page, "What is in this folder?");
+  await answer(page, "REHEARSAL-1");
+  const seen = await rests(page);
+  assert.equal(seen[0], "Livre");
+  assert.ok(seen.includes("Trabalhando") || seen.includes("Pensando"), "the bot never looked busy");
+  tell("1    a question about the folder: answered");
+
+  await say(page, "Make a file called hello.txt that says hello, and count its bytes with a command.");
+  await answer(page, "REHEARSAL-2");
+  await rests(page);
+  assert.equal(readFileSync(join(project, "hello.txt"), "utf8"), "Hello from the bot\n");
+  assert.equal(readFileSync(join(project, "size.txt"), "utf8").trim(), "19 hello.txt");
+  tell("2    a file and a command: both files are in the bot's folder");
+
+  await say(page, "Ask me which colour I like, with your question tool.");
+  const told = await answer(page, "REHEARSAL-3");
+  assert.match(told, /Your owner cannot see or answer this yet/);
+  assert.equal(await page.locator(".request-card").count(), 0, "a card appeared");
+  await rests(page);
+  tell(`3    the bot's question was refused, with no card: "${told}"`);
+
+  await say(page, "Write ten paragraphs about the history of bread.");
+  await until("the slow answer begins", async () => (await messages(page)).some(({ text }) => text.includes("Part 2 of 10")));
+  await say(page, "This is my second message.");
+  assert.ok(!(await messages(page)).some(({ text }) => text.includes("REHEARSAL-4")), "the first answer ended before the second message went");
+  await answer(page, "REHEARSAL-5");
+  const order = (await messages(page)).map(({ text }) => text);
+  const first = order.findIndex((text) => text.includes("REHEARSAL-4"));
+  assert.ok(first >= 0 && first < order.findIndex((text) => text.includes("REHEARSAL-5")), "the first was not answered before the second");
+  await rests(page);
+  tell("4    a second message while it worked: answered after the first, which came whole");
+
+  await say(page, "Tell me a long story.");
+  await until("the story begins", async () => (await messages(page)).some(({ text }) => text.includes("Part 4 of 60")));
+  await command("restart-server");
+  const cut = await until("the cut message", async () => (await messages(page)).find(({ cut }) => cut !== null));
+  assert.equal(cut.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
+  assert.ok(!cut.text.includes("REHEARSAL-6"));
+  await answer(page, "REHEARSAL-6");
+  await rests(page);
+  tell("5    restart-server in a long answer: the cut message says why, and the whole one came after");
+
+  const idle = Date.now();
+  assert.ok(session().length > 0, "the bot has no session to begin with");
+  // Meanwhile, another device: a new link lets it in, and shows it the same conversation.
+  const again = (await command("link")).trim().split("\n").at(-1).replace(/^ready: /, "");
+  writeFileSync(join(lab, "second-code"), `${again.split("#")[1]}\n`, { mode: 0o600 }); // for the search of secrets
+  const phone = await device({ width: 390, height: 844 });
+  await enter(phone, again);
+  if (!(await phone.locator(".conversation-header").isVisible())) await phone.locator(".row").first().click();
+  await answer(phone, "REHEARSAL-6");
+  const stranger = await device({ width: 390, height: 844 });
+  await stranger.goto(again);
+  await stranger.getByText(/^Este link já foi usado\./).waitFor();
+  await stranger.context().close();
+  tell("     a second device entered with a new link, and the same link let in no third");
+  await until("T3 Code ends the idle session", () => session().length === 0, IDLE + WITHIN);
+  const ended = Math.round((Date.now() - idle) / 1000);
+  await wait(Math.max(0, idle + IDLE - Date.now()));
+  await say(phone, "Are you still there?");
+  const resumed = await answer(page, "REHEARSAL-7");
+  assert.doesNotMatch(resumed, /I do not know/, "the bot forgot the conversation");
+  await rests(page);
+  tell(`6    the session ended after ${ended} s with nothing to do, and a message ${IDLE / 1000} s after the last answer was answered by a new one in the jail: "${resumed}"`);
+
+  const all = await messages(page);
+  assert.equal(all.filter(({ cut }) => cut !== null).length, 1, "another message was cut");
+  await page.screenshot({ path: join(lab, "page.png") });
+  tell("all of it is as the page for the owner says");
+} catch (error) {
+  // What failed may quote the link, and with it its code.
+  console.log(`FAIL ${error.stack}`.replace(/pair#[\w-]+/g, "pair#(cut)"));
+  if (page) {
+    console.log(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
+    await page.screenshot({ path: join(lab, "page.png") }).catch(() => {});
+  }
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}

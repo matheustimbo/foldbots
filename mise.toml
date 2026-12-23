@@ -81,6 +81,26 @@ extends = "web-tools"
 description = "Web app and central service together: the production build in headless Chromium against the real service on loopback, judged from outside. FOLDBOTS_CHROMIUM names another Chromium than /usr/bin/chromium"
 run = "scripts/web-central.sh"
 
+[tasks.first-bot-build]
+extends = "web-tools"
+description = "What scripts/first-bot.sh setup builds: the release programs and the web app"
+run = [
+  "cargo build --release --locked -p t3-adapter -p launch -p gitfilter -p jail",
+  "pnpm install --frozen-lockfile",
+  "env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build",
+  "node apps/web/scripts/check-bundle.mjs",
+]
+
+[tasks.first-bot-check]
+description = "scripts/first-bot.sh by itself, with stand-ins for the engine and the services: what it refuses, keeps, prints and leaves. Takes half a minute"
+tools = { node = "26.13.1" }
+run = "scripts/first-bot-check.sh"
+
+[tasks.first-bot]
+extends = "web-tools"
+description = "The rehearsal of docs/first-bot.md, setup to clean: the pinned T3 Code, a copy of the installed Claude Code in the jail, a fake model on loopback, and headless Chromium. Local only"
+run = "scripts/first-bot-rehearsal.sh"
+
 [tasks.foldies]
 extends = "web-tools"
 description = "Foldies: install from the lockfile, type check, unit tests, and the gallery build"

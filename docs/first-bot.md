@@ -1,0 +1,235 @@
+# The first bot on your own computer
+
+This page takes you from nothing to a conversation with one bot, and back to nothing. You can do all of it from a phone, over SSH. Every command runs on the computer, in the folder of this repository, unless the page says "on the other device".
+
+Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools and builds the programs. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
+
+## What this test is
+
+- One bot, on your own Claude Code login, working in a folder made for the test. No API key.
+- A separate T3 Code, 0.1.17, on port 4773 and with a home of its own. Your own T3 Code is not used or changed.
+- A page on port 5180 that only this computer can open. Another device reaches it through SSH.
+
+## What to know before you start
+
+- **The bot acts without asking.** It writes files and runs commands in its folder. It can break everything there. The folder is a copy, so your original is safe.
+- **The bot holds your Claude login's token, and that is the whole login, not model calls alone.** Claude Code signs in with several rights. One of them, `user:mcp_servers`, is how it lists what you connected to your Claude account. So whoever gets the token can spend your plan, and may reach what is connected, such as your mail, files or chat, until the token expires. What Anthropic's server really accepts with it was not proven. Take the worse case.
+- **Nothing stops a bot that wants to give the token away.** Put nothing private in its folder, and do not send it to read pages or files from people you do not trust. If you think the token got out, go to [section 9](#9-if-you-think-the-token-got-out).
+- **There are no approvals yet.** When the bot asks for something, the answer is no, by itself. You see no card, and the bot is told to go on without it.
+- **It uses your plan.** What the bot does counts in your Claude usage.
+- If you look into the bot's folder, use `ls` and `cat`. Do not run your own `git` there: the bot can write files that a customised git would run.
+
+To see the names of your login's rights, and nothing else of it:
+
+```sh
+jq -r '.claudeAiOauth.scopes[]?' ~/.claude/.credentials.json
+```
+
+## 1. Check your login by itself
+
+This asks Claude one thing with your login's token alone, the way the bot will. If it fails here, the bot will fail too, and you know why.
+
+```sh
+(
+  set +x                              # a shell that traces would print the token
+  set -eu
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
+  login=~/.claude/.credentials.json   # the account to test
+  claude=$(command -v claude)         # must be Claude Code itself
+  token=$(jq -er .claudeAiOauth.accessToken "$login")
+  folder=$(mktemp -d)
+  trap 'rm -rf -- "$folder"' EXIT
+  cd "$folder"
+  CLAUDE_CODE_OAUTH_TOKEN=$token CLAUDE_CONFIG_DIR=$folder \
+    prlimit --core=1:1 "$claude" -p 'Reply with the word ok.'
+)
+```
+
+It needs `jq`. Copy it whole, with the brackets.
+
+If your `claude` is a shortcut that switches between accounts, put the program's own path after `claude=`. On Arch Linux that is `/usr/lib/claude-code/claude`. Put the file of the account you want after `login=`.
+
+| What you see | What it means |
+|---|---|
+| `ok` | Good. Go on. |
+| `401`, or words about a token that is not valid or expired | The login is old. Open Claude Code as you always do, send it one message, and try again. |
+| `Could not open file`, or nothing at all | There is no login in that file. Sign in with Claude Code, or name the right file. |
+| Words about a limit | The login works, and your plan's usage is spent for now. |
+
+## 2. Set up
+
+```sh
+scripts/first-bot.sh setup
+```
+
+It first checks the computer. If something is missing it says what, and the command that installs it. Then it asks three things, and Enter takes the answer in brackets:
+
+1. **The project.** Enter gives the bot a small sample. If you name a folder, the bot gets a copy, and can read all of the copy. See below what goes into it.
+2. **The bot's name.** Enter for `Lia`.
+3. **The model.** Enter for `claude-opus-5-6`. The other choice is `claude-sonnet-5-6`.
+
+What goes into the copy of a folder you name:
+
+- **A git repository, or a folder inside one:** the files of the last commit there, and nothing else. What is not committed stays out, such as a `.env` that git ignores. The history stays out too: deleted files, older versions, other branches and stashes. A password that is in the last commit does go in, so look before you name the folder. A submodule goes as an empty folder, and a file kept with Git LFS goes as its short pointer text, not the file.
+- **A folder that is in no git repository, and has none in it:** all of it, hidden files and a `.env` too. `setup` says so when it did it.
+- **Refused:** a folder with a repository somewhere inside it (name that repository instead), a bare repository or a `.git`, and a repository whose last commit has no file there. Also your home folder, Claude Code's own folder, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.t3` and all that is in them, any folder with a Claude Code login in it or above it, and the test folder. `setup` says which of these it was.
+
+At the end you see `Ready.`, where the bot's folder is, and `Next: scripts/first-bot.sh start`.
+
+Read the line `The bot will use the Claude login in ...`. If it names the wrong account's folder, run it again with the right one:
+
+```sh
+scripts/first-bot.sh setup --login /path/to/the/folder
+```
+
+Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then.
+
+## 3. Start
+
+```sh
+scripts/first-bot.sh start
+```
+
+After some seconds the last line is `ready: http://127.0.0.1:5180/pair#...`. That link lets in **one** device, **once**, in the next 5 minutes. Treat it like a password.
+
+It keeps running when you close the terminal or the SSH connection. It does not come back by itself after the computer restarts.
+
+If the connection drops before you see the link, connect again and run `start` again. One of two things happened:
+
+- **The computer noticed the drop while `start` was at work.** Then `start` stopped what it had started, and this new `start` begins from nothing.
+- **The computer did not notice in time.** A phone that loses its network says nothing, and the computer can take minutes to find out. Then `start` went on to its end, everything runs, and you did not see the link. The new `start` says `The test is running already`. Run `scripts/first-bot.sh link` for a new link, or `stop` to end it all.
+
+If it says that only a part of the test runs, or if the first `start` may still be at work, run `stop`, and then `start`.
+
+## 4. Open the page
+
+**On the computer itself**, open the link in a browser.
+
+**On another device**, first run this there, with your user name and the computer's name, and leave it open:
+
+```sh
+ssh -L 5180:127.0.0.1:5180 OWNER@COMPUTER
+```
+
+On a phone, an SSH app does the same under "port forwarding": local port 5180, to `127.0.0.1` port 5180. Then open the link in that device's browser.
+
+You see `Pronto. Este aparelho foi autorizado como ...`, and then your space with the bot in it. The page is in Portuguese. Open the bot, which is in the list as `Code Lia`. Under its name you see `Livre`: it is free.
+
+If the link was used or is too old, make another:
+
+```sh
+scripts/first-bot.sh link
+```
+
+## 5. Five things to type
+
+While it works, the word under the bot's name changes: `Pensando`, `Trabalhando`, `Escrevendo`, and `Terminou` at the end. The first answer takes longest, because the bot's session starts then. A long answer appears one paragraph at a time.
+
+**One. A question about its folder.**
+
+> What is in this folder?
+
+The bot answers with what is in it. In the sample project, that is a price list and a script that adds up an order.
+
+**Two. A file and a command.**
+
+> Make a file called hello.txt that says hello, and count its bytes with a command.
+
+The bot says it did, with no question to you. Look for yourself:
+
+```sh
+cat ~/foldbots-test/bots/lia/project/hello.txt
+```
+
+You see what the bot wrote.
+
+**Three. A question for you.**
+
+> Ask me which colour I like, with your question tool.
+
+No card appears, because this test has none. The bot is told that you cannot see its question or answer it yet, and it says so in its own words.
+
+**Four. A second message while it works.** Send the first, and send the second before the answer ends:
+
+> Write ten paragraphs about the history of bread.
+
+> This is my second message. Say that you got it.
+
+The bot finishes the first answer, and then answers the second.
+
+**Five. A restart in the middle of an answer.** Ask for something long:
+
+> Tell me a long story about a baker.
+
+When the first paragraphs are on the page, run on the computer:
+
+```sh
+scripts/first-bot.sh restart-server
+```
+
+The page loses its connection and comes back by itself. The half story stays, with `Parou antes de terminar esta mensagem. O serviço parou e começou de novo.` under it. After it the whole story appears, because the bot never stopped writing.
+
+**One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
+
+## 6. When something does not answer
+
+```sh
+scripts/first-bot.sh status
+```
+
+It says which of the three parts run, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
+
+| What you see | Likely cause, and what to do |
+|---|---|
+| The browser finds nothing at the address | On another device, the SSH line is closed: run it again. On the computer, look at `status`. |
+| `Este link já foi usado` or `Este link não vale mais` | Make another with `link`. |
+| A part is `not running`, or `start` or `link` says that only a part of the test runs | Run `stop`, and then `start`. If it ends again, its log says why. |
+| The bot's answer speaks of `401` or of signing in | The login expired. Open your own Claude Code, send it one message, and write to the bot again. |
+| The bot stops and the page says only that it failed, or a code such as `125` | The reason is in the node service's log, which `status` shows. Most often the login is missing or can be read by others. |
+| A session of the bot ends while you use your own Claude Code | Your Claude Code renewed the login. Write to the bot again. |
+| T3 Code's log says `Claude Agent CLI health check failed` or `keep-awake sleep inhibitor stopped` | Nothing is wrong. The first is on purpose: this T3 Code must not find your own Claude Code. |
+| `start` says that a port is in use | It says which one, and how to use another. |
+
+The whole logs are in `~/foldbots-test/logs`.
+
+## 7. Stop
+
+```sh
+scripts/first-bot.sh stop
+```
+
+You see `Stopped: no process and no mount of the test is left.` If something is left, it says what. If the connection drops while it works, it goes on to its end, and so does `clean` after your `yes`. The conversation is kept, and `start` brings it back.
+
+## 8. Delete it all
+
+```sh
+scripts/first-bot.sh clean
+```
+
+It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test` and nothing else. If you want something the bot made, copy it first.
+
+What the build made stays in this repository's folder: `target`, `node_modules` and `.cache`.
+
+It does not end your Claude login, and the token the bot had stays valid until it expires. If you have a doubt about the bot, read on.
+
+## 9. If you think the token got out
+
+`clean` deletes the folder. It does not make the token invalid. Only Anthropic can do that, when you sign out there:
+
+1. Run `scripts/first-bot.sh stop`.
+2. Open claude.ai in a browser. The mobile apps do not have this. Choose your initials at the lower left, then Settings, then Account, then **Log out of all devices**. It signs you out everywhere: browsers, apps and Claude Code. To end Claude Code alone, find it on the same page under "Where you're logged in" and choose "Log out" in its menu. If it is not there, look in Settings, under Claude Code, for the trash can.
+3. Sign in to Claude Code again.
+4. Look at what is connected to your account, such as mail or files, for anything you did not do.
+
+These steps are from [Anthropic's help page](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions), read in December 2026. It does not say how soon a token that someone copied stops working, and it was not tried here. `/logout` in Claude Code signs you out too, but its documentation does not say that a copied token stops working, so do not rely on it alone.
+
+## What is not proven
+
+- **Your real login and a real model.** The rehearsal of this page (`mise run first-bot`) uses the real T3 Code, the real services and the real Claude Code program, with a made-up login and a made-up model. Your first test is the first time that the real ones answer.
+- **What a real model says.** The rehearsal's answers are written in advance. A real bot words them in its own way, and may do a thing differently from what this page says.
+- **A login that is renewed while the bot works.** It was tried only with made-up logins.
+- **A phone.** The rehearsal opens the page in a window of a phone's size, on the same computer, and not through SSH.
+- **Another computer than Linux** on a 64-bit Intel or AMD processor. `setup` refuses it.
+- **More than one bot, more than one conversation, or days of use.**
+- **What the token opens besides the model,** and how soon it stops working after you sign out.
+- **That a bot keeps your token to itself.** It does not have to. This is why nothing private goes in its folder.
