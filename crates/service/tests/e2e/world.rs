@@ -2,6 +2,7 @@
 //! jail's probe tries), the policy, a lab credential, the service's configuration, the lab engine
 //! and model upstream, and the service itself, running as its own process.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
@@ -118,6 +119,41 @@ impl Bot {
     }
 }
 
+/// A made-up login of the owner's Claude Code, in a configuration folder of its own.
+pub struct Login {
+    pub folder: PathBuf,
+    pub access: String,
+    pub refresh: String,
+}
+
+impl Login {
+    fn new(folder: PathBuf) -> Login {
+        private(&folder);
+        let mut login = Login {
+            folder,
+            access: String::new(),
+            refresh: format!("sk-ant-ort01-{}", nonce()),
+        };
+        login.renew();
+        login
+    }
+
+    pub fn file(&self) -> PathBuf {
+        self.folder.join(".credentials.json")
+    }
+
+    /// A new access token, in a new file over the old one, as the owner's Claude Code does it.
+    pub fn renew(&mut self) {
+        self.access = format!("sk-ant-oat01-{}", nonce());
+        let text = json!({"claudeAiOauth": {"accessToken": self.access,
+            "refreshToken": self.refresh, "expiresAt": 4_102_444_800_000u64}});
+        let new = self.folder.join("new");
+        fs::write(&new, text.to_string()).unwrap();
+        fs::set_permissions(&new, PermissionsExt::from_mode(0o600)).unwrap();
+        fs::rename(&new, self.file()).unwrap();
+    }
+}
+
 pub struct World {
     pub root: PathBuf,
     pub bots: Vec<Bot>,
@@ -128,6 +164,8 @@ pub struct World {
     pub service: Option<Child>,
     /// What each bot's launcher runs, when it is not the stand-in of [`Bot::orders`].
     pub provider: Option<PathBuf>,
+    /// The login the first bot uses, when it uses one.
+    pub login: Option<Login>,
 }
 
 pub fn git(dir: &Path, home: &Path, args: &[&str]) {
@@ -147,11 +185,16 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) {
 
 impl World {
     pub fn new(names: [&str; 2]) -> World {
-        World::running(names, None)
+        World::build(names, None, false)
     }
 
-    /// A world whose bots' launchers run `provider`, or a stand-in when `None`.
-    pub fn running(names: [&str; 2], provider: Option<PathBuf>) -> World {
+    /// A world whose first bot is on the owner's login, a made-up one, and whose bots' launchers
+    /// run `provider`, or a stand-in when `None`.
+    pub fn on_login(names: [&str; 2], provider: Option<PathBuf>) -> World {
+        World::build(names, provider, true)
+    }
+
+    fn build(names: [&str; 2], provider: Option<PathBuf>, on_login: bool) -> World {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir()
             .canonicalize()
@@ -195,6 +238,7 @@ impl World {
         let upstream = Record::default();
         let engine_addr = labnet::engine(engine.clone());
         let upstream_addr = labnet::upstream(upstream.clone());
+        let login = on_login.then(|| Login::new(root.join("owners-claude")));
         let mut world = World {
             root,
             bots,
@@ -204,6 +248,7 @@ impl World {
             upstream_addr,
             service: None,
             provider,
+            login,
         };
         world.write_config(None);
         world.start_service();
@@ -221,7 +266,7 @@ impl World {
     /// The bot's entry in the configuration, as its probe lab lays it out.
     pub fn bot_entry(&self, bot: &Bot) -> Value {
         let lab = &bot.lab;
-        json!({
+        let mut entry = json!({
             "id": bot.name,
             "provider": "claude-code",
             "socket_dir": lab.exit,
@@ -243,7 +288,14 @@ impl World {
                     "git": GIT,
                 },
             },
-        })
+        });
+        if let Some(login) = &self.login
+            && bot.name == self.bots[0].name
+        {
+            entry["model_credential"] = json!("claude-login-in-jail");
+            entry["claude_config_dir"] = json!(login.folder);
+        }
+        entry
     }
 
     /// Writes the configuration, its upstream the lab's unless `upstream` names another.
@@ -269,13 +321,21 @@ impl World {
 
     /// Starts the service as its own process and waits for it to say it is ready.
     pub fn start_service(&mut self) {
+        self.start_service_under(&[]);
+    }
+
+    /// The same, started by `wrapper`, which becomes it.
+    pub fn start_service_under(&mut self, wrapper: &[&str]) {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(self.root.join("service.log"))
             .unwrap();
         let before = self.log().matches("foldbots-node: ready").count();
-        let child = Command::new(this_exe())
+        let exe = this_exe();
+        let mut line = wrapper.iter().map(OsStr::new).chain([exe.as_os_str()]);
+        let child = Command::new(line.next().expect("a program"))
+            .args(line)
             .arg("serve")
             .arg(self.config_path())
             .arg(self.engine_addr.to_string())

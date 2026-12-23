@@ -16,6 +16,8 @@ name = "foldbots-launch"
 path = "src/main.rs"
 
 [dependencies]
+# The access token of the owner's own Claude Code login, for a bot whose owner chose it.
+claude-login = { path = "../claude-login" }
 # The jail's argument list, with the filter's view as the project.
 jail = { path = "../jail" }
 # The filter's stored name for HEAD, its file system name, and the check of a protected path, so

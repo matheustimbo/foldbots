@@ -65,7 +65,7 @@ pub fn lines(lines: &[String]) -> Vec<u8> {
 }
 
 /// Runs `command` to its end with `input`.
-fn run(mut command: Command, input: Vec<u8>) -> Output {
+pub fn run(mut command: Command, input: Vec<u8>) -> Output {
     let mut child = command.stdin(Stdio::piped()).spawn().expect("the launcher");
     let writer = feed(&mut child, input);
     let out = finish(child, LIMIT);
@@ -74,7 +74,7 @@ fn run(mut command: Command, input: Vec<u8>) -> Output {
 }
 
 /// What the launcher left for the owner, the oldest first.
-fn all_left(lab: &Lab) -> Vec<(What, String)> {
+pub fn all_left(lab: &Lab) -> Vec<(What, String)> {
     let folder = lab.private.join("refused");
     let mode = |path: &Path| {
         let meta = fs::metadata(path).expect("a refusal");

@@ -99,8 +99,40 @@
 //!   user, mount and PID namespaces, so a namespace bubblewrap started without one stops before
 //!   it mounts (unit tests in `inner`; `what_a_host_user_reads_of_the_chain` checks the
 //!   namespaces from the host).
-//! - The provider's environment is the settings' `env`, `PWD` (bubblewrap's) and
-//!   [`jail::PORT_ENV`], nothing of the launcher's caller (`provider_environment`, by name only). The launcher's own git runs with
+//! - A bot whose settings name the owner's Claude login ([`settings::Settings::claude_login`]) gets
+//!   the login's access token at the start of each session, as [`claude_login::TOKEN_VARIABLE`] in
+//!   the provider's environment, and nothing else of the file: the refresh token reaches no
+//!   process, no file, no command line and no message. The access token is on no command line, and
+//!   the launcher writes it in no file and no message: it goes in the plan and in the jail's
+//!   options, each on a sealed descriptor, and a session does not start where a crash would write it
+//!   (below). The bot can: in its project, its state, its answers and the name of a program it
+//!   crashes, which the kernel logs. The jail shows the login file nowhere. The file is only
+//!   read, so a session that starts after the owner's Claude Code renewed it has the new token
+//!   (`a_claude_login_gives_the_provider_its_access_token_alone`,
+//!   `a_new_session_takes_the_renewed_claude_login`). A login that is missing, a link, open to
+//!   others, another user's or not in the form Claude Code writes starts no session, and leaves its
+//!   reason in `<private>/refused` (`a_claude_login_that_is_not_right_stops_the_session`). A start
+//!   that can run no turn gets a stand-in for the token, whatever the login is, and goes on
+//!   (`a_start_that_runs_no_turn_gets_no_token`). What an engine asks in the
+//!   bot's project counts as a session, so it gets the token too.
+//! - A crash of the launcher, of what it starts or of anything in the jail leaves no core file and
+//!   hands nothing to a crash handler that is a program, such as systemd-coredump. Each has a core
+//!   limit of 1 byte, soft and hard ([`jail::lower_core_limit`]), set before the settings are read,
+//!   and the jail's filter lets none lower it (`no_process_of_the_chain_can_leave_a_core`,
+//!   `a_crash_leaves_the_token_nowhere`). Two hosts are not covered: one whose
+//!   `kernel.core_pattern` hands crashes over a socket, as `systemd-coredumpd.service` sets it,
+//!   which no limit stops, and one that starts the launcher with a hard limit of 0 and has a
+//!   program there. On both, a bot on the owner's Claude login does not start: [`run::check`] says
+//!   so, and so does each session, in `<private>/refused`
+//!   (`the_checks_refuse_only_the_login_where_a_crash_is_kept`,
+//!   `a_crash_handler_no_limit_stops_keeps_the_login_out`,
+//!   `a_hard_core_limit_of_0_stops_only_the_login`). Every other bot starts there, and a crash of
+//!   it leaves its environment, with no credential of the owner's, and its memory, with the
+//!   conversation, where the host keeps its crashes. A pattern that changes while a session runs
+//!   is seen at the next one.
+//! - The provider's environment is the settings' `env`, that token if the bot has one, `PWD`
+//!   (bubblewrap's) and [`jail::PORT_ENV`], nothing of the launcher's caller
+//!   (`provider_environment`, by name only). The launcher's own git runs with
 //!   `HOME`, `PATH`, `GIT_OPTIONAL_LOCKS` and `GIT_TERMINAL_PROMPT` alone (unit tests in
 //!   `owner`).
 //! - The provider's standard output and error are the launcher's; the jail's system call filter
@@ -280,6 +312,13 @@
 //! - A mount made on the host between the launcher's check and the jail's start. The rules of
 //!   [`tools`] on mounts and layers read `mountinfo` once, before the start: a bind or an overlay
 //!   made after that read, at or below a folder the bot writes or a tool's, is not seen.
+//! - The access token of a bot that uses the owner's Claude login. The provider holds it in its
+//!   environment, and every program the bot runs reads it there through `/proc`. So does any process
+//!   of the owner's own user on the host. The bot can put it in a file of its project, in a commit,
+//!   in what it says and in what it asks a tool. Claude Code's own scrub
+//!   (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`) is no help here: it starts a bubblewrap of its own for
+//!   each command, the jail forbids new user namespaces, and so every command fails (measured with
+//!   2.1.354). Without it Claude Code still leaves the token out of its commands' own environment.
 //!
 //! # The `.git` filter's list
 //!

@@ -132,7 +132,7 @@ pub enum PolicyError {
     TooLarge,
     #[error("the policy file is not valid: {0}")]
     Invalid(String),
-    /// The caller's own reader refused the file, before the broker read it.
+    /// The caller's own reader refused the file or what it says.
     #[error("the policy file is refused: {0}")]
     Refused(String),
     #[error("the policy file has format {0}, and this broker reads only format {POLICY_FORMAT}")]
@@ -241,6 +241,25 @@ impl Policy {
 
     pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {
         self.bots.get(bot)
+    }
+
+    /// The bots some of whose publishes go through without the owner's grant
+    /// ([`GitMode::OwnBranches`]), in the order of their names.
+    pub fn publishing_alone(&self) -> Vec<&BotId> {
+        let mut bots: Vec<&BotId> = self
+            .bots
+            .iter()
+            .filter(|(_, bot)| matches!(bot.git, GitRule::OwnBranches { .. }))
+            .map(|(id, _)| id)
+            .collect();
+        bots.sort_unstable_by_key(|id| id.as_str());
+        bots
+    }
+
+    /// Whether both bots have some access, of whatever kind, to one same project.
+    pub fn share_a_project(&self, a: &BotId, b: &BotId) -> bool {
+        self.bot(a)
+            .is_some_and(|a| a.projects.keys().any(|project| self.reaches(b, project)))
     }
 
     /// Whether `bot` has any access to `project`. An authorization lives only as long as this

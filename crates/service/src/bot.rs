@@ -19,7 +19,7 @@ use node::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::config::{BotConfig, Config, Launch, ProviderKind};
+use crate::config::{BotConfig, Config, Launch, ModelCredential, ProviderKind};
 
 /// The loopback port the jail's entry listens on inside every bot's jail. Each jail has its own
 /// network namespace, so one fixed port serves them all.
@@ -29,12 +29,15 @@ pub const PROVIDER_PORT: u16 = 9480;
 /// knows the bot by the socket, so it takes no credential.
 pub const TOOL_SERVER: &str = "foldbots";
 
-/// The variables the service gives the provider itself. Never the owner's to set.
-pub const SERVICE_VARIABLES: [&str; 4] = [
+/// The variables the service gives the provider itself, some to a bot of one
+/// [`ModelCredential`] only, and the launcher's own. Never the owner's to set.
+pub const SERVICE_VARIABLES: [&str; 6] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
     "PATH",
+    claude_login::TOKEN_VARIABLE,
+    "FORCE_PROMPT_CACHING_5M",
 ];
 
 /// The only variables a bot's `launch.env` may name. A list of what is refused cannot be
@@ -155,17 +158,22 @@ pub fn program(run: &Path, id: &str) -> PathBuf {
     run.join(id).join(PROGRAM)
 }
 
-/// Every [`ExitConfig`] the service makes is made here.
+/// Every [`ExitConfig`] the service makes is made here. `credential` is the upstream's, which a bot
+/// with a login of its own does not use.
 pub fn exit_config(
     bot: &BotConfig,
     config: &Config,
-    credential: Credential,
+    credential: Option<Credential>,
 ) -> Result<ExitConfig, String> {
-    let mut upstream = Upstream::new(
-        &config.upstream.origin,
-        UpstreamAuth::HostCredential(credential),
-    )
-    .map_err(|e| format!("the upstream: {e}"))?;
+    let auth = match (&bot.credential, credential) {
+        (ModelCredential::ClaudeLogin(path), _) => {
+            UpstreamAuth::ClaudeLogin(path.path().to_owned())
+        }
+        (ModelCredential::Host, Some(credential)) => UpstreamAuth::HostCredential(credential),
+        (ModelCredential::Host, None) => return Err("the upstream has no credential".into()),
+    };
+    let mut upstream =
+        Upstream::new(&config.upstream.origin, auth).map_err(|e| format!("the upstream: {e}"))?;
     if let Some(root) = &config.upstream.extra_root {
         upstream = upstream.with_extra_root(root.path());
     }
@@ -179,13 +187,13 @@ pub fn exit_config(
     })
 }
 
-/// The credential, read once for every bot of one start.
-pub fn credential(config: &Config) -> Result<Credential, String> {
-    Credential::from_file(
-        config.upstream.credential.path(),
-        config.upstream.kind.into(),
-    )
-    .map_err(|e| format!("the credential: {e}"))
+/// The upstream's credential, if it has one, read once for every bot of one start.
+pub fn credential(config: &Config) -> Result<Option<Credential>, String> {
+    let credential = config.upstream.credential.as_ref();
+    credential
+        .map(|c| Credential::from_file(c.path.path(), c.kind.into()))
+        .transpose()
+        .map_err(|e| format!("the credential: {e}"))
 }
 
 /// Starts one bot in `folder`, its own in `run` ([`folder`]), or says why it does not run. The
@@ -194,7 +202,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     bot: &BotConfig,
     folder: &Path,
     config: &Config,
-    credential: Credential,
+    credential: Option<Credential>,
     tools: T,
     engine: &E,
 ) -> Result<Running, String> {
@@ -266,27 +274,36 @@ fn settings<E: Provision>(bot: &BotConfig, engine: &E) -> Result<Value, String> 
             ));
         }
     }
-    Ok(written(&bot.launch, &bot.socket_dir))
+    Ok(written(&bot.launch, &bot.socket_dir, &bot.credential))
 }
 
 /// The launcher settings the service writes: every field of `launch`, each from its checked
-/// value, the variables the service sets, and the fields the service owns.
-pub(crate) fn written(launch: &Launch, socket_dir: &Path) -> Value {
+/// value, the variables the service sets, and the fields the service owns. No credential: of a
+/// Claude login, only the path of its file.
+pub(crate) fn written(launch: &Launch, socket_dir: &Path, credential: &ModelCredential) -> Value {
     let mut env: Vec<Value> = launch
         .env
         .iter()
         .map(|(name, value)| json!([name, value]))
         .collect();
     let path = launch::tools::DEFAULT_PATH.join(":");
+    env.push(json!([
+        "ANTHROPIC_BASE_URL",
+        format!("http://127.0.0.1:{PROVIDER_PORT}")
+    ]));
+    // The provider sends a key before a login's token when it has both.
+    if let ModelCredential::Host = credential {
+        env.push(json!(["ANTHROPIC_API_KEY", PLACEHOLDER_KEY]));
+    }
     env.extend([
-        json!([
-            "ANTHROPIC_BASE_URL",
-            format!("http://127.0.0.1:{PROVIDER_PORT}")
-        ]),
-        json!(["ANTHROPIC_API_KEY", PLACEHOLDER_KEY]),
         json!(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]),
         json!(["PATH", path]),
     ]);
+    // With a login the provider asks for a cache of an hour, by a beta the exit refuses. With this
+    // it asks for the usual five minutes and sends no such beta (measured with Claude Code 2.1.354).
+    if let ModelCredential::ClaudeLogin(_) = credential {
+        env.push(json!(["FORCE_PROMPT_CACHING_5M", "1"]));
+    }
     let tools: Map<String, Value> = launch
         .tools
         .iter()
@@ -309,6 +326,9 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path) -> Value {
     }
     if let Some(label) = &launch.label {
         out.insert("label".into(), json!(label));
+    }
+    if let ModelCredential::ClaudeLogin(path) = credential {
+        out.insert("claude_login".into(), json!(path.path()));
     }
     out.insert("tools".into(), Value::Object(tools));
     out.insert("socket".into(), json!(socket_dir.join(SOCKET_NAME)));

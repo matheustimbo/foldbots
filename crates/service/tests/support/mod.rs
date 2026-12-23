@@ -20,7 +20,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
 
-pub use service::config::Config;
+pub use service::config::{Config, ConfigError};
 
 /// What reached the lab engine: each call, with the bot it was made for when the port names one.
 #[derive(Clone, Default)]
@@ -320,10 +320,14 @@ impl Lab {
     }
 
     pub fn config(&self, file: &Value) -> Config {
+        self.try_config(file).unwrap()
+    }
+
+    pub fn try_config(&self, file: &Value) -> Result<Config, ConfigError> {
         let path = self.root.join("node.json");
         std::fs::write(&path, file.to_string()).unwrap();
         std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
-        Config::load(&path).unwrap()
+        Config::load(&path)
     }
 
     /// The program the service writes for `bot` in this lab's `run`.
