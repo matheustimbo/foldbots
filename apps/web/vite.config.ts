@@ -39,6 +39,8 @@ export default defineConfig({
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,
+    // The first screen that a file draws takes seconds on a loaded machine. This only has to end a test that hangs.
+    testTimeout: 30_000,
     // The stylesheet's text, for the test that no face of the app animates on its own.
     css: { include: [/\/theme\/app\.css/] },
   },

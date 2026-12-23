@@ -306,13 +306,24 @@ impl Talk {
 
     /// What the stand-in got in answer to what it asked, in order.
     fn answers(&self) -> Vec<Value> {
+        let answers = self.answers_by_request().into_iter();
+        answers.map(|(_, answer)| answer).collect()
+    }
+
+    /// The same, each with the request it answers, by the id it has in the play.
+    fn answers_by_request(&self) -> Vec<(String, Value)> {
         let notes = self.notes("received.jsonl");
         let notes = notes
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("a note"));
         notes
             .filter(|note| note["answer"].is_object())
-            .map(|note| note["answer"]["response"]["response"].clone())
+            .map(|note| {
+                let answer = &note["answer"]["response"];
+                let id = answer["request_id"].as_str().expect("a request");
+                let id = id.strip_prefix("ask-").expect("one of the play");
+                (id.to_owned(), answer["response"].clone())
+            })
             .collect()
     }
 

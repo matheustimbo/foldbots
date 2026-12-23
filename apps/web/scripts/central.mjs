@@ -21,6 +21,7 @@ import { geometry } from "../../../packages/foldies/src/geometry.ts";
 import { BUSY_FIRST_MS, BUSY_TRIES, RECONNECT_MAX_MS } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
+import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 import { TAILNET, layTailnet } from "./tailnet.mjs";
 import { tellable } from "./tell.mjs";
@@ -127,17 +128,21 @@ async function layWire() {
     page.on("data", (bytes) => {
       const hit = read(bytes).find(({ command }) => command.type === breaking?.type);
       if (hit !== undefined) {
-        const { way, done } = breaking;
+        const { way, done, first } = breaking;
         breaking = null;
         if (way === "toService") return breaks(done, hit.commandId);
-        unheard = { done, commandId: hit.commandId, said: "" };
+        unheard = { done, first, commandId: hit.commandId, said: "" };
       }
       if (wire.loses !== "toService") service.write(bytes);
     });
     service.on("data", (bytes) => {
       if (unheard === null) return wire.loses === "toPage" || page.write(bytes);
       unheard.said += bytes.toString("latin1");
-      if (unheard.said.includes(unheard.commandId)) breaks(unheard.done, unheard.commandId);
+      if (unheard.said.includes(unheard.commandId) && !unheard.answered) {
+        const { first, done, commandId } = unheard;
+        unheard.answered = true;
+        Promise.resolve(first?.()).catch((error) => error).then((failed) => breaks(done, failed ?? commandId));
+      }
     });
   });
   wire.port = await listen(server);
@@ -148,12 +153,14 @@ async function layWire() {
   /**
    * The page's next command of this `type` breaks the connection it goes on: before it arrives ("toService"), or once
    * the service answered and before the page hears of it ("toPage"). Gives the id of the command, once it broke.
+   * With "toPage", `first` runs while the answer is held, so that it sees what the page shows before it could know;
+   * if it fails, its error is given in place of the id.
    *
    * No clock has a part in it. With `loses`, the line is silent from before the owner's presses until `drop`. A loaded
    * machine takes longer over those than the app waits on a silent line (`PING_AFTER_MS` + `GIVE_UP_AFTER_MS`): it
    * gives the line up, as it should, and then asks nothing, or `drop` finds it making another.
    */
-  wire.breaksAt = (way, type) => new Promise((done) => (breaking = { way, type, done }));
+  wire.breaksAt = (way, type, first) => new Promise((done) => (breaking = { way, type, done, first }));
   /** Cuts every connection and takes no other until `mend`. */
   wire.cut = () => {
     wire.down = wire.mayFail = true;
@@ -446,6 +453,18 @@ const flows = {
     await showsWhatIsHeld(page, client, "ch_bento");
     assert.deepEqual(bots.map((b) => b.name), ["Bento", "Lola", "Nino"]);
     assert.deepEqual(await texts(page), ["Good morning", "Can you fix the HEIC test?"]);
+  },
+
+  async "a theme that is fixed is there from the first paint, before the app"({ open }) {
+    const page = await open();
+    const seen = new Set();
+    for (const [theme, device] of AGAINST) {
+      const { isAlone, first, then } = await firstPaint(page, theme, device);
+      assert.ok(isAlone, "the app was there already");
+      assert.equal(first, then, `${theme} on a ${device} device`);
+      seen.add(first);
+    }
+    assert.equal(seen.size, 3, "one for each theme");
   },
 
   async "a message of the owner lands once"({ open, client, service, wire }) {
@@ -991,6 +1010,7 @@ const flows = {
       assert.deepEqual(await page.evaluate(() => globalThis.refused), []);
     }
     assert.ok(answers.length >= 8, `${answers.length} answers`);
+    assert.ok(answers.some((answer) => new URL(answer.url()).pathname === "/theme.js"));
     // What a tab with a link asks before it is in: as it loads, and again once the owner named the device.
     const mayAsk = new Set(answers.filter((answer) => answer.url().endsWith("/session") && answer.status() === 401));
     assert.equal(mayAsk.size, 4);
@@ -998,7 +1018,9 @@ const flows = {
       const { "content-security-policy": policy, "cache-control": cache } = answer.headers();
       if (!mayAsk.has(answer)) assert.equal(answer.status(), answer.url().endsWith("/session") ? 204 : 200, answer.url());
       assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
-      assert.match(cache, answer.url().includes("/assets/") ? /immutable/ : /^no-store$/, answer.url());
+      // The script of the theme has the same name in every build, so the browser asks for it again each time.
+      const { pathname } = new URL(answer.url());
+      assert.match(cache, pathname.startsWith("/assets/") ? /immutable/ : pathname === "/theme.js" ? /^no-cache$/ : /^no-store$/, answer.url());
     }
     assert.equal(lets.length, 2, "one for each name of the service");
     for (const [cookie, said] of await Promise.all(lets)) {
@@ -1778,9 +1800,10 @@ const flows = {
     assert.deepEqual(await inside(), ["Notebook da sala", "Tablet"]);
 
     // It arrives, and the answer does not.
-    const unheard = wire.breaksAt("toPage", "removeDevice");
+    const unheard = wire.breaksAt("toPage", "removeDevice", async () => assert.equal(await rowNamed(page, "Tablet").count(), 1, "the page does not know yet"));
     await removes(page, "Tablet");
     const commandId = await within(unheard, "the second removal was never answered");
+    if (commandId instanceof Error) throw commandId;
     assert.deepEqual(await inside(), ["Notebook da sala"]);
     await until(async () => assert.equal(await rowNamed(page, "Tablet").count(), 0), BACK_WITHIN);
     await live();

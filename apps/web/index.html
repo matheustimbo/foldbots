@@ -3,12 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-    <!-- src/theme/theme.ts keeps these two as the device and the owner's dark say. -->
+    <!-- The theme says these two: public/theme.js before the first paint, and then src/theme/theme.ts. -->
     <meta name="color-scheme" content="only dark" />
     <meta name="theme-color" content="#F3EFE6" />
+    <script src="/theme.js"></script>
     <!-- Where the service is: an address such as wss://host/path, or a path on this host. Whoever serves this
          page fills it in. Empty, the build's VITE_FOLDBOTS_SERVICE_URL is used. -->
     <meta name="foldbots-service" content="" />
+    <!-- A browser may look up the hosts of the links on a page before anyone follows them. A bot writes links here,
+         and showing one must tell nobody anything. -->
+    <meta http-equiv="x-dns-prefetch-control" content="off" />
     <title>FoldBots</title>
   </head>
   <body>
