@@ -137,7 +137,9 @@
 //! No frame and no line of this service holds a folder's real path. The computer gives the one from the
 //! owner's home on, and an answer with another is no answer. A real path without its first `/` looks the same
 //! as one from the home on: that the computer gives none is for its adapter to hold ([`computer::Made`]). Of
-//! what the computer says of a folder only the contract's words go on, and only the bots of the space are named.
+//! what the computer says of a folder only the contract's words go on, and only the bots of the space, and
+//! those on the way to it, are named. A folder of any other bot is `openOnly` in the list and `cannotWork` when
+//! it is asked for: `takenByBot` always goes with the bot's id.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
 //! can and this service does its part: `makeBots`, and `existingFolders` with it. The others are not:

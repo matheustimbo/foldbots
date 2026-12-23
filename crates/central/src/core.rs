@@ -8,7 +8,7 @@
 
 use crate::bots::Bots;
 use crate::clock::millis;
-use crate::commands::{self, Answer, Answered, Sender, refused, rejected};
+use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
@@ -793,12 +793,20 @@ fn folders(
         Some(Ok(read)) if is_readable(&read) => {
             let folders = read.folders.iter().map(|folder| {
                 let mut folder = folder.clone();
-                if let FolderState::Unknown(_) = folder.state {
-                    folder.state = FolderState::Unknown(fits(Text::new("unknown"))?);
-                }
                 let bot = folder.bot_id.take();
-                let bot = bot.filter(|_| folder.state == FolderState::TakenByBot);
-                folder.bot_id = making::of_the_space(tx, bot)?;
+                match folder.state {
+                    FolderState::TakenByBot => {
+                        folder.bot_id = making::nameable(tx, bot)?;
+                        if folder.bot_id.is_none() {
+                            // It is taken, by one no client may hear of.
+                            folder.state = FolderState::OpenOnly;
+                        }
+                    }
+                    FolderState::Unknown(_) => {
+                        folder.state = FolderState::Unknown(fits(Text::new("unknown"))?);
+                    }
+                    _ => {}
+                }
                 Ok(folder)
             });
             let folders = folders.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -807,10 +815,7 @@ fn folders(
                 ..read
             })
         }
-        Some(Err(problem)) => {
-            let problem = Some(making::in_the_contract(problem));
-            refused(CommandRejection::FolderRefused, problem, None)
-        }
+        Some(Err(problem)) => making::folder_refused(tx, problem, None)?,
         // One with a name that no client reads is no answer.
         _ => rejected(CommandRejection::ComputerUnreachable),
     })

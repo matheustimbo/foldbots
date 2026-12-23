@@ -305,30 +305,40 @@ fn alone(at: BotAt, state: State) -> Option<Errand> {
     }
 }
 
-/// The problem in the contract's words. Any other word of the computer could name what is the owner's.
-pub(crate) fn in_the_contract(problem: FolderProblem) -> FolderProblem {
-    match problem {
-        FolderProblem::Unknown(_) => FolderProblem::CannotWork,
-        known => known,
-    }
+/// The refusal of a folder in the contract's words. Any other word of the computer could name what is the
+/// owner's. That a bot has it is said with the bot, or not at all.
+pub(crate) fn folder_refused(
+    tx: &Tx<'_>,
+    problem: FolderProblem,
+    bot: Option<BotId>,
+) -> Sql<Reply> {
+    let (problem, bot) = match problem {
+        FolderProblem::TakenByBot => match nameable(tx, bot)? {
+            Some(bot) => (FolderProblem::TakenByBot, Some(bot)),
+            None => (FolderProblem::CannotWork, None),
+        },
+        FolderProblem::Unknown(_) => (FolderProblem::CannotWork, None),
+        known => (known, None),
+    };
+    let reason = CommandRejection::FolderRefused;
+    Ok(refused(reason, Some(problem), bot))
 }
 
-/// The bot the computer names, if a client knows it.
-pub(crate) fn of_the_space(tx: &Tx<'_>, bot: Option<BotId>) -> Sql<Option<BotId>> {
+/// The bot the computer names, if a client may hear of it: one of the space, or one on the way, whose id
+/// this service drew.
+pub(crate) fn nameable(tx: &Tx<'_>, bot: Option<BotId>) -> Sql<Option<BotId>> {
     let Some(bot) = bot else {
         return Ok(None);
     };
-    Ok(tx.bot(&bot)?.map(|bot| bot.bot_id))
+    let known = "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id = ?1)
+                 OR EXISTS (SELECT 1 FROM wishes WHERE bot_id = ?1 AND NOT off)";
+    let known: bool = tx.sql.query_row(known, [&bot.0], |r| r.get(0))?;
+    Ok(known.then_some(bot))
 }
 
 fn why(tx: &Tx<'_>, not: NotMade) -> Sql<Reply> {
     Ok(match not {
-        NotMade::Folder { problem, bot } => {
-            let problem = in_the_contract(problem);
-            let bot = bot.filter(|_| problem == FolderProblem::TakenByBot);
-            let bot = of_the_space(tx, bot)?;
-            refused(CommandRejection::FolderRefused, Some(problem), bot)
-        }
+        NotMade::Folder { problem, bot } => folder_refused(tx, problem, bot)?,
         NotMade::LoginMayNotPublish => rejected(CommandRejection::LoginMayNotPublish),
         NotMade::Full => rejected(CommandRejection::ComputerFull),
         // The bot was there before it was asked for. A new command makes another.

@@ -661,7 +661,7 @@ async fn what_the_computer_says_beside_the_contract_reaches_no_client() {
         (
             FolderProblem::TakenByBot,
             &stranger,
-            folder(FolderProblem::TakenByBot, None),
+            folder(FolderProblem::CannotWork, None),
         ),
         (
             FolderProblem::TakenByBot,
@@ -678,9 +678,11 @@ async fn what_the_computer_says_beside_the_contract_reaches_no_client() {
         tower.refuses(NotMade::Folder { problem, bot });
         assert_eq!(make(&mut client, "Bento", fresh("b")).await, answer);
     }
-    tower.says_read(Err(FolderProblem::Unknown(words())));
-    let answer = client.ask(read_folders(None)).await;
-    assert_eq!(answer, folder(FolderProblem::CannotWork, None));
+    for problem in [FolderProblem::Unknown(words()), FolderProblem::TakenByBot] {
+        tower.says_read(Err(problem));
+        let answer = client.ask(read_folders(None)).await;
+        assert_eq!(answer, folder(FolderProblem::CannotWork, None));
+    }
     let entry = |state, bot: &BotId| FolderEntry {
         name: FolderName("a".into()),
         state,
@@ -700,6 +702,7 @@ async fn what_the_computer_says_beside_the_contract_reaches_no_client() {
     };
     let bots: Vec<_> = read.folders.iter().map(|f| f.bot_id.clone()).collect();
     assert_eq!(bots, [None, Some(there), None]);
+    assert_eq!(read.folders[0].state, FolderState::OpenOnly);
     let unknown = FolderState::Unknown(text("unknown"));
     assert_eq!(read.folders[2].state, unknown);
 }
@@ -745,12 +748,7 @@ async fn a_computer_that_has_fifty_bots_to_take_back_is_asked_for_no_other() {
         undo.count() >= bounds::BOTS_MAX
     };
     tower.until(undone).await;
-    let taken = async || {
-        while as_killed(&world).count("SELECT count(*) FROM wishes") > 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    soon(taken()).await;
+    no_wish_is_left(&world).await;
     made(make(&mut client, "Bento", fresh("b")).await);
 }
 
@@ -1250,12 +1248,7 @@ async fn a_wish_of_a_device_that_left_is_undone_and_never_asked_again_by_the_nex
         assert_eq!(states(&tower), [], "{by_hand:?}");
         assert!(!tower.has_folder("FoldBots/a"));
         assert!(web.state().await.bots.is_empty());
-        soon(async {
-            while as_killed(&world).count("SELECT count(*) FROM wishes") > 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await;
+        no_wish_is_left(&world).await;
         assert_eq!(times(&tower, &Question::Make(bot)), 1, "{by_hand:?}");
     }
 }
@@ -1398,6 +1391,15 @@ async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is
     }
 }
 
+async fn no_wish_is_left(world: &World) {
+    soon(async {
+        while as_killed(world).count("SELECT count(*) FROM wishes") > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
 /// The computer lost the bot, as when its disk was put back. The space keeps it, and takes it out by itself
 /// for no reason.
 #[tokio::test]
@@ -1494,6 +1496,67 @@ async fn the_owner_looks_at_the_folders_of_the_computer() {
     assert_eq!((seen, more), (vec![cartazes, notas], false));
     let none = refused(Why::FolderRefused, Some(FolderProblem::Missing), None);
     assert_eq!(client.ask(read_folders(Some("none"))).await, none);
+}
+
+/// The bot is not in the space yet, and its folder is taken all the same, by the id it is to have. So it is
+/// in the refusal of a second bot for that folder.
+#[tokio::test]
+async fn a_folder_of_a_bot_on_its_way_is_taken_by_that_bot() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut phone = world.client("phone").await;
+    let mut web = world.client("web").await;
+    let folder = || uses("Projetos/cartazes");
+    let asked = asks_for(&mut phone, "Pipa", folder()).await;
+    tower.makes(Makes::Late);
+    phone.send(&envelope(Command::MakeBot(asked))).await;
+    let bot = tower.until_made(1).await;
+    let answer = web.ask(read_folders(Some("Projetos"))).await;
+    let Reply::FoldersRead(read) = answer else {
+        panic!("no folders: {answer:?}");
+    };
+    let cartazes = read.folders.iter().find(|f| f.name.0 == "cartazes");
+    let cartazes = cartazes.expect("listed");
+    let taken = (&FolderState::TakenByBot, Some(&bot));
+    assert_eq!((&cartazes.state, cartazes.bot_id.as_ref()), taken);
+    let second = asks_for(&mut web, "Bento", folder()).await;
+    let second = envelope(Command::MakeBot(second));
+    tower.refuses(NotMade::Folder {
+        problem: FolderProblem::TakenByBot,
+        bot: Some(bot.clone()),
+    });
+    web.send(&second).await;
+    tower.until_made(2).await;
+    let begun = web.state().await;
+    assert!(begun.bots.is_empty());
+    tower.makes(Makes::Says);
+    let taken = Some(FolderProblem::TakenByBot);
+    let answer = web.reply_to(&second.command_id).await;
+    assert_eq!(answer, refused(Why::FolderRefused, taken, Some(&bot)));
+}
+
+/// The wish is over and the computer has not taken the bot back, so no client is to hear of that bot.
+#[tokio::test]
+async fn a_folder_of_a_bot_that_is_yet_to_be_taken_back_is_open_only() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut phone = world.client("phone").await;
+    let mut web = world.client("web").await;
+    let asked = asks_for(&mut phone, "Pipa", uses("Projetos/cartazes")).await;
+    tower.makes(Makes::Late);
+    tower.settles(false);
+    phone.send(&envelope(Command::MakeBot(asked))).await;
+    let bot = tower.until_made(1).await;
+    removes_phone(&world).await.expect("removed");
+    tower.until_asked(&Question::TakeBack(bot), 1).await;
+    let answer = web.ask(read_folders(Some("Projetos"))).await;
+    let Reply::FoldersRead(read) = answer else {
+        panic!("no folders: {answer:?}");
+    };
+    let cartazes = read.folders.iter().find(|f| f.name.0 == "cartazes");
+    let cartazes = cartazes.expect("listed");
+    let open = (&FolderState::OpenOnly, None);
+    assert_eq!((&cartazes.state, cartazes.bot_id.as_ref()), open);
 }
 
 /// A read holds a place until it is answered, and those of one client hold no more than there are.
