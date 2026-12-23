@@ -219,9 +219,18 @@ fn bubblewraps_command_line_on_the_host_names_no_value_and_no_project_path() {
     let jail = lab.jail("/usr/bin/cat", &[], vec![]);
     let (value, project) = (lab.value.clone(), lab.path("project"));
     let child = lab.start(&jail, Stdio::piped(), Stdio::null(), Stdio::null());
-    let cmdline = std::fs::read(format!("/proc/{}/cmdline", child.id())).expect("its cmdline");
+    // The kernel shows a new program's arguments a moment after `spawn` hears that it began: an
+    // early look finds none, or still those of this test. So it looks until they are bubblewrap's.
+    let began = std::time::Instant::now();
+    let (cmdline, names_options) = loop {
+        let cmdline = std::fs::read(format!("/proc/{}/cmdline", child.id())).expect("its cmdline");
+        let names_options = cmdline.windows(6).any(|w| w == b"--args");
+        if names_options || began.elapsed() > std::time::Duration::from_secs(5) {
+            break (cmdline, names_options);
+        }
+        std::thread::yield_now();
+    };
     let holds = |needle: &[u8]| cmdline.windows(needle.len()).any(|w| w == needle);
-    let names_options = holds(b"--args");
     let names_value = holds(value.as_bytes());
     let names_project = holds(project.as_os_str().as_encoded_bytes());
     let names_inside = holds(PROJECT_INSIDE.as_bytes());
