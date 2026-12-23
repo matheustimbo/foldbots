@@ -462,7 +462,10 @@ async fn of_two_devices_that_make_a_bot_of_one_name_one_does() {
     };
     assert_eq!(lost, refused(Why::NameTaken, None, Some(&won.bot_id)));
     assert_eq!(web.state().await.bots.len(), 1);
-    assert_eq!(tower.bots().len(), 1);
+    // The one that lost never came to the computer.
+    let asks = tower.asked().into_iter();
+    let makes = asks.filter(|q| matches!(q, Question::Make(_)));
+    assert_eq!(makes.collect::<Vec<_>>(), [Question::Make(won.bot_id)]);
 }
 
 #[tokio::test]
@@ -559,6 +562,8 @@ async fn a_bot_is_made_after_its_client_left() {
 
 #[tokio::test]
 async fn a_computer_that_does_not_answer_in_its_time_is_unreachable_and_undoes_its_half() {
+    // The contract's 20 seconds. This test waits for less.
+    assert_eq!(Timing::default().computer, Duration::from_secs(20));
     let tower = Tower::default();
     let mut world = World::with_tower(&tower, timing(SHORT)).await;
     let mut client = world.client("web").await;

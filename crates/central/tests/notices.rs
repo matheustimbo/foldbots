@@ -202,6 +202,14 @@ async fn a_notice_outlives_the_device_that_left_it() {
     assert_eq!(shown(&mut web, &bot).await, Some(notice.clone()));
     drop(web);
     world.stop().await;
+    // The service forgets a removed device after a time, and then nothing of it is left but the notice.
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    sql.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         DELETE FROM devices WHERE client_id = 'client_phone';",
+    )
+    .expect("the device goes");
+    drop(sql);
     world.start().await;
     let mut web = world.client("web").await;
     assert_eq!(all(&mut web, &bot).await, std::slice::from_ref(&notice));
