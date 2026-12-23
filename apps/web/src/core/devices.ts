@@ -143,6 +143,7 @@ export function keptNotes(devices: readonly Device[], removed: readonly RemovedD
 
 /** The names a computer has for itself, which no other device can open. */
 const OWN_NAMES = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/;
+export const isOwnName = (host: string): boolean => OWN_NAMES.test(host);
 
 /**
  * Where another device opens the link. `address`: what the service names, or null, and then it is `origin`, by which
@@ -150,7 +151,7 @@ const OWN_NAMES = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/;
  */
 export function linkAt(address: string | null, origin: string, code: DeviceLinkCode): { readonly url: string; readonly hereOnly: boolean } {
   const url = new URL(`${address ?? origin}/pair`);
-  return { url: `${url.href}#${code}`, hereOnly: OWN_NAMES.test(url.hostname) };
+  return { url: `${url.href}#${code}`, hereOnly: isOwnName(url.hostname) };
 }
 
 /** What a client does with the answer to `makeDeviceLink`. `waiting`: the owner is still where the link would stand. */
