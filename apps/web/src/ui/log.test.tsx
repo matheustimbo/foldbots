@@ -138,7 +138,8 @@ describe("a long conversation", () => {
     expect(many.counted).toEqual(few.counted);
     // In the bot's own conversation its face is at the top alone.
     expect(cost(400)).toEqual({ counted: cost(10).counted, faces: 0 });
-  });
+    // It renders over 800 messages and counts, not times: a busy machine takes more than the usual five seconds.
+  }, 60_000);
 
   it("renders only the last message again when a piece of it arrives", () => {
     const state = withMessages(60);
