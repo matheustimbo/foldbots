@@ -167,6 +167,7 @@ pub fn a_third_bot_comes_and_goes() {
     };
     let before = counts(&world);
     let make = format!("make tan {}", tan.lab.project.display());
+    let record = home.join("node/bots/tan.json");
     for round in 1..=2 {
         assert_eq!(ask(&mut world, &make), "done");
         assert_eq!(ask(&mut world, "keep tan"), "done");
@@ -182,7 +183,7 @@ pub fn a_third_bot_comes_and_goes() {
         );
         let stays = ask(&mut world, "forget tan");
         assert!(stays.contains("still runs"), "{stays}");
-        assert!(tan.lab.state.exists());
+        assert!(tan.lab.state.exists() && record.exists());
         kill_group(decoy.id());
         let _ = decoy.wait();
         // What is left of its session ends after the launcher does, and lets go of the lock then.
@@ -192,13 +193,14 @@ pub fn a_third_bot_comes_and_goes() {
         drop(lock);
         assert_eq!(ask(&mut world, "forget tan"), "done");
         assert!(!home.join("bots/tan").exists() && tan.lab.project.join("README.md").exists());
-        assert!(!home.join("node/bots/tan.json").exists(), "its record");
+        assert!(!record.exists(), "its record");
         assert!(!tan.program.parent().unwrap().exists(), "its folder in run");
         let calls = engine_calls(&world.engine);
         let last = calls.iter().rfind(|(_, bot, _)| bot == "tan").unwrap();
         assert_eq!(last.0, "unregister", "the engine still has it");
         let outcomes: Vec<String> = world.bots.iter().map(next_decoy_outcome).collect();
         println!("  round {round}: tan stopped: {cut}; then: {stays}; the two: {outcomes:?}");
+        println!("    forgotten: its places, record, folder in run and registration are gone");
     }
     let after = counts(&world);
     let failed: Vec<Vec<String>> = world
@@ -223,14 +225,16 @@ pub fn a_third_bot_comes_and_goes() {
 
 fn running(bot: &Bot) -> Child {
     let mark = format!("decoy-mark-{}", nonce());
+    let said = bot.lab.root.join("said");
     let child = bot
         .command(&["calling-decoy", &bot.name, &mark])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(File::create(&said).unwrap())
         .process_group(0)
         .spawn()
         .unwrap();
     let started = eventually(Duration::from_secs(60), || decoy_status(bot).is_some());
-    assert!(started, "{}'s decoy did not start", bot.name);
+    let said = std::fs::read_to_string(&said).unwrap();
+    assert!(started, "{}'s decoy did not start: {said}", bot.name);
     child
 }

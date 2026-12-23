@@ -16,7 +16,8 @@
 //! - `never` names folders no such bot may work in, below or above. It only forbids.
 //! - `models` says which model each word of the app is. The node checks that both are there and
 //!   uses neither.
-//! - `bot` is the mould: an entry of `bots` without what the node makes for each.
+//! - `bot` is the mould: an entry of `bots` without what the node makes for each. That is its places
+//!   and, in `launch.env`, the provider's `HOME`: the bot's own state folder.
 //!
 //! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
 //! the mould names (a tool, the login) refuses each bot made from it, alone. So does a fault in a
@@ -28,6 +29,8 @@
 //! - the policy; the extra root, which says whom an exit gives the credential to; a `launch.home`,
 //!   whose settings the launcher's git follows outside every jail; and the engine's own folder,
 //!   with its secrets, its state and programs it runs.
+
+use serde_json::json;
 
 use super::*;
 use crate::steps::Steps;
@@ -113,6 +116,14 @@ impl Mould {
         ] {
             launch.insert(name.into(), path.to_string_lossy().into());
         }
+        // Without one a provider takes the owner's own home, where the jail lets it write nothing.
+        // An `env` that is no list is left for `owner_variables` to refuse.
+        let env = launch
+            .entry("env")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(env) = env {
+            env.push(json!(["HOME", own.join("state").to_string_lossy()]));
+        }
         BotFile {
             id: id.to_owned(),
             provider: self.provider.clone(),
@@ -137,6 +148,15 @@ impl App {
             return Err(fail(format!(
                 "bot.launch names {field:?}, which the node makes for each bot"
             )));
+        }
+        let mut env = mould
+            .launch
+            .get("env")
+            .and_then(Value::as_array)
+            .into_iter();
+        if env.any(|env| env.iter().any(|pair| pair[0] == "HOME")) {
+            let what = "bot.launch.env names HOME, which the node makes for each bot";
+            return Err(fail(what.into()));
         }
         let entry = mould.entry("bot", Path::new("/project"), Path::new("/own"));
         let read = settings(&entry).map_err(|why| fail(format!("bot: {why}")))?;

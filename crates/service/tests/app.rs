@@ -214,6 +214,10 @@ async fn a_fault_in_the_section_refuses_the_file_and_names_the_section() {
             &format!("{field:?}, which the node makes"),
         );
     }
+    refused(
+        &|file| file["app"]["bot"]["launch"]["env"] = json!([["TZ", "UTC"], ["HOME", "/x"]]),
+        "HOME, which the node makes",
+    );
     let at = |path: &str| json!(app.lab.root.join(path));
     for inside in ["owner/.local/share/fb", "owner/.config/fb"] {
         private(&app.lab.root.join(inside));
@@ -420,6 +424,28 @@ async fn a_node_with_no_bot_takes_one_and_finds_it_at_its_next_start() {
     assert!(node.refused().is_empty(), "{:?}", node.refused());
     assert_eq!(why(&node, "c"), "it was stopped");
     assert!(!engine.registered().contains_key("c"));
+}
+
+/// A provider writes in its home. The jail lets it write in its bot's state folder alone, which the
+/// mould cannot name.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_bots_home_is_its_own_state() {
+    for own in [None, Some(json!(["TZ", "UTC"]))] {
+        let mut app = App::new(&[]);
+        if let Some(pair) = &own {
+            app.file["app"]["bot"]["launch"]["env"] = json!([pair]);
+        }
+        let mut node = app.start(&LabEngine::default()).await;
+        for bot in ["c", "d"] {
+            node.make(app.ask(bot)).await.unwrap();
+            let settings = app.lab.root.join(format!("run/{bot}/launch.json"));
+            let read = launch::settings::Settings::load(&settings).unwrap();
+            let env: Vec<Value> = read.env.iter().map(|pair| json!(pair)).collect();
+            let homes: Vec<&Value> = env.iter().filter(|pair| pair[0] == "HOME").collect();
+            assert_eq!(homes, [&json!(["HOME", app.places(bot).join("g1/state")])]);
+            assert!(own.iter().all(|pair| env.contains(pair)), "{env:?}");
+        }
+    }
 }
 
 /// The computer must hold every running bot's worst and one more.
