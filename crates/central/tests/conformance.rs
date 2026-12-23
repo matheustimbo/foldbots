@@ -14,7 +14,7 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
-use central::{DEVICE_VERSION, Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
+use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -759,8 +759,9 @@ fn known(sequence: &str) -> Known {
                 ("state-2/reply/channels/0/unread", json!(0)),
                 ("state-3/reply/away/counts/0/kind", json!("requests")),
             ],
-            // The message counts as unread when it ends.
-            lost: &["unreadChanged"],
+            // The message counts as unread when it ends. The device was last seen eight hours before, so
+            // the others are told that it is back.
+            lost: &["unreadChanged", "devicesChanged"],
             ends: vec![],
         },
         "lost_piece" => Known {
@@ -940,9 +941,13 @@ async fn play(path: &Path) -> (Value, Value) {
         },
         ..Timing::default()
     };
+    let world = match name.as_str() {
+        "device_chain" => World::alone(seed, limits, timing).await,
+        _ => World::with(seed, limits, timing).await,
+    };
     let mut run = Run {
         name: name.clone(),
-        world: World::with(seed, limits, timing).await,
+        world,
         client: None,
         phone: None,
         names,
@@ -966,26 +971,10 @@ async fn play(path: &Path) -> (Value, Value) {
         .into_iter()
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
-    // The recording is of a service that speaks the contract's own version. This one says at each
-    // `hello` that it speaks an older one, but to a device.
-    let (versions, others): (Differences, Differences) = run
-        .differ
-        .into_iter()
-        .partition(|(place, _)| place.ends_with("/reply/contractVersion"));
-    let steps = recorded["steps"].as_array().expect("steps");
-    let hellos = steps
-        .iter()
-        .filter(|step| step["envelope"]["command"]["type"] == "hello")
-        .count();
-    let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
-    if name == "device_chain" {
-        assert!(told.is_empty(), "{name}: hello");
-        assert_eq!(DEVICE_VERSION, CONTRACT_VERSION);
-    } else {
-        assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
-    }
+    assert_eq!(SERVED_VERSION, CONTRACT_VERSION);
     // The recorded service has an outside address, which this one does not have yet.
-    let (outside, others): (Differences, Differences) = others
+    let (outside, others): (Differences, Differences) = run
+        .differ
         .into_iter()
         .partition(|(place, _)| place.ends_with("/way") || place.ends_with("/reply/address"));
     for (place, here) in &outside {
@@ -997,6 +986,21 @@ async fn play(path: &Path) -> (Value, Value) {
         assert_eq!(*here, told, "{name}: {place}");
     }
     assert_eq!(outside.is_empty(), name != "device_chain", "{name}");
+    // The older recordings are of a service that told of no device. This one tells every client.
+    let (devices, others): (Differences, Differences) = others
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/reply/devices"));
+    let steps = recorded["steps"].as_array().expect("steps");
+    let states = steps
+        .iter()
+        .filter(|step| step["envelope"]["reply"]["type"] == "stateRead")
+        .count();
+    let told = if name == "device_chain" { 0 } else { states };
+    assert_eq!(devices.len(), told, "{name}: lists of devices");
+    for (place, here) in &devices {
+        let listed = here.as_array().expect("a list").len();
+        assert_eq!(listed, GUESTS.len(), "{name}: {place}");
+    }
     assert_eq!(others, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
     let mut expected = recorded["expected"].clone();
@@ -1009,6 +1013,9 @@ async fn play(path: &Path) -> (Value, Value) {
         }
     }
     let mut expected = run.names.translate(&expected);
+    if name != "device_chain" {
+        expected["devices"] = run.held.recorded()["devices"].clone();
+    }
     if name == "failed_message" {
         // The channel the recording does not have.
         let theirs = run.held.recorded();

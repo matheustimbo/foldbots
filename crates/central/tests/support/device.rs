@@ -2,14 +2,15 @@
 //! connection with the credential that came.
 
 use super::client::{Client, open_with, protocols};
-use super::http::{Answered, request, say};
-use super::{HANG, soon};
+use super::http::{Answered, request, say, upgrade_with};
+use super::{World, soon};
 use client_contract::{ClientId, EntryRefusal, EntryRefused, PairAnswer};
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::net::SocketAddr;
 use std::path::Path;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UnixStream};
 
 /// A device that was let in, as it knows itself. Its key is that of the client of its name.
 #[derive(Clone)]
@@ -53,6 +54,90 @@ impl Machine {
             assert_eq!(answer.status, 401);
             refusal(&answer)
         })
+    }
+}
+
+/// A browser that was let in, on the page the service serves.
+pub struct Browser {
+    addr: SocketAddr,
+    /// As it goes back to the service.
+    pub cookie: String,
+}
+
+impl Browser {
+    pub async fn let_in(world: &World, name: &str) -> Self {
+        let addr = world.addr();
+        let (_call, code) = Call::pair(&world.socket()).await;
+        let page = format!("Origin: http://{addr}\r\n");
+        let answer = post(addr, "/pair", &page, &pair_body(&code, name)).await;
+        assert_eq!(answer.status, 200, "{}", shown(&answer));
+        Self {
+            addr,
+            cookie: cookie_in(&answer).expect("a cookie"),
+        }
+    }
+
+    /// What it puts on whatever the page asks.
+    pub fn headers(&self) -> String {
+        let Self { addr, cookie } = self;
+        format!("Origin: http://{addr}\r\nCookie: {cookie}\r\n")
+    }
+
+    pub fn token(&self) -> &str {
+        self.cookie.split_once('=').expect("a value").1
+    }
+}
+
+/// The cookie an answer sets, without its attributes.
+pub fn cookie_in(answer: &Answered) -> Option<String> {
+    let (cookie, _) = answer.header("set-cookie")?.split_once(';')?;
+    Some(cookie.to_owned())
+}
+
+/// Asks for the WebSocket with the key of the client called `name`: the status, and why not.
+pub async fn knock(addr: SocketAddr, name: &str, more: &str) -> (u16, Option<EntryRefusal>) {
+    let spoken = format!("Sec-WebSocket-Protocol: {}\r\n", protocols(name));
+    knock_with(addr, &spoken, more).await
+}
+
+/// The same with the subprotocols as `spoken` has them.
+pub async fn knock_with(addr: SocketAddr, spoken: &str, more: &str) -> (u16, Option<EntryRefusal>) {
+    let asked = request(addr, "GET", "/service", &(upgrade_with(spoken) + more));
+    let mut stream = TcpStream::connect(addr).await.expect("connected");
+    stream.write_all(asked.as_bytes()).await.expect("sent");
+    let mut answer = super::http::head(&mut stream).await;
+    if answer.status != 101 {
+        let read = soon(stream.read_to_end(&mut answer.body)).await;
+        read.expect("the rest of a refusal");
+    }
+    let why = EntryRefused::from_text(&String::from_utf8_lossy(&answer.body));
+    (answer.status, why.ok().map(|refused| refused.reason))
+}
+
+/// The token of a guest: a test knows it by the name.
+pub fn token_of(name: &str) -> String {
+    format!("{name:-<43}")
+}
+
+/// Writes devices into the store of a service that does not run, as a link of the computer's own command
+/// would have let them in long ago.
+pub fn authorise(store: &Path, names: &[&str]) {
+    let sql = rusqlite::Connection::open(store).expect("the store");
+    let hash = |secret: String| sha2::Sha256::digest(secret).to_vec();
+    let seen_at = "2026-12-21T07:45:00Z";
+    for name in names {
+        let id = format!("client_{name}");
+        sql.execute(
+            "INSERT INTO clients (client_id, key_hash) VALUES (?1, ?2)",
+            rusqlite::params![id, hash(key_of(name))],
+        )
+        .expect("a client");
+        sql.execute(
+            "INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed)
+             VALUES (?1, ?2, ?3, ?4, ?4, 0, 'thisComputer', 1)",
+            rusqlite::params![id, name, hash(token_of(name)), seen_at],
+        )
+        .expect("a device");
     }
 }
 
@@ -117,9 +202,7 @@ pub fn assert_refused(answer: &Answered, status: u16, reason: EntryRefusal) {
 
 /// The service ended this connection because its device left.
 pub async fn assert_removed(client: &mut Client) {
-    // The pings of the service would keep a wait for the next frame going.
-    let closed = tokio::time::timeout(HANG, client.closed()).await;
-    let closed = closed.expect("the device keeps its connection");
+    let closed = client.closed().await;
     assert_eq!(closed, Some((1008, "deviceRemoved".into())));
 }
 

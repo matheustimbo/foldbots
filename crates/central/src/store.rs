@@ -23,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/002.sql"),
     include_str!("schema/003.sql"),
     include_str!("schema/004.sql"),
+    include_str!("schema/005.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -502,6 +503,8 @@ mod tests {
              INSERT INTO bots VALUES (1, 'bot_1', 'b', 'r', '{}', 0, '{}');
              INSERT INTO channels (channel_id) VALUES ('ch_1');
              INSERT INTO clients VALUES ('c', x'01', 1797839100000, 2);
+             INSERT INTO clients VALUES ('d', x'02', 1797839100000, 1);
+             INSERT INTO commands VALUES ('d', 'theirs', x'06', 'accepted', 1797839100000);
              INSERT INTO commands VALUES ('c', 'post', x'02', 'accepted', 1797839100000);
              INSERT INTO commands VALUES ('c', 'read', x'03', 'read', 1797839100000);
              INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, resolution)
@@ -514,6 +517,15 @@ mod tests {
             [json(&request).expect("json")],
         )
         .expect("a request");
+        // One of the two clients was let in later. The other never proved who it is.
+        sql.pragma_update(None, "foreign_keys", true).expect("set");
+        migrate(&mut sql, &MIGRATIONS[..4], &|| ()).expect("the fourth version");
+        sql.execute(
+            "INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed)
+             VALUES ('c', 'laptop', x'07', '', '', 0, 'thisComputer', 1)",
+            [],
+        )
+        .expect("a device");
         migrate(&mut sql, MIGRATIONS, &|| ()).expect("this version");
         let text =
             |of: &str| -> Option<String> { sql.query_row(of, [], |r| r.get(0)).expect("a row") };
@@ -528,8 +540,8 @@ mod tests {
         // The command that did something is remembered as if it came now.
         let kept = text("SELECT group_concat(command_id || ' ' || at) FROM commands");
         assert_eq!(kept.as_deref(), Some("post 0"));
-        let client = text("SELECT remembered || ' ' || last_seen FROM clients");
-        assert_eq!(client.as_deref(), Some("1 0"));
+        let clients = text("SELECT group_concat(client_id || ' ' || remembered) FROM clients");
+        assert_eq!(clients.as_deref(), Some("c 1"));
     }
 
     /// Makes `lab`'s store the one version 2 of the service wrote.
@@ -557,8 +569,9 @@ mod tests {
             ("messages", 14),
             ("events", 62),
             ("requests", 2),
-            ("commands", 7),
-            ("clients", 1),
+            // Its one client never proved who it was.
+            ("commands", 0),
+            ("clients", 0),
             ("pragma_foreign_key_check", 0),
         ] {
             assert_eq!(
@@ -728,6 +741,10 @@ mod tests {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
             }
+            let clients: i64 = sql
+                .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
+                .expect("a count");
+            assert_eq!(clients == 0, version >= 5, "step {at}: half a step stayed");
             drop(sql);
             versions.push(version);
             holds_what_version_two_wrote(&mut lab.open().expect("whole again"));
@@ -736,8 +753,8 @@ mod tests {
         // Only the last kill came after the commit.
         let at = |version| versions.iter().filter(|v| **v == version).count();
         assert!(versions.is_sorted(), "{versions:?}");
-        assert!(at(2) >= 7 && at(3) >= 3, "{versions:?}");
-        assert_eq!(at(4), 1, "{versions:?}");
+        assert!(at(2) >= 7 && at(3) >= 3 && at(4) >= 4, "{versions:?}");
+        assert_eq!(at(5), 1, "{versions:?}");
     }
 
     #[test]
