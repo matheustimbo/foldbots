@@ -734,7 +734,14 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         private(&app.places("e").join(at));
     }
     let state = |bot: &str| app.places(bot).join("g1/state");
-    for at in [&folder, &app.folder("d"), &state("c"), &state("e")] {
+    let outside = app.folder("outside");
+    for at in [
+        &folder,
+        &app.folder("d"),
+        &state("c"),
+        &state("e"),
+        &outside,
+    ] {
         std::fs::copy("/usr/bin/true", at.join("program")).unwrap();
         std::fs::write(at.join("secret"), "MADE-UP-KEY").unwrap();
         std::fs::set_permissions(at.join("secret"), PermissionsExt::from_mode(0o600)).unwrap();
@@ -792,13 +799,13 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         let started = Node::start(app.lab.config(&file), engine.clone()).await;
         let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
         let error = error.to_string();
-        let gone = if bot == "e" {
-            "by hand"
-        } else {
-            "forget the bot"
-        };
         let path = at.to_str().unwrap();
-        for says in [path, &format!("bot {bot}"), "run, read or obey", gone] {
+        for says in [
+            path,
+            &format!("bot {bot}"),
+            "run, read or obey",
+            "move it out",
+        ] {
             assert!(error.contains(says), "{field}: {error}");
         }
         assert!(error.starts_with(field), "{field}: {error}");
@@ -806,6 +813,33 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
             !error.contains('\n') && !error.contains("MADE-UP"),
             "{error}"
         );
+        // Each way out it names lets the node start. One in the bot's own folder goes with that
+        // folder, so there it names only the first.
+        let mut moved = app.file.clone();
+        edit(&mut moved, &outside);
+        let started = Node::start(app.lab.config(&moved), LabEngine::default()).await;
+        started.unwrap_or_else(|e| panic!("{field} moved out: {e}"));
+        let by_hand = [app.record(bot), app.places(bot)];
+        let named = by_hand
+            .each_ref()
+            .map(|p| error.contains(p.to_str().unwrap()));
+        if at.starts_with(app.places(bot)) {
+            assert!(!error.contains("by hand"), "{error}");
+            continue;
+        }
+        assert_eq!(named, [true, true], "{error}");
+        let aside = by_hand
+            .each_ref()
+            .map(|p| app.lab.root.join("aside").join(p.file_name().unwrap()));
+        std::fs::create_dir_all(app.lab.root.join("aside")).unwrap();
+        for (path, aside) in by_hand.iter().zip(&aside) {
+            std::fs::rename(path, aside).unwrap();
+        }
+        let started = Node::start(app.lab.config(&file), LabEngine::default()).await;
+        started.unwrap_or_else(|e| panic!("{field}, {bot} removed: {e}"));
+        for (path, aside) in by_hand.iter().zip(&aside) {
+            std::fs::rename(aside, path).unwrap();
+        }
     }
     drop(node);
 
@@ -846,6 +880,158 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         "{refused:?}"
     );
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+}
+
+/// A make refused for its folder is refused before anything of it is written or asked of the engine:
+/// what a stop there left would be a record of that folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_make_refused_for_its_folder_writes_nothing() {
+    let mut app = App::new(&["a"]);
+    let git = app.folder("tools").join("git");
+    std::fs::copy("/usr/bin/true", &git).unwrap();
+    app.file["app"]["bot"]["launch"]["tools"]["git"] = json!(git);
+    let engine = LabEngine::default();
+    let mut config = app.lab.config(&app.file);
+    let done = Arc::new(AtomicUsize::new(0));
+    let count = done.clone();
+    config.app.as_mut().unwrap().steps = Steps::new(move || {
+        count.fetch_add(1, Ordering::Relaxed);
+    });
+    let mut node = Node::start(config, engine.clone()).await.unwrap();
+    node.make(app.ask("zed")).await.unwrap();
+    let before = (done.load(Ordering::Relaxed), engine.seen.all());
+    for (folder, says) in [
+        (app.folder("zed"), "zed's project"),
+        (app.folder("tools"), "app.bot.launch.tools.git"),
+        (app.lab.root.join("a-project"), "a's project"),
+        (app.lab.root.join("run"), "run"),
+        (app.lab.root.join("owner"), "app.bot.launch.home"),
+    ] {
+        let refused = node.make(app.ask_in("abc", &folder)).await;
+        assert!(
+            matches!(&refused, Err(No::Refused(why))
+                if why.contains(says) && !why.contains("not start")),
+            "{folder:?}: {refused:?}"
+        );
+        let after = (done.load(Ordering::Relaxed), engine.seen.all());
+        assert_eq!(after, before, "{folder:?}");
+        app.gone("abc", &engine);
+    }
+}
+
+/// A bot on its way out takes no folder from one that stays, whatever their names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_being_undone_takes_no_folder_from_another() {
+    for (stays, ran) in [("kept", true), ("kept", false), ("held", true)] {
+        let app = App::new(&["a"]);
+        let work = app.folder("w");
+        for (bot, state) in [
+            ("zed", json!(stays)),
+            ("abc", json!({"undoing": {"ran": ran}})),
+        ] {
+            app.kept(bot, &work);
+            app.write(bot, &app.text(bot, &work, "asksToSend", &state));
+        }
+        let own = app.places("abc").join("g1/private");
+        let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+        session.lock().unwrap();
+        let engine = LabEngine::default();
+        let node = app.start(&engine).await;
+        assert!(
+            answers_with_nothing(&app, "zed").await,
+            "{:?}",
+            node.refused()
+        );
+        assert_eq!(engine.registered()["zed"], app.lab.program("zed"));
+        assert!(refusal(&node, "abc").contains("still runs"));
+        drop((node, session));
+        let node = app.start(&engine).await;
+        assert!(
+            answers_with_nothing(&app, "zed").await,
+            "{:?}",
+            node.refused()
+        );
+        app.gone("abc", &engine);
+        assert!(
+            node.warnings().iter().any(|line| line.contains("bot abc")),
+            "{:?}",
+            node.warnings()
+        );
+    }
+}
+
+/// While its session runs, one being undone still has its folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_being_undone_keeps_its_folder_until_it_is_gone() {
+    let app = App::new(&[]);
+    let engine = LabEngine::default();
+    let work = app.folder("w");
+    app.kept("abc", &work);
+    let undoing = json!({"undoing": {"ran": true}});
+    app.write("abc", &app.text("abc", &work, "asksToSend", &undoing));
+    let own = app.places("abc").join("g1/private");
+    let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+    session.lock().unwrap();
+    let mut node = app.start(&engine).await;
+    let taken = node.make(app.ask_in("d", &work)).await;
+    assert!(
+        matches!(&taken, Err(No::Refused(why)) if why.contains("abc's project")),
+        "{taken:?}"
+    );
+    drop(session);
+    node.take_back("abc", 1).await.unwrap();
+    node.make(app.ask_in("d", &work)).await.unwrap();
+}
+
+/// A bot that never ran wrote nothing in the folder it was to work in, so what the node obeys there
+/// is as the owner left it. One that may have run stops the node, whatever became of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_bot_that_may_have_run_stops_the_start() {
+    let app = App::new(&["a"]);
+    let work = app.folder("c");
+    let policy = work.join("rules");
+    std::fs::copy(app.lab.root.join("policy.json"), &policy).unwrap();
+    let mut file = app.file.clone();
+    file["policy"] = json!(policy);
+    let git = launch::settings::Private::at(&app.places("c").join("g1/private")).git();
+    let undoing = |ran: bool| json!({"undoing": {"ran": ran}});
+    let before = json!({"changing": {"before": {"generation": 1, "folder": work, "made": false,
+                                               "publishes": "asksAlways"}}});
+    for (state, launched, stops) in [
+        (json!("held"), false, false),
+        (json!("held"), true, true),
+        (undoing(false), false, false),
+        // It began as its making was taken back.
+        (undoing(false), true, true),
+        (undoing(true), false, true),
+        (json!("kept"), false, true),
+        (before, false, true),
+        (json!({"leaving": {"forgetting": false}}), false, true),
+        (json!({"leaving": {"forgetting": true}}), false, true),
+    ] {
+        app.kept("c", &work);
+        app.write("c", &app.text("c", &work, "asksToSend", &state));
+        let _ = std::fs::remove_dir(&git);
+        if launched {
+            private(&git);
+        }
+        let engine = LabEngine::default();
+        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        assert_eq!(started.is_err(), stops, "{state} {launched}");
+        let Ok(node) = started else { continue };
+        assert!(answers(&app, "a").await, "{state}");
+        assert!(!engine.registered().contains_key("c"));
+        if state == json!("held") {
+            assert!(
+                refusal(&node, "c").contains("policy"),
+                "{:?}",
+                node.refused()
+            );
+        } else {
+            app.gone("c", &engine);
+            assert!(node.warnings().iter().any(|line| line.contains("bot c")));
+        }
+    }
 }
 
 /// A bot of the file whose place is named through a link in the folder of a bot from the app would
@@ -1026,7 +1212,9 @@ async fn a_change_is_not_taken_back_to_the_forbidden_pair() {
     assert!(answers_with_nothing(&app, "c").await, "what it is now may");
     let written = std::fs::read(app.record("c")).unwrap();
     for _ in 0..2 {
-        assert_eq!(node.take_back("c", 1).await, Err(No::LoginMayNotPublish));
+        let no = node.take_back("c", 1).await.unwrap_err();
+        assert_eq!(no, No::CannotGoBack);
+        assert!(no.to_string().contains("keep"), "{no}");
         assert_eq!(std::fs::read(app.record("c")).unwrap(), written);
     }
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
@@ -1307,7 +1495,11 @@ async fn a_bot_taken_back_does_not_start_again() {
     let own = app.places("c").join("g1/private");
     let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
     session.lock().unwrap();
-    assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
+    std::fs::create_dir(launch::settings::Private::at(&own).git()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
+        assert_eq!(app.read("c")["state"], json!({"undoing": {"ran": true}}));
+    }
     drop(node);
     drop(session);
     let node = app.start(&engine).await;
@@ -1335,6 +1527,7 @@ async fn a_bot_whose_making_failed_does_not_start_later() {
         matches!(&failed, Err(No::Stays(why)) if why.contains("still runs")),
         "{failed:?}"
     );
+    assert_eq!(app.read("c")["state"], json!({"undoing": {"ran": false}}));
     drop(node);
     drop(session);
     let engine = LabEngine::default();
@@ -1377,7 +1570,10 @@ async fn a_removal_cut_short_leaves_the_files_bot_of_that_name_alone() {
     let app = App::new(&["a", "b"]);
     let folder = app.folder("old-a");
     app.kept("a", &folder);
-    for state in [json!({"leaving": {"forgetting": true}}), json!("undoing")] {
+    for state in [
+        json!({"leaving": {"forgetting": true}}),
+        json!({"undoing": {"ran": true}}),
+    ] {
         app.kept("a", &folder);
         app.write("a", &app.text("a", &folder, "asksToSend", &state));
         let own = app.places("a").join("g1/private");
@@ -1510,6 +1706,16 @@ async fn places_no_record_names_are_told_and_given_to_no_bot() {
         assert_eq!(std::fs::read_to_string(&memory).unwrap(), "another bot's");
     }
     std::fs::remove_dir_all(app.places("c")).unwrap();
+    // A link there that leads nowhere is not nothing.
+    let nowhere = app.lab.root.join("nowhere");
+    std::os::unix::fs::symlink(&nowhere, app.places("c")).unwrap();
+    let refused = node.make(app.ask("c")).await;
+    assert!(
+        matches!(&refused, Err(No::Refused(why)) if why.contains("no record")),
+        "{refused:?}"
+    );
+    assert!(!app.record("c").exists() && !nowhere.exists());
+    std::fs::remove_file(app.places("c")).unwrap();
     node.make(app.ask("c")).await.unwrap();
     assert!(!memory.exists());
     drop(node);
@@ -1701,7 +1907,7 @@ fn killed_and_found_again(runtime: &tokio::runtime::Runtime, name: &str, nth: us
             for listed in node.list() {
                 let stopped = matches!(
                     listed.record.as_ref().map(|r| &r.state),
-                    Some(State::Leaving { .. } | State::Undoing)
+                    Some(State::Leaving { .. } | State::Undoing { .. })
                 );
                 assert_eq!(listed.runs.is_ok(), !stopped, "{at}: {listed:?}");
                 let registered = engine.registered().contains_key("c");

@@ -86,6 +86,14 @@ pub(crate) struct Claim {
     places: Vec<Place>,
 }
 
+/// A path of the owner's where a bot from the app writes.
+pub(crate) struct InReach {
+    /// Which path, and in which folder of the bot's.
+    pub what: String,
+    /// It is in the bot's own places, and not in the folder it works in.
+    pub own: bool,
+}
+
 impl Mould {
     /// The home its bots' launcher settings name, whatever else is wrong with them.
     pub(super) fn home(&self) -> Option<&Path> {
@@ -220,13 +228,14 @@ impl App {
             .collect()
     }
 
+    /// The folder of all of `bot`'s own places.
+    pub(crate) fn places(&self, bot: &str) -> PathBuf {
+        self.home.path().join("bots").join(bot)
+    }
+
     /// The folder of `bot`'s own places in `generation`.
     pub(crate) fn own(&self, bot: &str, generation: u32) -> PathBuf {
-        self.home
-            .path()
-            .join("bots")
-            .join(bot)
-            .join(format!("g{generation}"))
+        self.places(bot).join(format!("g{generation}"))
     }
 }
 
@@ -270,37 +279,29 @@ impl Config {
         Ok(Claim { entry, places })
     }
 
-    /// Why the node may not start, if a path of the owner's is where `bot`, a bot of `app`'s that runs
-    /// or not, may have written: in its own places, of whatever generation, or in
-    /// `folder`, where it works, if its record can be read.
+    /// The first path of the owner's that is where `bot`, a bot of `app`'s, writes: in its own places,
+    /// of whatever generation, or in `folder`, where it works.
     pub(crate) fn in_reach(
         &self,
         app: &App,
         bot: &str,
         folder: Option<&Path>,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<InReach>, String> {
         let info = mountinfo().map_err(|e| e.0)?;
-        let own = app.home.path().join("bots").join(bot);
-        let gone = match folder {
-            Some(_) => "stop and forget the bot",
-            None => "remove by hand the bot's folder and its record, which cannot be read",
-        };
+        let own = app.places(bot);
         // A folder that leads nowhere holds nothing, and refuses its bot alone.
         let folder = folder.and_then(|folder| leads_to(folder).ok());
-        let places = [Some(own), folder];
+        let places = [(Some(own), true), (folder, false)];
         let known = self.owner.known().into_iter();
         let known = known.map(|(field, path, _)| (field, path));
         for (field, path) in known.chain(app.named()) {
-            for place in places.iter().flatten() {
+            for (place, own) in &places {
+                let Some(place) = place else { continue };
                 if !not_at_or_below(&info, &path, place)? {
-                    return Ok(Some(format!(
-                        "{field} {} is in {}, where bot {bot}, from the app, writes. The node does \
-                         not start: it would run, read or obey what that bot may have put there. Move it \
-                         out of that folder and name it there. To have it in that folder, start the \
-                         node with it outside, {gone}, and only then move it",
-                        path.display(),
-                        place.display()
-                    )));
+                    return Ok(Some(InReach {
+                        what: format!("{field} {} is in {}", path.display(), place.display()),
+                        own: *own,
+                    }));
                 }
             }
         }

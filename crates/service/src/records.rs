@@ -19,6 +19,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use broker::GitMode;
+use launch::settings::Private;
 use serde::{Deserialize, Serialize};
 
 use crate::bot;
@@ -70,19 +71,23 @@ pub enum State {
     Changing { before: Setting },
     /// Stopped, and not gone yet. Once `forgetting`, it cannot come back.
     Leaving { forgetting: bool },
-    /// Never for good, and not gone yet: its making is taken back.
-    Undoing,
+    /// Never for good, and not gone yet: its making is taken back. `ran` when a session of it may have
+    /// run ([`Records::may_have_run`]).
+    Undoing { ran: bool },
 }
 
 impl State {
     /// Whether its bot runs, or would.
     pub(crate) fn stays(&self) -> bool {
-        !matches!(self, State::Leaving { .. } | State::Undoing)
+        !matches!(self, State::Leaving { .. } | State::Undoing { .. })
     }
 
     /// Whether everything of its bot is to be removed.
     pub(crate) fn goes(&self) -> bool {
-        matches!(self, State::Leaving { forgetting: true } | State::Undoing)
+        matches!(
+            self,
+            State::Leaving { forgetting: true } | State::Undoing { .. }
+        )
     }
 }
 
@@ -156,6 +161,22 @@ impl Records {
         Ok(all)
     }
 
+    /// Whether a session of the bot of `record` may have run, and so written in the folder it works in.
+    /// The launcher makes the bot's git directory before the first one, and only a removal takes it.
+    pub(crate) fn may_have_run(&self, record: &Record) -> bool {
+        match record.state {
+            State::Undoing { ran: true } => true,
+            // A session may also have begun after `ran` was written.
+            State::Held | State::Undoing { ran: false } => {
+                let own = self.app.own(&record.bot, record.now.generation);
+                let git = Private::at(&own.join("private")).git();
+                !matches!(std::fs::symlink_metadata(git),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            }
+            _ => true,
+        }
+    }
+
     pub(crate) fn write(&self, record: &Record) -> Result<(), String> {
         let text = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
         let name = format!("{}.json", record.bot);
@@ -163,8 +184,13 @@ impl Records {
         flush(&self.records)
     }
 
+    /// The file of the record of `bot`.
+    pub(crate) fn path(&self, bot: &str) -> PathBuf {
+        self.records.join(format!("{bot}.json"))
+    }
+
     pub(crate) fn remove(&self, bot: &str) -> Result<(), String> {
-        bot::remove(&self.records.join(format!("{bot}.json")))?;
+        bot::remove(&self.path(bot))?;
         self.app.steps.done();
         flush(&self.records)
     }

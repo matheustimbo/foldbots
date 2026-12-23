@@ -17,7 +17,7 @@ use service::config::Config;
 use service::records::Publishes;
 
 use crate::jailprobe::lab::Lab as ProbeLab;
-use crate::labnet::{RemoteEngine, registered};
+use crate::labnet::{RemoteEngine, engine_calls, registered};
 use crate::lifecycle::decoys;
 use crate::world::{
     BWRAP, Bot, GIT, INSIDE, World, decoy_status, eventually, git, kill_group, next_decoy_outcome,
@@ -192,6 +192,11 @@ pub fn a_third_bot_comes_and_goes() {
         drop(lock);
         assert_eq!(ask(&mut world, "forget tan"), "done");
         assert!(!home.join("bots/tan").exists() && tan.lab.project.join("README.md").exists());
+        assert!(!home.join("node/bots/tan.json").exists(), "its record");
+        assert!(!tan.program.parent().unwrap().exists(), "its folder in run");
+        let calls = engine_calls(&world.engine);
+        let last = calls.iter().rfind(|(_, bot, _)| bot == "tan").unwrap();
+        assert_eq!(last.0, "unregister", "the engine still has it");
         let outcomes: Vec<String> = world.bots.iter().map(next_decoy_outcome).collect();
         println!("  round {round}: tan stopped: {cut}; then: {stays}; the two: {outcomes:?}");
     }
