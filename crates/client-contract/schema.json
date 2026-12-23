@@ -3469,7 +3469,7 @@
             "boolean",
             "null"
           ],
-          "description": "The device that let this one in has since been removed, so that `addedBy` names the device\nthis one passed to, or none, and not the one that authorised it. Absent from a service older\nthan version 5, which does not tell: a client takes that for not known, and not for false."
+          "description": "The device that let this one in is no longer among the owner's devices, whether the owner\nremoved it or the service forgot it after 90 days without use. In both, `addedBy` no longer\nnames the one that authorised this device: it names the device this one passed to, or none.\nAbsent from a service older than version 5, which does not tell: a client takes that for not\nknown, and not for false."
         }
       },
       "required": [

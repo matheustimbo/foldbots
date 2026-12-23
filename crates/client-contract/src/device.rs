@@ -50,9 +50,11 @@ pub struct Device {
     /// still shows every device of such a list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added_by: Option<ClientId>,
-    /// The device that let this one in has since been removed, so that `addedBy` names the device
-    /// this one passed to, or none, and not the one that authorised it. Absent from a service older
-    /// than version 5, which does not tell: a client takes that for not known, and not for false.
+    /// The device that let this one in is no longer among the owner's devices, whether the owner
+    /// removed it or the service forgot it after 90 days without use. In both, `addedBy` no longer
+    /// names the one that authorised this device: it names the device this one passed to, or none.
+    /// Absent from a service older than version 5, which does not tell: a client takes that for not
+    /// known, and not for false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author_removed: Option<bool>,
 }
