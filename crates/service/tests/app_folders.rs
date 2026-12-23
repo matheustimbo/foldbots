@@ -149,6 +149,13 @@ fn never_the_folder_of_a_claude_login_the_file_names() {
     app.file["bots"][0]["claude_config_dir"] = json!(login);
     let mut node = told_nothing(&runtime, &app, &app.file, &[]);
     never(&runtime, &app, &mut node, "work/logins/one");
+    drop(node);
+    // One that only a bot the node refuses names.
+    let bot = &mut app.file["bots"][0];
+    bot.as_object_mut().unwrap().remove("model_credential");
+    let mut node = told_nothing(&runtime, &app, &app.file, &[]);
+    assert_eq!(node.refused().len(), 1);
+    never(&runtime, &app, &mut node, "work/logins/one");
 }
 
 #[test]

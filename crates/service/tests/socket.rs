@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,10 @@ impl Caller {
 
     /// Whether the node closed the connection.
     fn closed(&mut self) -> bool {
-        matches!(self.0.read(&mut [0; 1]), Ok(0) | Err(_))
+        match self.0.read(&mut [0; 1]) {
+            Ok(read) => read == 0,
+            Err(e) => e.kind() == ErrorKind::ConnectionReset,
+        }
     }
 }
 
@@ -268,8 +271,7 @@ fn a_line_that_is_no_question_ends_no_more_than_its_caller() {
     for caller in &mut full {
         assert_eq!(caller.ask(&nothing()), Answer::Done);
     }
-    let over = UnixStream::connect(&socket).unwrap();
-    assert!(Caller(BufReader::new(over)).closed());
+    assert!(Caller::at(&socket).closed());
     drop(full);
     assert!(soon(|| {
         let mut caller = Caller(BufReader::new(UnixStream::connect(&socket).unwrap()));

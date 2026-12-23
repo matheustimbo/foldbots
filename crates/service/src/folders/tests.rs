@@ -353,7 +353,18 @@ fn never_a_folder_on_the_way_of_such_a_link() {
 
 #[test]
 fn never_a_copy_of_a_home() {
-    for key in KEYS {
+    for key in [
+        ".ssh",
+        ".gnupg",
+        ".aws",
+        ".kube",
+        ".mozilla",
+        ".claude.json",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".claude/.credentials.json",
+    ] {
         for folder in [true, false] {
             let home = Home::new();
             home.dir("Projetos/copias/casa");
@@ -401,7 +412,9 @@ fn never_a_folder_others_can_write_nor_anothers() {
 fn never_a_link_wherever_it_leads() {
     let home = Home::new();
     std::fs::create_dir_all(home.root.join("disk")).unwrap();
+    home.dir("Projetos/links/ao-lado/fontes");
     for (name, to) in [
+        ("beside", "ao-lado".into()),
         ("inside", home.at("Projetos/cartazes")),
         ("out", home.root.join("disk")),
         ("up", home.home()),
@@ -667,7 +680,7 @@ fn the_pages_of_a_list_follow_one_another() {
 fn a_folder_swapped_for_a_link_on_the_way_is_never_followed() {
     let home = Home::new();
     home.dir("Projetos/troca/dentro");
-    home.dir(".ssh/dentro");
+    home.dir("Projetos/.segredo/dentro");
     let ground = home.ground();
     /// Ends the thread that swaps, also when an assertion fails.
     struct Done<'a>(&'a AtomicBool);
@@ -677,11 +690,12 @@ fn a_folder_swapped_for_a_link_on_the_way_is_never_followed() {
         }
     }
     let done = AtomicBool::new(false);
-    let secret = id_of(&home.at(".ssh/dentro")).unwrap();
+    let secret = id_of(&home.at("Projetos/.segredo/dentro")).unwrap();
     let mut fine = 0;
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            home.link("Projetos/elo", &home.at(".ssh"));
+            // Nothing on the way of this one leaves the folder it is in.
+            home.link("Projetos/elo", Path::new(".segredo"));
             let swap = |a: &str, b: &str| {
                 rustix::fs::renameat_with(
                     CWD,
