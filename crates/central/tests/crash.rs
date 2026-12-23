@@ -51,6 +51,9 @@ struct Lost;
 impl Owner {
     async fn new(kill_at: &str, kill_after_frames: Option<usize>) -> Self {
         let install = Install::new();
+        // The store is made before the service runs: the steps that a test counts are the service's own.
+        drop(central::Store::open(&install.store(), central::Clock::system()).expect("a store"));
+        support::device::authorise(&install.store(), &["owner"]);
         let service = install.start(&["--lab", "--lab-kill-at", kill_at]).await;
         let mut owner = Self {
             install,
@@ -72,7 +75,7 @@ impl Owner {
     /// Connects and says hello. Fails when the service ends meanwhile.
     async fn greet(&mut self) -> Result<(), Lost> {
         let addr = self.service.addr.ok_or(Lost)?;
-        let socket = open(addr, Some(&protocols("owner")), None).await;
+        let socket = open(addr, "owner").await;
         self.client = Some(Client::over(socket.map_err(|_| Lost)?));
         let hello = envelope(Command::Hello(Hello {
             contract_version: CONTRACT_VERSION,

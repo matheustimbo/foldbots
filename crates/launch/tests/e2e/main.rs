@@ -7,12 +7,14 @@
 //! the files that appeared.
 //!
 //! This binary is also the providers: the jail's probe (`probe PLAN`), its decoys (`decoy ...`)
-//! and the gitfilter routes (`hostile ROUTE...`). It needs FUSE, bubblewrap and unprivileged
+//! and the gitfilter routes (`hostile ROUTE...`), and the launcher's checks alone
+//! (`check SETTINGS`), as the node runs them at its start. It needs FUSE, bubblewrap and unprivileged
 //! user namespaces, so it runs only when asked: `mise run launch`.
 
 #![allow(clippy::unwrap_used)]
 
 mod chain;
+mod crash;
 #[path = "../../../gitfilter/tests/support/disk.rs"]
 mod disk;
 mod escape;
@@ -25,6 +27,7 @@ mod killed;
 mod lab;
 mod leftovers;
 mod lifecycle;
+mod login;
 mod procs;
 mod routes;
 mod trust;
@@ -54,6 +57,42 @@ const TESTS: &[(&str, fn())] = &[
         inside::links_at_protected_paths_stop_the_start,
     ),
     ("provider_environment", inside::provider_environment),
+    (
+        "a_claude_login_gives_the_provider_its_access_token_alone",
+        login::a_claude_login_gives_the_provider_its_access_token_alone,
+    ),
+    (
+        "a_claude_login_that_is_not_right_stops_the_session",
+        login::a_claude_login_that_is_not_right_stops_the_session,
+    ),
+    (
+        "a_start_that_runs_no_turn_gets_no_token",
+        login::a_start_that_runs_no_turn_gets_no_token,
+    ),
+    (
+        "a_new_session_takes_the_renewed_claude_login",
+        login::a_new_session_takes_the_renewed_claude_login,
+    ),
+    (
+        "a_crash_leaves_the_token_nowhere",
+        crash::a_crash_leaves_the_token_nowhere,
+    ),
+    (
+        "no_process_of_the_chain_can_leave_a_core",
+        crash::no_process_of_the_chain_can_leave_a_core,
+    ),
+    (
+        "a_hard_core_limit_of_0_stops_only_the_login",
+        crash::a_hard_core_limit_of_0_stops_only_the_login,
+    ),
+    (
+        "a_crash_handler_no_limit_stops_keeps_the_login_out",
+        crash::a_crash_handler_no_limit_stops_keeps_the_login_out,
+    ),
+    (
+        "the_checks_refuse_only_the_login_where_a_crash_is_kept",
+        crash::the_checks_refuse_only_the_login_where_a_crash_is_kept,
+    ),
     (
         "the_engines_tool_servers_never_reach_the_provider",
         input::the_engines_tool_servers_never_reach_the_provider,
@@ -228,6 +267,7 @@ fn main() {
             std::thread::sleep(Duration::from_secs(60));
         },
         Some("hostile") => routes::hostile(&args[1..]),
+        Some("check") => crash::check(Path::new(&args[1])),
         _ => {
             let names = all_names();
             let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();

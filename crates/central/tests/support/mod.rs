@@ -22,8 +22,6 @@ use tokio::sync::Notify;
 
 pub use client::Client;
 
-pub const ORIGIN: &str = "http://127.0.0.1:5173";
-
 /// How long a test waits for what must happen, before it fails instead of hanging. The wait ends
 /// when the thing happens, so no test that passes takes longer for it. It says nothing of how
 /// fast the service is: several suites at once can keep a process from the disk or a core for
@@ -223,6 +221,13 @@ pub fn big() -> Vec<u8> {
     (0..1_u32 << 20).flat_map(u32::to_le_bytes).collect()
 }
 
+/// The devices most tests need, each by its name. There are at most 32.
+pub const GUESTS: [&str; 31] = [
+    "web", "phone", "watcher", "new", "old", "third", "seated", "a", "b", "c", "d", "deaf",
+    "greedy", "healthy", "late", "other", "quiet", "stays", "steady", "writes", "next", "half",
+    "one", "owner", "reads", "slow", "rude", "dropping", "fresh", "again", "two",
+];
+
 pub const START: i64 = 1_797_839_100_000;
 
 impl World {
@@ -235,7 +240,16 @@ impl World {
         Self::with(seed(), limits, Timing::default()).await
     }
 
+    /// One that authorised [`GUESTS`] before it started: they are the clients of most tests.
     pub async fn with(seed: Seed, limits: Limits, timing: Timing) -> Self {
+        let mut world = Self::over(seed, limits, timing);
+        device::authorise(&world.path(), &GUESTS);
+        world.start().await;
+        world
+    }
+
+    /// One that authorised no device.
+    pub async fn alone(seed: Seed, limits: Limits, timing: Timing) -> Self {
         let mut world = Self::over(seed, limits, timing);
         world.start().await;
         world
@@ -262,14 +276,16 @@ impl World {
     /// A stopped service over a space with no bots.
     pub fn empty() -> Self {
         let none = Seed::empty(text("Casa"), text("torre"));
-        Self::over(none, Limits::default(), Timing::default())
+        let world = Self::over(none, Limits::default(), Timing::default());
+        device::authorise(&world.path(), &GUESTS);
+        world
     }
 
     /// A service that serves a small build of the web app too: a page, a script, and a file of
-    /// `BIG` bytes. A file beside the folder is none of its own.
+    /// `BIG` bytes. A file beside the folder is none of its own. The guest `web` is its one device.
     pub async fn with_web(limits: Limits, timing: Timing) -> Self {
-        let mut world = Self::with(seed(), limits, timing).await;
-        world.stop().await;
+        let mut world = Self::over(seed(), limits, timing);
+        device::authorise(&world.path(), &["web"]);
         let above = std::fs::canonicalize(world.dir.path()).expect("there");
         let web = above.join("web");
         std::fs::create_dir_all(web.join("assets")).expect("made");
@@ -359,7 +375,6 @@ impl World {
 
     pub async fn start(&mut self) {
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
-        options.origins = vec![ORIGIN.parse().expect("an origin")];
         let web = self.web.as_deref();
         options.web = web.map(|web| Web::read(web, &self.limits).expect("a build"));
         options.bots = self.bots.clone();
@@ -397,7 +412,7 @@ impl World {
         client
     }
 
-    /// A client that did not say `hello` yet.
+    /// A client that did not say `hello` yet. It is one of the guests.
     pub async fn stranger(&self, name: &str) -> Client {
         Client::connect(self.addr(), name).await
     }

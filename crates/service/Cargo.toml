@@ -17,6 +17,8 @@ workspace = true
 broker = { path = "../broker" }
 # The launcher's settings, read and checked as the launcher reads them.
 launch = { path = "../launch" }
+# The owner's own Claude Code login: its rules and its place.
+claude-login = { path = "../claude-login" }
 # The exit.
 node = { path = "../node" }
 # The jail's own rules for a provider's environment and a path's spelling, reused at load.

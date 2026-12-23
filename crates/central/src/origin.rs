@@ -10,6 +10,9 @@ use std::str::FromStr;
 /// One a browser never sends would only look like it lets a page in, so it is not taken: another
 /// scheme than `http` and `https`, a final slash or dot, a capital, the scheme's own port. `null`
 /// is every sandboxed page's, so it names no one.
+///
+/// Nothing of the configuration is one today: the service takes its own page's origin alone, which it knows
+/// from `Host`. It is here for the address the service is to have outside this computer.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Origin(String);

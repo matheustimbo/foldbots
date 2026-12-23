@@ -7,6 +7,7 @@ use client_contract::*;
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use std::os::unix::fs::symlink;
+use std::process::Stdio;
 use std::time::Duration;
 use support::client::*;
 use support::process::Install;
@@ -16,7 +17,6 @@ fn config(install: &Install, change: impl FnOnce(&mut Value)) -> String {
     let mut config = json!({
         "store": install.store(),
         "listen": "127.0.0.1:0",
-        "origins": [ORIGIN],
         "space": "Casa",
         "machine": "torre",
     });
@@ -28,7 +28,7 @@ fn config(install: &Install, change: impl FnOnce(&mut Value)) -> String {
 async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
     let install = Install::new();
     let changed = |change: &dyn Fn(&mut Value)| config(&install, |c| change(c));
-    let cases: [(&str, String, u32, &str); 10] = [
+    let cases: [(&str, String, u32, &str); 9] = [
         (
             "open to others",
             changed(&|_| {}),
@@ -54,16 +54,11 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
             "not a loopback address",
         ),
         (
-            "a page, not an origin",
-            changed(&|c| c["origins"] = json!(["http://127.0.0.1:5173/"])),
+            "origins, which are gone",
+            changed(&|c| c["origins"] = json!(["http://127.0.0.1:5173"])),
             0o600,
-            "not an origin",
-        ),
-        (
-            "any origin",
-            changed(&|c| c["origins"] = json!(["*"])),
-            0o600,
-            "not an origin",
+            "central.json: take `origins` out of it. No page of another origin may connect any more, \
+             only the one the service serves from the folder that `web` names",
         ),
         (
             "a missing field",
@@ -112,8 +107,8 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
 async fn without_the_lab_the_space_is_empty_and_one_process_holds_it() {
     let install = Install::new();
     let mut first = install.start(&[]).await;
-    let mut client = Client::connect(first.addr(), "web").await;
-    client.hello().await;
+    let web = install.let_in(&first, "web").await;
+    let mut client = web.client(first.addr()).await;
     let state = client.state().await;
     assert_eq!(state.space.name.as_str(), "Casa");
     assert!(state.bots.is_empty() && state.channels.is_empty());
@@ -125,8 +120,7 @@ async fn without_the_lab_the_space_is_empty_and_one_process_holds_it() {
     assert_eq!(client.closed().await, Some((1001, "goingAway".into())));
     assert!(soon(first.child.wait()).await.expect("ended").success());
     let again = install.start(&[]).await;
-    let mut client = Client::connect(again.addr(), "web").await;
-    client.hello().await;
+    let mut client = web.client(again.addr()).await;
     assert_eq!(client.state().await.owner, state.owner);
 }
 
@@ -150,6 +144,26 @@ async fn the_folder_of_the_configuration_is_served() {
     let service = install.start(&[]).await;
     let page = support::http::get(service.addr(), "/").await;
     assert_eq!((page.status, &page.body[..]), (200, &b"<p>"[..]));
+}
+
+/// Told to stop at any moment of its start, it stops: it does not serve on, deaf, until someone kills it and
+/// its control socket stays behind.
+#[tokio::test]
+async fn a_stop_early_in_the_start_is_heard_and_leaves_no_socket() {
+    let mut heard = 0;
+    for after in (0..60).map(|n| Duration::from_micros(n * 500)) {
+        let install = Install::new();
+        let mut command = install.command(&[]);
+        let mut child = command.stdout(Stdio::null()).spawn().expect("it starts");
+        tokio::time::sleep(after).await;
+        let pid = rustix::process::Pid::from_raw(child.id().expect("it runs") as i32);
+        rustix::process::kill_process(pid.expect("a pid"), Signal::TERM).expect("signalled");
+        // Before it hears signals, one ends it as it ends any program. It holds nothing yet.
+        heard += usize::from(soon(child.wait()).await.expect("ended").success());
+        let socket = install.store().with_file_name("control.sock");
+        assert!(!socket.exists(), "told after {after:?}, it left its socket");
+    }
+    println!("{heard} of 60 heard it");
 }
 
 /// The locks this process holds on a file through SQLite, as the kernel lists them for each open
@@ -199,8 +213,8 @@ async fn a_full_space_is_said_once_and_the_program_serves_on() {
     install.write_config(&small, 0o600);
     let mut child = install
         .command(&["--lab", "--lab-kill-at", "18446744073709551615"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("it starts");
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
@@ -211,8 +225,9 @@ async fn a_full_space_is_said_once_and_the_program_serves_on() {
         .expect("read");
     let addr = line.trim_end().strip_prefix("listening on ws://");
     let addr = addr.expect("it listens").parse().expect("an address");
-    let mut client = Client::connect(addr, "web").await;
-    client.hello().await;
+    let socket = install.store().with_file_name("control.sock");
+    let web = support::device::let_in(addr, &socket, "web").await;
+    let mut client = web.client(addr).await;
     client.state().await;
     let mut failures = 0;
     for _ in 0..20 {
@@ -247,8 +262,8 @@ async fn the_labs_bots_reply_ask_fail_flood_and_go_silent() {
     // The kill step is never reached: it only takes the pauses out of the scripts.
     let args = ["--lab", "--lab-kill-at", "18446744073709551615"];
     let service = install.start(&args).await;
-    let mut client = Client::connect(service.addr(), "web").await;
-    client.hello().await;
+    let web = install.let_in(&service, "web").await;
+    let mut client = web.client(service.addr()).await;
     let state = client.state().await;
     assert_eq!(state.bots.len(), 3);
     client.page("ch_bento", None).await;
@@ -335,6 +350,7 @@ async fn a_client_in_another_language_runs_end_to_end() {
     let run = node()
         .arg(script)
         .arg(format!("ws://{}/", service.addr()))
+        .arg(install.store().with_file_name("control.sock"))
         .output();
     let out = tokio::time::timeout(Duration::from_secs(60), run)
         .await
@@ -345,5 +361,5 @@ async fn a_client_in_another_language_runs_end_to_end() {
     let said = String::from_utf8_lossy(&out.stdout);
     print!("{said}");
     let summary: Value = serde_json::from_str(said.lines().last().expect("a line")).expect("json");
-    assert_eq!(summary["passed"], 11, "{said}");
+    assert_eq!(summary["passed"], 12, "{said}");
 }

@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http::header::{AUTHORIZATION, CONNECTION, CONTENT_TYPE, HeaderName};
 use http::{HeaderMap, HeaderValue};
@@ -13,6 +13,7 @@ use rustix::fs::OFlags;
 use url::{Host, Url};
 
 use crate::error::ExitError;
+use crate::judge::{LOGIN_BETA, LoginRefusal};
 use crate::limits::IDLE_UPSTREAM_CONNECTIONS;
 
 const X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
@@ -122,7 +123,20 @@ pub enum UpstreamAuth {
     /// the sandbox, where the model can read it and copy it into any request it makes, a model
     /// call's body included, and the exit can neither see nor revoke it.
     BotSupplied,
+    /// The bot holds the access token of the owner's own Claude Code login, the file at this path
+    /// on the host, and the exit adds nothing. A model call goes upstream only with exactly the
+    /// token the file holds then ([`LoginRefusal`](crate::LoginRefusal) says why one does not), so
+    /// the bot can use no other account's, and a token the owner's Claude Code has renewed stops
+    /// here. The bot's `x-api-key` stays behind.
+    ///
+    /// The token lives in the sandbox, where the bot can read it and put it in any text it sends.
+    ///
+    /// [`Upstream::new`] takes it for [`MODEL_API`] and a loopback address alone.
+    ClaudeLogin(PathBuf),
 }
+
+/// Where the owner's own Claude login may go: to its maker.
+pub const MODEL_API: &str = "https://api.anthropic.com";
 
 /// The model upstream: an origin, and whose key goes there.
 #[derive(Clone, Debug)]
@@ -134,7 +148,8 @@ pub struct Upstream {
 
 impl Upstream {
     /// `origin` is a scheme, a host, and an optional port, with nothing after. It must be HTTPS
-    /// unless the host is a loopback address.
+    /// unless the host is a loopback address. With [`UpstreamAuth::ClaudeLogin`] it must be
+    /// [`MODEL_API`] or a loopback address: any other server would get the owner's own token.
     pub fn new(origin: &str, auth: UpstreamAuth) -> Result<Self, ExitError> {
         let origin = Url::parse(origin).map_err(|_| ExitError::InvalidUpstream {
             reason: "not a URL",
@@ -157,6 +172,13 @@ impl Upstream {
         }
         if origin.path() != "/" || origin.query().is_some() || origin.fragment().is_some() {
             return invalid("the URL has a path, a query, or a fragment");
+        }
+        let maker = origin.as_str().trim_end_matches('/') == MODEL_API;
+        if matches!(auth, UpstreamAuth::ClaudeLogin(_)) && !maker && !loopback {
+            return invalid(
+                "the owner's Claude login goes only to https://api.anthropic.com or a loopback \
+                 address",
+            );
         }
         Ok(Self {
             origin,
@@ -238,17 +260,54 @@ impl Upstream {
         url
     }
 
+    /// The `anthropic-beta` values that go with this upstream's credential, beside the policy's.
+    pub(crate) fn betas(&self) -> &'static [&'static str] {
+        match self.auth {
+            UpstreamAuth::ClaudeLogin(_) => &[LOGIN_BETA],
+            UpstreamAuth::HostCredential(_) | UpstreamAuth::BotSupplied => &[],
+        }
+    }
+
+    /// Whether a call with these headers may go upstream by its credential. Only
+    /// [`UpstreamAuth::ClaudeLogin`] refuses any: the login is read anew at each call, on the
+    /// blocking pool, so a renewed one counts from the next call on, and one the owner signed out
+    /// of from then on too.
+    pub(crate) async fn admits(&self, from_bot: &HeaderMap) -> Result<(), LoginRefusal> {
+        let UpstreamAuth::ClaudeLogin(path) = &self.auth else {
+            return Ok(());
+        };
+        let mut sent = from_bot.get_all(AUTHORIZATION).iter().cloned();
+        let (Some(sent), None) = (sent.next(), sent.next()) else {
+            return Err(LoginRefusal::NotCurrent);
+        };
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || {
+            let login = claude_login::read(&path).map_err(|_| LoginRefusal::Unreadable)?;
+            if !login.token.is_bearer(sent.as_bytes()) {
+                return Err(LoginRefusal::NotCurrent);
+            }
+            if login.expired(SystemTime::now()) {
+                return Err(LoginRefusal::Expired);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap_or(Err(LoginRefusal::Unreadable))
+    }
+
     /// The headers a model call carries upstream: those on [`FORWARDED`] from what the bot sent,
-    /// the bot's own key only with [`UpstreamAuth::BotSupplied`], the host's credential with
+    /// the bot's own keys only with [`UpstreamAuth::BotSupplied`], its `authorization`, which
+    /// [`Upstream::admits`] judged, with [`UpstreamAuth::ClaudeLogin`], the host's credential with
     /// [`UpstreamAuth::HostCredential`], and `content-type: application/json`, which is what the
     /// exit sends whatever the bot said. The client sets `host` from the target and
     /// `content-length` from the body it sends.
     pub(crate) fn request_headers(&self, from_bot: &HeaderMap) -> HeaderMap {
         let mut sent = from_bot.clone();
         drop_hop_by_hop(&mut sent);
-        let bot_key = |name: &HeaderName| {
-            matches!(self.auth, UpstreamAuth::BotSupplied)
-                && (name == AUTHORIZATION || name == X_API_KEY)
+        let bot_key = |name: &HeaderName| match self.auth {
+            UpstreamAuth::BotSupplied => name == AUTHORIZATION || name == X_API_KEY,
+            UpstreamAuth::ClaudeLogin(_) => name == AUTHORIZATION,
+            UpstreamAuth::HostCredential(_) => false,
         };
         let mut headers = HeaderMap::new();
         for (name, value) in &sent {
@@ -374,6 +433,38 @@ mod tests {
         fs::write(&path, format!("{SECRET}\n")).expect("write credential");
         fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("chmod credential");
         path
+    }
+
+    /// The owner's own token goes to its maker or stays on this machine. Every other credential
+    /// goes where the owner says.
+    #[test]
+    fn a_claude_login_goes_to_the_model_api_or_a_loopback_address_alone() {
+        let login = |origin: &str| Upstream::new(origin, UpstreamAuth::ClaudeLogin("/x".into()));
+        for origin in [
+            "https://api.anthropic.com",
+            "https://api.anthropic.com:443/",
+            "http://127.0.0.1:9",
+            "https://127.0.0.1:9",
+            "http://[::1]:9",
+        ] {
+            assert!(login(origin).is_ok(), "{origin}");
+        }
+        for origin in [
+            "https://gateway.example",
+            "https://api.anthropic.com.example",
+            "https://api.anthropic.com:8443",
+            "https://console.anthropic.com",
+            "https://192.0.2.1",
+            "https://localhost:9",
+        ] {
+            let said = login(origin).expect_err(origin).to_string();
+            assert!(
+                said.contains("https://api.anthropic.com or a loopback"),
+                "{said}"
+            );
+            let other = Upstream::new(origin, UpstreamAuth::BotSupplied);
+            assert!(other.is_ok(), "{origin}");
+        }
     }
 
     #[test]

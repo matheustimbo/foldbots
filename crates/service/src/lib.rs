@@ -60,6 +60,20 @@
 //! - **The owner's settings cannot redirect the provider.** The socket, the port, the tool
 //!   server and the variables of [`SERVICE_VARIABLES`] are the service's; `launch.env` may name
 //!   only the variables of [`OWNER_VARIABLES`].
+//! - **A bot has the owner's own Claude login only where the owner says so.** That is a word per
+//!   bot in the configuration ([`config::CLAUDE_LOGIN`]), never the default, and every other bot
+//!   is as before. The service writes the login's path for the launcher, and the token nowhere;
+//!   it hands the engine neither. The bot's exit accepts that login's token alone
+//!   ([`node::UpstreamAuth::ClaudeLogin`]), and with such a bot the upstream is
+//!   [`node::MODEL_API`] or a loopback address, or the node does not start. A policy that lets such
+//!   a bot, or one that shares a project of the policy with it, publish without the owner's grant is
+//!   refused whole, at the start and at each reload (`tests/claude_login.rs`). A bot counts
+//!   once its entry has a `model_credential`, a word typed wrong too, or a `claude_config_dir`, and
+//!   also when it is refused itself: it may have written the token there before.
+//! - **No bot is shown a Claude login.** One with a place that is, or holds, the login another
+//!   bot's `claude_config_dir` names or any bot's `launch.home` holds is refused, whatever pays for
+//!   its model calls: it would read the refresh token too. A folder below that holds no login, such
+//!   as `~/.claude/skills`, may be shown.
 //! - **One bot's checks hold the others back for a bounded time.** At start the service runs the
 //!   launcher's checks for each bot, the owner's git among them, for [`bot::CHECK_LIMIT`] at most.
 //!   Past it the bot is refused, its git is killed with its process group, and the next bot
@@ -97,6 +111,24 @@
 //!
 //! # What it does not guarantee
 //!
+//! - **That a bot keeps the owner's Claude login to itself.** A bot that has it can read its access
+//!   token and put it in any text it writes or sends: its answers, which the engine stores, its
+//!   project's files, what it gives a tool. Nothing here looks for the token in any of them, and
+//!   the owner's grant for a push does not say whether it is in the diff. Another bot that reads
+//!   one of those has it too. The policy's check knows only the projects the policy names for both
+//!   bots: not the project a bot on the login runs in when its own rules leave it out, nor what
+//!   goes from bot to bot through a third, nor two checkouts of one repository. What the token
+//!   opens is in [`config`].
+//! - **That a bot which had the login has not left its token somewhere.** Once the owner takes the
+//!   bot, or its `model_credential`, out of the configuration, nothing here knows it had one.
+//! - **Who listens at a gateway on this computer.** With `upstream.origin` a loopback address over
+//!   plain HTTP, the exit gives the credential, or the login's token, to whatever has that port.
+//!   While the gateway is stopped, any user of this computer may take it.
+//! - **A Claude login that appears later.** Which login a bot's places show is judged once, at load.
+//! - **A crash of this service.** With a bot on the owner's login, no crash of the launcher or in
+//!   the jail leaves a core file or hands anything to a crash handler, or the bot is refused
+//!   ([`jail::crashes_leave_nothing`]). The other bots start either way. This process, which reads
+//!   a login at each model call and holds the upstream's credential, has the host's own limits.
 //! - **What the engine does with a registration.** The engine is trusted to start the bot's
 //!   threads with the program it registered, and only with it.
 //! - **A registration outlives the service.** Stopped or killed, the service leaves each bot
@@ -130,6 +162,7 @@
 //!   root can change ([`config::Owner::check`]), so past the load only they can swap one.
 //!   - The policy: at each load, on the open file, for the owner, mode, link count and type it
 //!     had at start ([`config::PolicyFile::open`]). One that differs is a failed reload.
+//!   - A Claude login: at each session, by the launcher, and at each model call, by the exit.
 //!   - The credential and the engine's session: once per start, on the open file, by their
 //!     readers. Neither is read again.
 //!   - The extra root: not judged again. The exit reads it by its path when it opens.
@@ -147,7 +180,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use broker::{
-    BotId, Broker, Engine, EngineError, EngineVersion, Launch, PolicyError, ProjectId,
+    BotId, Broker, Engine, EngineError, EngineVersion, Launch, Policy, PolicyError, ProjectId,
     ProviderStart, Provision, Slot, ThreadEntry, ThreadId, ThreadView, Timing,
 };
 
@@ -165,7 +198,7 @@ const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 pub const REFUSALS_SHOWN: usize = 20;
 
 pub use bot::{OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
-use config::{BotConfig, Config, Owner, Refusal};
+use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal};
 
 /// The engine, shared by the broker, which asks it about threads, and the node, which registers
 /// each bot's provider with it.
@@ -334,8 +367,15 @@ impl<E: Engine + Provision> Node<E> {
     ) -> Result<Node<E>, StartError> {
         let engine = Arc::new(engine);
         let policy = config.policy.clone();
+        let with_login = config.asks_for_login.clone();
         let (broker, loaded) = Broker::open_reading(
-            move || policy.open().map_err(PolicyError::Refused),
+            move || {
+                let policy = Policy::read_open(policy.open().map_err(PolicyError::Refused)?)?;
+                match publishes_a_login(&policy, &with_login) {
+                    Some(why) => Err(PolicyError::Refused(why)),
+                    None => Ok(policy),
+                }
+            },
             Shared(engine.clone()),
             Timing::default(),
         )
@@ -462,6 +502,33 @@ impl<E: Engine + Provision> Node<E> {
             warnings,
         })
     }
+}
+
+/// Why `policy` is refused while the bots of `with_login` ask for the owner's own login, if it is: a
+/// bot that publishes alone is one of them, or shares a project with one and can read there what
+/// that one wrote.
+fn publishes_a_login(policy: &Policy, with_login: &[BotId]) -> Option<String> {
+    policy.publishing_alone().into_iter().find_map(|bot| {
+        let is = if with_login.contains(bot) {
+            "that bot is".to_owned()
+        } else {
+            let holder = with_login
+                .iter()
+                .find(|holder| policy.share_a_project(bot, holder))?;
+            format!(
+                "that bot shares a project with bot {:?}, which is",
+                holder.as_str()
+            )
+        };
+        Some(format!(
+            "it gives bot {:?} the git mode own_branches, and {is} set for the owner's \
+             Claude login (\"model_credential\": {CLAUDE_LOGIN:?}, or another value of it, or a \
+             claude_config_dir). It could publish the login's access token \
+             with no one looking. Give it approve_push or approve, and look for the token in \
+             the whole diff before you approve a push: the approval does not say it is there",
+            bot.as_str()
+        ))
+    })
 }
 
 /// What the engine's version means for this node: the warnings to show, and why no bot runs, if

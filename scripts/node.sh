@@ -51,7 +51,7 @@ leftover="$(earlier "/foldbots-node.")"
 ${leftover}"
 
 # The suite must not pass by running nothing: it lists at least this many tests.
-MIN_TESTS=7
+MIN_TESTS=9
 
 cargo build -q -p gitfilter --bin foldbots-gitfilter -p jail --bin jail-entry -p launch --bin foldbots-launch
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"

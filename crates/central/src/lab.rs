@@ -321,8 +321,7 @@ fn channel_key(channel: &ChannelId) -> String {
 /// a store has, one that left an earlier list included. `kill_at` ends the process with SIGKILL at that step of its work, counted
 /// from 1, and takes the pauses out of the scripts.
 pub fn run(config: &Path, kill_at: Option<u64>) -> ExitCode {
-    program::in_runtime(async {
-        let told = Told::listen()?;
+    program::in_runtime(async |told: Told| {
         let config = Config::read(config)?;
         let seed = config.bots.is_none().then(seed).transpose()?;
         let on_step = kill_at.map(|at| {
