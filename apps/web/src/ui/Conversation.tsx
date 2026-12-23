@@ -5,9 +5,11 @@ import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type Bot
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { canMakeBots } from "../core/bots.ts";
 import { retryable } from "../core/client.ts";
+import { spokenWords } from "./marks.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
+import { MessageText, shownText } from "./BotText.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
 import { channelName, directBot } from "./channels.ts";
@@ -640,7 +642,8 @@ function useAnnouncement(state: ClientState, last: Message | undefined | null, r
 function spoken(state: ClientState, message: Message): string | null {
   const writer = writerOf(state, message);
   if (writer.kind === "owner") return null;
-  const text = message.text.length > ANNOUNCE_MAX ? `${message.text.slice(0, ANNOUNCE_MAX).toWellFormed()}…` : message.text;
+  const words = message.author.kind === "bot" ? spokenWords(message.text) : message.text;
+  const text = words.length > ANNOUNCE_MAX ? `${words.slice(0, ANNOUNCE_MAX).toWellFormed()}…` : words;
   const said = t.conversation.said(writer.kind === "bot" ? spokenName(writer.bot) : writer.label, text);
   return message.state === "failed" ? `${said} ${failedText(message)}` : said;
 }
@@ -712,7 +715,7 @@ function MessageView({ writer, message, inChannel, own }: MessageProps) {
           {headed && time}
         </header>
         <div className="balloon">
-          {message.text === "" && message.state === "writing" ? (
+          {shownText(message) === "" && message.state === "writing" ? (
             <p className="dots">
               <i />
               <i />
@@ -720,11 +723,7 @@ function MessageView({ writer, message, inChannel, own }: MessageProps) {
               <span className="visually-hidden">{t.conversation.writing}</span>
             </p>
           ) : (
-            <p className="balloon-text">
-              <Said className="fb-text-body message-text">{message.text}</Said>
-              {!headed && "\u2002"}
-              {!headed && time}
-            </p>
+            <MessageText message={message}>{!headed && time}</MessageText>
           )}
           {message.state === "failed" && <p className="message-stopped fb-text-note danger">{failedText(message)}</p>}
           {attachments}

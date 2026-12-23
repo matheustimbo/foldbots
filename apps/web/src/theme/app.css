@@ -1948,6 +1948,186 @@ button:disabled {
   white-space: pre-wrap;
 }
 
+/* What a bot formatted. Between two paragraphs there is the blank line it wrote, as in a text with no marks. */
+:where(.formatted) :is(ul, ol, pre, blockquote, hr) {
+  margin: 0;
+}
+
+:where(.formatted, .formatted li, .formatted blockquote) > :not(:last-child) {
+  margin-bottom: var(--fb-size-talk-gap);
+}
+
+:is(.formatted, .formatted blockquote) > p:has(+ p) {
+  margin-bottom: 1.375rem;
+}
+
+.formatted :is(li, .bot-heading):not(:last-child),
+.formatted li > p:has(+ :is(ul, ol)) {
+  margin-bottom: 4px;
+}
+
+/* The time goes on after the last word. */
+.ends-in-line,
+.ends-in-line > p:last-child {
+  display: inline;
+}
+
+.formatted strong {
+  font-weight: 600;
+}
+
+.formatted ul {
+  padding-inline-start: 1.25em;
+  list-style: disc;
+}
+
+.formatted ol {
+  padding-inline-start: calc(var(--digits) * 1ch + 1em);
+}
+
+.formatted li::marker {
+  color: var(--fb-talk-support);
+}
+
+.formatted blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--fb-talk-border);
+}
+
+/* In a narrow conversation, as on a phone at 200% zoom, a list in a list would leave its text no room. The number goes on the line of its text. */
+@container (width < 22rem) {
+  .formatted ul {
+    padding-inline-start: 1em;
+  }
+
+  .formatted ol {
+    padding-inline-start: 0.5em;
+    list-style-position: inside;
+  }
+
+  .formatted ol > li > p:first-child {
+    display: inline;
+  }
+
+  .formatted blockquote {
+    padding-inline-start: 8px;
+  }
+}
+
+.formatted hr {
+  width: 100%;
+  border: 0;
+  border-top: var(--fb-size-border) solid var(--fb-talk-border);
+}
+
+.formatted code {
+  font-family: var(--fb-font-mono);
+  font-size: 0.875em;
+}
+
+.formatted :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: var(--fb-size-balloon-corner);
+  background: var(--fb-talk-background);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+/* A long line of code and a wide table scroll by themselves: the message is never wider than its balloon. */
+.code-box,
+.table-box {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.code-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--fb-talk-background);
+  overflow-wrap: normal;
+  white-space: pre;
+}
+
+.formatted .code-box > code {
+  font-size: inherit;
+}
+
+.table-box table {
+  border-collapse: collapse;
+  /* A word stays whole, and the table scrolls. */
+  overflow-wrap: normal;
+}
+
+.table-box :is(th, td) {
+  padding: 6px 12px 6px 0;
+  border-bottom: var(--fb-size-border) solid var(--fb-talk-border);
+  text-align: start;
+  vertical-align: top;
+}
+
+.table-box :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.table-box th {
+  font-weight: 600;
+}
+
+.table-box tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.table-box [data-align="center"] {
+  text-align: center;
+}
+
+.table-box [data-align="end"] {
+  text-align: end;
+}
+
+/* A table with a link: as many cells in a line as fit, and the others under them. */
+.table-still {
+  width: var(--fb-size-balloon-max);
+}
+
+.table-still :is(table, thead, tbody) {
+  display: block;
+}
+
+.table-still tr {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(6rem, 100% / var(--columns) - 1px)), 1fr));
+  border-bottom: var(--fb-size-border) solid var(--fb-talk-border);
+}
+
+.table-still tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.table-still :is(th, td) {
+  min-width: 0;
+  border-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+.bot-link {
+  cursor: pointer;
+}
+
+.bot-link > span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.link-address {
+  overflow-wrap: anywhere;
+}
+
+.link-beside {
+  color: var(--fb-talk-support);
+}
+
 .balloon-text time {
   display: inline-block;
   color: var(--fb-talk-support);

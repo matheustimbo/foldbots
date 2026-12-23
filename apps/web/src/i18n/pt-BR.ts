@@ -683,6 +683,9 @@ export const ptBR = {
     retry: "Tentar de novo",
     dismiss: "Descartar",
     writing: "Escrevendo…",
+    /** What a screen reader calls the parts of a message that scroll by themselves. */
+    code: "Código",
+    table: "Tabela",
     /** Also for a reason this build does not know, or that the service did not say. */
     failed: "Parou antes de terminar esta mensagem.",
     failedWhy: {
