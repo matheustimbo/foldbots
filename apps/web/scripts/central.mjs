@@ -23,6 +23,7 @@ import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 import { TAILNET, layTailnet } from "./tailnet.mjs";
+import { tellable } from "./tell.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -1414,6 +1415,7 @@ const flows = {
     await when(page, page.locator(".link-card, .card").getByRole("button", { name: "Fui eu", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
     await until(async () => assert.match(await rowOf(page, "Notebook da sala"), /Por Chrome no Linux, hoje/));
     await until(async () => assert.equal((await named(client, "Notebook da sala"))[0].noticed, true));
+    assert.equal((await sentBy(page, "noticeDevice")).length, 1);
     // Whoever has the link now gets nothing by it.
     const late = refusable(await newPage());
     await comesIn(late, url, "Outro");
@@ -1515,7 +1517,8 @@ const flows = {
     await page.getByText("Este aparelho foi removido.").waitFor();
     await page.getByText("As conversas saíram daqui e continuam nos outros aparelhos.").waitFor();
     assert.doesNotMatch(await page.content(), /Nino|Lume|ch_|segredo|rascunho/);
-    assert.deepEqual(await inMemory(page, written), { said: [false, false], detached: 0 });
+    // The page draws the entry before it lets go of the last of what it had drawn.
+    await until(async () => assert.deepEqual(await inMemory(page, written), { said: [false, false], detached: 0 }));
     const tried = triedBy(page);
     await wait(3000); // longer than the first tries after a failure
     assert.equal(triedBy(page), tried, "it connects no more");
@@ -1559,8 +1562,12 @@ const flows = {
     const page = await open();
     await toDevices(page);
     const url = await makeLink(page);
+    // Looked for from before the press: it is on screen for a moment alone.
+    const told = page.getByText("Link cancelado", { exact: true }).waitFor({ timeout: 3 * WITHIN });
+    told.catch(() => {}); // said below
     await when(page, page.getByRole("button", { name: "Cancelar o link", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
-    await page.getByText("Link cancelado", { exact: true }).waitFor();
+    await told;
+    assert.equal((await sentBy(page, "endDeviceLink")).length, 1);
     const late = refusable(await newPage());
     await comesIn(late, url, "Outro");
     await saysOnCard(late, "Link encerrado", "Este link não vale mais.");
@@ -1725,7 +1732,7 @@ const flows = {
     await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"));
     const sent = (await sentBy(page, "removeDevice")).length;
     assert.equal(sent, 2, "each was asked once");
-    await removes(page, "Notebook da sala", () => failed.waitFor({ timeout: 1000 }));
+    await removes(page, "Notebook da sala", async () => assert.equal(await failed.count(), 1));
     wire.mend();
     await until(async () => assert.equal((await shown(page)).banner, null));
     await wait(1500); // longer than a page that is back takes to send what waited
@@ -1734,6 +1741,7 @@ const flows = {
     await removes(page, "Notebook da sala");
     await until(async () => assert.deepEqual(await inside(), []));
     await until(async () => assert.equal(await rowNamed(page, "Notebook da sala").count(), 0));
+    assert.equal((await sentBy(page, "removeDevice")).length, sent + 1);
   },
 
   async "a connection that drops in the middle of a link leaves no link that the screen says is over, and none is lost"({ open, service, wire }) {
@@ -1742,7 +1750,7 @@ const flows = {
     const add = page.getByRole("button", { name: "Adicionar aparelho", exact: true });
     const cancel = page.getByRole("button", { name: "Cancelar o link", exact: true });
     const live = () => until(async () => assert.equal((await shown(page)).banner, null));
-    const asked = (type, n) => until(async () => assert.equal((await sentBy(page, type)).length, n));
+    const asked = (type, n) => async () => assert.equal((await sentBy(page, type)).length, n);
     const status = async (url) => (await service.asksToEnter(codeIn(url), "Alguém")).status;
     /** The connection drops once the service answered, and the page hears nothing of it. */
     const answerLost = () => until(async () => assert.ok(wire.lost > 0));
@@ -1752,7 +1760,7 @@ const flows = {
       wire.lost = 0;
       wire.loses = way;
       await (i === 0 ? add : page.getByRole("button", { name: "Tentar de novo", exact: true })).click();
-      await asked("makeDeviceLink", i + 1);
+      await until(asked("makeDeviceLink", i + 1));
       await answerLost();
       wire.mend();
       wire.drop();
@@ -1770,7 +1778,7 @@ const flows = {
 
     // The cancelling never arrives: the link is good, and the screen says so.
     wire.loses = "toService";
-    await when(page, cancel, () => asked("endDeviceLink", 1));
+    await when(page, cancel, asked("endDeviceLink", 1));
     wire.mend();
     wire.drop();
     await saysOnCard(page, "Link para um aparelho", "O link não foi cancelado. O computador do FoldBots não respondeu.");
@@ -1783,7 +1791,7 @@ const flows = {
     const other = await makeLink(page);
     wire.lost = 0;
     wire.loses = "toPage";
-    await when(page, cancel, () => asked("endDeviceLink", 2));
+    await when(page, cancel, asked("endDeviceLink", 2));
     await answerLost();
     wire.mend();
     wire.drop();
@@ -1802,6 +1810,8 @@ const flows = {
     await page.getByRole("button", { name: "Ver os aparelhos", exact: true }).click();
     await until(async () => assert.match(await rowOf(page, "Notebook da sala"), /Por Chrome no Linux, hoje/));
     assert.equal((await service.devices()).length, 3);
+    // Two were lost and three made, and each was cancelled once, however many presses it took.
+    for (const check of [asked("makeDeviceLink", 5), asked("endDeviceLink", 2)]) await check();
   },
 };
 
@@ -1891,20 +1901,23 @@ const saysOnCard = (page, head, text, ms) =>
 
 /**
  * Presses a button that takes no press in its first second on screen, until `done` holds. A loaded machine draws it
- * late, and a press that came early did nothing.
+ * late, and a press that came early did nothing, so it is made again. `done` says how things are now and waits for
+ * nothing: while it waited, no press would be made. What a press sends, count it with `sentBy`: once, however many it took.
  */
 async function when(page, button, done) {
   await button.waitFor();
   await until(async () => {
     await wait(1100);
-    await button.click({ timeout: 1000 }).catch(() => {}); // it went away: the press before did it
+    // Once it is gone, the press before did it. A loaded machine may take seconds to see that a button is still, so the
+    // press has them: given up each time before it was made, it would never be.
+    if (await button.isVisible()) await button.click({ timeout: WITHIN / 2 }).catch(() => {});
     await until(done, 1000);
-  });
+  }, 2 * WITHIN);
 }
 
 /**
  * Removes a device on the devices page, or this one when `name` is null: a press, and a second one once the question
- * was on screen long enough. It ends when `done` holds, or once the page asked the service.
+ * was on screen long enough. It ends when `done` holds, as in `when`, or once the page asked the service.
  */
 async function removes(page, name, done) {
   const row = name === null ? page.locator(".device-row").filter({ hasText: "Este aparelho" }) : rowNamed(page, name);
@@ -2107,8 +2120,7 @@ async function run(browser, name, flow, folder) {
     console.log(`ok   ${name}`);
     return true;
   } catch (error) {
-    // What failed may quote an address, and a page may show one: with it comes the code of a link.
-    const tell = (text) => console.log(text.replace(/pair#[\w-]+/g, "pair#…"));
+    const tell = (text) => console.log(tellable(text));
     tell([`FAIL ${name}`, error.stack, ...errors].join("\n"));
     for (const page of pages) tell(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
     return false;

@@ -322,7 +322,7 @@ fn channel_key(channel: &ChannelId) -> String {
 pub struct Trial {
     /// The step of its work at which it ends itself with SIGKILL, counted from 1.
     pub kill_at: Option<u64>,
-    /// How long a link for another device lasts, in place of the time in [`crate::Limits`].
+    /// How long a link for another device lasts, in place of the time in [`crate::Limits`]. It is no longer.
     pub link_life: Option<Duration>,
 }
 

@@ -1,7 +1,7 @@
 //! `foldbots-central`: the central service over one configuration file.
 //!
 //! ```text
-//! foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>] [--lab-link-life <seconds>]]
+//! foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]
 //! foldbots-central pair [--config <absolute path>]
 //! foldbots-central devices [--config <absolute path>]
 //! foldbots-central remove <id> | --all [--config <absolute path>]
@@ -15,7 +15,8 @@
 //! store then starts with a small space. Without it no engine is
 //! attached: the space can be read, and what the owner posts waits in the store. `--lab-kill-at`
 //! ends the process with SIGKILL at that step of its work, counted from 1, for the tests of crashes.
-//! `--lab-link-life` is how long a link for another device lasts, for the tests that see one end.
+//! `--lab-link-life` is how long a link for another device lasts, for the tests that see one end: less
+//! than the five minutes of the owner's, or as much.
 
 use central::engine::{Delivery, Engine, EngineError};
 use std::ffi::OsString;
@@ -36,8 +37,12 @@ fn lab(given: &[OsString]) -> Option<Lab> {
             "--lab" => lab = true,
             "--lab-kill-at" => trial.kill_at = Some(given.next()?.to_str()?.parse().ok()?),
             "--lab-link-life" => {
-                let seconds = given.next()?.to_str()?.parse().ok()?;
-                trial.link_life = Some(Duration::from_secs(seconds));
+                let life = Duration::from_secs(given.next()?.to_str()?.parse().ok()?);
+                let longest = central::Limits::default().link_life;
+                if life.is_zero() || life > longest {
+                    return None;
+                }
+                trial.link_life = Some(life);
             }
             _ => return None,
         }

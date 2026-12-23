@@ -648,21 +648,31 @@ mod tests {
         assert_eq!(tx.state().expect("the state").requests.len(), 1);
     }
 
-    /// Version 6 kept where a device stands and not that its author had left: of the devices it has, nobody can
-    /// tell which had been handed on.
+    /// Versions 4 to 6 kept where a device stands and not that its author had left: of the devices they have,
+    /// nobody can tell which had been handed on.
     #[test]
-    fn a_store_of_the_sixth_version_does_not_say_who_let_its_devices_in_until_one_leaves() {
+    fn an_older_store_does_not_say_who_let_its_devices_in_until_one_leaves() {
+        // Version 5 dropped a column of the clients that has no default.
+        let before = "INSERT INTO clients (client_id, key_hash, last_seen) VALUES (?1, ?2, 0)";
+        let since = "INSERT INTO clients (client_id, key_hash) VALUES (?1, ?2)";
+        for (version, client) in [(4, before), (5, since), (6, since)] {
+            an_older_store_says_nothing_until_one_leaves(version, client);
+        }
+    }
+
+    fn an_older_store_says_nothing_until_one_leaves(version: usize, client: &str) {
         use crate::devices::{Removal, list, remove};
         use client_contract::ClientId;
         let lab = Lab::new();
         version_two(&lab);
         let mut sql = Connection::open(lab.path()).expect("the recorded store");
-        migrate(&mut sql, &MIGRATIONS[..6], &|| ()).expect("the sixth version");
+        migrate(&mut sql, &MIGRATIONS[..version], &|| ()).expect("the older version");
+        for (id, key) in [("a", 1_u8), ("b", 2), ("c", 3), ("d", 4)] {
+            sql.execute(client, rusqlite::params![id, [key; 32]])
+                .expect("a client");
+        }
         sql.execute_batch(
-            "INSERT INTO clients (client_id, key_hash) VALUES
-               ('a', CAST(zeroblob(31) || x'01' AS BLOB)), ('b', CAST(zeroblob(31) || x'02' AS BLOB)),
-               ('c', CAST(zeroblob(31) || x'03' AS BLOB)), ('d', CAST(zeroblob(31) || x'04' AS BLOB));
-             INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed, added_by) VALUES
+            "INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed, added_by) VALUES
                ('a', 'laptop', CAST(zeroblob(31) || x'05' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'thisComputer', 1, NULL),
                ('b', 'phone', CAST(zeroblob(31) || x'06' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'network', 0, 'a'),
                ('c', 'tablet', CAST(zeroblob(31) || x'07' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'network', 1, 'b'),

@@ -99,9 +99,14 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
         &["--lab", "x"],
         &["--lab-link-life", "3"],
         &["--lab", "--lab-link-life", "soon"],
+        // The lab shortens the life of a link, and gives none more than the owner's five minutes.
+        &["--lab", "--lab-link-life", "0"],
+        &["--lab", "--lab-link-life", "301"],
     ] {
         let (ok, said) = install.refused(args).await;
         assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+        let lab = "[--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]";
+        assert!(said.contains(lab), "{args:?}: {said}");
     }
 }
 

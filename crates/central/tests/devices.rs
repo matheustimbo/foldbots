@@ -1026,6 +1026,105 @@ async fn every_device_hears_that_the_one_that_let_a_device_in_left() {
     assert_eq!(orphans(&devices(&mut watches).await), line);
 }
 
+/// Both are in the core's queue before it does either.
+#[tokio::test]
+async fn two_removals_at_once_leave_what_one_after_the_other_would() {
+    let world = still_world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let mut laptops = laptop.client(addr).await;
+    let phone = invite(&world, &mut laptops, "phone").await;
+    let mut phones = phone.client(addr).await;
+    let tablet = invite(&world, &mut phones, "tablet").await;
+    let mut tablets = tablet.client(addr).await;
+    let watch = invite(&world, &mut tablets, "watch").await;
+    let mut watches = watch.client(addr).await;
+    listed(&world).await;
+
+    // The two in the middle of the line. Whichever goes first, the watch ends under the laptop.
+    world.gate.freeze();
+    let (one, other, ()) = tokio::join!(
+        laptops.ask(remove(&phone.id)),
+        watches.ask(remove(&tablet.id)),
+        async {
+            until_waiting(&world, 1).await;
+            world.gate.thaw();
+        }
+    );
+    assert_eq!((one, other), (removed(&phone.id), removed(&tablet.id)));
+    let after = devices(&mut watches).await;
+    assert_eq!(
+        authors(&after),
+        [("laptop", None), ("watch", Some("laptop"))]
+    );
+    assert_eq!(
+        orphans(&after),
+        [("laptop", Some(false)), ("watch", Some(true))]
+    );
+
+    // Each the other. The first one does it, and what the other had asked goes with it.
+    world.gate.freeze();
+    laptops
+        .send(&support::client::envelope(remove(&watch.id)))
+        .await;
+    until_waiting(&world, 0).await;
+    watches
+        .send(&support::client::envelope(remove(&laptop.id)))
+        .await;
+    until_waiting(&world, 1).await;
+    world.gate.thaw();
+    assert_removed(&mut watches).await;
+    assert_eq!(
+        orphans(&devices(&mut laptops).await),
+        [("laptop", Some(false))]
+    );
+}
+
+/// The device that made the link is removed while another comes in by it.
+#[tokio::test]
+async fn a_removal_beside_an_entry_by_the_link_of_that_device_goes_before_it_or_after_it() {
+    for removal_first in [true, false] {
+        let world = still_world(|_| {}).await;
+        let (addr, socket) = (world.addr(), world.socket());
+        let_in_and_settle(&world, "laptop").await;
+        let phone = let_in_and_settle(&world, "phone").await;
+        let mut phones = phone.client(addr).await;
+        let code = make(&mut phones).await.code.0;
+        listed(&world).await;
+
+        let one = json!({ "order": "remove", "clientId": phone.id });
+        world.gate.freeze();
+        let (told, entered, ()) = tokio::join!(
+            async {
+                if !removal_first {
+                    until_waiting(&world, 0).await;
+                }
+                order(&socket, one).await
+            },
+            async {
+                if removal_first {
+                    until_waiting(&world, 0).await;
+                }
+                pair(addr, &code, "guest").await
+            },
+            async {
+                until_waiting(&world, 1).await;
+                world.gate.thaw();
+            }
+        );
+        assert_eq!(told["told"], "removed");
+        let after = listed(&world).await;
+        if removal_first {
+            assert_refused(&entered, 410, EntryRefusal::LinkExpired);
+            assert_eq!(orphans(&after), [("laptop", Some(false))]);
+        } else {
+            assert_eq!(entered.status, 200);
+            let line = [("laptop", Some(false)), ("guest", Some(true))];
+            assert_eq!(orphans(&after), line);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_device_removed_between_its_upgrade_and_its_hello_gets_nothing() {
     let world = world(|_| {}).await;

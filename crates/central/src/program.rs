@@ -115,7 +115,7 @@ const LAB_PROGRAM: &str = "foldbots-central";
 
 fn usage(program: &str, has_lab: bool) -> ExitCode {
     let lab = if has_lab {
-        " [--lab [--lab-kill-at <step>]]"
+        " [--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]"
     } else {
         ""
     };
