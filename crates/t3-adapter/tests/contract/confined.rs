@@ -36,12 +36,16 @@ done <"$1"
 "#;
 
 /// Notes each start in the bot's state folder, by a name of its own: its arguments and its
-/// input. A turn waits there for `go`, so the host sees both bots' turns up at once.
+/// input. A turn waits there for `go`, so the host sees both bots' turns up at once. While `hold`
+/// is there, a start in the bot's project says `held` and reads nothing: a slow provider.
 const PROVIDER: &str = r#"#!/bin/sh
 for a in "$@"; do
   [ "$a" = --version ] && { echo asked >>"$HOME/versions"; echo '2.1.354 (Claude Code)'; exit 0; }
 done
 read -r me </proc/sys/kernel/random/uuid
+if [ -e README.md ] && [ -e "$HOME/hold" ]; then
+  : >"$HOME/held"; while [ -e "$HOME/hold" ]; do /usr/bin/sleep 0.1; done
+fi
 cd "$HOME" || exit 1
 for a in "$@"; do printf '%s\n' "$a"; done >"argv.$me"
 : >"stdin.$me"
@@ -211,6 +215,17 @@ impl Bot {
 }
 
 impl Bot {
+    /// Asks T3 Code for a turn of the bot's in a new thread.
+    async fn turn(&self, engine: &T3Engine) -> Result<broker::ThreadId, broker::EngineError> {
+        let launch = Launch {
+            project: broker::ProjectId::parse(self.project.as_str()).expect("a project id"),
+            title: Some(self.id.into()),
+            prompt: self.prompt.clone(),
+        };
+        let id = BotId::new(self.id);
+        engine.launch(&id, &launch, Slot::untracked()).await
+    }
+
     /// The kind of each line of each start, and nothing else of it.
     fn kinds(&self) -> Vec<Vec<String>> {
         let kind = |line: &Value| format!("{}/{}", line["type"], line["request"]["subtype"]);
@@ -297,6 +312,86 @@ async fn all_have(bots: &[Bot; 2], file: &str) -> bool {
     false
 }
 
+/// A lab where a provider may be confined, with the folders every bot's node needs and the
+/// stand-in for the provider, and a client that may do all a node asks.
+async fn confining(bin: &Binary) -> (Lab, T3Client) {
+    let programs = [
+        tool("FOLDBOTS_LAUNCH_BIN"),
+        tool("FOLDBOTS_GITFILTER_BIN"),
+        tool("FOLDBOTS_JAIL_ENTRY"),
+        tool_at("/usr/bin/bwrap"),
+        tool_at("/usr/bin/curl"),
+        tool_at("/usr/bin/mv"),
+    ];
+    let lab = Lab::start_with_programs(bin, &programs).await;
+    let client = lab
+        .client(&[
+            Scope::OrchestrationRead,
+            Scope::OrchestrationOperate,
+            Scope::SettingsWrite,
+            Scope::ProvidersManage,
+        ])
+        .await;
+    for folder in ["run", "owner", "stand-in"] {
+        private(&lab.dir().join(folder));
+    }
+    write(&stand_in(&lab).join("provider"), PROVIDER, 0o755);
+    write(&stand_in(&lab).join("look"), LOOK, 0o755);
+    (lab, client)
+}
+
+fn stand_in(lab: &Lab) -> PathBuf {
+    lab.dir().join("stand-in")
+}
+
+/// The node with `bots`, none refused, and the engine as the owner uses it.
+async fn serving(lab: &Lab, client: T3Client, bots: &[Bot]) -> (Node<T3Engine>, T3Engine) {
+    write(&lab.dir().join("key"), "lab-key-not-a-credential\n", 0o600);
+    let reach: serde_json::Map<String, Value> = bots
+        .iter()
+        .map(|bot| {
+            let projects = json!({bot.project.as_str(): ["read"]});
+            (
+                bot.id.into(),
+                json!({"launch_budget": 0, "projects": projects}),
+            )
+        })
+        .collect();
+    let policy = json!({"format": 1, "revision": 1, "bots": reach});
+    write(&lab.dir().join("policy.json"), &policy.to_string(), 0o600);
+    let entries: Vec<Value> = bots.iter().map(|b| b.entry(lab, &stand_in(lab))).collect();
+    let config = json!({
+        "format": 1,
+        "run": lab.dir().join("run"),
+        "launcher": tool("FOLDBOTS_LAUNCH_BIN"),
+        "policy": lab.dir().join("policy.json"),
+        // No model is called: nothing listens there.
+        "upstream": {"origin": "http://127.0.0.1:9", "credential": lab.dir().join("key"),
+                     "kind": "x-api-key"},
+        "bots": entries,
+    });
+    write(&lab.dir().join("node.json"), &config.to_string(), 0o600);
+    let config = Config::load(&lab.dir().join("node.json")).expect("the configuration");
+    let (_, refused) = config
+        .owner
+        .check_base("engine.base_dir", &lab.profile(), WORK_TREES)
+        .expect("the engine's folder may hold a bot's work tree");
+    assert!(refused.is_empty(), "{refused:?}");
+
+    let mut runs_as = HashMap::new();
+    for bot in bots {
+        let instance_id = instance_for(&BotId::new(bot.id));
+        lab.allow_stand_in_instance(instance_id.as_str());
+        let model = MODEL.into();
+        runs_as.insert(BotId::new(bot.id), ModelSelection { instance_id, model });
+    }
+    let provision = T3Engine::new(client, lab.cli(), runs_as.clone());
+    let node = Node::start(config, provision).await.expect("the node");
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+    let engine = T3Engine::new(lab.operator().await, lab.cli(), runs_as);
+    (node, engine)
+}
+
 /// T3 Code starts both bots' providers through the launcher and both turns are up at once, each
 /// in its jail. Every line T3 Code opens a session with passes the filter, none of its tool
 /// servers does, and each provider has ours alone, which answers with the bot's own thread and
@@ -306,30 +401,7 @@ async fn all_have(bots: &[Bot; 2], file: &str) -> bool {
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
     each_binary(|bin| async move {
-        let launcher = tool("FOLDBOTS_LAUNCH_BIN");
-        let programs = [
-            launcher.clone(),
-            tool("FOLDBOTS_GITFILTER_BIN"),
-            tool("FOLDBOTS_JAIL_ENTRY"),
-            tool_at("/usr/bin/bwrap"),
-            tool_at("/usr/bin/curl"),
-            tool_at("/usr/bin/mv"),
-        ];
-        let lab = Lab::start_with_programs(&bin, &programs).await;
-        let client = lab
-            .client(&[
-                Scope::OrchestrationRead,
-                Scope::OrchestrationOperate,
-                Scope::SettingsWrite,
-                Scope::ProvidersManage,
-            ])
-            .await;
-        for folder in ["run", "owner", "stand-in"] {
-            private(&lab.dir().join(folder));
-        }
-        let stand_in = lab.dir().join("stand-in");
-        write(&stand_in.join("provider"), PROVIDER, 0o755);
-        write(&stand_in.join("look"), LOOK, 0o755);
+        let (lab, client) = confining(&bin).await;
         let bots = [
             Bot::new(&lab, &client, "green", None).await,
             // Where T3 Code keeps a project's work trees, in its own folder.
@@ -341,49 +413,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             )
             .await,
         ];
-        write(&lab.dir().join("key"), "lab-key-not-a-credential\n", 0o600);
-        let reach: serde_json::Map<String, Value> = bots
-            .iter()
-            .map(|bot| {
-                let projects = json!({bot.project.as_str(): ["read"]});
-                (
-                    bot.id.into(),
-                    json!({"launch_budget": 0, "projects": projects}),
-                )
-            })
-            .collect();
-        let policy = json!({"format": 1, "revision": 1, "bots": reach});
-        write(&lab.dir().join("policy.json"), &policy.to_string(), 0o600);
-        let config = json!({
-            "format": 1,
-            "run": lab.dir().join("run"),
-            "launcher": launcher,
-            "policy": lab.dir().join("policy.json"),
-            // No model is called: nothing listens there.
-            "upstream": {"origin": "http://127.0.0.1:9", "credential": lab.dir().join("key"),
-                         "kind": "x-api-key"},
-            "bots": bots.each_ref().map(|bot| bot.entry(&lab, &stand_in)),
-        });
-        write(&lab.dir().join("node.json"), &config.to_string(), 0o600);
-        let config = Config::load(&lab.dir().join("node.json")).expect("the configuration");
-
-        let (_, refused) = config
-            .owner
-            .check_base("engine.base_dir", &lab.profile(), WORK_TREES)
-            .expect("the engine's folder may hold blue's work tree");
-        assert!(refused.is_empty(), "{refused:?}");
-
-        let mut runs_as = HashMap::new();
-        for bot in &bots {
-            let instance_id = instance_for(&BotId::new(bot.id));
-            lab.allow_stand_in_instance(instance_id.as_str());
-            let model = MODEL.into();
-            runs_as.insert(BotId::new(bot.id), ModelSelection { instance_id, model });
-        }
-        let engine = || async { T3Engine::new(lab.operator().await, lab.cli(), runs_as.clone()) };
-        let provision = T3Engine::new(client, lab.cli(), runs_as.clone());
-        let mut node = Node::start(config, provision).await.expect("the node");
-        assert!(node.refused().is_empty(), "{:?}", node.refused());
+        let (mut node, engine) = serving(&lab, client, &bots).await;
         // The owner is told of a version that is not one of the tested, and of nothing else.
         let version = t3_adapter::environment(&lab.endpoint())
             .await
@@ -398,18 +428,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         }
         assert_eq!(node.serving().len(), 2);
 
-        let engine = engine().await;
-        let launch = |bot: &Bot| {
-            let id = BotId::new(bot.id);
-            let launch = Launch {
-                project: broker::ProjectId::parse(bot.project.as_str()).expect("a project id"),
-                title: Some(bot.id.into()),
-                prompt: bot.prompt.clone(),
-            };
-            let engine = &engine;
-            async move { engine.launch(&id, &launch, Slot::untracked()).await }
-        };
-        let (green, blue) = tokio::join!(launch(&bots[0]), launch(&bots[1]));
+        let (green, blue) = tokio::join!(bots[0].turn(&engine), bots[1].turn(&engine));
         let threads = [green, blue].map(|thread| thread.expect("T3 Code takes the launch"));
         for (at, bot) in bots.iter().enumerate() {
             let other = 1 - at;
@@ -421,7 +440,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             );
         }
         let up = all_have(&bots, "up").await;
-        let ended = node.refused_runs();
+        let ended = refusals(&mut node);
         let passed = bots.each_ref().map(Bot::kinds);
         assert!(
             up,
@@ -447,7 +466,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             println!("{}: refreshed beside its session: {status:?}", bot.id);
             assert!(status.installed && status.status == "ready", "{status:?}");
             assert!(second.0 > first.0, "T3 Code did not ask the version anew");
-            assert!(node.refused_runs().is_empty(), "a refresh was refused");
+            assert!(refusals(&mut node).is_empty(), "a refresh was refused");
 
             // Written for the bot's project, it also starts the provider there, which is where a
             // turn starts: that one is refused, and the owner reads why. The rest is answered.
@@ -456,7 +475,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             println!("{}: and for its project: {status:?}", bot.id);
             assert!(status.installed && status.status == "ready", "{status:?}");
             assert!(third.1 > second.1, "T3 Code did not ask its abilities anew");
-            let told = node.refused_runs();
+            let told = refusals(&mut node);
             let of_it = |(id, line): &(BotId, String)| {
                 *id == BotId::new(bot.id) && line.contains("another session of this bot is open")
             };
@@ -474,7 +493,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
             let lines: String = plan.iter().map(|(n, c, _)| format!("{n}\t{c}\n")).collect();
             write(&bot.state("plan"), &lines, 0o600);
             let mut look = Process::new("/bin/sh");
-            look.arg(stand_in.join("look"))
+            look.arg(stand_in(&lab).join("look"))
                 .arg(bot.state("plan"))
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin");
@@ -589,7 +608,7 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
         {
             wrong.push(format!("the providers ran in {jailed:?}"));
         }
-        let ended = node.refused_runs();
+        let ended = refusals(&mut node);
         println!(
             "runs the launcher ended for what T3 Code sent: {}",
             ended.len()
@@ -608,4 +627,98 @@ async fn two_bots_run_at_once_on_the_real_engine_each_in_its_jail() {
 
 fn tool_at(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+/// What the service tells the owner that the launcher refused, each with its bot.
+fn refusals(node: &mut Node<T3Engine>) -> Vec<(BotId, String)> {
+    let mut told = Vec::new();
+    node.refused_runs(|bot, why| told.push((bot.clone(), why.to_owned())));
+    told
+}
+
+/// Whether `check` holds before `TURN` is over.
+async fn soon(mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + TURN;
+    while !check() {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    true
+}
+
+/// T3 Code asks a provider what it can do in the project's folder while the owner writes there.
+/// A turn sent before the answer waits for it, and runs. While that turn is open, one of another
+/// conversation is refused, and the owner reads why.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_turn_sent_while_its_bot_is_asked_something_runs() {
+    each_binary(|bin| async move {
+        let (lab, client) = confining(&bin).await;
+        let bots = [Bot::new(&lab, &client, "green", None).await];
+        let (mut node, engine) = serving(&lab, client, &bots).await;
+        let bot = &bots[0];
+
+        // The lab's steps count in the wait: only the last start keeps the launcher's own.
+        let settings = lab.dir().join("run/green/launch.json");
+        let own = read(&settings);
+        let mut long: Value = serde_json::from_str(&own).expect("the settings");
+        long["wait_seconds"] = json!(120);
+        write(&settings, &long.to_string(), 0o600);
+        write(&bot.state("hold"), "", 0o600);
+        let owner = lab.operator().await;
+        let folder = bot.folder.clone();
+        let asked = tokio::spawn(async move {
+            let instance = instance_for(&BotId::new("green"));
+            refreshed(&owner, instance.as_str(), Some(&folder)).await
+        });
+        assert!(soon(|| bot.state("held").exists()).await, "never asked");
+        bot.turn(&engine).await.expect("T3 Code takes the launch");
+        let launchers = || {
+            let named = settings.display().to_string();
+            let processes = fs::read_dir("/proc").expect("/proc").flatten();
+            let of_it = processes.filter(|process| {
+                let line = read(&process.path().join("cmdline"));
+                line.contains("\0run\0") && line.contains(&named)
+            });
+            of_it.count()
+        };
+        let two = soon(|| launchers() > 1).await;
+        let told = refusals(&mut node);
+        assert!(two, "the turn does not wait for the answer: {told:?}");
+        fs::remove_file(bot.state("hold")).expect("the answer");
+        let up = soon(|| bot.state("up").exists()).await;
+        let told = refusals(&mut node);
+        assert!(up && told.is_empty(), "the turn was refused: {told:?}");
+        let status = asked.await.expect("the question");
+        assert!(status.installed && status.status == "ready", "{status:?}");
+
+        write(&settings, &own, 0o600);
+        let again = std::time::Instant::now();
+        bot.turn(&engine).await.expect("T3 Code takes the launch");
+        let mut told = Vec::new();
+        let refused = soon(|| {
+            told.extend(refusals(&mut node));
+            !told.is_empty()
+        });
+        assert!(refused.await, "a second conversation was not refused");
+        println!("refused after {:?}: {told:?}", again.elapsed());
+        assert!(
+            told[0].1.contains("another session of this bot is open"),
+            "{told:?}"
+        );
+        assert!(!bot.state("answered").exists(), "the first one is over");
+        write(&bot.state("own.json"), "{}", 0o600);
+        write(&bot.state("other.json"), "{}", 0o600);
+        write(&bot.state("plan"), "", 0o600);
+        write(&bot.state("go"), "", 0o600);
+        assert!(soon(|| bot.state("answered").exists()).await, "no answer");
+        let lines = bot.starts().into_iter().flat_map(|(_, stdin)| stdin);
+        let turns = lines.filter(|line| line["type"] == "user").count();
+        assert_eq!(turns, 1, "both turns reached a provider");
+        lab.finish().await;
+        drop(node);
+    })
+    .await;
 }

@@ -1,7 +1,7 @@
 //! The launcher's half on the host: everything it reads and makes before the bot starts, then
 //! the mount namespace, its stop, and the check that nothing is left mounted.
 
-use std::fs::{DirBuilder, File, TryLockError};
+use std::fs::{DirBuilder, File};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -9,17 +9,20 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use jail::{Jail, Project, ProjectSource, ReadOnlyAt, Spec, View};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{Access, AtFlags, CWD, accessat};
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
 
 use crate::args::{self, Own};
 use crate::asks::Asks;
 use crate::botgit::{self, OBJECTS_INSIDE};
-use crate::handoff::Outer;
+use crate::handoff::{self, Outer};
 use crate::inner::{self, INPUT_REFUSED, Input, Plan, eventually, exit_code};
 use crate::mounts::holders;
 use crate::owner::{self, Caller, Error, Git, error};
+use crate::queue;
 use crate::refused::{self, What};
 use crate::settings::{LABEL_ENV, Settings};
 
@@ -136,8 +139,10 @@ fn plan(settings: &Settings, jail: Vec<String>, input: Input) -> Result<Plan, Er
 
 /// Runs the bot's provider with what [`args::provider`] makes of the engine's `args` and returns
 /// the status to exit with. A start that may run a turn is a session of the bot's: one at a time,
-/// by a lock in its folder. One that may not ([`crate::input::Filter::takes_turns`]) needs no lock
-/// and nothing of the project ([`crate::asks`]).
+/// by a lock in its folder, which it waits for ([`crate::queue`]) before it makes or starts
+/// anything, for as long as the engine keeps the standard input open. One that may not
+/// ([`crate::input::Filter::takes_turns`]) needs no lock and nothing of the project
+/// ([`crate::asks`]).
 pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
     let private = settings.private();
     let input = input(settings, args, !runs_in(&settings.project)?);
@@ -152,57 +157,86 @@ pub fn run(settings: &Settings, args: &[String]) -> Result<i32, Error> {
         let asks = Asks::new(private.root())?;
         let settings = asks.settings(settings);
         let prepared = make(&settings, Prepared { owner: None })?;
-        return confined(&settings, &prepared, &start.args, input);
+        return confined(&settings, &prepared, &start.args, input, asks.lock());
     }
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(private.lock())
-        .map_err(|e| error!("cannot open {}: {e}", private.lock().display()))?;
-    lock.try_lock().map_err(|e| {
-        if let TryLockError::WouldBlock = e {
-            refused::tell(&private.refused(), What::Session, SESSION_OPEN);
-        }
-        error!(
+    let until = Instant::now() + Duration::from_secs(settings.wait_seconds.into());
+    let Some(lock) = queue::enter(private, until, &engine_left)? else {
+        refused::tell(&private.refused(), What::Session, unless_left(SESSION_OPEN));
+        return Err(error!(
             "another launcher runs this bot ({})",
             private.root().display()
-        )
-    })?;
-    not_mounted(settings)?;
+        ));
+    };
+    handoff::reap(&private.mount());
+    not_mounted(settings, until.max(Instant::now() + MOUNT_GOES))?;
+    // They were judged at load, and a session of the bot may have run since.
+    settings.check()?;
     let prepared = prepare(settings)?;
-    let status = confined(settings, &prepared, &start.args, input)?;
-    drop(lock);
-    Ok(status)
+    confined(settings, &prepared, &start.args, input, &lock)
 }
 
 /// Why a second session of a bot does not start.
 const SESSION_OPEN: &str = "another session of this bot is open, and it runs one at a time";
+/// Why no session of a bot starts over what a last one left.
+const STILL_MOUNTED: &str = "a last session of this bot still has its project mounted";
 
-fn not_mounted(settings: &Settings) -> Result<(), Error> {
+/// Why a session does not start whose engine did not wait for its turn.
+const ENGINE_LEFT: &str = "the engine left while its session waited for a last one to end";
+
+/// What to tell the owner of a start that waited in vain: `why`, unless its engine left.
+fn unless_left(why: &'static str) -> &'static str {
+    if engine_left() { ENGINE_LEFT } else { why }
+}
+
+/// The least time a start gives the mount of a last session to go, however late it took the lock.
+const MOUNT_GOES: Duration = Duration::from_secs(2);
+
+/// Whether the engine closed its end of the standard input, whatever it wrote before: nothing is
+/// read. What is no pipe and no socket has no other end to close.
+fn engine_left() -> bool {
+    let input = std::io::stdin();
+    let mut input = [PollFd::new(&input, PollFlags::RDHUP)];
+    let now = Timespec::default();
+    poll(&mut input, Some(&now)).is_ok()
+        && input[0]
+            .revents()
+            .intersects(PollFlags::HUP | PollFlags::RDHUP)
+}
+
+/// Fails when something is still mounted at the mount point at `until`, or once the engine has
+/// left. The kernel gives back the lock of a session that was killed before it ends the mount.
+fn not_mounted(settings: &Settings, until: Instant) -> Result<(), Error> {
     let mount = settings.private().mount();
-    let left = holders(&mount)?;
-    if left.is_empty() {
+    let mut left = Vec::new();
+    let gone = queue::wait(until, &engine_left, || {
+        left = holders(&mount)?;
+        Ok(left.is_empty())
+    })?;
+    if gone {
         return Ok(());
     }
+    let why = unless_left(STILL_MOUNTED);
+    refused::tell(&settings.private().refused(), What::Session, why);
     Err(error!(
         "{} is still mounted, in the mount namespace of process {left:?}. Stop it first",
         mount.display()
     ))
 }
 
-/// Runs the provider with `args` in the jail over the filter's view, to its end.
+/// Runs the provider with `args` in the jail over the filter's view, to its end. The inner half
+/// holds `lock` too, so it stays locked if this process ends first.
 fn confined(
     settings: &Settings,
     prepared: &Prepared,
     args: &[String],
     input: Input,
+    lock: &File,
 ) -> Result<i32, Error> {
     let spec = spec(settings, prepared, args)?;
     let jail = Jail::new(spec, &settings.home).map_err(|e| error!("{e}"))?;
     let plan = plan(settings, text(jail.args())?, input)?;
     let plan_json = serde_json::to_vec(&plan).map_err(|e| error!("the plan: {e}"))?;
-    let status = run_namespace(settings, &plan_json)?;
+    let status = run_namespace(settings, &plan_json, lock, &plan.input.refused)?;
     confirm_unmounted(settings)?;
     Ok(status)
 }
@@ -317,9 +351,18 @@ const NAMESPACE: &[&str] = &[
 /// `CAP_SYS_ADMIN` only inside it, and waits for it. Bubblewrap's options and the plan go on
 /// descriptors of their own, so its command line and the inner half's name only this program.
 /// A stop signal goes to the inner half, which stops the jail and the filter; past
-/// [`STOP_GRACE`] the namespace is killed whole. The thread that forwards signals ends here,
-/// with any kill still pending.
-fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
+/// [`STOP_GRACE`] the namespace is killed whole. One that comes before there is a namespace waits
+/// for it. The thread that forwards signals ends here, with any kill still pending.
+/// The inner half gets `lock` once it runs ([`handoff::Session::wait`]). When it cannot be given,
+/// nothing ran, and the owner is told in the folder `refused`.
+fn run_namespace(
+    settings: &Settings,
+    plan: &[u8],
+    lock: &File,
+    refused: &Path,
+) -> Result<i32, Error> {
+    let signals =
+        Signals::new([SIGTERM, SIGINT, SIGHUP]).map_err(|e| error!("cannot watch signals: {e}"))?;
     let me = std::env::current_exe().map_err(|e| error!("this program's own path: {e}"))?;
     let path = settings.search_path();
     let mut env = vec![("PATH", path.as_os_str())];
@@ -334,18 +377,23 @@ fn run_namespace(settings: &Settings, plan: &[u8]) -> Result<i32, Error> {
         &env,
     )
     .map_err(|e| error!("the namespace's command: {e}"))?;
-    let mut outer = outer
+    let session = outer
         .spawn()
         .map_err(|e| error!("cannot start {}: {e}", settings.tools.bwrap.display()))?;
-    let group = Pid::from_raw(outer.id() as i32).ok_or_else(|| error!("no process ID"))?;
+    let group = Pid::from_child(&session.monitor);
     let signalled = Arc::new(AtomicI32::new(0));
-    let forwarder = Forwarder::start(Arc::clone(&signalled), group, me)?;
-    let status = outer.wait();
+    let forwarder = Forwarder::start(signals, Arc::clone(&signalled), group, me)?;
+    let status = session.wait(lock);
     forwarder.stop();
-    let status = status.map_err(|e| error!("wait for the namespace: {e}"))?;
-    match signalled.load(Ordering::SeqCst) {
-        0 => Ok(exit_code(status)),
-        signal => Ok(128 + signal),
+    let signal = signalled.load(Ordering::SeqCst);
+    match status {
+        _ if signal != 0 => Ok(128 + signal),
+        Ok(status) => Ok(exit_code(status)),
+        Err(e) => {
+            let why = format!("the bot's lock could not be given to the session: {e}");
+            refused::tell(refused, What::Session, &why);
+            Err(error!("the session was ended before it ran"))
+        }
     }
 }
 
@@ -359,9 +407,12 @@ struct Forwarder {
 }
 
 impl Forwarder {
-    fn start(signalled: Arc<AtomicI32>, group: Pid, me: PathBuf) -> Result<Forwarder, Error> {
-        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP])
-            .map_err(|e| error!("cannot watch signals: {e}"))?;
+    fn start(
+        mut signals: Signals,
+        signalled: Arc<AtomicI32>,
+        group: Pid,
+        me: PathBuf,
+    ) -> Result<Forwarder, Error> {
         let handle = signals.handle();
         let (running, ended) = mpsc::channel::<()>();
         let mut ended = Some(ended);
@@ -502,6 +553,7 @@ mod tests {
         let pid = Pid::from_raw(group.id() as i32).unwrap();
         let before = threads_named(SIGNAL_THREAD);
         let forwarder = Forwarder::start(
+            super::Signals::new([super::SIGTERM]).unwrap(),
             Arc::new(AtomicI32::new(0)),
             pid,
             PathBuf::from("/nonexistent"),

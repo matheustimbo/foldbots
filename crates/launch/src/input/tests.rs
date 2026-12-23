@@ -839,6 +839,17 @@ fn each_kind_of_line_has_its_length() {
             Rule::TooLarge
         );
     }
+    // Where no turn runs, no line is longer, and a turn that long is not read to say so.
+    let elsewhere = |line: String| {
+        let mut filter = Filter::default().elsewhere(true);
+        pass(&mut filter, &initialize());
+        filter.line(line.as_bytes()).map_err(|refusal| refusal.rule)
+    };
+    let asks = request(json!({"subtype": "get_settings"}));
+    elsewhere(padded(asks, table::CONTROL)).expect("at the bound");
+    let turn = |to| elsewhere(padded(prompt(json!("hi")), to));
+    assert_eq!(turn(table::CONTROL), Err(Rule::NoTurn));
+    assert_eq!(turn(table::CONTROL + 1), Err(Rule::TooLarge));
     judge(&padded(prompt(json!("hi")), table::LINE)).expect("at the bound");
     assert_eq!(
         judge(&padded(prompt(json!("hi")), table::LINE + 1))
@@ -1849,6 +1860,8 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
         ("token-env", "GITLAB_ACCESS_TOKEN"),
         ("token-env-var", "GITLAB_ACCESS_TOKEN"),
         ("password-env", "A_DATABASE_PASSWORD"),
+        // A declared limit: a password written like the name of its variable.
+        ("password-env", "CORRECT_HORSE_PASS"),
     ] {
         let upper = name.replace('-', "_").to_uppercase();
         for server in [
@@ -1882,6 +1895,12 @@ fn the_path_and_the_variable_of_a_key_are_not_remembered() {
         // Random, though each run between two slashes is short.
         ("ssh-key", "/aB3dEf/5gH7iJ2k/Lm4NoP6/qR8sT0uV"),
         ("ssh-key", "/x7Kq/2mP9vB/c4Tz8Wd/Rf5Yh1Ng"),
+        // A declared limit: the path of a file, below a volume's id and a container's.
+        ("ssh-key", "/media/me/1A2B-3C4D/ssh/id_key"),
+        (
+            "tls-key",
+            "/Users/me/Library/Containers/0F9A7C42-5B1E-4D83-9C6F-2E8B7A1D3C50/Data/tls/key",
+        ),
         // The name says a variable follows, and what does is not the name of a secret's.
         ("token-env", "ghp_aB3dEf5gH7iJ2kLm4NoP6"),
         ("token-env", "SOME_WORDS_IN_CAPITALS"),

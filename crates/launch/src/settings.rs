@@ -22,8 +22,8 @@ pub struct Settings {
     #[serde(default)]
     pub inside: Option<PathBuf>,
     /// The launcher's own folder for this bot, mode `0700`, outside everything the jail shows:
-    /// the bot's git directory, the mount point, the lock, the refusals and, while a start that
-    /// takes no turn runs, a folder of its own.
+    /// the bot's git directory, the mount point, the lock and its queue, the refusals and, while a
+    /// start that takes no turn runs, a folder of its own.
     pub private: PathBuf,
     /// The bot's state folder, read-write in the jail.
     pub state: PathBuf,
@@ -68,7 +68,16 @@ pub struct Settings {
     /// the host who can read their environment reads it: put no secret in it.
     #[serde(default)]
     pub label: Option<String>,
+    /// How long a start waits for the bot's lock, in seconds: [`crate::queue::WAIT`] when absent.
+    /// A test whose point is another than the limit sets one that a loaded machine does not reach.
+    /// The service always writes the launcher's own, and refuses a bot's configuration that names it.
+    #[serde(default = "default_wait")]
+    pub wait_seconds: u16,
     pub tools: Tools,
+}
+
+fn default_wait() -> u16 {
+    crate::queue::WAIT.as_secs() as u16
 }
 
 /// The largest settings file the launcher reads, in bytes: far above any bot's settings, and
@@ -140,7 +149,7 @@ impl Settings {
     /// Paths absolute, the launcher's folder private to this user and apart from every folder
     /// the jail shows or the bot writes, and the tools and the search path as [`crate::tools`]
     /// says.
-    fn check(&self) -> Result<(), Error> {
+    pub(crate) fn check(&self) -> Result<(), Error> {
         let tools = [
             &self.tools.bwrap,
             &self.tools.gitfilter,
@@ -247,7 +256,7 @@ fn canonical(path: &Path) -> Result<PathBuf, Error> {
 
 /// The files of the launcher's own folder.
 #[derive(Clone, Copy)]
-pub struct Private<'a>(&'a Path);
+pub struct Private<'a>(pub(crate) &'a Path);
 
 impl Private<'_> {
     /// The bot's git directory, which the filter shows as the project's `.git`.
@@ -260,9 +269,15 @@ impl Private<'_> {
         self.0.join("mnt")
     }
 
-    /// Held locked while a session of this bot runs.
+    /// Held locked while a session of this bot runs, by its launcher and by its namespace.
     pub fn lock(&self) -> PathBuf {
         self.0.join("lock")
+    }
+
+    /// Held locked by the start that waits at `place` for [`Private::lock`], 1 being the next to
+    /// take it ([`crate::queue`]).
+    pub fn waiting(&self, place: usize) -> PathBuf {
+        self.0.join(format!("waiting-{place}"))
     }
 
     /// What was refused, and why ([`crate::refused`]).

@@ -84,13 +84,16 @@
 //!   ([`config::Owner::check_base`]).
 //! - **One open conversation of a bot at a time.** The launcher holds a lock in the bot's folder
 //!   while a session runs, and an engine may keep a provider alive after its turn. A message to a
-//!   second conversation of the bot starts another provider, which the launcher refuses: the engine
-//!   shows that turn as failed, no provider reads the message, and the service says
+//!   second conversation of the bot starts another provider, which waits for the first to end, 10
+//!   seconds at most ([`launch::queue`]), and is then refused: the engine shows that turn as
+//!   failed, no provider reads the message, and the service says
 //!   `bot X: a session was not started just now: another session of this bot is open`. The owner
 //!   ends the open one, or waits until the engine does, and sends the message again. What an engine
 //!   asks a provider from its own folder, and `--version`, need no lock and answer meanwhile. What
-//!   it asks in the project's folder, as when the owner writes a message there, is refused as a
-//!   conversation is and told with the same line, though no message was lost.
+//!   it asks in the project's folder, as when the owner writes a message there, takes the lock like
+//!   a conversation. A message sent meanwhile waits for its answer, and runs. Asked beside an open
+//!   conversation, it is refused after the same wait and told with the same line, though no message
+//!   was lost.
 //!
 //! # What it does not guarantee
 //!
@@ -618,15 +621,15 @@ impl<E: Engine> Node<E> {
             .collect()
     }
 
-    /// What the launcher refused and was not told yet, each with its bot and why: a run ended for
-    /// what the engine sent, or a second session. Each is told once, by this start or a later one,
-    /// however many come at once; one from before this start is told at the first call.
-    pub fn refused_runs(&mut self) -> Vec<(BotId, String)> {
-        let each = self.running.iter_mut().flat_map(|r| {
-            let lines = r.refused.untold().into_iter();
-            lines.map(|why| (r.id.clone(), why)).collect::<Vec<_>>()
-        });
-        each.collect()
+    /// Gives `tell` what the launcher refused and was not told yet, each with its bot and why: a
+    /// run ended for what the engine sent, or a second session. Each is told once, by this start or
+    /// a later one, however many come at once; one from before this start is told at the first
+    /// call. The launcher's file of each goes only after `tell` returns, so one a service was
+    /// telling as it was killed is told again by the next.
+    pub fn refused_runs(&mut self, mut tell: impl FnMut(&BotId, &str)) {
+        for r in &mut self.running {
+            r.refused.untold(|why| tell(&r.id, why));
+        }
     }
 
     /// The broker: the owner's grants go through it.
@@ -779,10 +782,9 @@ where
             tokio::select! {
                 _ = look.tick() => {
                     // Off the runtime's workers: it reads a small folder for each bot.
-                    let refused = tokio::task::block_in_place(|| node.refused_runs());
-                    for (bot, why) in refused {
-                        say(&format!("bot {bot}: {why}"));
-                    }
+                    tokio::task::block_in_place(|| {
+                        node.refused_runs(|bot, why| say(&format!("bot {bot}: {why}")));
+                    });
                 }
                 _ = term.recv() => break,
                 _ = int.recv() => break,

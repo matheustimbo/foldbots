@@ -15,9 +15,10 @@ use launch::refused::{Record, What};
 use rustix::process::Signal;
 
 use crate::lab::{
-    ENGINE, Lab, assert_nothing_left, eventually, finish, nonce, processes_naming, signal,
+    ENGINE, Lab, assert_nothing_left, eventually, finish, joined, nonce, processes_naming, signal,
     stand_in, text, wait_for_file,
 };
+use crate::lifecycle::waits;
 use crate::procs::{Role, chain};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -36,7 +37,7 @@ fn servers(servers: &serde_json::Value) -> String {
     ))
 }
 
-fn prompt(text: &str) -> String {
+pub fn prompt(text: &str) -> String {
     format!(
         r#"{{"type":"user","message":{{"role":"user","content":"{text}"}},"parent_tool_use_id":null}}"#
     )
@@ -57,7 +58,7 @@ fn feed(child: &mut Child, bytes: Vec<u8>) -> JoinHandle<()> {
     })
 }
 
-fn lines(lines: &[String]) -> Vec<u8> {
+pub fn lines(lines: &[String]) -> Vec<u8> {
     let mut all = lines.join("\n").into_bytes();
     all.push(b'\n');
     all
@@ -68,7 +69,7 @@ fn run(mut command: Command, input: Vec<u8>) -> Output {
     let mut child = command.stdin(Stdio::piped()).spawn().expect("the launcher");
     let writer = feed(&mut child, input);
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     out
 }
 
@@ -225,7 +226,7 @@ pub fn a_refused_line_ends_the_run() {
             stdin
         });
         let out = finish(child, LIMIT);
-        drop(writer.join().expect("the engine's side"));
+        drop(joined(writer));
         println!("  {what}: {}, {:?}", out.status, left(&lab));
         assert_eq!(out.status.code(), Some(123), "{what}: {}", text(&out));
         assert_eq!(left(&lab).as_deref(), Some(reason), "{what}");
@@ -303,7 +304,7 @@ except BlockingIOError: pass
         }
         let engine = feed(&mut child, input);
         let out = finish(child, LIMIT);
-        engine.join().expect("the engine's side");
+        joined(engine);
         println!("  {what}: {}, {:?}", out.status, left(&lab));
         assert_eq!(out.status.code(), Some(123), "{what}");
         assert!(left(&lab).is_some(), "{what}: the owner is not told");
@@ -326,7 +327,7 @@ fn processes_of(lab: &Lab) -> usize {
 /// and the session goes on. A second start in the project is refused, and the owner is told that
 /// it was, beside why another run ended.
 pub fn what_starts_no_turn_answers_beside_an_open_session() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let session = lab.launch_script(r#": >"$P/.lab-up"; cat >"$P/.lab-stdin"; exit 7"#, &ENGINE);
     let mut session = { session }
         .stdin(Stdio::piped())
@@ -338,7 +339,8 @@ pub fn what_starts_no_turn_answers_beside_an_open_session() {
 
     let looks = r#"
 { printf 'in\t%s\n' "$(pwd)"; printf 'entry\t%s\n' $(ls -A); cat; } >"$HOME/look"
-echo planted >"$P/.lab-planted""#;
+echo planted >"$P/.lab-planted"
+mkdir -p "$P/x/y" && chmod 000 "$P/x/y" "$P/x""#;
     let asks = || lines(&[initialize(), request(r#"{"subtype":"get_settings"}"#)]);
     for (what, args, elsewhere) in [
         ("the version", &["--version"][..], false),
@@ -369,7 +371,13 @@ echo planted >"$P/.lab-planted""#;
     command.current_dir(&lab.root);
     let out = run(command, turn.clone());
     assert_eq!(out.status.code(), Some(123), "a turn there: {}", text(&out));
-    let out = run(lab.launch_script("cat", &ENGINE), turn);
+    // Its engine stays: one that leaves is told as that.
+    let mut second = lab.launch_script("cat", &ENGINE);
+    let mut second = second.stdin(Stdio::piped()).spawn().expect("a second");
+    let mut stays = second.stdin.take().expect("a pipe");
+    stays.write_all(&turn).expect("a turn");
+    let out = finish(second, LIMIT);
+    drop(stays);
     assert_eq!(out.status.code(), Some(125), "a second: {}", text(&out));
 
     let left = all_left(&lab);
@@ -517,7 +525,7 @@ pub fn input_ends_cleanly_however_it_ends() {
     std::thread::sleep(Duration::from_secs(1));
     signal(child.id(), Signal::TERM);
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     assert_eq!(out.status.code(), Some(143), "{}", text(&out));
     assert_eq!(left(&lab), None);
     assert_nothing_left(&lab);
@@ -552,7 +560,7 @@ pub fn the_longest_line_takes_no_more_memory_than_is_reserved() {
         .expect("a peak");
     fs::write(lab.project.join(".lab-stop"), "").expect("stop");
     let out = finish(child, LIMIT);
-    writer.join().expect("the engine's side");
+    joined(writer);
     assert!(out.status.success(), "{}", text(&out));
     let count: usize = read(&lab.project.join(".lab-count"))
         .trim()

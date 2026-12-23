@@ -14,12 +14,12 @@ use rustix::process::Signal;
 
 use crate::escape::{host_filter, stop_host_filter};
 use crate::lab::{
-    Lab, Shape, assert_nothing_left, eventually, finish, kill_group, nonce, processes_naming, sh,
-    signal, text, wait_for_file,
+    Lab, Shape, assert_nothing_left, ended, eventually, finish, kill_group, nonce,
+    processes_naming, sh, signal, text, wait_for_file,
 };
 use crate::procs::{Role, chain};
 
-const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
+pub const WAIT: &str = r#"touch "$P/.lab-up"; while [ ! -e "$P/.lab-stop" ]; do sleep 0.1; done"#;
 
 pub fn provider_exits() {
     let lab = Lab::new();
@@ -77,19 +77,22 @@ pub fn launcher_killed() {
         "the mount while it runs"
     );
     signal(child.id(), Signal::KILL);
-    let _ = child.wait();
+    ended(&mut child);
     assert_nothing_left(&lab);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "the next start: {}", text(&out));
     assert_nothing_left(&lab);
 }
 
-/// A second launcher for the same bot refuses to start and leaves the first alone.
+/// A second launcher for the same bot waits for the first no longer than it may, then refuses to
+/// start, and leaves the first alone.
 pub fn second_start() {
     let lab = Lab::new();
     let mut child = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
     wait_for_file(&lab.project.join(".lab-up"), &mut child);
+    let came = std::time::Instant::now();
     let second = lab.run_script("touch \"$P/.lab-second\"", &[]);
+    assert!(came.elapsed() >= launch::queue::WAIT, "it did not wait");
     assert_eq!(second.status.code(), Some(125), "{}", text(&second));
     assert!(
         String::from_utf8_lossy(&second.stderr).contains("another launcher runs this bot"),
@@ -107,10 +110,169 @@ pub fn second_start() {
     assert_nothing_left(&lab);
 }
 
+/// A lab whose starts wait `seconds` for the lock, where the limit is not the point.
+pub fn waits(seconds: u16) -> Lab {
+    let mut lab = Lab::new();
+    lab.settings["wait_seconds"] = serde_json::json!(seconds);
+    lab
+}
+
+/// Notes when it runs and when it ends, in the order the host reads.
+fn noted(name: &str) -> String {
+    format!(r#"echo "{name} in" >>"$P/.lab-order"; sleep 0.5; echo "{name} out" >>"$P/.lab-order""#)
+}
+
+/// Whether `launcher` has `path` open.
+pub fn opened(launcher: &std::process::Child, path: &Path) -> bool {
+    let open = fs::read_dir(format!("/proc/{}/fd", launcher.id()));
+    let mut open = open.into_iter().flatten().flatten();
+    open.any(|fd| fs::read_link(fd.path()).is_ok_and(|to| to == path))
+}
+
+/// Waits until `launcher` stands in the queue at `place`, 1 being the next to run.
+pub fn wait_for_place(lab: &Lab, launcher: &std::process::Child, place: usize) {
+    let place = lab.private.join(format!("waiting-{place}"));
+    let there = eventually(Duration::from_secs(20), || opened(launcher, &place));
+    assert!(there, "no start waits at {}", place.display());
+}
+
+/// Starts that find a session open wait for it, holding no process and making nothing, and run
+/// one at a time in the order they came. A stop signal ends one that waits.
+pub fn waiting_starts() {
+    let lab = waits(120);
+    let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+    wait_for_file(&lab.project.join(".lab-up"), &mut first);
+    let start = |name: &str| {
+        let script = noted(name);
+        lab.launch(&["-c", script.as_str()])
+            .spawn()
+            .expect("one that waits")
+    };
+    let second = start("second");
+    wait_for_place(&lab, &second, 1);
+    let stopped = start("stopped");
+    wait_for_place(&lab, &stopped, 2);
+    let third = start("third");
+    wait_for_place(&lab, &third, 3);
+    for waits in [&second, &third] {
+        let children = format!("/proc/{0}/task/{0}/children", waits.id());
+        assert_eq!(fs::read_to_string(children).expect("its children"), "");
+    }
+    signal(stopped.id(), Signal::TERM);
+    let stopped = finish(stopped, Duration::from_secs(5));
+    assert!(!stopped.status.success(), "{}", text(&stopped));
+    assert!(first.try_wait().expect("wait").is_none(), "the first ended");
+    let order = || fs::read_to_string(lab.project.join(".lab-order")).unwrap_or_default();
+    assert_eq!(order(), "", "beside the first");
+
+    fs::write(lab.project.join(".lab-stop"), "").expect("stop");
+    for (what, child) in [("first", first), ("second", second), ("third", third)] {
+        let out = finish(child, Duration::from_secs(60));
+        assert!(out.status.success(), "{what}: {}", text(&out));
+    }
+    assert_eq!(order(), "second in\nsecond out\nthird in\nthird out\n");
+    let refused = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_nothing_left(&lab);
+}
+
+/// A start that waits for one that is killed runs, though the kernel takes a moment to end the
+/// killed one's mount.
+pub fn waiting_for_a_killed_start() {
+    for _ in 0..5 {
+        let lab = waits(120);
+        let mut first = lab.launch(&["-c", WAIT]).spawn().expect("the launcher");
+        wait_for_file(&lab.project.join(".lab-up"), &mut first);
+        let second = lab.launch(&["-c", "exit 0"]).spawn().expect("a second");
+        wait_for_place(&lab, &second, 1);
+        signal(first.id(), Signal::KILL);
+        ended(&mut first);
+        let out = finish(second, Duration::from_secs(60));
+        assert!(out.status.success(), "{}", text(&out));
+        assert_nothing_left(&lab);
+    }
+}
+
+/// Says who it is, `times` over, in the order the host reads.
+fn here(times: u32) -> String {
+    format!(
+        r#"read -r me </proc/sys/kernel/random/uuid; n=0
+while [ "$n" -lt {times} ]; do n=$((n + 1)); echo "$me" >>"$P/.lab-here"; sleep 0.1; done"#
+    )
+}
+
+/// A launcher that ends as soon as its namespace's bubblewrap is there, before that one asked to
+/// end with it, while another start waits for the lock. What is left of the first ends too, and
+/// keeps the lock until then, so the other runs, and never beside it.
+pub fn orphaned_start() {
+    std::thread::scope(|scope| {
+        let each = [Signal::KILL, Signal::TERM]
+            .map(|sig| scope.spawn(move || (0..5).for_each(|n| orphaned_round(sig, n))));
+        for rounds in each {
+            rounds.join().expect("a round failed");
+        }
+    });
+}
+
+fn orphaned_round(sig: Signal, round: u32) {
+    let mut lab = waits(20);
+    // The first has no mount yet when the other looks for one.
+    let slow = lab.root.join("slow-filter");
+    let filter = lab.settings["tools"]["gitfilter"].as_str().expect("a path");
+    let script = format!("#!/bin/sh\nsleep 0.5 </dev/null\nexec '{filter}' \"$@\"\n");
+    fs::write(&slow, script).expect("a slow filter");
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).expect("0755");
+    lab.settings["tools"]["gitfilter"] = serde_json::json!(slow);
+
+    // Left alone, it runs longer than the other waits.
+    let first = lab.launch(&["-c", &here(400)]).spawn();
+    let first = first.expect("the first launcher");
+    let holds = eventually(Duration::from_secs(20), || {
+        opened(&first, &lab.private.join("lock"))
+    });
+    assert!(holds, "the first start never took the lock");
+    let second = lab.launch(&["-c", &here(8)]).spawn();
+    let second = second.expect("the second launcher");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    // No pause: a millisecond later bubblewrap has asked to end with the launcher.
+    while !starts_bwrap(first.id()) {
+        assert!(std::time::Instant::now() < deadline, "no bubblewrap");
+    }
+    signal(first.id(), sig);
+    let first = finish(first, Duration::from_secs(60));
+    let second = finish(second, Duration::from_secs(60));
+    if sig == Signal::TERM {
+        // It was there to hear it, and saw its namespace end.
+        assert_eq!(first.status.code(), Some(143), "{}", text(&first));
+    }
+
+    let ran = fs::read_to_string(lab.project.join(".lab-here")).unwrap_or_default();
+    let mut turns: Vec<&str> = ran.lines().collect();
+    turns.dedup();
+    let ids: std::collections::BTreeSet<&&str> = turns.iter().collect();
+    println!(
+        "  {sig:?} {round}: {} ran, in {} turns; the second: {}",
+        ids.len(),
+        turns.len(),
+        second.status
+    );
+    // One that comes back after another was there ran beside it.
+    assert_eq!(ids.len(), turns.len(), "two at once: {ran}");
+    assert!(second.status.success(), "{}", text(&second));
+    assert_nothing_left(&lab);
+}
+
+fn starts_bwrap(launcher: u32) -> bool {
+    let children = fs::read_to_string(format!("/proc/{launcher}/task/{launcher}/children"));
+    children.unwrap_or_default().split_whitespace().any(|pid| {
+        fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim() == "bwrap")
+    })
+}
+
 /// A mount left at the mount point, on the host or in another namespace, stops the launcher
 /// before it starts anything. Once it is gone, the launcher starts.
 pub fn leftover_mount() {
-    let lab = Lab::new();
+    let lab = waits(0);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "{}", text(&out));
 
@@ -119,25 +281,16 @@ pub fn leftover_mount() {
     stop_host_filter(&lab, &mut filter);
     assert_eq!(refused.status.code(), Some(125), "{}", text(&refused));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("still mounted"));
+    // The owner is told, though the caller drops standard error.
+    let told = launch::refused::read(&lab.private.join("refused")).expect("the refusals");
+    let told = told.iter().map(|(_, one)| one.as_ref().expect("a refusal"));
+    let told: Vec<&str> = told.map(|one| one.reason.as_str()).collect();
+    assert!(told.len() == 1 && told[0].contains("still"), "{told:?}");
 
-    let ready = lab.root.join("tmp/holder-ready");
-    let mut holder = Command::new("/usr/bin/unshare")
-        .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
-        .arg("mount -t tmpfs lab \"$1\" && touch \"$2\" && exec sleep 600")
-        .arg("holder")
-        .arg(lab.mount())
-        .arg(&ready)
-        .stdin(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .expect("a namespace that holds a mount");
-    assert!(
-        eventually(Duration::from_secs(20), || ready.exists()),
-        "the holder did not mount"
-    );
+    let mut holder = mount_holder(&lab);
     let refused_ns = lab.run_script("touch \"$P/.lab-ran\"", &[]);
     kill_group(holder.id());
-    let _ = holder.wait();
+    ended(&mut holder);
     assert_eq!(refused_ns.status.code(), Some(125), "{}", text(&refused_ns));
     let said = String::from_utf8_lossy(&refused_ns.stderr).into_owned();
     assert!(
@@ -152,12 +305,53 @@ pub fn leftover_mount() {
     assert_nothing_left(&lab);
 }
 
+/// A process with a mount at the mount point in a mount namespace of its own.
+fn mount_holder(lab: &Lab) -> std::process::Child {
+    let ready = lab.root.join("tmp/holder-ready");
+    let holder = Command::new("/usr/bin/unshare")
+        .args(["--user", "--map-root-user", "--mount", "/bin/sh", "-c"])
+        .arg("mount -t tmpfs lab \"$1\" && touch \"$2\" && exec sleep 600")
+        .arg("holder")
+        .arg(lab.mount())
+        .arg(&ready)
+        .stdin(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("a namespace that holds a mount");
+    assert!(
+        eventually(Duration::from_secs(20), || ready.exists()),
+        "the holder did not mount"
+    );
+    holder
+}
+
+/// A start that takes the lock at the end of its wait still gives the mount of a last session the
+/// moment the kernel takes to end it.
+pub fn mount_that_goes_late() {
+    let lab = waits(0);
+    let out = lab.run_script("exit 0", &[]);
+    assert!(out.status.success(), "{}", text(&out));
+    let mut holder = mount_holder(&lab);
+    let start = lab.launch(&["-c", "exit 0"]).spawn();
+    let mut start = start.expect("the launcher");
+    let lock = lab.private.join("lock");
+    let there = eventually(Duration::from_secs(20), || opened(&start, &lock));
+    std::thread::sleep(Duration::from_millis(500));
+    let waits = start.try_wait().expect("wait").is_none();
+    kill_group(holder.id());
+    ended(&mut holder);
+    let out = finish(start, Duration::from_secs(60));
+    assert!(there && waits, "it gave the mount no time: {}", text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    assert_nothing_left(&lab);
+}
+
 /// Two starts for the same bot, the first held at a sync point after it took the lock and before
 /// it mounts anything: the owner's git it runs reads an include that is a FIFO, and waits there
 /// until the test writes to it (`exp/fifo-include.out`). The second start, made in that window,
 /// finds nothing mounted, so only the lock can stop it.
 pub fn held_start() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let hold = lab.root.join("tmp/hold");
     let made = Command::new("/usr/bin/mkfifo")
         .env_clear()
@@ -219,7 +413,7 @@ pub fn held_start() {
 /// either mounts. Only the lock tells them apart: exactly one runs its provider, and the other
 /// stops before reading or making anything.
 pub fn racing_starts() {
-    let lab = Lab::new();
+    let lab = waits(1);
     let out = lab.run_script("exit 0", &[]);
     assert!(out.status.success(), "the first start: {}", text(&out));
     // One settings file and so one provider for both, which names itself at each start.
