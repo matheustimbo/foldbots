@@ -6,9 +6,10 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{
-    GivenAnswer, PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id, pending,
+    EndedRequest, GivenAnswer, PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id,
+    pending,
 };
-use crate::ids::{RuntimeRequestId, ThreadId};
+use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 
 /// One item of `orchestration.subscribeThread`, read only for the requests it carries. Feed each
 /// one to a [`RequestWatch`].
@@ -105,6 +106,28 @@ impl<'de> Deserialize<'de> for RequestStreamItem {
             Raw::Other => Part::Other { thread_id: None },
         };
         Ok(Self(part))
+    }
+}
+
+impl RequestStreamItem {
+    /// The requests this item tells as ended. A new watch says nothing of those in a snapshot.
+    pub(crate) fn ended(&self) -> impl Iterator<Item = EndedRequest> {
+        let records = match &self.0 {
+            Part::Snapshot { records, .. } => &records[..],
+            Part::Record { record, .. } => std::slice::from_ref(record),
+            _ => &[],
+        };
+        records.iter().filter_map(RequestRecord::ended)
+    }
+
+    /// The turns of the requests this item tells of, ended ones too.
+    pub(crate) fn asked_in(&self) -> impl Iterator<Item = (&RuntimeRequestId, &RunId)> {
+        let items = match &self.0 {
+            Part::Snapshot { items, .. } => &items[..],
+            Part::Item { item, .. } => std::slice::from_ref(item),
+            _ => &[],
+        };
+        items.iter().filter_map(TurnItem::asked_in)
     }
 }
 
@@ -364,6 +387,33 @@ mod tests {
         assert_eq!(request.thread_id.as_str(), THREAD);
         assert!(matches!(request.ask, Ask::Approval(_)));
         assert_eq!(watch.pending(), std::slice::from_ref(request));
+    }
+
+    /// A new watch tells nothing of those a snapshot lists, so the item does.
+    #[test]
+    fn an_item_says_which_requests_ended_and_how() {
+        let mut answered = record("r-yes", "command", "resolved");
+        answered["decision"] = json!("accept");
+        let gone = record("r-gone", "command", "cancelled");
+        let waits = record(REQUEST, "command", "pending");
+        let item = snapshot(vec![answered, gone, waits], vec![]);
+        let ended: Vec<_> = item
+            .ended()
+            .map(|ended| (ended.id.as_str().to_owned(), ended.answer))
+            .collect();
+        let yes = GivenAnswer::Decision {
+            decision: ApprovalDecision::Accept,
+            feedback: None,
+        };
+        assert_eq!(
+            ended,
+            [("r-yes".into(), Some(yes)), ("r-gone".into(), None)]
+        );
+        let alone = event(
+            "runtime-request.updated",
+            record("r", "command", "resolved"),
+        );
+        assert_eq!(alone.ended().count(), 1);
     }
 
     #[test]

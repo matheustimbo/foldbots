@@ -11,6 +11,8 @@ import {
   Timestamp,
   decodeCommandRejection,
   decodeRequestAnswer,
+  type BotActivity,
+  type BotId,
   type BotRequest,
   type CommandRejection,
   type FailureReason,
@@ -34,11 +36,46 @@ import { GuardContext } from "./lock.ts";
 import { displayName, exactly, inFull, isolate } from "./text.tsx";
 
 const clients: FoldClient[] = [];
-afterEach(() => {
+afterEach(async () => {
+  // A test that ran out of its time may be moving its clock: React draws no other page until that step is over.
+  clock = null;
+  await step;
   cleanup();
   for (const client of clients.splice(0)) client.stop();
   window.location.hash = "";
+  // What one test pressed, and the clock it moved, do not go on into the next.
+  if (vi.isFakeTimers()) vi.runOnlyPendingTimers();
+  fireEvent.blur(window);
+  for (const pointerId of [0, 1, 2, 3]) window.dispatchEvent(new PointerEvent("pointercancel", { pointerId }));
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
+
+/** The most that a clock moved by hand moves at once, in ms: as often as the client publishes what is new. */
+const STEP_MS = 50;
+/** The clock that the test which runs now moves by hand. */
+let clock: object | null = null;
+/** The move of it that is being made, or the last one. */
+let step: Promise<void> = Promise.resolve();
+/**
+ * Called before `mount`, for what is about time: the clock moves only when the test says so, and the frames with it, so
+ * no machine is too slow for it. Returns what moves it.
+ */
+const byHand = () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+  vi.stubGlobal("jest", { advanceTimersByTime: (ms: number) => void vi.advanceTimersByTime(ms) }); // Testing Library waits on a fake clock only when it finds this
+  vi.spyOn(Event.prototype, "timeStamp", "get").mockImplementation(() => performance.now());
+  const mine = (clock = {});
+  // In steps, and the page draws after each: what it then starts to wait for counts from there. A test that ran out of
+  // its time runs on beside the next one, whose clock and page are not its own.
+  return async (ms: number) => {
+    for (let left = ms; left > 0; left -= STEP_MS) {
+      if (clock !== mine) throw new Error("this test is over");
+      step = act(async () => { await vi.advanceTimersByTimeAsync(Math.min(left, STEP_MS)); });
+      await step;
+    }
+  };
+};
 
 /** The window's width, which a media query reads and `resize` changes. */
 let width = 390;
@@ -108,7 +145,7 @@ async function mount(name: ScenarioName, { wide = false, px = wide ? 1440 : 390,
     </ClientContext>,
   );
   await screen.findAllByRole("heading", { level: 1 });
-  return { service, client, played, held, user: userEvent.setup() };
+  return { service, client, played, held, user: userEvent.setup(vi.isFakeTimers() ? { advanceTimers: (ms) => void vi.advanceTimersByTime(ms) } : {}) };
 }
 
 const group = (name: string) => screen.getByRole("region", { name });
@@ -129,7 +166,7 @@ const arrivedClosed = async (question: string) => {
     const found = [...document.querySelectorAll<HTMLElement>(".letter-closed")].find((el) => el.textContent.includes(question));
     if (found === undefined) throw new Error(`no closed letter asks ${question}`);
     return found;
-  });
+  }, { timeout: 4000 }); // how soon it is drawn is the machine's to say
   return within(closed).getByRole("button", { expanded: false });
 };
 /** Clicks an approval as soon as it is offered. */
@@ -161,7 +198,7 @@ const confirm = async (user: ReturnType<typeof userEvent.setup>, button: HTMLEle
   await user.click(button);
 };
 /** The line of a request that ended, once it is there. */
-const endedLetter = async (head = "Respondido", timeout = 1000) => {
+const endedLetter = async (head = "Respondido", timeout = 4000) => {
   const line = (await within(screen.getByRole("log")).findByText(head, { selector: ".request-ended *" }, { timeout })).closest<HTMLElement>(".request-ended");
   if (line === null) throw new Error("no line of an ended request");
   return line;
@@ -339,6 +376,153 @@ describe("home", () => {
     expect(row(/^Precisam de você/).textContent).toBe("Precisam de você2");
     expect(row(/^Bento/).textContent).toContain("Enviando sua resposta…");
     await vi.waitFor(() => expect(row(/^Precisam de você/).textContent).toBe("Precisam de você1"), { timeout: 3000 });
+  });
+});
+
+describe("the open conversation in the list beside it", () => {
+  const head = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name}`) });
+  const shown = (name: string) => [...group(name).querySelectorAll(".row-name")].map((found) => found.textContent);
+  const become = (service: MockService, client: FoldClient, botId: BotId, activity: BotActivity) => {
+    const bot = client.getState().bots.find((b) => b.botId === botId);
+    if (bot === undefined) throw new Error(`no bot ${botId}`);
+    act(() => void service.emit({ type: "botChanged", bot: { ...bot, activity } }));
+  };
+
+  it("stands alone under the head of its closed group, which still says that it is closed and who is inside", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
+    expect(row(/^Alertas/).getAttribute("aria-current")).toBe("true");
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
+    expect(head("Trabalhando").textContent).toBe(`Trabalhando4${isolate("Alertas")} e mais 3`);
+    await user.click(head("Trabalhando"));
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("true");
+    expect(shown("Trabalhando")).toHaveLength(4);
+    await user.click(head("Trabalhando"));
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
+  });
+
+  it("goes with its row to a closed group and back, and so does the focus that was on it", async () => {
+    const { service, client, user } = await mount("ordinary", { wide: true, at: channelOf(CORAL) });
+    await user.click(screen.getByRole("textbox", { name: "Mensagem para Coral" }));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row(/^Coral/));
+    become(service, client, CORAL, "working");
+    await vi.waitFor(() => expect(shown("Trabalhando")).toEqual(["Coral"]));
+    expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
+    expect(shown("Conversas")).not.toContain("Coral");
+    expect(document.activeElement).toBe(row(/^Coral/));
+    become(service, client, CORAL, "idle");
+    await vi.waitFor(() => expect(shown("Conversas")).toContain("Coral"));
+    expect(document.activeElement).toBe(row(/^Coral/));
+  });
+
+  it("leaves the focus in the field when its row changes group", async () => {
+    const { service, client, user } = await mount("ordinary", { wide: true, at: channelOf(CORAL) });
+    const field = screen.getByRole("textbox", { name: "Mensagem para Coral" });
+    await user.click(field);
+    become(service, client, CORAL, "working");
+    await vi.waitFor(() => expect(shown("Trabalhando")).toEqual(["Coral"]));
+    expect(document.activeElement).toBe(field);
+  });
+
+  /** Coral's conversation, with the focus on its row. */
+  const onItsRow = async () => {
+    const mounted = await mount("ordinary", { wide: true, at: channelOf(CORAL) });
+    act(() => row(/^Coral/).focus());
+    const works = async (botId: BotId, name: string) => {
+      become(mounted.service, mounted.client, botId, "working");
+      await vi.waitFor(() => expect(head("Trabalhando").textContent).toContain(name));
+    };
+    return { ...mounted, works };
+  };
+
+  it("keeps the focus on its row when the row changes group while the owner is in another window", async () => {
+    const { works } = await onItsRow();
+    // A window that loses the focus tells the row, which is still the page's active element.
+    fireEvent.blur(row(/^Coral/));
+    await works(CORAL, "Coral");
+    expect(document.activeElement).toBe(row(/^Coral/));
+  });
+
+  it("does not take the focus back to its row after the owner left it for nothing", async () => {
+    const { works } = await onItsRow();
+    act(() => row(/^Coral/).blur());
+    await works(CORAL, "Coral");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("never takes the focus from where it is, also when the list did not hear it leave", async () => {
+    const { works, user } = await onItsRow();
+    const unheard = (e: Event) => e.stopImmediatePropagation();
+    window.addEventListener("focusout", unheard, true);
+    try {
+      await user.click(screen.getByRole("textbox", { name: "Mensagem para Coral" }));
+    } finally {
+      window.removeEventListener("focusout", unheard, true);
+    }
+    await works(CORAL, "Coral");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Mensagem para Coral" }));
+  });
+
+  it("does not get the focus that was on the row of another conversation", async () => {
+    const { works } = await onItsRow();
+    act(() => row(/^Pipa/).focus());
+    await works(PIPA, "Pipa");
+    expect(shown("Trabalhando")).toEqual([]);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("closes with the focus on its row, or on the page's title when the row goes with it", async () => {
+    const { works, user } = await onItsRow();
+    await user.keyboard("{Escape}");
+    await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
+    expect(document.activeElement).toBe(row(/^Coral/));
+    await user.keyboard("{Enter}");
+    await works(CORAL, "Coral");
+    act(() => row(/^Coral/).focus());
+    await user.keyboard("{Escape}");
+    await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
+    expect(shown("Trabalhando")).toEqual([]);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" }));
+  });
+
+  it("is reached with the arrows under the head of its closed group", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    act(() => head("Trabalhando").focus());
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row(/^Alertas/));
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(head("Conversas"));
+  });
+
+  it.each([
+    ["Precisam de você", BENTO, "Compilação Bento"],
+    ["Conversas", CORAL, "Triagem Coral"],
+  ])("stands alone under %s too, once the owner closes it", async (name, botId, itsRow) => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(botId) });
+    await user.click(head(name));
+    expect(head(name).getAttribute("aria-expanded")).toBe("false");
+    expect(shown(name)).toEqual([itsRow]);
+  });
+
+  it("shows no row of a closed group when it is in another one, or when nothing is open", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(CORAL) });
+    expect(shown("Trabalhando")).toEqual([]);
+    await user.click(row(/^Triagem/));
+    await user.keyboard("{Escape}{Escape}");
+    await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
+    await user.click(head("Conversas"));
+    expect(shown("Conversas")).toEqual([]);
+    expect(shown("Trabalhando")).toEqual([]);
+  });
+
+  it("is hidden by a search that it does not match", async () => {
+    const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await user.type(screen.getByRole("searchbox"), "infra");
+    expect(shown("Trabalhando")).toEqual(["Infraestrutura Tomé"]);
+    await user.clear(screen.getByRole("searchbox"));
+    expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
   });
 });
 
@@ -1003,7 +1187,8 @@ describe("where the owner's text goes", () => {
     await user.type(field(), "Feche as repetidas");
     await user.click(row(/^Alertas|^Notas|^Documentação/));
     act(() => service.ask(asks("request-publish", "Posso publicar agora?", CORAL)));
-    await user.click(await within(document.querySelector<HTMLElement>(".home") ?? document.body).findByRole("button", { name: /^Triagem/ }));
+    // The question moves the row to another group: a press on the row that leaves opens nothing.
+    await user.click(await vi.waitFor(() => within(waitingSection()).getByRole("button", { name: /^Triagem/ }), { timeout: 4000 }));
     await screen.findByRole("heading", { level: 3, name: "Posso publicar agora?" });
     await offeredField();
     expect(field().value).toBe("Feche as repetidas");
@@ -1175,33 +1360,46 @@ describe("a request that arrives while the conversation is open", () => {
 
 describe("buttons that move", () => {
   afterEach(() => void vi.restoreAllMocks());
-  const still = () => vi.waitFor(() => expect(document.querySelector("[data-moved]")).toBeNull(), { timeout: 3000 });
+  /** The second, from when the screen has what moved: two frames. */
+  const SECOND = ANSWER_GUARD_MS + 2 * 16;
+  const still = () => { expect(document.querySelector("[data-moved]")).toBeNull(); };
+  /** What cannot be taken back, `ms` after the first press. */
+  const confirmAfter = async (user: ReturnType<typeof userEvent.setup>, button: HTMLElement, pass: (ms: number) => Promise<void>, ms: number) => {
+    await user.click(button);
+    await pass(ms);
+    expect(button.dataset.asking).toBe("ready");
+    await user.click(button);
+  };
   const force = request("request-force", BENTO, Timestamp(new Date().toISOString()), { kind: "runCommand", command: CommandLine("git push --force"), directory: null, destination: [] });
 
   it("do nothing for a second after a letter arrives, by pointer or keyboard, and then work", async () => {
+    const pass = byHand();
     const { service, user } = await mount("away", { at: channelOf(BENTO), steady: ANSWER_GUARD_MS });
     const deny = await within(letter()).findByRole("button", { name: "Negar" });
     await user.click(deny);
     deny.focus();
     await user.keyboard("{Enter}");
     expect(deny.dataset.asking).toBeUndefined();
-    await still();
+    await pass(SECOND);
+    still();
     act(() => service.ask(force));
     await arrivedClosed("Posso rodar este comando?");
     await user.click(deny);
     // Another device answers the new one: the letters move again.
-    await new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS / 2));
+    await pass(ANSWER_GUARD_MS / 2);
     act(() => service.resolve(BotRequestId("request-force"), { by: "withdrawn" }));
     await endedLetter("O bot retirou o pedido");
-    await new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS * 0.7));
+    await pass(ANSWER_GUARD_MS * 0.7);
     await user.click(deny);
     expect(deny.dataset.asking).toBeUndefined();
-    await still();
-    await confirm(user, deny);
-    await vi.waitFor(() => expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]));
+    await pass(SECOND);
+    still();
+    await confirmAfter(user, deny, pass, SECOND);
+    expect(service.received("answerBotRequest").map((c) => c.requestId)).toEqual([PENDING]);
   });
 
   it("say that they wait, and a press on one says why nothing happened", async () => {
+    const pass = byHand();
     const { user } = await mount("away", { at: channelOf(BENTO), steady: ANSWER_GUARD_MS });
     const deny = await within(letter()).findByRole("button", { name: "Negar" });
     expect(deny.getAttribute("aria-disabled")).toBe("true");
@@ -1209,12 +1407,15 @@ describe("buttons that move", () => {
     expect(screen.queryByText(why)).toBeNull();
     await user.click(deny);
     expect(screen.getByText(why).closest("[role=status]")).not.toBeNull();
-    await still();
+    await pass(SECOND);
+    still();
     expect(deny.hasAttribute("aria-disabled")).toBe(false);
-    await vi.waitFor(() => expect(screen.queryByText(why)).toBeNull(), { timeout: 4000 });
+    await pass(4000 - SECOND);
+    expect(screen.queryByText(why)).toBeNull();
   });
 
   it("include the options of a form", async () => {
+    const pass = byHand();
     const { user } = await mount("requests", { at: channelOf(CORAL), steady: ANSWER_GUARD_MS });
     const [option] = await screen.findAllByRole<HTMLInputElement>("checkbox");
     if (option === undefined) throw new Error("no option");
@@ -1223,13 +1424,15 @@ describe("buttons that move", () => {
     option.focus();
     await user.keyboard(" ");
     expect(option.checked).toBe(false);
-    await still();
+    await pass(SECOND);
+    still();
     await user.click(option);
     expect(option.checked).toBe(true);
   });
 
   it("an answer pressed too soon after another is not sent, though the page hears of it later", async () => {
     // With no lock on the screen, what refuses it is the client: it must be told when the press was made.
+    const pass = byHand();
     const { service } = await mount("away", { at: channelOf(BENTO), seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
     const answered = () => service.received("answerBotRequest").map((c) => c.requestId);
     const [first, second] = await vi.waitFor(() => {
@@ -1241,7 +1444,7 @@ describe("buttons that move", () => {
     await approveIn(first);
     await endedLetter();
     const from = performance.now();
-    await act(() => new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS + 100)));
+    await pass(ANSWER_GUARD_MS + 100);
     const approve = within(second).getByRole("button", { name: "Aprovar" });
     const tap = (at: number) => {
       for (const type of ["pointerdown", "click"]) {
@@ -1251,24 +1454,29 @@ describe("buttons that move", () => {
       }
     };
     tap(from + ANSWER_GUARD_MS / 2);
-    await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+    await pass(100);
     expect(answered()).toHaveLength(1);
     tap(performance.now());
-    await vi.waitFor(() => expect(answered()).toHaveLength(2));
+    await pass(100);
+    expect(answered()).toHaveLength(2);
   });
 
   it("an answer the client does not take yet is said at the top, and no longer than it is true", async () => {
+    const pass = byHand();
     const { service, user } = await mount("away", { at: channelOf(BENTO), steady: 1, seed: (s) => ({ ...s, requests: [...s.requests, force] }) });
     await vi.waitFor(() => expect(screen.getAllByRole("button", { name: "Negar" })).toHaveLength(2));
     const second = screen.getAllByRole("button", { name: "Negar" })[1] ?? document.body;
-    await still();
-    await confirm(user, screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body);
-    await still();
-    await confirm(user, second);
+    await pass(50);
+    still();
+    await confirmAfter(user, screen.getAllByRole("button", { name: "Negar" })[0] ?? document.body, pass, 50);
+    await pass(50);
+    still();
+    await confirmAfter(user, second, pass, 50);
     expect(service.received("answerBotRequest")).toHaveLength(1);
     const said = "Sua resposta não saiu. Tente de novo em um instante.";
     expect(document.querySelector(".conversation-header [role=status]")?.textContent).toBe(said);
-    await vi.waitFor(() => expect(screen.queryByText(said)).toBeNull(), { timeout: 4000 });
+    await pass(4000);
+    expect(screen.queryByText(said)).toBeNull();
   });
 });
 
@@ -1583,6 +1791,7 @@ describe("conversation", () => {
   });
 
   it("reads a message out once, when the service says it is finished, and marks the log busy until then", async () => {
+    const pass = byHand();
     const { service } = await mount("ordinary", { at: DM });
     await screen.findByText(/Estou de olho no CI/);
     const log = screen.getByRole("log");
@@ -1600,38 +1809,46 @@ describe("conversation", () => {
     expect(log.getAttribute("aria-busy")).toBe("true");
     expect(live?.textContent).toBe("");
     act(() => void service.emit({ type: "messageFinished", ...at, length: offset }));
-    await vi.waitFor(() => expect(live?.textContent).toBe("Bento: Um dois três."), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+    await pass(ANNOUNCE_QUIET_MS + 1000);
+    expect(live?.textContent).toBe("Bento: Um dois três.");
     expect(log.getAttribute("aria-busy")).toBe("false");
   });
 
   it("reads a new request out, and none that was there on arrival", async () => {
+    const pass = byHand();
     const { service } = await mount("ordinary", { at: DM });
     await screen.findByText(/Estou de olho no CI/);
     const live = document.querySelector("[aria-live=polite]");
     const [ask] = scenario("away").requests as [BotRequest];
     act(() => service.ask(ask));
-    await vi.waitFor(() => expect(live?.textContent).toBe(`Pedido de Bento. ${t.request.says("Bento")}: Posso enviar a correção de HEIC?`), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+    await pass(ANNOUNCE_QUIET_MS + 1000);
+    expect(live?.textContent).toBe(`Pedido de Bento. ${t.request.says("Bento")}: Posso enviar a correção de HEIC?`);
     cleanup();
     await mount("away", { at: DM });
     await screen.findByText(/Os 212 testes/);
-    await new Promise((resolve) => setTimeout(resolve, ANNOUNCE_QUIET_MS + 200));
+    await pass(ANNOUNCE_QUIET_MS + 200);
     expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("");
   });
 
   it("reads a new request out at once, however many messages keep coming", async () => {
+    const pass = byHand();
     const { service } = await mount("ordinary", { at: DM });
     await screen.findByText(/Estou de olho no CI/);
     const [ask] = scenario("away").requests as [BotRequest];
-    const chatter = setInterval(() => act(() => void service.post(DM, bento, "Mais uma.")), ANNOUNCE_QUIET_MS / 5);
-    try {
-      await screen.findAllByText("Mais uma.");
-      act(() => service.ask(ask));
-      await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toMatch(/^Pedido de Bento/), { timeout: 0.7 * ANNOUNCE_QUIET_MS });
-    } finally {
-      clearInterval(chatter);
-    }
+    const read = () => document.querySelector("[aria-live=polite]")?.textContent;
+    /** One more message, and less time than it takes to read it out. */
+    const chatter = async () => {
+      act(() => void service.post(DM, bento, "Mais uma."));
+      await pass(ANNOUNCE_QUIET_MS / 5);
+    };
+    await chatter();
+    await screen.findAllByText("Mais uma.");
+    act(() => service.ask(ask));
+    for (let i = 0; i < 3; i++) await chatter();
+    expect(read()).toMatch(/^Pedido de Bento/);
     // The message that came meanwhile is still read, when they stop.
-    await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("Bento: Mais uma."), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+    await pass(ANNOUNCE_QUIET_MS + 1000);
+    expect(read()).toBe("Bento: Mais uma.");
   });
 
   it("says a message stopped before its end, and keeps what was written", async () => {
