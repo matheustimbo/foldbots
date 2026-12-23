@@ -1,6 +1,6 @@
 // The pages of a channel, as the owner uses them: making one, changing it, removing it, what stops them, and what is
 // there against a service that has no channels to make.
-import { ChannelId, type Ability, type BotId } from "@foldbots/client-contract";
+import { ChannelId, type Ability, type BotId, type Channel, type Event } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -83,6 +83,19 @@ const pick = async (user: ReturnType<typeof userEvent.setup>, n: number) => {
   for (const label of labels().slice(0, n)) await user.click(bot(label));
 };
 const nameOf = (label: string) => label.split(", ").at(-1) ?? "";
+/** The channel of these pages, with this in place of what it has. */
+const siteWith = (has: Partial<Channel>): Partial<MockSeed> => ({ channels: scenario("busy").channels.map((c) => (c.channelId === SITE ? { ...c, ...has } : c)) });
+const siteIs = (has: Partial<Channel>): Event => ({ type: "channelChanged", channel: { channelId: SITE, name: "site", botIds: [VEGA, OTO], unread: 0, readUpTo: null, lastMessage: null, spaceId: SPACE, ...has } });
+const ask = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(button(/^Apagar o canal/));
+  await user.click(button("Apagar #site"));
+};
+/** The page follows what another device made of the channel. */
+const showsSite = ({ name: called = "site", botIds = [VEGA, OTO] }: Partial<Channel>) =>
+  vi.waitFor(() => {
+    expect(title()).toBe(`Editar #${called}`);
+    expect(screen.getAllByRole<HTMLInputElement>("checkbox").flatMap((c) => (c.checked ? [c.value] : [])).sort()).toEqual([...botIds].sort());
+  });
 const only = (...botIds: readonly BotId[]): Partial<MockSeed> => {
   const busy = scenario("busy");
   return { bots: busy.bots.filter((b) => botIds.includes(b.botId)), channels: busy.channels.filter((c) => c.name === null && c.botIds.every((id) => botIds.includes(id))), messages: [], requests: [] };
@@ -366,11 +379,6 @@ describe("a channel that is there", () => {
 });
 
 describe("removing a channel", () => {
-  const ask = async (user: ReturnType<typeof userEvent.setup>) => {
-    await user.click(button(/^Apagar o canal/));
-    await user.click(button("Apagar #site"));
-  };
-
   it("says what goes and what stays, asks for a second press, and leaves the bots", async () => {
     const { user, service, client } = await open({ at: EDIT });
     await user.click(button(/^Apagar o canal/));
@@ -410,10 +418,93 @@ describe("removing a channel", () => {
     expect(service.received("removeChannel")).toHaveLength(0);
   });
 
+  it("is taken back by Escape from anywhere on the page, with what was changed and the focus as they are", async () => {
+    const { user, service } = await open({ at: EDIT });
+    await user.type(name(), "s");
+    await ask(user);
+    await user.click(name());
+    await user.keyboard("{Escape}");
+    expect(button("Apagar #site")).toBeTruthy();
+    expect([window.location.hash, document.activeElement]).toEqual([EDIT, name()]);
+    expect(name()).toHaveProperty("value", "sites");
+    await user.keyboard("{Escape}");
+    await at(`#/c/${SITE}`);
+    expect(service.received("removeChannel")).toHaveLength(0);
+  });
+
+  it.each([
+    ["has another name, and then its own again", [{ name: "outro" }, {}]],
+    ["has another bot in the place of one", [{ botIds: [VEGA, PIPA] }]],
+    ["has one bot more", [{ botIds: [VEGA, OTO, PIPA] }]],
+  ])("asks again when the channel %s between the two presses", async (_, changes) => {
+    const { user, service } = await open({ at: EDIT });
+    await ask(user);
+    for (const has of changes) {
+      act(() => void service.emit(siteIs(has)));
+      await showsSite(has);
+    }
+    noButton("Confirmar: apagar");
+    await user.click(button("Apagar #site"));
+    expect(service.received("removeChannel")).toHaveLength(0);
+  });
+
+  it("goes on asking when only the order of the bots is another", async () => {
+    const { user, service } = await open({ at: EDIT });
+    await ask(user);
+    act(() => void service.emit(siteIs({ botIds: [OTO, VEGA] })));
+    await vi.waitFor(() => expect(preview()).toBe("#siteOto e Vega"));
+    expect(button("Confirmar: apagar")).toBeTruthy();
+  });
+
+  it("is not done by a key that is held down", async () => {
+    const { user, service } = await open({ at: EDIT });
+    await ask(user);
+    expect(fireEvent.keyDown(button("Confirmar: apagar"), { key: "Enter", repeat: true }), "the browser makes no click of it").toBe(false);
+    expect(fireEvent.keyDown(button("Confirmar: apagar"), { key: "Enter" })).toBe(true);
+    expect(service.received("removeChannel")).toHaveLength(0);
+  });
+
+  it("asks no more when its button moved, and the focus stays on it", async () => {
+    const place = { low: 0 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(10, 100 + place.low, 200, 46));
+    const { user, service } = await open({ at: EDIT, guard: ARM_MS });
+    await ask(user);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    act(() => button("Cancelar").focus());
+    place.low = 60;
+    await vi.waitFor(() => expect(button("Apagar #site")).toBeTruthy());
+    noButton("Cancelar");
+    expect(document.activeElement).toBe(button("Apagar #site"));
+    await sees("Sem a confirmação, nada foi feito.");
+    expect(service.received("removeChannel")).toHaveLength(0);
+  });
+
+  it.each([["on a phone", 390], ["beside the list", 1440]])("leaves the focus on the name of the space, %s", async (_, px) => {
+    const { user } = await open({ at: EDIT, px });
+    await ask(user);
+    await user.click(button("Confirmar: apagar"));
+    await at("#/");
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" })));
+  });
+
+  it.each([["here", true], ["on another device", false]])("takes what was written there and not sent, when it is removed %s", async (_, here) => {
+    const { user, service, client } = await open({ at: `#/c/${SITE}` });
+    await user.type(screen.getByRole("textbox"), "Ainda não enviei");
+    act(() => window.history.replaceState(null, "", EDIT));
+    fireEvent.popState(window);
+    if (here) {
+      await ask(user);
+      await user.click(button("Confirmar: apagar"));
+    } else act(() => service.removeChannel(SITE));
+    await at("#/");
+    act(() => service.dropConnections("deviceRemoved"));
+    expect(client.getState().entry, "nothing of the owner's is lost with the page").toMatchObject({ step: "refused", lostText: false });
+  });
+
   it("asks again when the channel gets another name between the two presses", async () => {
     const { user, service } = await open({ at: EDIT });
     await ask(user);
-    act(() => void service.emit({ type: "channelChanged", channel: { channelId: SITE, name: "outro", botIds: [VEGA, OTO], unread: 0, readUpTo: null, lastMessage: null, spaceId: SPACE } }));
+    act(() => void service.emit(siteIs({ name: "outro" })));
     await vi.waitFor(() => button("Apagar #outro"));
     await user.click(button("Apagar #outro"));
     expect(service.received("removeChannel")).toHaveLength(0);
@@ -458,7 +549,7 @@ describe("removing a channel", () => {
   });
 
   it("says of a channel that lost its bots only what is true", async () => {
-    const { user } = await open({ at: EDIT, seed: { channels: scenario("busy").channels.map((c) => (c.channelId === SITE ? { ...c, botIds: [VEGA] } : c)) } });
+    const { user } = await open({ at: EDIT, seed: siteWith({ botIds: [VEGA] }) });
     await user.click(button(/^Apagar o canal/));
     await sees("O bot, com a pasta e a conversa dele com você.");
   });

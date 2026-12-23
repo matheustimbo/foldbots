@@ -1,7 +1,7 @@
 // The page that makes a channel, and the one that changes or removes it: its name, the bots in it, and at the top how
 // the home will show it.
 import type { Bot, Channel, ChannelId } from "@foldbots/client-contract";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CHANNEL_BOTS_MAX, CHANNEL_BOTS_MIN, CHANNEL_NAME_MAX, botsFor, channelNamed, isChanged, isFull, missingIn, toggled, type ChannelDraft } from "../core/channels.ts";
 import { tidy } from "../core/bots.ts";
 import type { ChannelAct, ClientState, Refusal } from "../core/model.ts";
@@ -15,7 +15,7 @@ import { calledChannel } from "./channels.ts";
 import { Icon } from "./Icon.tsx";
 import { Page } from "./Page.tsx";
 import { ARM_MS } from "./removing.ts";
-import { useStill } from "./still.ts";
+import { useStill, type Still } from "./still.ts";
 import { BotName, Said, displayName, isolate, spokenName } from "./text.tsx";
 import { useToast } from "./toast.ts";
 import { Fold } from "./Work.tsx";
@@ -103,6 +103,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
   /** The service has something of the channel's to answer: until then nothing here changes. */
   const busy = act?.status === "sending" || sending;
   const refusal = act?.status === "failed" && !removes ? act.refusal : null;
+  const asking = useAsking(of);
   /** The owner tried to save it with this name as it is. */
   const [tried, setTried] = useState(false);
   const name = useRef<HTMLInputElement>(null);
@@ -171,6 +172,11 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
       notice={notice}
       className="make-page channel-page"
       scroll={scroll}
+      onKeyDown={(e) => {
+        if (e.key !== "Escape" || !asking.asks) return;
+        e.preventDefault();
+        asking.withdraw();
+      }}
       aside={
         side &&
         hasButtons && (
@@ -222,7 +228,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
           />
         </div>
         <Members state={state} draft={draft} fixed={busy} onToggle={(bot) => change((d) => toggled(d, bot.botId))} />
-        {of !== null && <Removal channel={of} act={act} fixed={busy} />}
+        {of !== null && <Removal channel={of} act={act} fixed={busy} asking={asking} />}
       </div>
     </Page>
   );
@@ -312,48 +318,69 @@ function Members({ state, draft, fixed, onToggle }: { state: ClientState; draft:
   );
 }
 
+interface Asking extends Still {
+  /** The next press removes it. */
+  readonly asks: boolean;
+  /** The question was taken back because its button moved. */
+  readonly moved: boolean;
+  readonly ask: () => void;
+  readonly end: () => void;
+  /** Ends it. The focus goes to the button when it was on what goes with the question. */
+  readonly withdraw: () => void;
+}
+
+/** The question before a channel is removed. It is about all that the page shows of the channel: when that changes, it has to be asked again. */
+function useAsking(channel: Channel | null): Asking {
+  const about = channel === null ? null : JSON.stringify([channel.channelId, calledChannel(channel.name ?? ""), [...channel.botIds].sort()]);
+  const [asked, setAsked] = useState<string | null>(null);
+  const [moved, setMoved] = useState(false);
+  if (asked !== null && asked !== about) setAsked(null);
+  const asks = asked !== null && asked === about;
+  const end = () => setAsked(null);
+  const endAt = (el: HTMLElement | null) => {
+    end();
+    // "Cancelar" goes, and must not take the focus with it.
+    if (el?.parentElement?.contains(document.activeElement) === true) el.focus({ preventScroll: true });
+  };
+  const { ref, saw } = useStill(asks ? about : null, ARM_MS, (el) => {
+    endAt(el);
+    setMoved(true);
+  });
+  return {
+    ref,
+    saw,
+    asks,
+    moved,
+    ask: () => {
+      setAsked(about);
+      setMoved(false);
+    },
+    end,
+    withdraw: () => endAt(ref.current),
+  };
+}
+
 /** Removing the channel: what goes, what stays, and the button that asks for a second press. */
-function Removal({ channel, act, fixed }: { channel: Channel; act: ChannelAct | undefined; fixed: boolean }) {
+function Removal({ channel, act, fixed, asking }: { channel: Channel; act: ChannelAct | undefined; fixed: boolean; asking: Asking }) {
   const client = useClient();
   const words = t.channelPage.removal;
   const { channelId, botIds } = channel;
-  const called = calledChannel(channel.name ?? "");
-  /** All of what the question is about: with another name it is asked again. */
-  const about = `${channelId} ${called} ${botIds.length}`;
+  const { ref, saw, asks, moved, ask, end } = asking;
   const [open, setOpen] = useState(false);
-  const [asked, setAsked] = useState<string | null>(null);
-  const [withdrawn, setWithdrawn] = useState(false);
-  const asks = asked === about;
-  const { ref, saw } = useStill(asks ? about : null, ARM_MS, (el) => {
-    setAsked(null);
-    setWithdrawn(true);
-    // "Cancelar" goes, and must not take the focus with it.
-    if (el.parentElement?.contains(document.activeElement)) el.focus({ preventScroll: true });
-  });
   const mine = act?.command.type === "removeChannel" ? act : undefined;
   const removing = mine?.status === "sending";
   const failed = mine?.status === "failed" && !asks ? mine.refusal : null;
-  const takeBack = () => {
-    setAsked(null);
-    ref.current?.focus({ preventScroll: true });
-  };
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !asks) return;
-    e.preventDefault();
-    takeBack();
-  };
   const press = () => {
     if (asks) {
-      setAsked(null);
+      end();
       client.removeChannel(channelId);
       return;
     }
     client.endChannelAct(channelId);
-    setAsked(about);
-    setWithdrawn(false);
+    ask();
   };
   return (
-    <section className="page-part" onKeyDown={onKeyDown}>
+    <section className="page-part">
       <h2 className="part-name fb-text-hint-strong">{words.title}</h2>
       <ul className="rows removal">
         <Fold
@@ -363,7 +390,7 @@ function Removal({ channel, act, fixed }: { channel: Channel; act: ChannelAct | 
           open={open}
           onToggle={() => {
             setOpen(!open);
-            setAsked(null);
+            end();
           }}
         >
           <dl className="goes-stays fb-text-hint">
@@ -398,16 +425,23 @@ function Removal({ channel, act, fixed }: { channel: Channel; act: ChannelAct | 
                   {t.channelPage.removing}
                 </>
               ) : (
-                <span className="wraps">{asks ? words.confirm : failed === null ? words.remove(called) : words.again}</span>
+                <span className="wraps">{asks ? words.confirm : failed === null ? words.remove(calledChannel(channel.name ?? "")) : words.again}</span>
               )}
             </button>
             {asks && (
-              <button type="button" className="take-back fb-text-strong" onClick={takeBack}>
+              <button
+                type="button"
+                className="take-back fb-text-strong"
+                onClick={() => {
+                  end();
+                  ref.current?.focus({ preventScroll: true });
+                }}
+              >
                 {words.cancel}
               </button>
             )}
             <span className="visually-hidden" role="status">
-              {asks ? t.devices.again : withdrawn && t.confirm.withdrawn}
+              {asks ? t.devices.again : moved && t.confirm.withdrawn}
             </span>
           </div>
         </Fold>

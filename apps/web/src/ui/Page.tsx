@@ -1,5 +1,5 @@
 // A page over the list, or beside it: its header, what scrolls, and what stays at its foot.
-import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Icon } from "./Icon.tsx";
 
 export interface PageProps {
@@ -19,17 +19,19 @@ export interface PageProps {
   focused?: boolean;
   className?: string;
   scroll?: Ref<HTMLDivElement>;
+  /** A key pressed anywhere in it. */
+  onKeyDown?: ((e: KeyboardEvent<HTMLElement>) => void) | undefined;
   children: ReactNode;
 }
 
-export function Page({ title, under, back, onBack, aside, foot, notice, focused = true, className = "", scroll, children }: PageProps) {
+export function Page({ title, under, back, onBack, aside, foot, notice, focused = true, className = "", scroll, onKeyDown, children }: PageProps) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [first] = useState(focused);
   useEffect(() => {
     if (first) heading.current?.focus({ preventScroll: true });
   }, [first]);
   return (
-    <section className={`page ${className}`} data-talk="channel" aria-label={title}>
+    <section className={`page ${className}`} data-talk="channel" aria-label={title} onKeyDown={onKeyDown}>
       <header className="conversation-header page-header">
         {onBack !== null && (
           <button type="button" className="icon-button" onClick={onBack} aria-label={back}>

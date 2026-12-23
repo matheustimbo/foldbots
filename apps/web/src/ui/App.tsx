@@ -230,6 +230,10 @@ function Space() {
   /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[at, before], setAt] = useState<readonly [Route["at"], Route["at"] | null]>([route.at, null]);
   if (at !== route.at) setAt([route.at, at]);
+  // The page of a channel that was removed goes, and the focus with it.
+  useEffect(() => {
+    if (at === "home" && (before === "editChannel" || before === "newChannel") && document.activeElement === document.body) document.querySelector<HTMLElement>(".home h1[tabindex], .home [type=search]")?.focus({ preventScroll: true });
+  }, [at, before]);
   useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client.getState())), [client, memory]);
   useEffect(
     () =>
