@@ -113,9 +113,11 @@ fn slow_filter(lab: &mut Lab) {
 fn held_filter(lab: &mut Lab) -> PathBuf {
     let go = lab.root.join("tmp/go");
     let filter = lab.settings["tools"]["gitfilter"].as_str().expect("a path");
+    // The filter reads its list on its input, and dash gives a command left in the background an
+    // empty one before it reads `<&0`: so the filter takes a copy made before.
     let script = format!(
-        "trap : TERM\n'{filter}' \"$@\" <&0 &\nwhile [ ! -e '{}' ]; do sleep 0.05 </dev/null; done\n\
-         kill $!\nwait $!",
+        "trap : TERM\nexec 3<&0\n'{filter}' \"$@\" <&3 3<&- &\nexec 3<&-\n\
+         while [ ! -e '{}' ]; do sleep 0.05 </dev/null; done\nkill $!\nwait $!",
         go.display()
     );
     program(lab, "gitfilter", &script);
