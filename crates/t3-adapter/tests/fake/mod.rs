@@ -47,15 +47,24 @@ where
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();
+    tokio::spawn(accept(listener, http, socket));
+    Endpoint::parse(&format!("http://127.0.0.1:{port}")).expect("endpoint")
+}
+
+/// Serves on `listener` as [`serve`] does, until it is dropped, which closes every connection.
+pub async fn accept<H, S, F>(listener: TcpListener, http: H, socket: S)
+where
+    H: Fn(&str, &str) -> Reply + Send + Sync + 'static,
+    S: Fn(Socket) -> F + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+{
     let http = Arc::new(http);
     let socket: SocketHandler = Arc::new(move |ws| Box::pin(socket(ws)));
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let (http, socket) = (http.clone(), socket.clone());
-            tokio::spawn(async move { answer(stream, &*http, socket).await });
-        }
-    });
-    Endpoint::parse(&format!("http://127.0.0.1:{port}")).expect("endpoint")
+    let mut open = tokio::task::JoinSet::new();
+    while let Ok((stream, _)) = listener.accept().await {
+        let (http, socket) = (http.clone(), socket.clone());
+        open.spawn(async move { answer(stream, &*http, socket).await });
+    }
 }
 
 /// A fake whose ticket endpoint answers a ticket and whose `/ws` runs `socket`.

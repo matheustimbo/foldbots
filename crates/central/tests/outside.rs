@@ -53,7 +53,7 @@ async fn a_loopback_name_is_answered_when_no_proxy_passed_it_on_and_never_when_o
     for address in [Some(ADDRESS), None] {
         let (world, proxy) = at(address, limits(), Timing::default()).await;
         let port = world.addr().port();
-        let browser = Browser::let_in(&world, "browser").await;
+        let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
         for (host, port) in [
             (format!("127.0.0.1:{port}"), port),
             (format!("localhost:{port}"), port),
@@ -258,7 +258,9 @@ async fn whatever_came_through_funnel_is_refused_before_anything_else() {
         let own = world.addr().to_string();
         let owners = match address {
             Some(_) => Phone::let_in(&world, &proxy, "owner").await.headers(),
-            None => Browser::let_in(&world, "owner").await.headers(),
+            None => Browser::let_in(world.addr(), &world.socket(), "owner")
+                .await
+                .headers(),
         };
         let (_call, code) = Call::pair(&world.socket()).await;
         let mut said = vec![];
@@ -375,7 +377,7 @@ async fn the_cookie_of_the_outside_name_goes_over_tls_and_to_this_host_alone() {
         // Without the prefix any other server of the tailnet could have set it, and it counts for nothing.
         let bare = own.replace("__Host-", "");
         assert_eq!(knock_at(proxy.addr, &host, "phone", &bare).await, NO_ONE);
-        let here = Browser::let_in(&world, "laptop").await;
+        let here = Browser::let_in(world.addr(), &world.socket(), "laptop").await;
         let port = world.addr().port();
         assert!(here.cookie.starts_with(&format!("foldbots-{port}=")));
     }
@@ -409,7 +411,7 @@ async fn the_cookie_alone_counts_on_the_outside_name_and_never_on_a_loopback_nam
     let addr = world.addr();
     let (own, port) = (addr.to_string(), addr.port());
     let phone = Phone::let_in(&world, &proxy, "phone").await;
-    let laptop = Browser::let_in(&world, "laptop").await;
+    let laptop = Browser::let_in(world.addr(), &world.socket(), "laptop").await;
 
     let mut client = phone.connect(proxy.addr, "phone").await;
     let id = client.hello().await;
@@ -460,7 +462,7 @@ async fn by_the_outside_name_a_cookie_counts_only_beside_the_origin_of_its_page(
 #[tokio::test]
 async fn a_cookie_caught_on_the_loopback_opens_nothing_by_the_outside_name() {
     let (world, proxy) = outside().await;
-    let laptop = Browser::let_in(&world, "laptop").await;
+    let laptop = Browser::let_in(world.addr(), &world.socket(), "laptop").await;
     let as_outside = format!(
         "Origin: {ADDRESS}\r\nCookie: __Host-foldbots-443={}\r\n",
         laptop.token()
@@ -571,7 +573,7 @@ async fn until(holds: impl Fn() -> bool) {
 async fn the_list_says_which_way_each_device_came_in() {
     let (world, proxy) = outside().await;
     Phone::let_in(&world, &proxy, "phone").await;
-    Browser::let_in(&world, "laptop").await;
+    Browser::let_in(world.addr(), &world.socket(), "laptop").await;
     let ways: Vec<_> = list(&world)
         .await
         .into_iter()
@@ -711,7 +713,7 @@ async fn a_phone_that_showed_its_cookie_is_not_pushed_out_by_strangers() {
     };
     let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
     let phone = Phone::let_in(&world, &proxy, "phone").await;
-    let laptop = Browser::let_in(&world, "laptop").await;
+    let laptop = Browser::let_in(world.addr(), &world.socket(), "laptop").await;
     let gone = Phone::let_in(&world, &proxy, "gone").await;
     take_out(&world, "gone").await;
     let page = format!("Origin: {ADDRESS}\r\n");

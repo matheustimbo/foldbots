@@ -111,6 +111,7 @@ async fn a_listing_has_the_shape_the_engine_reads() {
                     thread_id: ThreadId::random(),
                     project_id: project.clone(),
                     title: String::new(),
+                    title_renamed: false,
                     model_selection: model(),
                     runtime_mode: t3_adapter::command::RuntimeMode::FullAccess,
                     interaction_mode: t3_adapter::command::InteractionMode::Default,
