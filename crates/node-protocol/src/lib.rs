@@ -58,6 +58,37 @@
 //! No real path of the computer, no credential, and no words of the node's: a refusal is one of
 //! [`No`], and the sentence that names places is on the node's own terminal. A folder is named from
 //! the owner's home on, with `/` between: `Projetos/cartazes`.
+//!
+//! # For whoever joins this to the port of the app's service
+//!
+//! The service of the app asks a computer through a port of its own (`crates/central/src/computer.rs`),
+//! which has fewer words than this page. There, `Cannot` and `NotMade` are **final**: the service tells
+//! the owner, ends what it wanted, and asks no more until the two meet again. `Away` is the one answer
+//! after which it asks again by itself. So:
+//!
+//! 1. **`forbid` goes first, with the real places, each time the node comes back.** The port has no
+//!    question for it, so the adapter sends it by itself on every new connection, before anything else,
+//!    and says that the computer is near only once it is answered `done`. Any other answer is asked again,
+//!    with the computer still away. The places are at least the folder of the service's store, and
+//!    whatever else of its own a bot must not write. An empty list unlocks the node and forbids
+//!    nothing: a bot can then be put in the folder of the store.
+//! 2. **The node keeps no `forbid` across its own restart**, and starts the kept bots before one comes. A
+//!    kept bot whose folder is now forbidden **runs until `forbid` arrives**, and is stopped by it. So the
+//!    adapter must see each restart, by the end of its connection, take the computer to be away at once,
+//!    and do rule 1 again: the port's `near` goes to `false` and back to `true`.
+//! 3. **`tooLong`, `unfinished` and `forbidFirst` are `Away`**, never `Cannot` or a `NotMade`. The first
+//!    two say that the step may be half done, and that asking again goes on with it. After `forbidFirst`,
+//!    rule 1 is done again too. As a `Cannot`, a `keep` that a slow disk held up would be told to the owner
+//!    as refused.
+//! 4. **`otherSettings` and `otherGeneration` do not say the state**, and the port's `IsThere` wants one.
+//!    The adapter asks `list` and gives the state that is there. When `list` has the bot no more, or
+//!    cannot say its state, the answer is `Away`. A state is never made up: for a bot said to be `Kept`
+//!    that it has nothing of, the service sends `stop`, and one said to be `Held` it takes back.
+//! 5. **A bot whose record is unreadable comes in `list` with no generation and no state**, and the port
+//!    has no place for one. Left out in silence, the service concludes that the computer does not have
+//!    the bot, and says so. The adapter leaves it out, and says on the terminal that the computer has it
+//!    and cannot read its record. The node says why on its own.
+//! 6. **`forgetting` is the port's `Leaving`**: `stop` is answered as done, and it cannot come back.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,8 +127,9 @@ pub const FORBIDDEN_MAX: usize = 16;
 pub enum Question {
     /// Absolute paths of the caller's own that no bot may work in, below or above. It only
     /// forbids: they join those told before, and none is ever taken off while the node runs. A bot
-    /// from the app that works in one stops running, and stays. With nothing to forbid, the list is
-    /// empty.
+    /// from the app that works in one stops running, and stays. When one of them could not be stopped
+    /// whole the others are stopped all the same, and the answer is the first failure: ask again. An
+    /// empty list is of a caller with no place of its own on this computer.
     Forbid {
         places: Vec<String>,
     },
@@ -310,7 +342,8 @@ pub enum No {
     /// It passed, or something of the computer's stands in its way, and it did not start.
     NotStarted,
     /// It did not end in time. A bot that was to be made is `undoing`, or gone. Anything else is as
-    /// `list` says. Ask again.
+    /// `list` says. Also when the node still looks for the folders that the owner's settings are linked
+    /// from, as in the first question about a large home. Ask again.
     TooLong,
     /// Something of it could not be removed or written yet. The bot is as `list` says. Ask again.
     Unfinished,
@@ -322,17 +355,19 @@ pub enum No {
 pub enum FolderProblem {
     /// It is not there, or the one that is to hold it is not.
     Missing,
-    /// It is there, and a new one was asked for.
+    /// A folder is there, and a new one was asked for.
     Exists,
     /// It is a folder of the first level of the home.
     TopFolder,
     /// A bot has it, or has one inside it or around it.
     TakenByBot,
-    /// The node gives it to no bot. A hidden name gets this whether it is there or not.
+    /// The node gives it to no bot, or what is there is no folder. A hidden name gets this whether it is
+    /// there or not.
     NotAllowed,
     /// It, or one around it, is another user's or can be written by one.
     OthersCanWrite,
-    /// No bot can work in it, for any other reason.
+    /// No bot can work in it, for any other reason. Every folder gets this in a home with more hidden
+    /// files than the node looks through.
     CannotWork,
 }
 
