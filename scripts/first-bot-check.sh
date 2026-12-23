@@ -2380,8 +2380,7 @@ update_and_setup_say_what_is_left_when_the_history_is_another() {
   own_git -C "$at/checkout" reset -q --hard origin/main
   run setup
   is 1
-  says "loses every conversation"
-  hides "git pull"
+  [[ "$said" == *"first-bot.sh update"*"loses every conversation"* ]] || die "it does not say first what keeps the conversations"
   # A new clone does not know the other history, so there is more that it could be.
   own_git clone -q --no-local "$at/published" "$at/cloned"
   script="$at/cloned/scripts/first-bot.sh"
@@ -2396,6 +2395,68 @@ update_and_setup_say_what_is_left_when_the_history_is_another() {
   run start
   is 0
   page_says '{"version":"2","said":[],"devices":[]}'
+  run stop
+  is 0
+}
+
+# The folder has a commit of the owner's own, from before the update.
+setup_over_a_commit_of_the_owner_says_what_keeps_the_conversations() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  run stop
+  is 0
+  echo mine >"$at/checkout/mine"
+  own_git -C "$at/checkout" add mine
+  own_git -C "$at/checkout" commit -q -m "the owner's"
+  own_git -C "$at/checkout" fetch -q
+  run setup
+  is 1
+  says "do not come one after the other"
+  [[ "$said" == *"first-bot.sh update"*"git pull --rebase"*"loses every conversation"* ]] || die "it does not say first what keeps the conversations"
+  # Each way that it says works.
+  run update --yes
+  is 0
+  says "You have the newest version"
+  own_git -C "$at/checkout" pull -q --rebase
+  run setup
+  is 0
+  run start
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The test is of a commit that only another clone has.
+setup_over_a_commit_of_another_clone_says_where_to_go_on() {
+  versions
+  local here="$script"
+  own_git clone -q "$at/published" "$at/other"
+  echo mine >"$at/other/mine"
+  own_git -C "$at/other" add mine
+  own_git -C "$at/other" commit -q -m "the owner's"
+  script="$at/other/scripts/first-bot.sh"
+  run setup
+  is 0
+  echo "a message of the owner" >"$test/v/1/central/said"
+  publish 2
+  script="$here"
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 1
+  says "cannot tell"
+  says "run setup from the folder that has it"
+  run update --yes
+  is 1
+  says "does not come after the one that runs"
+  script="$at/other/scripts/first-bot.sh"
+  run setup
+  is 0
+  run start
+  is 0
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
 }
