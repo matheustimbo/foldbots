@@ -120,11 +120,14 @@ async fn pending_authorizations_are_bounded_and_expired_ones_make_room() {
 
 /// A bot with as many engine calls running as it may have gets its next one refused at once, and
 /// another bot is not slowed by it.
-#[tokio::test(start_paused = true)]
-async fn a_bot_at_its_engine_bound_does_not_delay_another() {
+#[test]
+fn a_bot_at_its_engine_bound_does_not_delay_another() {
+    support::on_four_threads(other_bot_at_the_bound);
+}
+
+async fn other_bot_at_the_bound() {
     let mut lab = Lab::new(&strict_policy(1, 100));
-    lab.engine
-        .set_launch(support::LaunchMode::Slow(Duration::from_millis(800)));
+    let held = lab.engine.hold_launches();
     let green = lab.exit_socket("green");
     let blue = Client::new(&lab.exit_socket("blue"));
     let busy: Vec<_> = (0..broker::MAX_ENGINE_CALLS_PER_BOT)
@@ -159,16 +162,20 @@ async fn a_bot_at_its_engine_bound_does_not_delay_another() {
         lab.broker.decisions().last().map(|d| d.verdict),
         Some(Verdict::Refused(Reason::Busy))
     );
-    let started = tokio::time::Instant::now();
-    let other = blue
-        .tool("thread_read", json!({ "threadId": "t-blue" }))
-        .await;
+    // Green's launches run until the test lets them go, so a blue that waits for one of them, for
+    // however long, is not answered. A short pause of blue's own that waits for nobody is not seen:
+    // on a loaded machine nothing tells it from the machine.
+    let read_blue = blue.tool("thread_read", json!({ "threadId": "t-blue" }));
+    let other = support::within("blue's answer while green is at its bound", read_blue).await;
     assert!(other.allowed().is_some(), "{other:?}");
-    assert!(
-        started.elapsed() < Duration::from_millis(400),
-        "blue waited {:?}",
-        started.elapsed()
+    assert_eq!(
+        lab.engine
+            .launching
+            .load(std::sync::atomic::Ordering::SeqCst),
+        broker::MAX_ENGINE_CALLS_PER_BOT,
+        "green's launches ended before blue was answered"
     );
+    drop(held);
     for call in busy {
         assert!(call.await.expect("task").allowed().is_some());
     }
@@ -426,12 +433,15 @@ async fn a_slot_comes_back_after_a_hang_up_a_deadline_and_a_panic() {
 
 /// A launch refused as busy spends nothing: not the bot's budget, not the authorization it
 /// carried.
-#[tokio::test(start_paused = true)]
-async fn a_launch_refused_as_busy_spends_nothing() {
+#[test]
+fn a_launch_refused_as_busy_spends_nothing() {
+    support::on_four_threads(busy_launch);
+}
+
+async fn busy_launch() {
     let budget = u32::try_from(broker::MAX_ENGINE_CALLS_PER_BOT + 1).expect("fits");
     let mut lab = Lab::new(&strict_policy(1, budget));
-    lab.engine
-        .set_launch(support::LaunchMode::Slow(Duration::from_millis(800)));
+    let held = lab.engine.hold_launches();
     let socket = lab.exit_socket("green");
     let green = Client::new(&socket);
     let granted = own_launch("granted");
@@ -470,6 +480,7 @@ async fn a_launch_refused_as_busy_spends_nothing() {
             Some(Verdict::Refused(Reason::Busy))
         );
     }
+    drop(held);
     for call in busy {
         assert!(call.await.expect("task").allowed().is_some());
     }
