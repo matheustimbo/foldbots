@@ -75,13 +75,18 @@ test("the line around a field and the one of a pressed choice are told from what
   }
 });
 
-test("each theme names its scheme with only, so no browser repaints it, and light and dark change with the device", () => {
-  const [beforeLight, light] = css.split("@media (prefers-color-scheme: light) {");
-  const [dark, blue] = beforeLight.split("@media (prefers-color-scheme: dark) {");
-  assert.match(dark, /color-scheme: only dark;/);
-  assert.match(blue, /:root\[data-dark="blue"\] \{[^}]*--fb-color-list-background: #0F1521;/);
-  assert.match(light, /:root \{[^}]*color-scheme: only light;/);
+test("each theme names its scheme with only, so no browser repaints it, and is chosen by the page's own mark", () => {
+  const rule = (selector) => css.split(`\n${selector} {\n`)[1]?.split("}")[0] ?? "";
+  assert.match(rule(':root,\n[data-theme="dark"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #17151B;/);
+  assert.match(rule('[data-theme="blue"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #0F1521;/);
+  assert.match(rule('[data-theme="light"]'), /color-scheme: only light;[^]*--fb-color-list-background: #EAEBEE;/);
   assert.doesNotMatch(css, /^\s*color-scheme: (?!only )/m);
+});
+
+test("the device's own scheme colours the page only until the page says its theme", () => {
+  const medias = css.split("@media ").slice(1);
+  assert.equal(medias.length, 1);
+  assert.match(medias[0], /^\(prefers-color-scheme: light\) \{\n {2}:root:not\(\[data-theme\]\) \{[^}]*color-scheme: only light;[^}]*\}\n\}/);
 });
 
 test("no text style is below the minimum size, and every size follows the reader's font size", () => {
