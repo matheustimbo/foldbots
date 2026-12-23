@@ -2152,6 +2152,104 @@ back_killed_once_the_version_from_before_has_its_name() {
   is 0
 }
 
+# A hand put something else in the place of the clone, and it leads to another repository of the owner's. No
+# death does that. Nothing of the other one may change.
+beside_a_repository() {
+  local beside="$at/beside" before
+  talked
+  own_git clone -q "$at/published" "$beside"
+  echo "changed, and in no commit" >"$beside/tag"
+  echo "in no commit" >"$beside/notes"
+  mkdir "$beside/.cache" "$beside/dist"
+  echo "ignored" >"$beside/dist/.env"
+  publish 2
+  "$1" "$test/update/source" "$beside"
+  before="$(whole "$beside")"
+  run update --yes
+  [ "$before" = "$(whole "$beside")" ] || die "the other repository changed: $(diff <(echo "$before") <(whole "$beside"))"
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ ! -L "$test/update/source" ] && [ -d "$test/update/source/.git" ] || die "the clone was not made again"
+  run stop
+  is 0
+}
+is_a_link() { ln -s "$2" "$1"; }
+has_a_link_for_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git"; ln -s "$2/.git" "$1/.git"; }
+has_a_file_for_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git"; echo "gitdir: $2/.git" >"$1/.git"; }
+shares_its_git() { own_git clone -q "$at/published" "$1"; echo "$2/.git" >"$1/.git/commondir"; }
+has_a_link_in_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git/refs"; ln -s "$2/.git/refs" "$1/.git/refs"; }
+update_with_a_link_for_a_clone_stays_out_of_the_other_repository() { beside_a_repository is_a_link; }
+update_with_a_link_for_git_stays_out_of_the_other_repository() { beside_a_repository has_a_link_for_git; }
+update_with_a_file_for_git_stays_out_of_the_other_repository() { beside_a_repository has_a_file_for_git; }
+update_with_a_shared_git_stays_out_of_the_other_repository() { beside_a_repository shares_its_git; }
+update_with_a_link_in_git_stays_out_of_the_other_repository() { beside_a_repository has_a_link_in_git; }
+
+# As a power cut leaves them: each file is there, with nothing in it.
+emptied_objects() { find "$test/update/source/.git/objects" -type f -exec chmod u+w {} + -exec truncate -s 0 {} +; }
+# The clone lost what is in it, and still says which commit it is at.
+update_makes_a_broken_clone_again() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  publish 3
+  emptied_objects
+  # It says no more than what is so: here the address is what fails.
+  mv "$at/published" "$at/away"
+  run update --yes
+  is 1
+  says "could not be fetched from $at/published into $test/update/source"
+  mv "$at/away" "$at/published"
+  run update --yes
+  is 0
+  emptied_objects
+  publish 4
+  run update --yes
+  is 0
+  page_says "{\"version\":\"4\",$all_of_it"
+  run stop
+  is 0
+  # A link that leads nowhere is no clone either.
+  rm -rf "$test/update/source"
+  ln -s "$at/nowhere" "$test/update/source"
+  publish 5
+  run update --yes
+  is 0
+  [ ! -e "$at/nowhere" ] || die "it wrote where the link leads"
+  run stop
+  is 0
+}
+
+# The power goes while a clone that is of no use is deleted: what is left of it is not where the clone is.
+update_killed_while_it_deletes_a_clone() {
+  talked
+  publish 2
+  own_git clone -q "$at/published" "$test/update/source"
+  : >"$test/update/source/.git/HEAD"
+  cat >"$at/path/rm" <<END
+#!/bin/bash
+for last; do :; done
+case "\$last" in
+  */update/source | */update/source.old) [ ! -e "\$last" ] || { touch "$at/orders/rm-began"; sleep 600; } ;;
+esac
+exec /usr/bin/rm "\$@"
+END
+  chmod 755 "$at/path/rm"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$at/orders/rm-began"
+  all_gone
+  /usr/bin/rm "$at/path/rm"
+  [ ! -e "$test/update/source" ] || die "half a clone is where the clone is"
+  run start
+  is 0
+  run update --yes
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ ! -e "$test/update/source.old" ] || die "what was left of the clone is still there"
+  run stop
+  is 0
+}
+
 # --- All of them, at once --------------------------------------------------------------------------
 
 cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back)_' | grep -vxE 'stop_tests|clean_lab' || true)"

@@ -248,21 +248,36 @@ in_source() {
     -c protocol.https.allow=always -c protocol.file.allow=always -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"
 }
 
-fetch() {
-  local address="$1" branch="$2"
-  # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
-  [ ! -d "$source/.git" ] || find "$source/.git" -name '*.lock' -type f -delete
-  if ! in_source rev-parse --git-dir >/dev/null 2>&1; then
-    drop_source
-    plain_git init -q -- "$source"
-  fi
-  in_source fetch -q --no-tags --no-write-fetch-head -- "$address" "+refs/heads/$branch:refs/remotes/new"
+# Whether what is in the place of the clone is a clone of this script's, and all of it is there. git makes no
+# link in a repository, and no file that sends it to another one. With one of these it would act on that other.
+is_our_clone() {
+  [ ! -L "$source" ] && [ -d "$source/.git" ] && [ ! -e "$source/.git/commondir" ] &&
+    [ -z "$(find "$source/.git" -type l -print -quit)" ] && in_source rev-parse --git-dir >/dev/null 2>&1
 }
+
+make_clone() { drop_source && plain_git init -q -- "$source"; }
+
+fetch() {
+  local code=0
+  if is_our_clone; then
+    # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
+    find "$source/.git" -name '*.lock' -type f -delete
+  else
+    make_clone || return 1
+  fi
+  fetch_once "$@" || code=$?
+  # One that a signal ended says nothing of the clone.
+  if [ "$code" = 0 ] || [ "$code" -gt 128 ]; then return "$code"; fi
+  ! in_source fsck --no-progress --no-dangling || return "$code"
+  echo "The clone in $source is broken. It is made again."
+  make_clone && fetch_once "$@"
+}
+fetch_once() { in_source fetch -q --no-tags --no-write-fetch-head -- "$1" "+refs/heads/$2:refs/remotes/new"; }
 
 # In one step, so that what a death in the middle leaves is not taken for a clone.
 drop_source() {
   rm -rf -- "${updates:?}/source.old"
-  [ ! -e "$source" ] || mv -T -- "$source" "$updates/source.old"
+  if [ -e "$source" ] || [ -L "$source" ]; then mv -T -- "$source" "$updates/source.old" || return 1; fi
   rm -rf -- "${updates:?}/source.old"
 }
 
@@ -328,7 +343,7 @@ update() {
   : >"$log"
   heed fetch "$address" "$branch" || {
     last_lines update 5 >&2
-    nothing_changed "It could not be fetched from $address. git's own words are above."
+    nothing_changed "It could not be fetched from $address into $source. git's own words are above."
   }
   step fetched
   commit="$(in_source rev-parse -q --verify refs/remotes/new)"
