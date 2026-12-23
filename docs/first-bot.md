@@ -188,7 +188,7 @@ The page loses its connection and comes back by itself. The half story stays, wi
 scripts/first-bot.sh status
 ```
 
-It says which of the three parts run, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
+It says which of the three parts run, and the updater beside them, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
 
 | What you see | Likely cause, and what to do |
 |---|---|
@@ -202,6 +202,7 @@ It says which of the three parts run, and shows the last lines of each log. T3 C
 | A session of the bot ends while you use your own Claude Code | Your Claude Code renewed the login. Write to the bot again. |
 | T3 Code's log says `Claude Agent CLI health check failed` or `keep-awake sleep inhibitor stopped` | Nothing is wrong. The first is on purpose: this T3 Code must not find your own Claude Code. |
 | `start` says that a port is in use | It says which one, and how to use another. |
+| `the updater: not running` | Everything else works. Run `start`: it brings the updater back and touches nothing else. |
 
 The whole logs are in `~/foldbots-test/logs`.
 
@@ -247,7 +248,7 @@ scripts/first-bot.sh update
 It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
-2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and you have to ask it again. The page connects by itself. Load it again to get the new page.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it. The page connects by itself. Load it again to get the new page.
 
 At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
@@ -258,6 +259,8 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 `update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does.
 
 The other commands act on the version that runs, whatever is in this folder.
+
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. No page of the app asks it yet: until one does, type `update`.
 
 ## 11. Go back
 
@@ -271,7 +274,7 @@ This brings back the version from before the last update, with the conversations
 - What the bots did in their folders stays, so the files can be ahead of the conversation.
 - Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
 
-Only the last version is kept, so you can go back once. What you left stays on the disk until the next `update`, which brings the newest version again.
+Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until the next `update`, which brings the newest version again.
 
 ## What is not proven
 
