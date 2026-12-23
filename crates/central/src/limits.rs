@@ -100,6 +100,9 @@ pub struct Limits {
     pub gone_remembered: usize,
     /// How long it remembers them, counted while the service runs.
     pub remember_gone: Duration,
+    /// How long the door remembers a credential that was just replaced, to tell its device to ask again. A page
+    /// waits 15 seconds for an answer, so what it asks after that brings the new one.
+    pub replaced_for: Duration,
     /// How long a browser keeps the cookie, from when it was last set.
     pub cookie_life: Duration,
     /// Bytes in the body of `POST /pair` and of `POST /session`.
@@ -161,6 +164,7 @@ impl Default for Limits {
             device_seen_every: HOUR,
             gone_remembered: 32,
             remember_gone: 30 * DAY,
+            replaced_for: Duration::from_secs(20),
             cookie_life: 400 * DAY,
             entry_body: 1 << 10,
             entries: 16,
@@ -188,6 +192,8 @@ pub struct Timing {
     pub asks_within: Duration,
     /// How long a request may take to arrive, from its first byte on.
     pub request_within: Duration,
+    /// How long one that came whole may wait for its answer, when the service has much to do.
+    pub answered_within: Duration,
     /// How long no byte moves to or from a client before the service sends a WebSocket ping.
     pub ping_after: Duration,
     /// How long it then waits for a byte to move before it closes the connection as `silent`.
@@ -217,6 +223,7 @@ impl Default for Timing {
             tick: Duration::from_secs(10),
             asks_within: Duration::from_secs(15),
             request_within: Duration::from_secs(5),
+            answered_within: Duration::from_secs(60),
             ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
             give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
             takes_within: Duration::from_secs(30),

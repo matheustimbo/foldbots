@@ -71,6 +71,9 @@ run setup
 run start
 first_link="$link"
 [ -n "$first_link" ] || fail "start printed no link"
+# The page's service lists itself below its home: the test's own, and not that of whoever runs this.
+listed="$LAB/test/central/.local/state/foldbots/running"
+[ "$(find "$listed" -type l | wc -l)" = 1 ] || fail "the page's service is not in the test's own list"
 env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$root/scripts/first-bot.sh" "$chromium" \
   <<<"$first_link" 2>&1 | tee "$LAB/said/page.txt" ||
   {
@@ -104,6 +107,7 @@ found="$(on_command_lines)$(search)"
 [ -z "$found" ] || fail "a secret is in: $found"
 
 run stop
+[ -z "$(find "$listed" -type l)" ] || fail "a service that was stopped is still in the list"
 found="$(search)"
 [ -z "$found" ] || fail "a secret is in: $found"
 echo "No file, log or output of the test holds the login, a session or a link's code, but the files that are for them."

@@ -648,6 +648,8 @@ const flows = {
         [`${origin.replace("http", "ws")}/service`, SUBPROTOCOL, `${CLIENT_KEY_PREFIX}${key}`],
       );
     assert.equal(await opens(own), true, "from the service's own page it opens");
+    // The first proves the door: another port is the same site, so the browser sends the owner's cookie along. To the second
+    // it sends none (`SameSite=Strict`), which alone would keep it out: that one is here for what its page says and does.
     for (const host of ["127.0.0.1", "localhost"]) {
       const before = wire.taken;
       const page = await newPage(own.context());

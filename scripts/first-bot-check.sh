@@ -327,6 +327,48 @@ setup_makes_a_copy_that_stands_alone() {
   mv "$at/first" "$at/gone"
   own_git -C "$test/bots/lia/project" fsck --full >/dev/null 2>&1 || die "the copy needs the original's objects"
 }
+# Setup in a copy of this repository where every program was built before, and today's build makes those
+# of the packages that the real task names, as cargo has them. `mise` is made up, and $1 is one more
+# program that it does not make. An older program that got through ran in every rehearsal of a day.
+set_up_from_a_build() {
+  local repo="$at/repo" name
+  mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
+  cp scripts/first-bot.sh "$repo/scripts/"
+  cp -R "$at/built/web" "$repo/apps/web/dist"
+  printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
+  for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
+  # shellcheck disable=SC2016 # It is JavaScript.
+  cargo metadata --no-deps --locked --format-version 1 | "$node" -e '
+    const task = /\[tasks\.first-bot-build\][^]*?"(cargo build [^"]*)"/.exec(require("fs").readFileSync("mise.toml", "utf8"))[1];
+    const named = [...task.matchAll(/ -p (\S+)/g)].map(([, name]) => name);
+    for (const { name, targets } of JSON.parse(require("fs").readFileSync(0, "utf8")).packages)
+      for (const { kind, name: program } of targets)
+        if (named.includes(name) && kind.includes("bin")) console.log(program);' | grep -vxF -- "$1" >"$at/orders/made"
+  # shellcheck disable=SC2016 # They are for the made-up program.
+  printf '#!/bin/bash\n[ "$*" = "run first-bot-build" ] || exit 1\nwhile read -r name; do echo new >"target/release/$name"; done <%q\n' \
+    "$at/orders/made" >"$at/path/mise"
+  chmod 755 "$at/path/mise" "$repo/scripts/fetch-t3.sh"
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_BUILT= "$repo/scripts/first-bot.sh" setup 2>&1 </dev/null)" || code=$?
+  printf '$ setup (%s)\n%s\n' "$code" "$said"
+}
+
+setup_takes_the_programs_of_todays_build() {
+  local name
+  set_up_from_a_build none
+  is 0
+  for name in $(cd "$at/built/bin" && ls); do
+    [ "$(cat "$test/bin/$name")" = new ] || die "$name is of an older build"
+  done
+}
+
+setup_refuses_a_program_its_build_did_not_make() {
+  set_up_from_a_build foldbots-server
+  is 1
+  says "The build made no foldbots-server"
+  [ ! -e "$test/bin/foldbots-server" ] || die "it took the one of an older build"
+}
+
 
 setup_takes_no_program_but_claude_code() {
   local leads_to
@@ -731,6 +773,9 @@ start_gives_the_engine_nothing_of_the_owner() {
   for piece in engine node server; do
     ! grep -qaF -e OWNERS_OWN -e ANTHROPIC_BASE_URL "/proc/$(pid "$piece")/environ" || die "$piece has the owner's environment"
   done
+  # It lists itself below its home, and a command looks for it there. Neither may be the owner's.
+  [ "$(sort -u "$at/orders/server-home")" = "pair $test/central"$'\n'"serve $test/central" ] ||
+    die "the page's service has another home: $(cat "$at/orders/server-home")"
   run stop
   is 0
 }

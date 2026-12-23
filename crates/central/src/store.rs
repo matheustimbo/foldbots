@@ -526,6 +526,14 @@ mod tests {
             [],
         )
         .expect("a device");
+        // One that left is a device still, for as long as it is told why.
+        sql.execute_batch(
+            "INSERT INTO clients VALUES ('e', x'03', 0, 0);
+             INSERT INTO devices
+               (client_id, name, token, added_at, seen_at, seen, way, noticed, gone, gone_age)
+             VALUES ('e', 'phone', x'08', '', '', 0, 'thisComputer', 1, 'removed', 0)",
+        )
+        .expect("a device that left");
         migrate(&mut sql, MIGRATIONS, &|| ()).expect("this version");
         let text =
             |of: &str| -> Option<String> { sql.query_row(of, [], |r| r.get(0)).expect("a row") };
@@ -541,7 +549,7 @@ mod tests {
         let kept = text("SELECT group_concat(command_id || ' ' || at) FROM commands");
         assert_eq!(kept.as_deref(), Some("post 0"));
         let clients = text("SELECT group_concat(client_id || ' ' || remembered) FROM clients");
-        assert_eq!(clients.as_deref(), Some("c 1"));
+        assert_eq!(clients.as_deref(), Some("c 1,e 0"));
     }
 
     /// Makes `lab`'s store the one version 2 of the service wrote.

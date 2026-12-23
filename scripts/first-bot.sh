@@ -575,19 +575,26 @@ place_folder() {
 
 build() {
   local from="$root/target/release" name engine web="$root/apps/web/dist"
+  local programs=(foldbots-node foldbots-server foldbots-launch foldbots-gitfilter jail-entry)
   if [ -n "$built" ]; then
     from="$built/bin" engine="$built/engine-program" web="$built/web"
   else
     say "Building the programs and the page. The first time takes several minutes..."
+    # Cargo puts back in an instant what it has built and is still right. So what is not there after the
+    # build, this build did not make: an older one would else run in its place, and nobody would know.
+    rm -f -- "${programs[@]/#/$from/}"
     (cd "$root" && mise run first-bot-build) >"$folder/logs/build.log" 2>&1 || {
       last_lines build 25 >&2
       fail "The build failed. Its last lines are above, and all of them in $folder/logs/build.log"
     }
+    for name in "${programs[@]}"; do
+      [ -f "$from/$name" ] || fail "The build made no $name, and this test does not run without it. Nothing was started. This is a mistake in this repository, and not in your computer: tell whoever looks after it."
+    done
     say "Getting T3 Code 0.1.17, and checking that it is the one this repository names..."
     engine="$("$root/scripts/fetch-t3.sh")" || fail "T3 Code could not be downloaded or is not the right one. The reason is above."
     engine="$(dirname -- "$engine")"
   fi
-  for name in foldbots-node foldbots-server foldbots-launch foldbots-gitfilter jail-entry; do
+  for name in "${programs[@]}"; do
     place "$from/$name" "$folder/bin/$name"
   done
   place_folder "$web" "$folder/web"
@@ -866,8 +873,10 @@ session() {
   mv -fT -- "$file.new" "$file"
 }
 
+# The page's service lists itself below its home while it runs, and `pair` looks there. So both have one
+# in the test folder: nothing is written in the owner's, and no service of theirs is found.
 start_server() {
-  launch server "$folder/bin/foldbots-server" --config "$folder/central.json"
+  launch server HOME="$folder/central" "$folder/bin/foldbots-server" --config "$folder/central.json"
   began server '^listening on '
 }
 
@@ -878,7 +887,7 @@ make_link() {
   local words="$folder/pids/link.words" line=
   rm -f -- "$words"
   mkfifo "$words"
-  (apart "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
+  (apart HOME="$folder/central" "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
   exec 3<"$words"
   rm -f -- "$words"
   IFS= read -r -t 30 line <&3 || true

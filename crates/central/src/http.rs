@@ -204,6 +204,8 @@ pub(crate) enum Stage {
     /// No byte of it came.
     Silent,
     Arriving,
+    /// All of it came, and the service is at it.
+    Arrived,
     /// It got an answer that is not what it asked for.
     Refused,
     /// It got the file it asked for, or its WebSocket.
@@ -211,6 +213,10 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
+    pub fn has_arrived(self) -> bool {
+        !matches!(self, Self::Silent | Self::Arriving)
+    }
+
     pub fn is_answered(self) -> bool {
         matches!(self, Self::Refused | Self::Given)
     }
