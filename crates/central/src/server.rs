@@ -3,12 +3,14 @@
 use crate::Clock;
 use crate::bots::Bots;
 use crate::called::Called;
+use crate::computer::{Computer, OutOfReach};
 use crate::control;
-use crate::core::{Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
+use crate::core::{Around, Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
 use crate::courier::{Reports, carry};
 use crate::devices::Asks;
 use crate::engine::Engine;
 use crate::entry::{self, Refused};
+use crate::errands;
 use crate::http::{self, Answer, Heard, Route, Stage};
 use crate::limits::{Bucket, Limits, Timing};
 use crate::origin::Address;
@@ -21,8 +23,8 @@ use crate::store::{Store, StoreError};
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
-    CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, EntryRefusal, PairAnswer,
-    PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
+    Ability, CLIENT_KEY_PREFIX, ClientId, CloseReason, Command, CommandEnvelope, EntryRefusal,
+    PairAnswer, PairRequest, SUBPROTOCOL, SessionRequest, is_blank,
 };
 use futures_util::future::FusedFuture;
 use futures_util::stream::{SplitSink, SplitStream};
@@ -44,7 +46,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
@@ -68,6 +70,8 @@ pub struct Options {
     /// The bots the space is to have, and the only ones the engine hears of. `None` leaves the space
     /// as it is, and serves every bot it has.
     pub bots: Option<Bots>,
+    /// The computer the bots work on, for the owner to make one from the app.
+    pub computer: Arc<dyn Computer>,
     pub limits: Limits,
     pub timing: Timing,
     /// Called on the core's thread at each step of each unit of work, for tests of crashes.
@@ -81,6 +85,7 @@ impl Options {
             web: None,
             address: None,
             bots: None,
+            computer: Arc::new(OutOfReach),
             limits: Limits::default(),
             timing: Timing::default(),
             on_step: None,
@@ -109,6 +114,8 @@ pub struct Central {
     shared: Arc<Shared>,
     stop: watch::Sender<bool>,
     listening: tokio::task::JoinHandle<()>,
+    /// The tasks that hand things to the engine, and those that ask the computer. They end by `stop`.
+    beside: [tokio::task::JoinHandle<()>; 2],
     around: JoinSet<()>,
     core: std::thread::JoinHandle<()>,
     core_ended: oneshot::Receiver<()>,
@@ -125,6 +132,20 @@ pub async fn serve<E: Engine>(
     serve_on(socket, store, options, engine).await
 }
 
+/// The parts of contract version 5 that work with this computer. The service does its part of these two
+/// alone, and the second takes the first.
+fn abilities(computer: &dyn Computer) -> Vec<Ability> {
+    let can = computer.abilities();
+    let mut works = vec![];
+    for ability in [Ability::MakeBots, Ability::ExistingFolders] {
+        if !can.contains(&ability) {
+            break;
+        }
+        works.push(ability);
+    }
+    works
+}
+
 /// As [`serve`], with the control socket already had: a program takes it before it opens the store.
 pub(crate) async fn serve_on<E: Engine>(
     socket: control::Socket,
@@ -137,6 +158,7 @@ pub(crate) async fn serve_on<E: Engine>(
         web,
         address,
         bots,
+        computer,
         limits,
         timing,
         on_step,
@@ -145,12 +167,15 @@ pub(crate) async fn serve_on<E: Engine>(
         return Err(ServeError::NotLoopback(listen));
     }
     let clock = store.clock.clone();
+    let (errands, asked) = mpsc::unbounded_channel();
+    let (joined, mut joins) = mpsc::unbounded_channel();
     let core = Core::start(
         store,
         bots.as_ref(),
+        abilities(&*computer),
         address,
-        limits,
-        timing,
+        (limits, timing),
+        Around { errands, joined },
         on_step as Option<OnStep>,
     )?;
     let shared = core.shared.clone();
@@ -171,9 +196,29 @@ pub(crate) async fn serve_on<E: Engine>(
     let reports = Reports::new(shared.clone());
     let engine = Arc::new(engine(reports.clone()));
     let mut around = JoinSet::new();
-    for bot in shared.served.keys() {
-        around.spawn(carry(shared.clone(), engine.clone(), bot.clone()));
+    let mut carrying = JoinSet::new();
+    for (bot, _) in reports.bots() {
+        carrying.spawn(carry(shared.clone(), engine.clone(), bot));
     }
+    let (stop, stopped) = watch::channel(false);
+    let (carried, mut stops) = (shared.clone(), stopped.clone());
+    let carrying = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(bot) = joins.recv() => {
+                    carrying.spawn(carry(carried.clone(), engine.clone(), bot));
+                }
+                _ = stops.wait_for(|stop| *stop) => break,
+            }
+        }
+        carrying.shutdown().await;
+    });
+    let asking = tokio::spawn(errands::run(
+        shared.clone(),
+        computer,
+        asked,
+        stopped.clone(),
+    ));
     around.spawn(control::serve(
         socket,
         control::Site { addr, page },
@@ -188,7 +233,6 @@ pub(crate) async fn serve_on<E: Engine>(
             }
         }
     });
-    let (stop, stopped) = watch::channel(false);
     let door = Arc::new(Door {
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
         refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
@@ -207,6 +251,7 @@ pub(crate) async fn serve_on<E: Engine>(
         shared,
         stop,
         listening,
+        beside: [carrying, asking],
         around,
         core,
         core_ended,
@@ -249,6 +294,9 @@ impl Central {
     pub async fn stop(mut self) {
         self.stop.send_replace(true);
         (&mut self.listening).await.ok();
+        for beside in &mut self.beside {
+            beside.await.ok();
+        }
         self.around.shutdown().await;
         self.shared.queue.close();
         tokio::task::spawn_blocking(move || self.core.join().ok())

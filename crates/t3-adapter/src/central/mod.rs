@@ -154,16 +154,16 @@ impl Plan {
         for (bot, channels) in reports.bots() {
             let place = self
                 .bots
-                .remove(bot)
-                .and_then(|planned| place(bot, channels, planned));
+                .remove(&bot)
+                .and_then(|planned| place(&bot, &channels, planned));
             let Some(place) = place else {
-                let (bot, reports) = (bot.clone(), reports.clone());
+                let reports = reports.clone();
                 tasks.spawn(async move { pause(bot, reports).await });
                 continue;
             };
             let place = Arc::new(place);
             tasks.spawn(follow::follow(link.clone(), place.clone(), reports.clone()));
-            places.insert(bot.clone(), place);
+            places.insert(bot, place);
         }
         Connector {
             link,

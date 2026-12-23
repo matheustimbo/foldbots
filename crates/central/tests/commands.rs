@@ -5,7 +5,7 @@
 mod support;
 
 use central::engine::{Answer, Ask, Asked, AskedQuestion, Body, Ended, Report};
-use central::{Limits, Timing};
+use central::{Limits, SeedChannel, Timing};
 use client_contract::*;
 use std::time::Duration;
 use support::client::*;
@@ -57,7 +57,7 @@ async fn hello_serves_version_two_and_newer_and_closes_on_an_older_one() {
         let Reply::Welcome(w) = client.ask(hello(served)).await else {
             panic!("not welcomed");
         };
-        assert_eq!((w.contract_version, w.oldest_contract_version), (4, 2));
+        assert_eq!((w.contract_version, w.oldest_contract_version), (5, 2));
     }
     let mut old = world.stranger("old").await;
     let reply = old.ask(hello(1)).await;
@@ -1090,46 +1090,95 @@ async fn a_version_two_client_is_served_as_before() {
     assert_eq!(old.ask(post("ch_bento", "hi")).await, ACCEPTED);
 }
 
-/// Nobody is told version 5 yet. A device whose client is built from it hears 4, reads a state that
-/// says nothing of what version 5 adds, and has an answer to every command of it, on a connection
-/// that stays.
+/// A service with no computer to ask, as the program is today, says that it speaks version 5 and lists
+/// nothing that a client could make. Every command that takes an ability gets `notOffered`, as the contract
+/// says of one that is not listed, on a connection that stays.
 #[tokio::test]
-async fn a_client_of_version_five_hears_that_nothing_of_it_works() {
+async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     let world = World::new().await;
     let mut client = world.stranger("new").await;
     let Reply::Welcome(w) = client.ask(hello(5)).await else {
         panic!("not welcomed");
     };
-    assert_eq!(w.contract_version, 4);
-    let state = serde_json::to_value(client.state().await).expect("json");
-    for member in [
-        "spaces",
-        "removedBots",
-        "olderRemovedBots",
-        "removedBotNotices",
-        "olderRemovedBotNotices",
-        "hadBots",
-        "computer",
-        "abilities",
-    ] {
-        assert_eq!(state.get(member), None, "{member}");
-    }
+    assert_eq!(w.contract_version, 5);
+    let state = client.state().await;
+    assert_eq!(state.abilities, Some(list(vec![])));
+    assert_eq!(state.computer, None);
+    assert_eq!(state.had_bots, Some(true));
     let before = client.state().await.position;
     for command in commands_of_version_five() {
         let shown = format!("{command:?}");
-        let refused = client.ask(command).await;
-        assert_eq!(refused, rejected(Why::UnknownCommand), "{shown}");
+        let why = match command {
+            // These take no ability, and name what this space does not have.
+            Command::NoticeBots(_)
+            | Command::ReadFolderNotices(_)
+            | Command::ReadRemovedBotNotices(_) => Why::NotFound,
+            _ => Why::NotOffered,
+        };
+        assert_eq!(client.ask(command).await, rejected(why), "{shown}");
     }
     assert_eq!(client.state().await.position, before);
-    // The name of a bot is ignored, as an older service does with a field it does not know.
-    let Command::PostMessage(message) = post("ch_bento", "hi") else {
+}
+
+fn post_to(channel: &str, to: Vec<BotId>) -> Command {
+    let Command::PostMessage(message) = post(channel, "hi") else {
         panic!("not a message");
     };
-    let named = Command::PostMessage(PostMessage {
-        to: Some(List::new(vec![BotId("bot_lola".into())]).expect("one bot")),
+    Command::PostMessage(PostMessage {
+        to: Some(list(to)),
         ..message
+    })
+}
+
+#[tokio::test]
+async fn a_message_goes_to_the_bots_it_names_and_to_all_when_it_names_none() {
+    let mut seed = seed();
+    seed.channels.push(SeedChannel {
+        channel_id: ch("ch_both"),
+        name: Some(text("Release")),
+        bots: vec![lola(), bento()],
+        history: vec![],
+        read_up_to: None,
     });
-    assert_eq!(client.ask(named).await, ACCEPTED);
+    let world = World::with(seed, Limits::default(), Timing::default()).await;
+    let mut client = world.client("web").await;
+    let got = |taken: &[central::engine::Delivery]| -> Vec<BotId> {
+        let mut bots: Vec<_> = taken.iter().map(|d| d.bot.clone()).collect();
+        bots.sort_by(|a, b| a.0.cmp(&b.0));
+        bots
+    };
+    assert_eq!(client.ask(post_to("ch_both", vec![lola()])).await, ACCEPTED);
+    assert_eq!(got(&world.hand.wait(1).await), [lola()]);
+    assert_eq!(client.ask(post_to("ch_both", vec![])).await, ACCEPTED);
+    let taken = world.hand.wait(3).await;
+    assert_eq!(got(&taken[1..]), [bento(), lola()]);
+    for to in [vec![lola(), lola()], vec![BotId("bot_max".into())]] {
+        let refused = client.ask(post_to("ch_both", to)).await;
+        assert_eq!(refused, rejected(Why::Invalid));
+    }
+    let not_there = client.ask(post_to("ch_bento", vec![lola()])).await;
+    assert_eq!(not_there, rejected(Why::Invalid));
+    assert_eq!(world.hand.taken().len(), 3);
+}
+
+#[tokio::test]
+async fn an_owner_ahead_of_a_paused_bot_by_too_much_hears_that_its_messages_wait() {
+    let limits = Limits {
+        deliveries_waiting: 1,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, Timing::default()).await;
+    world.hand.down(true);
+    let paused = Report::Activity(BotActivity::Paused);
+    world.report(paused).await.expect("taken");
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask(post("ch_bento", "1")).await, ACCEPTED);
+    let again = envelope(post("ch_bento", "2"));
+    assert_eq!(client.ask_with(&again).await, rejected(Why::WaitingFull));
+    // The same id stays refused, once there is room too.
+    world.hand.down(false);
+    world.hand.wait(1).await;
+    assert_eq!(client.ask_with(&again).await, rejected(Why::WaitingFull));
 }
 
 #[tokio::test]
