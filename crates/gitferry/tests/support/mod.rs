@@ -18,6 +18,24 @@ use broker::{BranchName, Charge, CommitId, Import, Imported, Publish, Published,
 use gitferry::{Caller, Error, Limits, Settings, ferry};
 use node::BotId;
 
+/// How long, in seconds, a wrapped git or a remote's hook holds when nothing stops it. Far past
+/// every deadline here, so a call that returns sooner stopped it.
+pub const HOLD: u64 = 120;
+
+/// How late a stop may be noticed, or a call return, on a loaded machine. Counted from the moment
+/// the stop was due, so how long the lab took to get there is not in it.
+pub const LATE: Duration = Duration::from_secs(10);
+
+/// Makes `attempt` with more and more time until it reaches the step under test. An import's checks
+/// and a push run many gits before it, and how long those take is the machine's business: an
+/// attempt whose deadline came before the step shows nothing about it, and returns `None`. Only
+/// that may: once the step is reached, what the call does is judged.
+pub fn once_reached<T>(attempt: impl Fn(Duration) -> Option<T>) -> T {
+    (1..=6)
+        .find_map(|doubled| attempt(Duration::from_secs(1 << doubled)))
+        .expect("no attempt reached the step under test")
+}
+
 mod hostile;
 pub mod wired;
 

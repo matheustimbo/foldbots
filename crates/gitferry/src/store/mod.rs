@@ -114,6 +114,8 @@ pub(crate) struct Staging {
     moved: File,
     _lock: File,
     shared: Shared,
+    /// [`ANOTHER_IMPORT`], but in a test that must not depend on how fast the other one is.
+    another_import: Duration,
 }
 
 impl Staging {
@@ -158,6 +160,7 @@ impl Staging {
             moved,
             _lock: lock,
             shared,
+            another_import: ANOTHER_IMPORT,
         })
     }
 
@@ -211,7 +214,7 @@ impl Staging {
                 Err(error)
                     if error.kind() == std::io::ErrorKind::AlreadyExists
                         && !file.ends_with(".idx")
-                        && waited_for(&idx, whole) =>
+                        && waited_for(&idx, self.another_import, whole) =>
                 {
                     return Ok(if moved.is_empty() {
                         Landed::Present
@@ -237,9 +240,9 @@ impl Staging {
     }
 }
 
-/// Whether `idx` becomes whole within [`ANOTHER_IMPORT`].
-fn waited_for(idx: &Path, whole: impl Fn(&Path) -> bool) -> bool {
-    let until = Instant::now() + ANOTHER_IMPORT;
+/// Whether `idx` becomes whole within `wait`.
+fn waited_for(idx: &Path, wait: Duration, whole: impl Fn(&Path) -> bool) -> bool {
+    let until = Instant::now() + wait;
     while !whole(idx) {
         if Instant::now() >= until {
             return false;
