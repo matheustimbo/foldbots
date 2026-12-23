@@ -970,26 +970,38 @@ END
   sync -- "$here/version" "$here" "$folder/v"
 }
 
+# What is left when nothing goes on from the version in use.
+ANEW="$ME clean, and then $ME setup. That loses every conversation of this test, and the bot's folder: copy what you want to keep."
+
 # Refuses a setup that would put older programs over newer conversations: after an `update`, a checkout that
 # nobody touched is older than what runs. Version 0 is from before this script was.
 refuse_older() {
-  local running mine='' what
+  local running mine='' what way by_itself="let the test get the newest one by itself: $ME update"
   [ "$version" != 0 ] || return 0
   running="$(fact commit)"
   [ ! -e "$root/.git" ] || mine="$(read_git "$root" rev-parse -q --verify HEAD 2>/dev/null || true)"
   if [ -n "$running" ] && [ "$running" = "$mine" ]; then return; fi
+  [ -n "$(known address)" ] ||
+    by_itself="write an address that begins with https:// after \"address=\" in $updates/from, and let the test get the newest one from there: $ME update"
   if [ -z "$running" ]; then
     what="This script cannot tell whether what is in $root comes after version $version, the one in use: that was set up from a folder with no git, and nobody wrote down what it is of."
+    way="No setup can follow that one, but an update can. So $by_itself"
   elif [ -z "$mine" ]; then
     what="This script cannot tell whether what is in $root comes after version $version, the one in use, of $(dated "$running"): there is no git repository there that says what it is of."
+    way="Run setup from a folder that git cloned, with the newest in it. Or $by_itself"
   elif ! read_git "$root" cat-file -e "$running^{commit}" 2>/dev/null; then
     what="This script cannot tell whether what is in $root (${mine:0:7}) comes after version $version, the one in use, of $(dated "$running"): the git repository there does not know that one."
-  elif ! read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
-    what="What is in $root (${mine:0:7}) does not come after version $version, the one in use, of $(dated "$running")."
-  else
+    way="Get the newest there, with: git pull. Then run setup again. Or $by_itself. When both refuse, the history was written again. Then this is left: $ANEW"
+  elif read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
     return 0
+  elif read_git "$root" merge-base --is-ancestor "$mine" "$running"; then
+    what="What is in $root (${mine:0:7}) is older than version $version, the one in use, of $(dated "$running")."
+    way="Get the newest there, with: git pull. Then run setup again. Or $by_itself"
+  else
+    what="What is in $root (${mine:0:7}) and version $version, the one in use, of $(dated "$running"), do not come one after the other. Either the history was written again, or one of the two was never published."
+    way="To go on with what is in that folder: $ANEW"
   fi
-  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. Get the newest in that folder, with: git pull. Then run setup again. Or let the test get it by itself: $ME update"
+  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. $way"
 }
 
 write_answers() {

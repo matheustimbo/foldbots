@@ -1688,14 +1688,14 @@ update_with_an_empty_clone_stays_out_of_the_repository_above() { below_a_reposit
 update_with_a_clone_with_no_head_stays_out_of_the_repository_above() { below_a_repository has_an_empty_head; }
 update_with_a_clone_with_no_git_stays_out_of_the_repository_above() { below_a_repository has_no_git; }
 
-# A checkout with no git of its own, in such a repository: the address and the commit of that one are not
+# A checkout whose git is broken, in such a repository: the address and the commit of that one are not
 # the checkout's.
 setup_takes_nothing_from_a_repository_above() {
   versions
   own_git -C "$at" init -q
   own_git -C "$at" commit -q --allow-empty -m "the owner's"
   own_git -C "$at" remote add origin https://git.example/settings.git
-  rm -rf "$at/checkout/.git"
+  : >"$at/checkout/.git/HEAD"
   code=0
   said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
   is 0
@@ -1727,24 +1727,33 @@ setup_from_an_older_checkout_is_refused() {
     run setup --name Nina
     is 1
     says "$1"
-    says "git pull"
+    says "$2"
     says "Nothing was changed"
     [ "$before" = "$(all_there)" ] || die "$1: something changed: $(diff <(echo "$before") <(all_there))"
   }
-  refused "cannot tell"
+  refused "cannot tell" "git pull"
   # Now it knows the newer commit, and its files are still the old ones.
   own_git -C "$at/checkout" fetch -q
-  refused "does not come after"
+  refused "is older than" "git pull"
+  hides "loses every conversation"
   # With no git of its own, whatever is above it.
   own_git -C "$at" init -q
   own_git -C "$at" commit -q --allow-empty -m "the owner's"
   mv "$at/checkout/.git" "$at/away"
-  refused "cannot tell"
+  refused "cannot tell" "a folder that git cloned"
+  hides "git pull"
+  # Each way that it says works.
+  own_git clone -q "$at/published" "$at/cloned"
+  script="$at/cloned/scripts/first-bot.sh"
+  run setup --name Nina
+  is 0
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  script="$at/checkout/scripts/first-bot.sh"
   mv "$at/away" "$at/checkout/.git"
   own_git -C "$at/checkout" pull -q
   run setup --name Nina
   is 0
-  [ "$(number)" = 3 ] || die "the version is $(number)"
+  [ "$(number)" = 4 ] || die "the version is $(number)"
   run start
   is 0
   page_says "{\"version\":\"2\",$all_of_it"
@@ -1854,6 +1863,15 @@ update_says_when_only_setup_has_the_answer() {
   says "Nothing changed"
   hides "could not be built"
   [ "$(number) $(cd "$test/v" && echo *)" = "1 1" ] && [ "$running" = "$(pids)" ] || die "something changed"
+  # What it says to do works.
+  own_git -C "$at/checkout" pull -q
+  run stop
+  is 0
+  run setup
+  is 0
+  run start
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
 }
@@ -2248,6 +2266,96 @@ END
   [ ! -e "$test/update/source.old" ] || die "what was left of the clone is still there"
   run stop
   is 0
+}
+
+# The published history was written again. Neither `update` nor `setup` goes on from there, and what they say
+# to do works.
+update_and_setup_say_what_is_left_when_the_history_is_another() {
+  talked
+  own_git -C "$at/tree" checkout -q --orphan again
+  publish 2
+  run update --yes
+  is 1
+  says "loses every conversation"
+  hides "git pull"
+  run stop
+  is 0
+  own_git -C "$at/checkout" fetch -q
+  own_git -C "$at/checkout" reset -q --hard origin/main
+  run setup
+  is 1
+  says "loses every conversation"
+  hides "git pull"
+  # A new clone does not know the other history, so there is more that it could be.
+  own_git clone -q --no-local "$at/published" "$at/cloned"
+  script="$at/cloned/scripts/first-bot.sh"
+  run setup
+  is 1
+  says "cannot tell"
+  says "loses every conversation"
+  run clean --yes
+  is 0
+  run setup
+  is 0
+  run start
+  is 0
+  page_says '{"version":"2","said":[],"devices":[]}'
+  run stop
+  is 0
+}
+
+# A version that was set up from a folder with no git: nobody knows what comes after it. An update goes on
+# from it, once it has an address.
+setup_over_a_version_of_no_git_says_what_works() {
+  versions
+  mv "$at/checkout/.git" "$at/away"
+  with_no_address() {
+    code=0
+    said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+    printf '$ setup (%s)\n%s\n' "$code" "$said"
+  }
+  with_no_address
+  is 0
+  echo "a message of the owner" >"$test/v/1/central/said"
+  # The same folder, which says no more than before, and then a folder that git knows.
+  with_no_address
+  is 1
+  says "address="
+  hides "git pull"
+  mv "$at/away" "$at/checkout/.git"
+  with_no_address
+  is 1
+  says "address="
+  [ "$(cd "$test/v" && echo *)" = 1 ] || die "a version was made"
+  publish 2
+  sed -i "s#^address=.*#address=$at/published#" "$test/update/from"
+  run setup
+  is 1
+  says "update"
+  hides "address="
+  run update --yes
+  is 0
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+}
+
+# git takes no path with a colon for the folder where it is to stop looking.
+setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
+  versions
+  own_git -C "$at" init -q
+  own_git -C "$at" remote add origin https://git.example/settings.git
+  mkdir "$at/with:colon"
+  mv "$at/checkout" "$at/with:colon/"
+  rm -rf "$at/with:colon/checkout/.git"
+  script="$at/with:colon/checkout/scripts/first-bot.sh"
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+  is 0
+  [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
 # --- All of them, at once --------------------------------------------------------------------------

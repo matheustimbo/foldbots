@@ -70,7 +70,7 @@ note_source() {
   mkdir -p "$updates"
   address="$(known address)" branch="$(known branch)"
   [ -n "$address" ] ||
-    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$(read_git "$root" config --get remote.origin.url || true)}")"
+    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$([ ! -e "$root/.git" ] || read_git "$root" config --get remote.origin.url || true)}")"
   write "$updates/from" <<END
 address=$address
 branch=${branch:-main}
@@ -358,7 +358,7 @@ update() {
   # Forward only. What runs may not even be in there: it was set up from work that was never published, or
   # the history was written again.
   [ -z "$running" ] || in_source merge-base --is-ancestor "$running" "$commit" 2>>"$log" ||
-    nothing_changed "The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on."
+    nothing_changed "The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on. To go on with what is in this folder, when setup refuses it too: $ANEW"
   in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log" ||
     nothing_changed "The version at $address, of $date (${commit:0:7}), is from before \`update\` was there."
   room="$(lacks_room)"
@@ -395,7 +395,7 @@ update() {
   : >"$updates/built"
   step made
   change
-  say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
+  say "Updated: version $new, of $date (${commit:0:7}). It started. Whether it still runs: $ME status. A page that is open connects by itself; load it again to get the new page."
   say "To go back to the one from before: $ME back"
 }
 
