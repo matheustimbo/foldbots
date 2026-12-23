@@ -425,6 +425,60 @@ async fn a_service_whose_folder_moved_leaves_the_place_to_the_one_that_came_afte
     assert!(typed(home, &["devices"]).await.status.success());
 }
 
+/// A socket this user cannot call is no sign that no one is behind it.
+#[tokio::test]
+async fn an_error_on_calling_is_not_a_service_that_stopped() {
+    let (main, test, home) = (Install::new(), Install::new(), a_home());
+    let home = home.path();
+    let service = start_at(home, &main).await;
+    let other = start_at(home, &test).await;
+    let laptop = test.let_in(&other, "laptop").await;
+    mode(&socket(&main), 0o000);
+    let which = typed(home, &["remove", "--all"]).await;
+    assert_eq!(which.status.code(), Some(1));
+    let why = "\n    could not be asked: the control socket: Permission denied";
+    complaint_is(&which, &(choice("remove --all", &main) + why));
+    complaint_is(&which, &choice("remove --all", &test));
+    assert_eq!(laptop.refused(other.addr()).await, None);
+    let named = run(&main, &["remove", "--all"]).await;
+    assert_eq!(named.status.code(), Some(1));
+    complaint_is(&named, "Permission denied");
+
+    // Dead, it cannot be told from one that runs. The owner can, and hears how to take it off the list.
+    end(service, Signal::KILL).await;
+    let which = typed(home, &["devices"]).await;
+    let complaint = complaint(&which);
+    let (_, off) = complaint
+        .split_once("take it off the list: rm '")
+        .expect("a way");
+    let (place, _) = off.split_once('\'').expect("a path");
+    std::fs::remove_file(place).expect("removed");
+    let found = typed(home, &["devices"]).await;
+    assert!(said(&found).starts_with("laptop\n"));
+}
+
+/// Only what a service made there counts, and nothing else keeps that from being found.
+#[tokio::test]
+async fn what_is_no_link_of_a_service_is_passed_over_in_the_list() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let _service = start_at(home, &install).await;
+    let list = running(home);
+    let link = |name: &str| std::os::unix::fs::symlink(install.config(), list.join(name));
+    // Many, for the order in which a folder is read is no one's choice.
+    for n in 0..20 {
+        link(&format!("not a name {n}")).expect("a link");
+        std::fs::write(list.join(format!("L25vd2hlcmU{n:02}")), "").expect("a file");
+    }
+    // `store`, from where the command runs: the same service once more.
+    link("c3RvcmU").expect("a link");
+    let mut asked = typing(home, &["devices"]);
+    asked.current_dir(install.config().parent().expect("a folder"));
+    let found = soon(asked.output()).await.expect("it runs");
+    assert!(found.status.success(), "{}", complaint(&found));
+    assert_eq!(complaint(&found), asks(&install.config()));
+}
+
 #[tokio::test]
 async fn a_command_that_cannot_say_which_service_it_found_goes_on() {
     let (install, home) = (Install::new(), a_home());
