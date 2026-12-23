@@ -163,8 +163,17 @@ that it does not keep its key, and leaves the link unused, or it would be spent 
 answer counts as one that keeps nothing after 15 seconds, in which the page says that it connects. The time a page stands
 still, as on a phone put away, does not count. The key is an identity and not a login. The login is a cookie that
 the service gives the browser when the owner authorises it, which no script can read
-(`crates/client-contract/src/entry.rs`). It counts only beside the key it was given for, and without both the
-connection is refused with HTTP 401.
+(`crates/client-contract/src/entry.rs`). Without it the connection is refused with HTTP 401.
+
+What the cookie needs beside it depends on the address the page was opened by:
+
+| The page was opened | The cookie | The key |
+|---|---|---|
+| On the computer, by `http://127.0.0.1` or `localhost` | Goes to every program with a page there | Must be the one the cookie was given for. A browser that lost it needs a new link |
+| On another device, by the service's outside address (`https:`) | `Secure`, and that host's alone | Says nothing of who it is. A browser that lost it, as Safari does to a page not used for a week, makes a new one and stays the same device |
+
+The page does the same in both: it offers its key and never learns which it was. It opens its socket over `wss:` when it
+was opened over `https:`.
 
 **Before it connects, the page asks the service whether this device is in** (`POST /session`): on each load, and
 again after a connection that failed before it opened. A browser says nothing of a refused upgrade, and this does. After a

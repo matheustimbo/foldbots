@@ -5,6 +5,7 @@
 
 use crate::clock::{Moment, Now};
 use crate::links::Links;
+use crate::origin::Address;
 use crate::roll::{Credentials, Roll};
 use crate::store::{Store, StoreError};
 use client_contract::bounds::{
@@ -31,6 +32,8 @@ pub(crate) struct Facts {
     pub owner: PersonId,
     pub machine: String,
     pub secret: Vec<u8>,
+    /// Where another device opens a link.
+    pub address: Option<Address>,
     /// What the door knows of the devices and links. It changes, and only a commit changes it.
     pub roll: Arc<Roll>,
     /// The space's age when it was opened, and the steady clock's reading then.
@@ -905,6 +908,7 @@ impl Store {
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,
                     secret: r.get(2)?,
+                    address: None,
                     roll: Arc::default(),
                 })
             })

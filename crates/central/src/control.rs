@@ -7,7 +7,7 @@
 use crate::core::{Control, Job, Lane, Shared};
 use crate::devices::{NoLink, Removal};
 use crate::links::Fate;
-use client_contract::bounds::{DEVICE_NAME_MAX, DEVICES_MAX};
+use client_contract::bounds::{DEVICE_NAME_MAX, DEVICES_MAX, SERVICE_ADDRESS_MAX};
 use client_contract::{ClientId, Device, DeviceLinkCode, DeviceLinkId, List, Text};
 use private_socket::SocketError;
 use serde::{Deserialize, Serialize};
@@ -42,11 +42,12 @@ pub(crate) enum Order {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "told", rename_all = "camelCase")]
 pub(crate) enum Told {
-    /// The one line that ever holds a code. `at` is where this computer opens it, and `page` whether a
-    /// browser finds a page there.
+    /// The one line that ever holds a code. `at` is where this computer opens it, `address` where another
+    /// device does, and `page` whether a browser finds a page there.
     #[serde(rename_all = "camelCase")]
     Link {
         at: String,
+        address: Option<Text<SERVICE_ADDRESS_MAX>>,
         page: bool,
         code: DeviceLinkCode,
         life_seconds: u64,
@@ -183,6 +184,7 @@ async fn call(stream: UnixStream, site: Site, shared: &Shared) -> io::Result<()>
             };
             let told = Told::Link {
                 at: format!("http://{}", site.addr),
+                address: shared.address.as_ref().map(|a| a.text().clone()),
                 page: site.page,
                 code: link.code,
                 life_seconds: limits.link_life.as_secs(),
@@ -279,6 +281,7 @@ mod tests {
         let code = || DeviceLinkCode("C".repeat(22));
         let told = Told::Link {
             at: "http://127.0.0.1:1".into(),
+            address: None,
             page: true,
             code: code(),
             life_seconds: 300,

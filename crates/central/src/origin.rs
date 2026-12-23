@@ -1,5 +1,7 @@
 //! What a browser says about where a page comes from, and what it calls this service.
 
+use client_contract::Text;
+use client_contract::bounds::SERVICE_ADDRESS_MAX;
 use serde::Deserialize;
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -11,8 +13,8 @@ use std::str::FromStr;
 /// scheme than `http` and `https`, a final slash or dot, a capital, the scheme's own port. `null`
 /// is every sandboxed page's, so it names no one.
 ///
-/// Nothing of the configuration is one today: the service takes its own page's origin alone, which it knows
-/// from `Host`. It is here for the address the service is to have outside this computer.
+/// The one of the configuration is the service's [`Address`] outside this computer. That of its page on this
+/// computer the service knows from `Host`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Origin(String);
@@ -61,6 +63,67 @@ impl TryFrom<String> for Origin {
     }
 }
 
+/// The one name by which other devices call the service: `https://machine.example-tailnet.ts.net`.
+///
+/// It is an [`Origin`], and more: over `https`, and a whole name. An IP address, a name with no dot and the
+/// loopback's are none, since other devices never get in by one of those.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Address(Text<SERVICE_ADDRESS_MAX>);
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "`address` is not the address other devices call: write https:// and the computer's whole name in small letters, as in https://machine.example-tailnet.ts.net, with :port only when it is not 443, and nothing after"
+)]
+pub struct NotAnAddress;
+
+impl Address {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    pub(crate) fn text(&self) -> &Text<SERVICE_ADDRESS_MAX> {
+        &self.0
+    }
+
+    /// The host, and the port when it is not 443: what a browser sends as `Host`.
+    pub(crate) fn authority(&self) -> &str {
+        self.as_str().trim_start_matches("https://")
+    }
+
+    /// Whether a request's `Host` is this one. A browser leaves port 443 out, and another client may not.
+    pub(crate) fn is_host(&self, host: &str) -> bool {
+        let own = self.authority();
+        host == own || (port_of(own).is_none() && host.strip_suffix(":443") == Some(own))
+    }
+}
+
+impl FromStr for Address {
+    type Err = NotAnAddress;
+    fn from_str(text: &str) -> Result<Self, NotAnAddress> {
+        let origin: Origin = text.parse().map_err(|_| NotAnAddress)?;
+        let host = origin
+            .as_str()
+            .strip_prefix("https://")
+            .and_then(split_port)
+            .map(|(host, _)| host);
+        let is_name = |host: &str| {
+            host.contains('.') && !host.starts_with('[') && host.parse::<Ipv4Addr>().is_err()
+        };
+        if !host.is_some_and(is_name) {
+            return Err(NotAnAddress);
+        }
+        Text::new(text).map(Self).map_err(|_| NotAnAddress)
+    }
+}
+
+impl TryFrom<String> for Address {
+    type Error = NotAnAddress;
+    fn try_from(text: String) -> Result<Self, NotAnAddress> {
+        text.parse()
+    }
+}
+
 /// The host, and the port when one is written, as a browser writes it: digits, no zero before.
 fn split_port(text: &str) -> Option<(&str, Option<u16>)> {
     // An IPv6 address holds colons of its own, inside its brackets.
@@ -76,9 +139,9 @@ fn split_port(text: &str) -> Option<(&str, Option<u16>)> {
     }
 }
 
-/// The port a browser called, when `host` is one of its `Host` headers over HTTP.
-pub(crate) fn port_of(host: &str) -> u16 {
-    split_port(host).and_then(|(_, port)| port).unwrap_or(80)
+/// The port written in a `Host`. None when a browser called the scheme's own.
+pub(crate) fn port_of(host: &str) -> Option<u16> {
+    split_port(host).and_then(|(_, port)| port)
 }
 
 fn ipv6(host: &str) -> Option<Ipv6Addr> {

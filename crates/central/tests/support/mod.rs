@@ -7,11 +7,12 @@ pub mod device;
 pub mod held;
 pub mod http;
 pub mod process;
+pub mod proxy;
 
 use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
 use central::{
-    Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store, Timing, Web,
-    serve,
+    Address, Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store,
+    Timing, Web, serve,
 };
 use client_contract::*;
 use std::path::PathBuf;
@@ -211,6 +212,8 @@ pub struct World {
     pub gate: Arc<Gate>,
     /// The folder of the web app, read at each start.
     pub web: Option<PathBuf>,
+    /// The outside address of the configuration, read at each start.
+    pub address: Option<Address>,
     /// The bots of the configuration, read at each start.
     pub bots: Option<Bots>,
     central: Option<Central>,
@@ -266,6 +269,7 @@ impl World {
             set_by: Arc::default(),
             gate: Arc::default(),
             web: None,
+            address: None,
             bots: None,
             central: None,
         };
@@ -377,6 +381,7 @@ impl World {
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
         let web = self.web.as_deref();
         options.web = web.map(|web| Web::read(web, &self.limits).expect("a build"));
+        options.address = self.address.clone();
         options.bots = self.bots.clone();
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();

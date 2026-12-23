@@ -1,6 +1,7 @@
 //! What the service holds in memory of its devices and links. The core changes it after each commit.
 //! The door reads it, so a stranger costs the core no job and the disk no read.
 
+use crate::called::Called;
 use crate::clock::Moment;
 use crate::entry::Carried;
 use crate::limits::Limits;
@@ -24,9 +25,10 @@ pub(crate) struct Authorised {
 /// What a token is good for.
 #[derive(Clone)]
 pub(crate) struct Credential {
-    /// The hash of the key it was given with. A browser sends its cookie to every port of the computer,
-    /// so on the loopback the token counts only with that key.
+    /// The hash of the key it was given with.
     pub key: Hash,
+    /// It was given by the outside name, and never went to another program of this computer.
+    pub outside: bool,
     pub standing: Standing,
 }
 
@@ -78,9 +80,20 @@ impl Roll {
     }
 
     /// Whom a token with this hash belongs to, when it comes with its key.
-    fn whose(&self, token: &Hash, key: &Hash) -> Result<Authorised, EntryRefusal> {
+    ///
+    /// A browser sends its cookie to every port of the computer, so on a loopback name the token alone says
+    /// nothing. By the outside name it is enough, if it was given there: Safari clears the key and keeps
+    /// the cookie, and that must not log a phone out. One given on the loopback needs its key there too, or
+    /// a program that caught its cookie would call the service by the other name.
+    fn whose(
+        &self,
+        token: &Hash,
+        key: &Hash,
+        called: Called<'_>,
+    ) -> Result<Authorised, EntryRefusal> {
+        let alone = |known: &Credential| known.outside && matches!(called, Called::Outside(_));
         match self.lock().credentials.get(token) {
-            Some(known) if known.key == *key => match &known.standing {
+            Some(known) if known.key == *key || alone(known) => match &known.standing {
                 Standing::In(device) => Ok(device.clone()),
                 Standing::Removed => Err(EntryRefusal::DeviceRemoved),
                 Standing::Expired => Err(EntryRefusal::DeviceExpired),
@@ -95,16 +108,29 @@ impl Roll {
         &self,
         carried: &'a [Carried<'h>],
         key: &Hash,
+        called: Called<'_>,
     ) -> Result<(Authorised, &'a Carried<'h>), EntryRefusal> {
         let mut why = EntryRefusal::NotPaired;
         for one in carried {
-            match self.whose(&one.hash, key) {
+            match self.whose(&one.hash, key, called) {
                 Ok(device) => return Ok((device, one)),
                 Err(EntryRefusal::NotPaired) => {}
                 Err(known) => why = known,
             }
         }
         Err(why)
+    }
+
+    /// The device one of these is the credential of, when it is in and the credential good without its key.
+    pub fn known(&self, carried: &[Carried<'_>]) -> Option<Authorised> {
+        let inner = self.lock();
+        carried.iter().find_map(|one| {
+            let known = inner.credentials.get(&one.hash)?;
+            match &known.standing {
+                Standing::In(device) if known.outside => Some(device.clone()),
+                _ => None,
+            }
+        })
     }
 
     /// Why a connection opened with this credential is to end, or none while it is good.
