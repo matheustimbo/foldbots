@@ -327,7 +327,13 @@ async fn without_the_section_the_node_takes_no_bot() {
 // Coming and going beside others.
 
 /// Calls a tool on one connection until told to stop: how many answers came, all of them right.
-async fn keeps_calling(socket: PathBuf, bot: &'static str, stop: Arc<AtomicBool>) -> usize {
+/// `answered` counts them as they come, for whoever waits for the calls to go on.
+async fn keeps_calling(
+    socket: PathBuf,
+    bot: &'static str,
+    stop: Arc<AtomicBool>,
+    answered: Arc<AtomicUsize>,
+) -> usize {
     let stream = tokio::net::UnixStream::connect(socket).await.unwrap();
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
@@ -352,6 +358,7 @@ async fn keeps_calling(socket: PathBuf, bot: &'static str, stop: Arc<AtomicBool>
             "{bot}: {body}"
         );
         calls += 1;
+        answered.store(calls, Ordering::Relaxed);
     }
     calls
 }
@@ -367,9 +374,17 @@ async fn a_third_bot_comes_and_goes_and_the_two_lose_no_call() {
     let mut node = app.start(&engine).await;
     assert!(node.refused().is_empty(), "{:?}", node.refused());
     let stop = Arc::new(AtomicBool::new(false));
-    let callers =
-        ["a", "b"].map(|bot| tokio::spawn(keeps_calling(app.lab.socket(bot), bot, stop.clone())));
+    let answered = ["a", "b"].map(|_| Arc::new(AtomicUsize::new(0)));
+    let callers = [("a", &answered[0]), ("b", &answered[1])].map(|(bot, answered)| {
+        tokio::spawn(keeps_calling(
+            app.lab.socket(bot),
+            bot,
+            stop.clone(),
+            answered.clone(),
+        ))
+    });
     for _ in 0..3 {
+        let before = answered.each_ref().map(|n| n.load(Ordering::Relaxed));
         let made = node.make(app.ask("c")).await.unwrap();
         assert_eq!(made.program, app.lab.program("c"));
         assert_eq!(engine.registered()["c"], made.program);
@@ -391,6 +406,18 @@ async fn a_third_bot_comes_and_goes_and_the_two_lose_no_call() {
         assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
         node.forget("c", 1).await.unwrap();
         app.gone("c", &engine);
+        // The two go on being answered after each coming and going, however fast the steps were:
+        // a machine that takes the steps faster than the calls must not end the test with too few.
+        for (answered, before) in answered.iter().zip(before) {
+            let waited = std::time::Instant::now();
+            while answered.load(Ordering::Relaxed) < before + 4 {
+                assert!(
+                    waited.elapsed() < Duration::from_secs(120),
+                    "the calls stopped"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
     }
     stop.store(true, Ordering::Relaxed);
     for caller in callers {

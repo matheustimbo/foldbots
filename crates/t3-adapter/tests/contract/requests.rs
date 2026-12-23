@@ -2,6 +2,8 @@
 //! `foldbots-server` and the real T3 Code to the stand-in, and back. `central/t3.rs`, the other suite's
 //! T3 Code, answers as this one does here.
 
+use std::collections::HashSet;
+
 use client_contract::{
     Approval, EngineAnswer, Refusal, RequestAnswer, RequestRead, RequestReply, Resolution,
 };
@@ -47,17 +49,39 @@ impl Talk {
         self.raw_thread(thread).await["thread"]["runtimeMode"].clone()
     }
 
-    /// Waits until the stand-in got `n` answers, and gives back the last.
-    async fn answered(&self, n: usize) -> Value {
+    /// Which requests of the stand-in were answered, in order. None may be answered twice.
+    fn answered_ones(&self) -> Vec<String> {
+        let answers = self.answers_by_request().into_iter();
+        let ids: Vec<_> = answers.map(|(id, _)| id).collect();
+        let once: HashSet<_> = ids.iter().collect();
+        assert_eq!(
+            once.len(),
+            ids.len(),
+            "a request was answered twice: {ids:?}"
+        );
+        ids
+    }
+
+    /// Waits until the stand-in got the answer to this request. The next one can be answered by then
+    /// too: what the connector refuses by itself waits for nobody.
+    async fn answered(&self, id: &str) -> Value {
         soon(async {
-            while self.answers().len() < n {
+            while !self.answered_ones().iter().any(|one| one == id) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await;
-        let mut answers = self.answers();
-        assert_eq!(answers.len(), n, "the stand-in got an answer too many");
-        answers.pop().expect("one")
+        let mut answers = self.answers_by_request().into_iter();
+        answers.find(|(one, _)| one == id).expect("one").1
+    }
+
+    /// Nobody but the owner answers what the owner was asked.
+    fn waits_for_its_owner(&self, id: &str) {
+        let ids = self.answered_ones();
+        assert!(
+            !ids.iter().any(|one| one == id),
+            "{id} was answered: {ids:?}"
+        );
     }
 
     /// How the turns of the thread stand, in order.
@@ -191,6 +215,10 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let mut more_than_said = command("printf lab");
         more_than_said["dangerouslyDisableSandbox"] = json!(true);
         more_than_said["timeout"] = json!(60_000);
+        let ids = [
+            "yes", "no", "note", "edit", "web", "mcp", "title", "agent", "padded", "other", "ask",
+            "words", "app", "app-2",
+        ];
         let mut steps = Vec::new();
         for (id, tool, input, more) in [
             ("yes", "Bash", more_than_said, json!({ "decision_reason": "a rule of yours" })),
@@ -275,11 +303,12 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         .into_iter()
         .enumerate()
         {
-            if n == 9 {
-                talk.asks_another(&mut owner, "other").await;
+            let id = ids[n];
+            if id == "other" {
+                talk.asks_another(&mut owner, id).await;
             }
             if let Some(why) = detail["refused"].as_str() {
-                let got = talk.answered(n + 1).await;
+                let got = talk.answered(id).await;
                 let told = got["message"].as_str().unwrap_or_default();
                 println!("refused {n}: {told}");
                 assert_eq!(got["behavior"], "deny", "{n}");
@@ -295,20 +324,21 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
             owner.until_it(BOT, BotActivity::AwaitingApproval).await;
             let noted = matches!(reply, Some(RequestReply::DenyWithNote(_)));
             let allowed = reply.is_none();
+            talk.waits_for_its_owner(id);
             match reply {
                 None => owner.approves(&asked).await,
                 Some(reply) => owner.answers(&asked, reply).await,
             }
-            let got = talk.answered(n + 1).await;
+            let got = talk.answered(id).await;
             assert_eq!(got["behavior"], if allowed { "allow" } else { "deny" }, "{n}");
             let why = got["message"].as_str().unwrap_or_default();
             assert_eq!(why.ends_with("not that one"), noted, "{n}");
             owner.until_ended(BOT, &asked.request.request_id).await;
         }
 
-        for (n, replies, color, sizes) in [
-            (11, vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
-            (12, vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
+        for (id, replies, color, sizes) in [
+            ("ask", vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
+            ("words", vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
         ] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
@@ -321,29 +351,32 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
             assert_eq!(*asked.request.approvals, [Approval::Reply]);
             assert_eq!(*asked.request.refusals, [Refusal::CancelTask]);
             owner.until_it(BOT, BotActivity::Asking).await;
+            talk.waits_for_its_owner(id);
             owner.replies(&asked, replies).await;
-            let got = &talk.answered(n).await["updatedInput"]["answers"];
+            let got = &talk.answered(id).await["updatedInput"]["answers"];
             assert_eq!((&got["Which color?"], &got["Which sizes?"]), (&json!(color), &json!(sizes)));
             owner.until_ended(BOT, &asked.request.request_id).await;
         }
-        for (n, allowed) in [(13, true), (14, false)] {
+        for (id, allowed) in [("app", true), ("app-2", false)] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
             assert_eq!(json!(asked.request.detail), app(json!("lab-app"), "May I?"));
             assert_eq!(*asked.request.refusals, [Refusal::Deny, Refusal::CancelTask]);
+            talk.waits_for_its_owner(id);
             if allowed {
                 owner.approves(&asked).await;
             } else {
                 owner.answers(&asked, RequestReply::Deny).await;
             }
-            let got = talk.answered(n).await;
+            let got = talk.answered(id).await;
             assert_eq!(got["action"], if allowed { "accept" } else { "decline" });
             owner.until_ended(BOT, &asked.request.request_id).await;
         }
         owner
             .until_reads_just(BOT, &[Said::whole("That is all.")])
             .await;
-        assert_eq!(talk.asked_in(&mut owner, 1).await, 14);
+        assert_eq!(talk.asked_in(&mut owner, 1).await, ids.len());
+        assert_eq!(talk.answered_ones(), ids);
         // What T3 Code keeps to itself of a command, and gives back when it is allowed. Once it tells
         // of it, the card has to say it.
         let got = &talk.answers()[0]["updatedInput"];
@@ -428,7 +461,7 @@ async fn a_turn_that_outlives_its_cancel_is_ended() {
         talk.play(&mut owner, "deaf", &steps).await;
         let asked = owner.asked(BOT).await;
         owner.answers(&asked, RequestReply::CancelTask).await;
-        assert_eq!(talk.answered(1).await["interrupt"], true);
+        assert_eq!(talk.answered("t").await["interrupt"], true);
         tokio::time::sleep(Duration::from_secs(1)).await;
         println!("a second after its cancel: {:?}", talk.stand(&thread).await);
         owner.until_it(BOT, BotActivity::Idle).await;
@@ -594,14 +627,14 @@ async fn a_request_outlives_the_server_and_its_answer_comes_once() {
         talk.lab.thaw();
         let server = talk.server().await;
         let mut owner = Owner::open(server.addr()).await;
-        assert_eq!(talk.answered(1).await["behavior"], "allow");
+        assert_eq!(talk.answered("t").await["behavior"], "allow");
         owner
             .until_reads_just(BOT, &[Said::whole("Done it.")])
             .await;
         owner.until_it(BOT, BotActivity::Done).await;
         tokio::time::sleep(Duration::from_secs(2)).await;
         // A second one would be in the stand-in's log of what it did not expect, too.
-        talk.answered(1).await;
+        talk.answered("t").await;
         assert_eq!(owner.waiting(BOT).await.len(), 0);
         let how = owner.until_ended(BOT, &id).await;
         assert!(is_by_a_client(&how, RequestAnswer::ApproveOnce));
