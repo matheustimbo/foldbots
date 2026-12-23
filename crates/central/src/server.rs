@@ -743,8 +743,14 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
                 }
             }
         };
-        // However long the core took to answer those, the client's time starts now.
-        let mut time_is_up = Box::pin(time_is_up(why.is_patient(), timing, stopped));
+        // However long the core took to answer those, the client's time starts now. The core let go of
+        // this connection by here, so its device may be removed and no one else cuts it.
+        let conn = &conn;
+        let is_out = async move {
+            let why = shared.roll.until_ends(&conn.seat.device).await;
+            conn.out.cut(Ending::Closed(why));
+        };
+        let mut time_is_up = Box::pin(time_is_up(why.is_patient(), timing, stopped, is_out));
         if !writing.is_terminated() {
             tokio::select! {
                 () = &mut writing => {}
@@ -774,12 +780,18 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
 }
 
 /// Resolves when a client whose connection ends had the time it may take, or soon after the
-/// service began to stop.
-async fn time_is_up(patient: bool, timing: &Timing, mut stopped: watch::Receiver<bool>) {
+/// service began to stop or its device `is_out`.
+async fn time_is_up(
+    patient: bool,
+    timing: &Timing,
+    mut stopped: watch::Receiver<bool>,
+    is_out: impl Future<Output = ()>,
+) {
     if patient {
         tokio::select! {
             () = sleep(timing.close_within) => return,
             _ = stopped.wait_for(|stop| *stop) => {}
+            () = is_out => {}
         }
     }
     sleep(timing.close_hurried).await;

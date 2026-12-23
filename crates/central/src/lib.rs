@@ -356,8 +356,9 @@
 //! pauses for longer, loses the rest and the reason, and sends again what got no reply.
 //!
 //! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, is a
-//! `slowReader`, or was removed, and would only keep its seat. So has every connection when the service stops, one
-//! that was closing already included: a client on a slow line can then lose a reply that was made.
+//! `slowReader`, or was removed, and would only keep its seat. So has every connection when the service
+//! stops, and those of a device when it is removed, one that was closing already included: a client on a
+//! slow line can then lose a reply that was made.
 //!
 //! The service keeps the socket, and the seat, until the client took everything and ended its side, in
 //! whichever order, or its time is up, and then has the kernel drop what the client did not take (a
