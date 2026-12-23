@@ -78,6 +78,8 @@ interface Said {
   hint?: string;
   /** What comes before the way to a new link. */
   way?: string;
+  /** What comes after it, for who has no device in. */
+  otherwise?: string;
   button?: string;
 }
 
@@ -97,10 +99,11 @@ const cutShort: Said = {
   head: "Link incompleto",
   says: "Este link não está inteiro.",
   hint: "Copie o link de novo, do começo ao fim, e abra aqui.",
-  way: "Se não der, faça outro em um aparelho que já entrou",
+  way: "Se não der, faça outro em um aparelho que já entrou.",
+  otherwise: "Se nenhum entrou ainda, use o comando no computador.",
 };
 
-const over: Said = { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" };
+const over: Said = { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou.", otherwise: "Se nenhum entrou ainda, use o comando no computador." };
 
 describe("the page says", () => {
   it.each<[string, Page & { enters?: boolean }, Said]>([
@@ -152,7 +155,7 @@ describe("the page says", () => {
         enters: true,
         browser: { asked: [], holdsCookie: false, post: (path) => Promise.resolve({ status: path === "/pair" ? 400 : 401, body: '{"reason":"invalid"}' }) },
       },
-      { head: "Não deu para entrar", says: "O serviço não entendeu o pedido deste aparelho.", hint: "Recarregue a página e abra um link novo.", way: "Faça outro em um aparelho que já entrou" },
+      { head: "Não deu para entrar", says: "O serviço não entendeu o pedido deste aparelho.", hint: "Recarregue a página e abra um link novo.", way: "Faça outro em um aparelho que já entrou.", otherwise: "Se nenhum entrou ainda, use o comando no computador." },
     ],
     [
       "that the browser keeps nothing",
@@ -174,7 +177,7 @@ describe("the page says", () => {
       },
       { head: "Sem contatoTentando", says: "O computador do FoldBots não respondeu.", hint: "Veja se ele está ligado e se o Tailscale está ativo neste aparelho.", button: "Tentar agora" },
     ],
-  ])("%s", async (_, { enters = false, ...how }, { head, says: sentence, hint, way, button }) => {
+  ])("%s", async (_, { enters = false, ...how }, { head, says: sentence, hint, way, otherwise = "", button }) => {
     const { user } = open(how);
     if (enters) {
       await says("Que nome este aparelho vai ter?");
@@ -184,7 +187,7 @@ describe("the page says", () => {
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("FoldBots");
     expect(card().querySelector(".letter-head")?.textContent).toBe(head);
     expect(card().querySelector("p")?.textContent).toBe(hint);
-    expect(card().querySelector(".way")?.textContent ?? null).toBe(way === undefined ? null : way + TRAIL);
+    expect(card().querySelector(".way")?.textContent ?? null).toBe(way === undefined ? null : way + TRAIL + otherwise);
     expect(card().textContent.includes(COMMAND), "the way in with no other device").toBe(way !== undefined);
     expect([...card().querySelectorAll(".answers button")].map((b) => b.textContent)).toEqual(button === undefined ? [] : [button]);
   });
@@ -199,6 +202,7 @@ describe("the page says", () => {
     await says("Outro aparelho já entrou com este link.");
     expect(card().classList.contains("letter-stopped")).toBe(true);
     expect(card().querySelector("p")?.textContent).toBe("Cada link serve para um aparelho só. Se não foi você, abra Aparelhos e remova o que não reconhecer.");
+    expect(card().querySelector(".way")?.textContent).toBe(`Para este entrar, faça outro link em um aparelho que já entrou.${TRAIL}Se nenhum dos seus entrou ainda, use o comando no computador.`);
   });
 
   it("the command of the computer at once to who comes for the first time, and folded to the others", async () => {

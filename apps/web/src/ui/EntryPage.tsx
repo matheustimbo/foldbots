@@ -130,6 +130,7 @@ function AlreadyIn() {
 function Refused({ why, lostText, others }: { why: Known; lostText: boolean; others: boolean | null }) {
   const { head, says, ...told } = t.entry.refused[why];
   const { removed, command } = t.entry;
+  const otherwise = "otherwise" in told ? told.otherwise : null;
   const { hint, way } = why === "deviceRemoved" && others !== true ? { hint: removed.hint, way: removed.perhaps } : told;
   /** No device is in, so the computer is the one way back. */
   const alone = why === "deviceRemoved" && others === false;
@@ -159,6 +160,7 @@ function Refused({ why, lostText, others }: { why: Known; lostText: boolean; oth
           <div className="way">
             <b className="fb-text-strong">{way}</b>
             <Trail steps={[t.settings.title, t.devices.title, t.devices.add]} />
+            {otherwise !== null && <span className="otherwise fb-text-hint">{otherwise}</span>}
           </div>
           <Command open={why === "notPaired" || unsure} asks={why === "notPaired" ? command.nobodyIn : command.nobodyNear} />
         </>

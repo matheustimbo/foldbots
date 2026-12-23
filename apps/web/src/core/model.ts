@@ -483,7 +483,9 @@ function withDevices(state: ClientState, devices: readonly Device[], read: boole
     removals.set(id, removal.status === "unsure" && read ? { status: "failed", refusal: "noAnswer" } : removal);
   }
   const goesOn = (id: ClientId) => isIn(id) && removals.has(id) && removals.get(id)?.status !== "failed";
-  const noted = state.removed.filter(({ clientId }) => goesOn(clientId) || !isIn(clientId));
+  // One that is still in with no removal under way here may be on its way out by another tab. A state read is where a
+  // removal that came to nothing is found out.
+  const noted = state.removed.filter(({ clientId }) => !read || goesOn(clientId) || !isIn(clientId));
   return { ...state, devices, removals, removed: keptNotes(devices, noted, state.clientId) };
 }
 

@@ -55,7 +55,7 @@ describe("the devices used lately", () => {
 });
 
 describe("the devices by who let them in", () => {
-  const drawn = (devices: readonly Device[]) => byAuthor(devices).map(({ device: d, depth, more }) => [d.clientId, depth, more.map(Number).join("")]);
+  const drawn = (devices: readonly Device[], removed: readonly RemovedDevice[] = [], all = devices) => byAuthor(devices, removed, all).map(({ device: d, depth, more }) => [d.clientId, depth, more.map(Number).join("")]);
 
   it("come under the one that let them in, the one added first first", () => {
     const devices = [device("c", { by: "a", added: 4 }), device("a", { added: 1 }), device("d", { by: "b", added: 5 }), device("b", { by: "a", added: 2 }), device("e", { added: 3 })];
@@ -76,9 +76,24 @@ describe("the devices by who let them in", () => {
     ]);
   });
 
+  it("start a branch when their author was removed, with those they let in", () => {
+    const devices = [device("office"), device("phone", { by: "office", added: 2 }), device("tv", { by: "phone", added: 3 }), device("direct", { by: "office", added: 4 })];
+    const notes = [{ clientId: id("laptop"), name: "Laptop", letIn: [id("phone")], looked: true }];
+    const apart = [
+      ["office", 0, ""],
+      ["direct", 1, "0"],
+      ["phone", 0, ""],
+      ["tv", 1, "0"],
+    ];
+    expect(drawn(devices, notes)).toEqual(apart);
+    // While the one that is noted is still in, nobody moved. It counts also when it is not among those that are drawn.
+    const all = [...devices, device("laptop", { by: "office" })];
+    expect(drawn(devices, notes, all).map(([name, depth]) => [name, depth])).toEqual([["office", 0], ["phone", 1], ["tv", 2], ["direct", 1]]);
+  });
+
   it.each(cases.authors)("$about", ({ devices, unknownAuthor }) => {
     const list = read(devices);
-    const rows = byAuthor(list);
+    const rows = byAuthor(list, []);
     expect(rows.map((r) => r.device.clientId).sort()).toEqual(list.map((d) => d.clientId).sort());
     expect(list.filter((d) => d.addedBy !== undefined && !list.some((o) => o.clientId === d.addedBy)).map((d) => d.clientId)).toEqual(unknownAuthor);
     for (const { device: d, depth } of rows) if (unknownAuthor.includes(d.clientId)) expect(depth).toBe(0);

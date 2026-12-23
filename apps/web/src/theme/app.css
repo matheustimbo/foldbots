@@ -1608,6 +1608,11 @@ button:disabled {
   font-size: 0.9375rem;
 }
 
+.way .otherwise {
+  display: block;
+  margin-top: 9px;
+}
+
 .trail i {
   padding: 0 2px;
   font-style: normal;
@@ -2441,6 +2446,12 @@ button:disabled {
 
 /* Too soon after the first press: another does nothing yet. */
 .confirm[data-asking="early"] {
+  opacity: 0.6;
+}
+
+/* A press on one of these did nothing: it does not count yet (still.ts). */
+button[data-early],
+[data-early] button {
   opacity: 0.6;
 }
 

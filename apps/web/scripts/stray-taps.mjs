@@ -2,15 +2,15 @@
 // or gives way to the next, a button that moves with the list, a card that shrinks. None may do what cannot be taken
 // back. Then that what takes a removal back is in view as it comes, and that a long name keeps off the buttons.
 import { setTimeout as wait } from "node:timers/promises";
-import { arm, remove } from "./designed.mjs";
+import { addDevice, arm, remove } from "./designed.mjs";
 import { middle } from "./moving.mjs";
 
 const SIZES = [[390, 844], [1440, 900]];
 const AT_ONCE = 6;
 /** What a nervous second tap takes, in ms. */
 const SECOND = 120;
-/** Under the least time of each (`ARM_MS`, `ANSWER_GUARD_MS`), in ms: a tap made later than this on a busy machine is one the owner may have meant. */
-const SOON = { removal: 420, other: 900 };
+/** Under the least time (`ANSWER_GUARD_MS`), in ms: a tap made later than this on a busy machine is one the owner may have meant. */
+const SOON = 900;
 const TRIES = 8;
 /** Longer than any press has to wait to count (`ANSWER_GUARD_MS`), in ms. */
 const COUNTS = 1300;
@@ -37,7 +37,7 @@ function watch() {
   let was = "";
   let since = 0;
   const look = () => {
-    const now = [...document.querySelectorAll(".strip b, .strip-answers button, [data-asks], .after .answers button")].map((el) => `${el.textContent} ${Object.values(el.getBoundingClientRect().toJSON()).join()}`).join("|");
+    const now = [...document.querySelectorAll(".strip b, .strip-answers button, [data-asks], .after .answers button, .link-or .answers button")].map((el) => `${el.textContent} ${Object.values(el.getBoundingClientRect().toJSON()).join()}`).join("|");
     if (now !== was) [was, since] = [now, performance.now()];
     requestAnimationFrame(look);
   };
@@ -45,9 +45,9 @@ function watch() {
   window.addEventListener("pointerdown", (e) => (window.stoodFor = e.timeStamp - since), true);
 }
 
-/** Each: how soon its tap has to come, where, what the owner does, and what it gives. */
+/** Each: whether its tap has to come soon, its name, where, what the owner does, and what it gives. */
 const TAPS = [
-  ["other", "two taps on \"Fui eu\", with three new devices: one is known", "devices=threeNew", "", async (page) => {
+  [true, "two taps on \"Fui eu\", with three new devices: one is known", "devices=threeNew", "", async (page) => {
     const mine = button(page, "Fui eu");
     await mine.waitFor();
     await still(page);
@@ -56,7 +56,7 @@ const TAPS = [
     await twice(page, spot);
     return [await sent(page, "noticeDevice"), await at(page, spot)];
   }, [1, "Fui eu"]],
-  ["other", "a tap where the notice of a new device just came: none is known", "devices=four", "", async (page) => {
+  [true, "a tap where the notice of a new device just came: none is known", "devices=four", "", async (page) => {
     await page.locator(".home .row").first().waitFor();
     await still(page);
     await letIn(page, "Aparelho de alguém");
@@ -66,23 +66,22 @@ const TAPS = [
     await wait(300);
     return [await sent(page, "noticeDevice"), await mine.count()];
   }, [0, 1]],
-  ["removal", "a tap on \"Cancelar\" as another device moves the list: nothing is removed", "devices=four", DEVICES, async (page) => {
+  ...[SECOND, 700, COUNTS].map((after) => [false, `a tap where "Cancelar" was, ${after} ms after another device moved the list: nothing is removed`, "devices=four", DEVICES, async (page) => {
     await arm(page, "Tablet da cozinha");
     await wait(COUNTS);
     const spot = await middle(button(page, "Cancelar"));
-    const ask = page.locator("[data-asks]");
-    const before = (await ask.boundingBox()).y;
+    const remove = page.locator(".device-actions .remove");
+    const before = (await remove.boundingBox()).y;
     await letIn(page, "Aparelho de alguém");
     await page.getByText("Aparelho de alguém").first().waitFor();
-    const by = (await ask.boundingBox()).y - before;
-    await wait(SECOND);
-    // Where the question is now, at the same point or not: the tap comes too soon after it moved.
-    const on = /^Confirmar/.test(await at(page, spot)) ? spot : await middle(ask);
-    await page.mouse.click(...on);
+    const by = (await remove.boundingBox()).y - before;
+    await wait(after);
+    const asked = await page.locator("[data-asks]").count();
+    await page.mouse.click(...spot);
     await wait(300);
-    return [by > 20, await sent(page, "removeDevice"), await ask.count()];
-  }, [true, 0, 1]],
-  ["other", "two taps on \"Confirmar\" in the card: who is left is not kept", "devices=twelve", DEVICES, async (page) => {
+    return [by > 20, asked, await sent(page, "removeDevice")];
+  }, [true, 0, 0]]),
+  [true, "two taps on \"Confirmar\" in the card: who is left is not kept", "devices=twelve", DEVICES, async (page) => {
     await remove(page, "Celular do escritório");
     const card = page.locator(".after");
     await card.getByRole("button", { name: /^Remover/ }).last().click();
@@ -91,6 +90,29 @@ const TAPS = [
     await twice(page, spot);
     return [await sent(page, "removeDevice"), await card.locator("li").count()];
   }, [2, 1]],
+];
+
+/** The same, on a phone alone: elsewhere what says that there is no connection is in another column, and moves nothing here. */
+const ON_A_PHONE = [
+  [true, "a tap on \"Cancelar o link\" as it goes down does nothing, and is shown", "devices=four", DEVICES, async (page) => {
+    await addDevice(page);
+    await wait(COUNTS);
+    const end = button(page, "Cancelar o link");
+    const before = (await end.boundingBox()).y;
+    await page.evaluate(() => {
+      window.mock.service.refuseConnections(true);
+      window.mock.service.dropConnections();
+    });
+    await page.locator(".connection-banner").waitFor();
+    await wait(300);
+    const by = (await end.boundingBox()).y - before;
+    await end.scrollIntoViewIfNeeded();
+    await page.mouse.click(...(await middle(end)));
+    const shown = [Number(await end.evaluate((el) => getComputedStyle(el).opacity)), (await page.locator(".toast").allTextContents()).join()];
+    const nothing = await page.locator(".wrong").count();
+    await wait(COUNTS);
+    return [by > 20, ...shown, nothing, Number(await end.evaluate((el) => getComputedStyle(el).opacity))];
+  }, [true, 0.6, "A tela acabou de mudar. Os botões voltam em um segundo.", 0, 1]],
 ];
 
 /** What takes the question back is wholly in view, for each device, wherever the list was. */
@@ -133,7 +155,7 @@ const apart = async (page) => {
 /** `anyPage(width, height)` opens a page of its own context. Returns checks for the report. */
 export async function strayTaps(anyPage, base) {
   const jobs = [
-    ...SIZES.flatMap((size) => TAPS.map(([soon, label, query, hash, does, expected]) => ({ size, soon: SOON[soon], label, query, hash, does, expected }))),
+    ...SIZES.flatMap((size) => [...TAPS, ...(size[0] < 600 ? ON_A_PHONE : [])].map(([soon, label, query, hash, does, expected]) => ({ size, soon: soon ? SOON : Infinity, label, query, hash, does, expected }))),
     ...[[320, 568], ...SIZES].map((size) => ({ size, label: "\"Cancelar\" is in view as it comes, for each of twelve devices", query: "devices=twelve", hash: DEVICES, does: inView, expected: [] })),
     ...[16, 32].map((font) => ({ size: [320, 568], font, label: `a font of ${font} px: in the card, a name with no spaces keeps off the buttons, and can be read`, query: "devices=twelve", hash: DEVICES, does: apart, expected: [0, 0, false] })),
   ];

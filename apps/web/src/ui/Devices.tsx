@@ -96,7 +96,7 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
 
   const inCard = new Set(after?.left.map(({ device }) => device.clientId));
   const rest = devices.filter((d) => !inCard.has(d.clientId));
-  const rows: readonly Placed[] = order === "author" ? byAuthor(rest) : byLastUse(rest, me).map((device) => ({ device, depth: 0, more: [] }));
+  const rows: readonly Placed[] = order === "author" ? byAuthor(rest, state.removed, devices) : byLastUse(rest, me).map((device) => ({ device, depth: 0, more: [] }));
   const fresh = new Set(newcomers(state).map((d) => d.clientId));
 
   const choose = (to: DeviceOrder) => {
@@ -174,14 +174,14 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
             </div>
           )}
           <ul className="rows devices" aria-label={t.devices.list}>
-            {rows.map((row) => {
+            {rows.map((row, i) => {
               const { clientId } = row.device;
               return (
                 <DeviceRow
                   key={clientId}
                   row={row}
                   tree={order === "author"}
-                  branches={order === "author" && rest.some((d) => d.addedBy === clientId)}
+                  branches={(rows[i + 1]?.depth ?? 0) > row.depth}
                   state={state}
                   now={now}
                   fresh={fresh.has(clientId)}
@@ -376,7 +376,7 @@ function Remove({ clientId, removal, removing, onDisarm, says, asks, of }: { cli
         </button>
       )}
       <span className="visually-hidden" role="status">
-        {asking && t.devices.again}
+        {asking ? t.devices.again : removing.withdrawn === clientId && t.confirm.withdrawn}
       </span>
     </div>
   );

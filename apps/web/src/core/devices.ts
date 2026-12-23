@@ -41,23 +41,28 @@ export interface Placed {
 }
 
 /**
- * Each device under the one that let it in, the one added first first. One whose author is not in the list starts a
- * branch. Devices under each other, which no service sends, are all here, and each once.
+ * Each device under the one that let it in, the one added first first. One whose author is not among them, or was
+ * removed (`authorOf`), starts a branch. `all`: the whole list, when `devices` is a part of it. Devices under each
+ * other, which no service sends, are all here, and each once.
  */
-export function byAuthor(devices: readonly Device[]): readonly Placed[] {
+export function byAuthor(devices: readonly Device[], removed: readonly RemovedDevice[], all: readonly Device[] = devices): readonly Placed[] {
   const sorted = [...devices].sort((a, b) => milliseconds(a.addedAt) - milliseconds(b.addedAt));
-  const known = new Set(devices.map((d) => d.clientId));
+  const authors = new Map(devices.map((d) => [d.clientId, authorOf(d, all, removed)]));
+  const isUnder = (device: Device, above: ClientId) => {
+    const author = authors.get(device.clientId);
+    return author !== "removed" && author?.clientId === above;
+  };
   const placed = new Set<ClientId>();
   const rows: Placed[] = [];
   const place = (device: Device, depth: number, more: readonly boolean[]) => {
     placed.add(device.clientId);
     rows.push({ device, depth, more });
-    const under = sorted.filter((d) => d.addedBy === device.clientId && !placed.has(d.clientId));
+    const under = sorted.filter((d) => isUnder(d, device.clientId) && !placed.has(d.clientId));
     under.forEach((d, i) => {
       if (!placed.has(d.clientId)) place(d, depth + 1, [...more, i < under.length - 1]);
     });
   };
-  for (const device of sorted) if (device.addedBy === undefined || !known.has(device.addedBy)) place(device, 0, []);
+  for (const device of sorted) if (!devices.some((d) => isUnder(device, d.clientId))) place(device, 0, []);
   for (const device of sorted) if (!placed.has(device.clientId)) place(device, 0, []);
   return rows;
 }

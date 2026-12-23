@@ -98,9 +98,11 @@ follow the one rule, and a screen reader is told what will happen. One hook has 
 | | "Limpar a escolha", which the owner makes again |
 
 **The owner's devices have the same rule with no question for some of it** (`still.ts`). "Fui eu", "Manter" and "Cancelar o
-link" take one press, and none can be taken back; the second press of "Remover" waits for ever. A press on them counts
+link" take one press, and none can be taken back; the second press of "Remover" waits as long as nothing moves. A press on them counts
 only when it began a least time after the button was on screen, in the same place and about the same device: a second,
 or half of one for "Confirmar". Whatever moves the button, or puts another device under it, starts that time again.
+When the button that asks "Confirmar" moves, the question is taken back: what was "Cancelar" a moment ago may be under it. A
+press that does not count is shown: the button is faint until one does, and the page says that the screen has just changed.
 
 The confirmation does not cover what takes one press. Three things keep an answer from being under a finger that was on its way to another:
 
@@ -154,10 +156,10 @@ request this build does not know can only be refused.
 `#/ajustes/aparelhos/adicionar`. A service older than version 4 tells no devices, and then there is no row for them.
 
 - **Two orders.** By last use, this device first, or each under the one that let it in. The choice stays in `localStorage`
-  (`foldbots.deviceOrder`). From the fifth in a chain on, a row moves no further right and says in words who let it in.
+  (`foldbots.deviceOrder`). One whose author was removed starts a branch, as one with no author. From the fifth in a chain on, a row moves no further right and says in words who let it in.
 - **The contract does not say what kind of device one is.** The name does, by its first word that names a kind. With none, the icon is neutral.
 - **A removal takes two presses on the same button**, the second at least half a second after the question was on screen.
-  It says before the first what happens to the devices that came in by that one. Escape, "Cancelar" and the other order take the
+  It says before the first what happens to the devices that came in by that one. Escape, "Cancelar", the other order and a list that moves take the
   question back. It never waits for a connection: with none it fails at once and says that nothing was removed.
 - **The service passes the devices that one let in to its author, so the app notes them before it removes it**, and shows
   them in a card afterwards. This device is never in the card. The note is in `localStorage` (`foldbots.removedDevices`), and

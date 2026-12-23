@@ -6,6 +6,9 @@ const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, 
 /** The values of an open enum that this build knows. A new one does not compile until it has its words. */
 type Known<T> = Extract<T, string>;
 
+/** The link of the first device comes from the computer. */
+const NONE_IN = "Se nenhum entrou ainda, use o comando no computador.";
+
 /**
  * Every string the web app shows. Another language is another object of this type. A name passed
  * into a visible sentence arrives isolated (`isolate` in ui/text.tsx); one passed into a label
@@ -57,18 +60,20 @@ export const ptBR = {
         head: "Link incompleto",
         says: "Este link não está inteiro.",
         hint: "Copie o link de novo, do começo ao fim, e abra aqui.",
-        way: "Se não der, faça outro em um aparelho que já entrou",
+        way: "Se não der, faça outro em um aparelho que já entrou.",
+        otherwise: NONE_IN,
       },
       /** The service no longer knows it: it forgets the links when it stops. */
-      linkUnknown: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
+      linkUnknown: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou.", otherwise: NONE_IN },
       linkUsed: {
         head: "Link já usado",
         says: "Outro aparelho já entrou com este link.",
         hint: "Cada link serve para um aparelho só. Se não foi você, abra Aparelhos e remova o que não reconhecer.",
-        way: "Para este entrar, faça outro link em",
+        way: "Para este entrar, faça outro link em um aparelho que já entrou.",
+        otherwise: "Se nenhum dos seus entrou ainda, use o comando no computador.",
       },
       /** Its time ran out, or it was cancelled or replaced: the service does not say which. */
-      linkExpired: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
+      linkExpired: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou.", otherwise: NONE_IN },
       tooManyDevices: {
         head: "Sem lugar",
         says: "Já são 32 aparelhos, o máximo.",
@@ -80,7 +85,8 @@ export const ptBR = {
         head: "Não deu para entrar",
         says: "O serviço não entendeu o pedido deste aparelho.",
         hint: "Recarregue a página e abra um link novo.",
-        way: "Faça outro em um aparelho que já entrou",
+        way: "Faça outro em um aparelho que já entrou.",
+        otherwise: NONE_IN,
       },
       /** While another device was in. `removed` has the other cases. */
       deviceRemoved: {
@@ -101,7 +107,7 @@ export const ptBR = {
         hint: "Sem isso ele não entra. Se a janela é anônima, use uma comum. Se não é, permita que este endereço guarde dados. Depois recarregue a página, ou abra de novo o link.",
         way: null,
       },
-    } satisfies Record<Known<EntryRefusal> | "notKept" | "linkCut", { head: string; says: string; hint: string; way: string | null }>,
+    } satisfies Record<Known<EntryRefusal> | "notKept" | "linkCut", { head: string; says: string; hint: string; way: string | null; /** Under the steps of `way`: with no device in, there is another. */ otherwise?: string }>,
     /** Of a removed device: where the conversations are, and the way back when no other device was in, or when that is not known. */
     removed: {
       hint: "As conversas continuam guardadas no computador do FoldBots.",
@@ -121,6 +127,8 @@ export const ptBR = {
       copied: "Comando copiado",
     },
   },
+  /** A press on what had only just come, or moved, did nothing. */
+  early: "A tela acabou de mudar. Os botões voltam em um segundo.",
   settings: {
     title: "Ajustes",
     devices: "Aparelhos",

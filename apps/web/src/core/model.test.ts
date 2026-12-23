@@ -517,6 +517,15 @@ describe("the owner's devices", () => {
       expect([gone.removals.size, gone.removed.length]).toEqual([0, 1]);
     });
 
+    it("that another tab asked for keeps its note here while the list changes", () => {
+      const noted = { ...start(), removed: [{ clientId: ClientId("a"), name: "A", letIn: [ClientId("b")], looked: false }] };
+      const { devices } = noted;
+      if (devices === null) throw new Error("no devices");
+      const more = changed(noted, [...devices, device("new", "me")]);
+      expect(more.removed).toEqual(noted.removed);
+      expect(changed(more, devices.filter((d) => d.clientId !== "a")).removed).toEqual(noted.removed);
+    });
+
     it("noted before the app closed is told by the first list", () => {
       const noted = { ...initialState, clientId: me, removed: [{ clientId: ClientId("a"), name: "A", letIn: [ClientId("b")], looked: false }] };
       expect(read(noted, LIST).removed).toEqual([]);

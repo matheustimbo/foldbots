@@ -408,9 +408,10 @@ describe("a device whose author was removed", () => {
     // It did let one in: those that only moved up to its author are not named, there or anywhere.
     const named = plain(item("Notebook do escritório").querySelector("dl")?.textContent);
     expect([named.includes("Tablet da mostra"), named.includes("Celular reserva")], "it let neither in").toEqual([false, false]);
-    // In the other order it stands under the one it passed to, and says the same.
+    // In the other order it stands on its own, as with no author, and no line goes to it.
     await again.user.click(button("Quem deixou entrar"));
-    expect(item("Tablet da mostra").querySelector(".line-turn")).not.toBeNull();
+    expect(item("Tablet da mostra").querySelector(".line-turn")).toBeNull();
+    expect(item("Monitor da recepção").querySelector(".line-turn"), "one that it did let in is under it").not.toBeNull();
     expect(from("Tablet da mostra")).toBe("Entrou por um aparelho removido, …");
     expect(line("Notebook do escritório")).toMatch(/^Entrou em .*, por Computador do escritório$/);
   });
@@ -769,13 +770,38 @@ describe("a press on what the owner did not see there", () => {
     place.low = 62;
     await user.click(button("Confirmar: remover"));
     expect(service.received("removeDevice"), "no frame was drawn since").toEqual([]);
+    expect([screen.queryByRole("button", { name: "Cancelar" }), document.activeElement], "it asks no more").toEqual([null, button("Remover")]);
+    expect(screen.getByText("Sem a confirmação, nada foi feito.").getAttribute("role")).toBe("status");
+    await user.click(button("Remover"));
     await wait(LEAST + 150);
+    act(() => button("Cancelar").focus());
     place.low = 124;
-    await wait(LEAST / 2 + 20);
-    await user.click(button("Confirmar: remover"));
-    expect(service.received("removeDevice"), "it was there for less than the least time").toEqual([]);
-    expect(button("Cancelar"), "and it goes on asking").toBeTruthy();
+    await vi.waitFor(() => expect(button("Remover"), "it asks no more, with no press").toBeTruthy());
+    expect(document.activeElement, "the focus stays there").toBe(button("Remover"));
+    // However long after, where "Cancelar" was there is now a first press.
+    clock.now += 10 * LEAST;
+    await user.click(button("Remover"));
+    expect(service.received("removeDevice")).toEqual([]);
     await pressUntil(() => user.click(button("Confirmar: remover")), () => expect(service.received("removeDevice")).toHaveLength(1));
+  });
+
+  it("shows that a press did nothing, and says why, until one counts", async () => {
+    const { service, user } = await open({ wait: LEAST });
+    const faint = (el: HTMLElement) => el.closest("[data-early]") !== null;
+    const why = () => screen.queryByText("A tela acabou de mudar. Os botões voltam em um segundo.");
+    await user.click(row("Tablet da cozinha"));
+    await user.dblClick(button("Remover"));
+    expect([faint(button("Confirmar: remover")), why()?.getAttribute("role")]).toEqual([true, "status"]);
+    await wait(500);
+    await vi.waitFor(() => expect(faint(button("Confirmar: remover"))).toBe(false));
+    await user.click(button("Cancelar"));
+    await user.click(button("Adicionar aparelho"));
+    await wait(LEAST + 150);
+    place.low = 53; // the page says that there is no connection
+    expect(faint(button("Cancelar o link"))).toBe(false);
+    await user.click(button("Cancelar o link"));
+    expect([faint(button("Cancelar o link")), service.received("endDeviceLink")]).toEqual([true, []]);
+    await pressUntil(() => user.click(button("Cancelar o link")), () => expect(service.received("endDeviceLink")).toHaveLength(1));
   });
 
   it("does not remove a device by a finger that went down too soon, however late it comes up", async () => {
