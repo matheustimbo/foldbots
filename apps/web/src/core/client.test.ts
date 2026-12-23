@@ -1,8 +1,9 @@
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
-import { ApprovalToken, BotRequestId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, encodeCommandEnvelope, type Command, type Device, type Event } from "@foldbots/client-contract";
+import { ApprovalToken, BotRequestId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, decodeServiceFrame, encodeCommandEnvelope, type Command, type Device, type DeviceLinkId, type Event } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
+import { devicesOf } from "../../mock/devices.ts";
 import { ACCESS, BENTO, CORAL, LABELS, NEW_KIND, PENDING, channelOf, request, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { ENDED_PAGE, LINK_LASTS_MS, MockService, PAGE, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
 import {
@@ -1004,6 +1005,41 @@ describe("the mock service", () => {
     connection.send("{");
     await new Promise((resolve) => setTimeout(resolve));
     expect(closed).toBe("undecodableFrame");
+  });
+
+  it("ends the open link when the device that made it leaves, and forgets every link when it starts again", async () => {
+    const service = new MockService({ ...scenario("away"), devices: devicesOf("four", "cel") }, { schedule: () => {} });
+    const heard: unknown[] = [];
+    const greet = async () => {
+      const connection = await service.transport.connect({ frame: (text) => heard.push(decodeServiceFrame(text)), closed: () => heard.push("closed") }, new AbortController().signal);
+      const send = async (command: Command, n: number) => {
+        connection.send(JSON.stringify(encodeCommandEnvelope({ commandId: CommandId(`0123456789abcdef-${String(n).padStart(6, "0")}`), command })));
+        await new Promise((resolve) => setTimeout(resolve));
+      };
+      await send({ type: "hello", contractVersion: 5 }, heard.length);
+      heard.length = 0;
+      return send;
+    };
+    const send = await greet();
+    const [pc, kitchen] = [ClientId("client-pc"), ClientId("client-kitchen")];
+    service.linkElsewhere(pc);
+    service.removeDevice(kitchen);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(heard, "another device takes no link with it").toMatchObject([{ event: { type: "devicesChanged" } }]);
+    service.removeDevice(pc);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(heard.slice(1)).toMatchObject([{ event: { type: "devicesChanged" } }, { event: { type: "deviceLinkEnded", ending: { how: "cancelled" } } }]);
+
+    await send({ type: "makeDeviceLink" }, 90);
+    const { reply } = heard.at(-1) as { reply: { linkId: DeviceLinkId } };
+    service.restart();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(heard.slice(-1), "it had no time to say how the link ended").toEqual(["closed"]);
+    const again = await greet();
+    await again({ type: "readState" }, 91);
+    expect(heard.at(-1)).not.toHaveProperty("reply.openLinkId");
+    await again({ type: "endDeviceLink", linkId: reply.linkId }, 92);
+    expect(heard.at(-1)).toMatchObject({ reply: { type: "commandRejected", reason: "notFound" } });
   });
 });
 

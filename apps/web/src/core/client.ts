@@ -64,7 +64,7 @@ export interface ClientOptions {
   readonly random?: () => number;
   /** By which this client reaches the service, for a link when the service names no address of its own. */
   readonly origin?: string;
-  /** Where this browser keeps what the client noted of the devices it removed, while one that they let in is in the list. */
+  /** Where this browser keeps what the client noted of the devices it removed (`keptNotes`). */
   readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void; /** Tells when another tab of this browser wrote. */ readonly watch?: (changed: () => void) => void };
   /** Where this browser keeps the bot the owner is filling in, and the one it asked for while the answer is not here. */
   readonly newBot?: { readonly read: () => string | null; readonly write: (kept: string | null) => void };

@@ -494,6 +494,13 @@ describe("a page opened by a link", () => {
   it.each<[EntryRefusal & string, (door: MockDoor) => void]>([
     ["linkUnknown", () => {}],
     [
+      "linkUnknown", // one that was good, and the service started again
+      (door) => {
+        door.link();
+        door.restart();
+      },
+    ],
+    [
       "linkExpired",
       (door) => {
         door.link();

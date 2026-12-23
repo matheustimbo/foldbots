@@ -267,7 +267,7 @@ export interface ClientState {
   /** The owner's devices, the one added first first. Null when the service tells none: it is older than version 4. */
   readonly devices: readonly Device[] | null;
   readonly removals: ReadonlyMap<ClientId, Removal>;
-  /** The devices this client removed, or is removing, while someone they let in is in the list. */
+  /** The devices this client removed, or is removing, while someone they let in is to be looked at, or in the list with no word of the service on its author. */
   readonly removed: readonly RemovedDevice[];
   readonly link: DeviceLink | null;
   /** Commands with no final answer yet, in the order they were made. */

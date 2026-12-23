@@ -454,8 +454,8 @@ enum Goal {
     Out(&'static str, Option<&'static str>),
 }
 
-/// Each device of the list with who let it in, in the list's order.
-type Line = Vec<(String, Option<String>)>;
+/// Each device of the list, in its order: its name, the one it stands under, and whether who let it in left.
+type Line = Vec<(String, Option<String>, bool)>;
 
 impl Goal {
     fn name(self) -> &'static str {
@@ -468,14 +468,15 @@ impl Goal {
     fn applied(self, line: &Line) -> Line {
         let mut line = line.clone();
         match self {
-            Self::In(name, by) => line.push((name.into(), by.map(Into::into))),
+            Self::In(name, by) => line.push((name.into(), by.map(Into::into), false)),
             Self::Again(_) => {}
             Self::Out(name, _) => {
-                let at = line.iter().position(|(n, _)| n == name).expect("listed");
-                let (_, author) = line.remove(at);
-                for (_, by) in &mut line {
+                let at = line.iter().position(|(n, ..)| n == name).expect("listed");
+                let (_, author, _) = line.remove(at);
+                for (_, by, left) in &mut line {
                     if by.as_deref() == Some(name) {
                         by.clone_from(&author);
+                        *left = true;
                     }
                 }
             }
@@ -618,7 +619,10 @@ impl Home {
             let author = devices.iter().find(|d| d.client_id == *id);
             author.expect("an author of the list").name.to_string()
         };
-        let line = |d: &Device| (d.name.to_string(), d.added_by.as_ref().map(name));
+        let line = |d: &Device| {
+            let left = d.author_removed.expect("the service tells");
+            (d.name.to_string(), d.added_by.as_ref().map(name), left)
+        };
         devices.iter().map(line).collect()
     }
 
