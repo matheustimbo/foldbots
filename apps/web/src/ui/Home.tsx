@@ -67,11 +67,15 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
     if (arrived.from !== null) (rowOf(list.current, arrived.from) ?? title.current)?.focus({ preventScroll: true });
   }, [arrived]);
 
-  // A row that changes group is drawn anew there, and the focus that was on it would be lost.
+  // The open conversation's row is drawn anew in another group, and leaves a closed one when the conversation
+  // closes: the focus that was on it would be lost.
   const focused = useRef<string | undefined>(undefined);
+  const lastOpen = useRef(openChannel);
   useLayoutEffect(() => {
-    if (list.current === null || openChannel === null || focused.current !== openChannel || document.activeElement !== document.body) return;
-    rowOf(list.current, openChannel)?.focus({ preventScroll: true });
+    const channelId = openChannel ?? lastOpen.current;
+    lastOpen.current = openChannel;
+    if (list.current === null || channelId === null || focused.current !== channelId || document.activeElement !== document.body) return;
+    (rowOf(list.current, channelId) ?? title.current)?.focus({ preventScroll: true });
   });
 
   const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
@@ -167,7 +171,10 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
         ref={list}
         onKeyDown={walk}
         onFocus={(e) => (focused.current = e.target.dataset.channel)}
-        onBlur={() => (focused.current = undefined)}
+        onBlur={(e) => {
+          // When the whole window loses the focus, the row is still the active element.
+          if (document.activeElement !== e.target) focused.current = undefined;
+        }}
       >
         {notice}
         {state.spaceFull === true && openChannel === null && (
