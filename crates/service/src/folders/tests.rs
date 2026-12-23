@@ -93,7 +93,7 @@ impl Home {
             never: self.never.clone(),
             taken: self.taken.clone(),
         };
-        Ground::new(plan, &links::look(&self.home(), bound)).unwrap()
+        Ground::new(plan, &links::look(&self.home(), &[], bound)).unwrap()
     }
 
     /// How a list of the folder that holds `path` shows it.
@@ -156,6 +156,16 @@ impl Home {
         assert_eq!(self.shown(path), Some(FolderIs::OpenOnly), "{path}");
         self.list(Some(path)).unwrap();
         assert_eq!(self.ground().fit(path).unwrap_err().problem, NotAllowed);
+    }
+
+    /// `path` is shown as any other, and refused once a bot is to have it, with `why`.
+    #[track_caller]
+    fn refused_when_taken(&self, path: &str, why: &str) {
+        assert_eq!(self.shown(path), Some(FolderIs::Free), "{path}");
+        self.list(Some(path)).unwrap();
+        let no = self.ground().fit(path).unwrap_err();
+        assert_eq!(no.problem, NotAllowed, "{path}");
+        assert!(no.why.contains(why), "{path}: {}", no.why);
     }
 
     #[track_caller]
@@ -408,7 +418,19 @@ fn never_any_folder_while_where_the_links_lead_is_not_known() {
     let (entries, depth) = (5, 3);
     let all = home.ground_within(links::Bound { entries, depth });
     all.fit("Projetos/cartazes").unwrap();
-    for (entries, depth, why) in [(4, 3, "more than 4 files"), (5, 2, "more than 2 deep")] {
+    let top = home.at(".a").display().to_string();
+    for (entries, depth, why) in [
+        (
+            4,
+            3,
+            format!("more than 4 files and folders, most of them in {top}."),
+        ),
+        (
+            5,
+            2,
+            format!("{top} holds folders more than 2 deep, as in {top}/b"),
+        ),
+    ] {
         let ground = home.ground_within(links::Bound { entries, depth });
         let until = Instant::now() + Duration::from_secs(60);
         for no in [
@@ -419,17 +441,65 @@ fn never_any_folder_while_where_the_links_lead_is_not_known() {
             ground.list(Some("Projetos"), None, until).unwrap_err(),
         ] {
             assert_eq!(no.problem, CannotWork);
-            assert!(no.why.contains(why), "{}", no.why);
+            assert!(no.why.contains(&why), "{}", no.why);
         }
     }
     assert!(!home.at("FoldBots").exists());
+}
+
+/// A folder the look cannot read is passed over only when the owner's programs cannot read it either, or
+/// it went. Any other error leaves something unseen.
+#[test]
+fn an_error_on_the_way_is_not_an_empty_folder() {
+    let home = Home::new();
+    home.dir(".closed/in");
+    home.link(".gone", Path::new("nowhere"));
+    home.mode(".closed", 0o000);
+    let seen = home.ground().fit("Projetos/cartazes").is_ok();
+    home.mode(".closed", 0o700);
+    assert!(seen);
+    // Longer than any path the system takes, in folders each made from the one before.
+    let name = "n".repeat(250);
+    let mut at = open_folder(CWD, &home.dir(".long")).unwrap();
+    for _ in 0..20 {
+        mkdirat(&at, &*name, Mode::RWXU).unwrap();
+        at = open_folder(&at, Path::new(&name)).unwrap();
+    }
+    let no = home.ground().fit("Projetos/cartazes").unwrap_err();
+    assert_eq!(no.problem, CannotWork);
+    assert!(no.why.contains("cannot look for links in"), "{}", no.why);
+}
+
+/// What was found is used for a minute. One that failed is not made again so soon for who only waits.
+#[test]
+fn what_a_look_found_is_good_for_a_while() {
+    let home = Home::new();
+    let ago = |seconds| {
+        Instant::now()
+            .checked_sub(Duration::from_secs(seconds))
+            .unwrap()
+    };
+    let until = || Instant::now() + Duration::from_secs(60);
+    let old: Found = Err("the last one".into());
+    let links = Links::of(&home.home(), Looks::default());
+    for (seconds, used) in [(50, true), (70, false)] {
+        links.found(ago(seconds), old.clone());
+        assert_eq!(*links.by(until()).unwrap() == old, used, "{seconds} s ago");
+    }
+    for (seconds, used) in [(70, true), (590, true), (610, false)] {
+        links.found(ago(seconds), old.clone());
+        assert_eq!(links.ready().is_some(), used, "{seconds} s ago");
+        links.by(until()).unwrap();
+    }
+    links.found(ago(70), Ok(BTreeSet::new()));
+    assert!(links.ready().is_none(), "one that ended well is made again");
 }
 
 /// Who asks does not wait longer than it says, and the look it began serves who asks next.
 #[test]
 fn a_look_for_links_goes_on_when_nobody_waits() {
     let home = Home::new();
-    let links = Links::of(&home.home(), GOOD_FOR);
+    let links = Links::of(&home.home(), Looks::default());
     assert!(
         links
             .by(Instant::now() - Duration::from_millis(1))
@@ -441,20 +511,17 @@ fn a_look_for_links_goes_on_when_nobody_waits() {
     assert!(std::sync::Arc::ptr_eq(&first, &links.by(until()).unwrap()));
 }
 
+/// One of these tells a copy of a home by itself. The folder is not shown, nor any in it.
 #[test]
 fn never_a_copy_of_a_home() {
     for key in [
-        ".ssh",
+        ".ssh/id_ed25519",
+        ".ssh/work",
         ".gnupg",
         ".aws",
         ".kube",
         ".mozilla",
         ".claude.json",
-        ".bashrc",
-        ".zshrc",
-        ".profile",
-        ".bash_profile",
-        ".zprofile",
         ".netrc",
         ".git-credentials",
         ".password-store",
@@ -468,33 +535,128 @@ fn never_a_copy_of_a_home() {
                 true => _ = home.dir(&format!("Projetos/copias/casa/{key}")),
                 false => home.file(&format!("Projetos/copias/casa/{key}"), "x"),
             }
-            home.never_and_its_holder_opens("Projetos/copias/casa");
+            home.never("Projetos/copias/casa", NotAllowed);
+            let mark = key.strip_suffix("/id_ed25519").unwrap_or(key);
+            let mark = mark.strip_suffix("/work").unwrap_or(mark);
+            home.refused_when_taken("Projetos/copias", &format!("casa has {mark}"));
         }
     }
+}
+
+/// A startup file is in many projects as a sample, and so is a `.ssh` with no key. Two in one folder
+/// are of a home.
+#[test]
+fn a_sample_of_a_startup_file_is_no_home() {
+    let startup = [
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".bash_profile",
+        ".zprofile",
+    ];
+    for (number, file) in startup.into_iter().enumerate() {
+        let home = Home::new();
+        home.file(&format!("Projetos/site/docker/{file}"), "x");
+        home.free("Projetos/site");
+        home.free("Projetos/site/docker");
+        // Two, each in a folder of its own.
+        let other = startup[(number + 1) % startup.len()];
+        home.file(&format!("Projetos/site/{other}"), "x");
+        home.free("Projetos/site");
+        home.file(&format!("Projetos/site/docker/{other}"), "x");
+        home.never("Projetos/site/docker", NotAllowed);
+        home.refused_when_taken("Projetos/site", "docker has .");
+    }
+    let home = Home::new();
+    for name in ["config", "known_hosts", "authorized_keys", "id_ed25519.pub"] {
+        home.file(&format!("Projetos/site/docker/.ssh/{name}"), "x");
+    }
+    home.free("Projetos/site");
+    home.file("Projetos/site/docker/.bashrc", "x");
+    home.refused_when_taken("Projetos/site", "docker has .ssh and .bashrc");
+}
+
+/// Who has a folder already keeps it, whatever is in it by now: it may have written that itself.
+#[test]
+fn a_copy_of_a_home_is_looked_for_when_a_folder_is_taken() {
+    let home = Home::new();
+    home.file("Projetos/site/tests/fixtures/.netrc", "x");
+    home.refused_when_taken("Projetos/site", "tests/fixtures has .netrc");
+    home.file("Projetos/site/.netrc", "x");
+    home.closed("Projetos/site", NotAllowed);
+    let kept = home.ground().of_one_that_has_its_folder();
+    kept.fit("Projetos/site").unwrap();
+    // The rest is judged all the same.
+    home.link(".config/x", &home.at("Projetos/site"));
+    let kept = home.ground().of_one_that_has_its_folder();
+    assert_eq!(kept.fit("Projetos/site").unwrap_err().problem, NotAllowed);
 }
 
 /// How far inside a folder a copy of a home is looked for, and what is beyond that.
 #[test]
 fn a_copy_of_a_home_is_looked_for_three_folders_down() {
     let home = Home::new();
-    home.dir("Dados/Backups/2025/maio/casa/.ssh");
-    home.only_opens("Dados/Backups");
-    home.only_opens("Dados/Backups/2025");
-    home.dir("Dados/Longe/a/b/c/casa/.ssh");
+    let found = "maio/casa has .netrc";
+    home.file("Dados/Backups/2025/maio/casa/.netrc", "x");
+    home.refused_when_taken("Dados/Backups", found);
+    home.refused_when_taken("Dados/Backups/2025", found);
+    home.file("Dados/Longe/a/b/c/casa/.netrc", "x");
     home.free("Dados/Longe");
-    home.only_opens("Dados/Longe/a");
-    // The nearer first: many files deeper in do not hide one that is near.
-    home.dir("Dados/Cheia/z/.ssh");
+    home.refused_when_taken("Dados/Longe/a", "b/c/casa has .netrc");
+    // The nearer first: many folders deeper in do not hide one that is near.
+    home.file("Dados/Cheia/z/.netrc", "x");
     for number in 0..COPY_FOLDERS {
         home.dir(&format!("Dados/Cheia/a/{number}/x"));
     }
-    home.only_opens("Dados/Cheia");
+    home.refused_when_taken("Dados/Cheia", "z has .netrc");
     // Two that a project has, and are no home's.
     home.dir("Projetos/site/.claude");
     home.dir("Projetos/site/.docker");
     home.repository("Projetos/site");
-    home.dir("Projetos/site/.git/x/.ssh");
+    home.file("Projetos/site/.git/x/.netrc", "x");
     home.free("Projetos/site");
+}
+
+/// A folder of thousands of files is looked through, and one of more than the bound is not.
+#[test]
+fn a_copy_of_a_home_is_looked_for_among_ten_thousand_entries() {
+    let home = Home::new();
+    home.file("Dados/fotos/casa/.netrc", "x");
+    let more = |from: usize, to: usize| {
+        for number in from..to {
+            std::fs::write(home.at(&format!("Dados/fotos/{number}")), "").unwrap();
+        }
+    };
+    more(0, 9_900);
+    home.refused_when_taken("Dados/fotos", "casa has .netrc");
+    more(9_900, COPY_ENTRIES + 1);
+    home.free("Dados/fotos");
+}
+
+/// What a list costs is by what it shows, and not by what is in there.
+#[test]
+fn a_list_reads_no_folder_it_shows() {
+    let home = Home::new();
+    let read = |home: &Home| {
+        let ground = home.ground();
+        let before = READ.get();
+        let until = Instant::now() + Duration::from_secs(60);
+        ground.list(Some("Projetos"), None, until).unwrap().unwrap();
+        READ.get() - before
+    };
+    let few = read(&home);
+    for folder in 0..20 {
+        home.dir(&format!("Projetos/cartazes/{folder}/a/b"));
+    }
+    home.file("Projetos/cartazes/3/casa/.netrc", "x");
+    assert_eq!(read(&home), few);
+    assert_eq!(few, 1, "the folder that was asked for");
+    let before = READ.get();
+    home.refused_when_taken("Projetos/cartazes", "3/casa has .netrc");
+    assert!(
+        READ.get() - before > 20,
+        "the control: a look inside is counted"
+    );
 }
 
 #[test]
@@ -747,7 +909,7 @@ fn a_home_with_all_of_them_shows_only_what_is_ordinary() {
     ] {
         home.dir(path);
     }
-    home.dir("Copia/.ssh");
+    home.dir("Copia/.gnupg");
     home.dir("Aberta");
     home.mode("Aberta", 0o777);
     home.dir("b.git");

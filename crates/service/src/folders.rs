@@ -15,34 +15,52 @@
 //! - is not a folder of programs of the home ([`PROGRAMS`]), none of [`Ground`]'s `never`, and none
 //!   that a hidden file of the home leads to by a link ([`links`]);
 //! - is no bot's;
-//! - does not look like a copy of a home ([`KEYS`]), and is no bare repository;
+//! - does not look like a copy of a home ([`mark_of_a_home`]), and is no bare repository;
 //! - has no `.git` that leads to a repository out of the ordinary, or to a bot's.
 //!
 //! One can be **chosen** when it also is not of the first level of the home, and holds no mount, no
-//! bot's folder, nothing of `never`, and no copy of a home.
+//! bot's folder and nothing of `never`. When it is taken, it is looked at further in, for a copy of a home
+//! ([`copy_in`]).
 //!
 //! What cannot be told is refused: while it is not known where the hidden files lead, as in a home with
 //! more of them than the look goes through ([`links::BOUND`]), no folder is a bot's, a new one included.
+//! The owner's terminal says which hidden folder is too big or too deep.
 //!
 //! # What these rules cannot see
 //!
-//! - **What a file holds.** Passwords in an ordinary file, or keys under a name that is not in [`KEYS`].
+//! - **What a file holds.** Passwords in an ordinary file, or keys under a name that is not in [`SECRETS`].
+//! - **That a listed folder holds a copy of a home.** A list does not look inside the folders it shows,
+//!   which may hold millions of files. One that holds a copy is listed as any other, and refused when a
+//!   bot is to have it.
 //! - **A copy of a home far inside.** It is looked for [`COPY_DEPTH`] levels down, among the first
 //!   [`COPY_ENTRIES`] files and folders and [`COPY_FOLDERS`] folders, the nearer first, and not beyond a
 //!   mount. A bot given a folder that holds one further in reads its keys.
-//! - **Projects inside the bot's folder.** The files the mould protects ([`crate::config::PROTECTED`])
+//! - **A copy of a home that came later.** It is looked for when a folder is taken, and at no start of a bot
+//!   that has it: the bot reads what is there by then, and may have written the `.netrc` itself.
+//! - **Projects inside the bot's folder.** The files the mould protects ([`crate::config::app::PROTECTED`])
 //!   are those at the top of the folder the bot works in. In a folder of several projects the bot can
 //!   write `one/.claude/settings.json` or `one/.envrc`, and that runs as the owner when the owner next
 //!   uses that project.
 //! - **What changes later.** A folder is judged when its bot is made and at each start of the bot. The
 //!   end of a `takeBack` does not judge it again, nor does a start once the bot is up; only `make` does.
-//!   A link made in the last [`links::GOOD_FOR`] may be missed too.
+//! - **A link made just now.** What the look for links found is used for a while after its end
+//!   ([`links::Looks::good_for`]), and a link made behind its back is not in it: one may be missed for as
+//!   long as the look took and that while more.
+//! - **A hard link.** `Projetos/dots/bashrc` that is the same file as `~/.bashrc` has two names and no link
+//!   that leads from one to the other. A bot given `Projetos/dots` writes the owner's `~/.bashrc`.
+//! - **Settings linked through a bot's folder.** When the owner's settings are links into the project of a
+//!   bot of the file, and from there on into `Projetos/zsh`, that last folder is not known to hold
+//!   settings: the bot could have made that link.
+//! - **What a bot of before left.** A place is known as a bot's while a record or the configuration names
+//!   it. Of one that was forgotten, its folder is the owner's again, with the links the bot made in it.
 //! - **Why a folder is not shown.** One link of a hidden file into a folder closes that folder whole:
 //!   with `~/.local/bin/s` a link to `~/Projetos/scripts.sh`, all of `Projetos` is in no list, and the
 //!   phone is told no reason. The same goes for `Documentos` when a program's hidden folder links to it.
 //!   A typed path is refused, with the reason on the node's terminal.
 //! - **A disk that does not answer.** The look for links is on threads of its own. The rest of `make`
-//!   is on the node's: a disk that hangs there holds up the node, and the socket alone answers.
+//!   is on the node's: a disk that hangs there holds up the node, and the socket alone answers. A hidden
+//!   folder on a mount whose server is gone gives an error, or never answers: no folder is given to a bot
+//!   until it is unmounted, and the terminal says which one gave the error.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -66,7 +84,8 @@ mod links;
 
 #[cfg(test)]
 use links::BOUND;
-pub(crate) use links::{Found, GOOD_FOR, Links};
+pub use links::Looks;
+pub(crate) use links::{Found, Links};
 
 /// The folder of the home where a new bot gets one of its own.
 pub const FOLDBOTS: &str = "FoldBots";
@@ -74,25 +93,39 @@ pub const FOLDBOTS: &str = "FoldBots";
 /// Folders of the home that hold programs, or what a package manager keeps for its own.
 const PROGRAMS: [&str; 3] = ["bin", "go", "snap"];
 
-/// What only a home has at its top, or a copy of one: keys, passwords and startup files. The last is a
-/// login.
-const KEYS: [&str; 16] = [
+/// What a home has at its top and holds keys, passwords or a login. One tells a copy of a home: a `.ssh`
+/// only with a key in it.
+const SECRETS: [&str; 11] = [
     ".ssh",
     ".gnupg",
     ".aws",
     ".kube",
     ".mozilla",
     ".claude.json",
-    ".bashrc",
-    ".zshrc",
-    ".profile",
-    ".bash_profile",
-    ".zprofile",
     ".netrc",
     ".git-credentials",
     ".password-store",
     ".docker/config.json",
     ".claude/.credentials.json",
+];
+
+/// The startup files of a shell. A project may have one as a sample, so it takes two marks of a home
+/// to tell a copy by these.
+const STARTUP: [&str; 5] = [
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+];
+
+/// What a `.ssh` has besides keys.
+const NO_KEYS: [&str; 5] = [
+    "config",
+    "known_hosts",
+    "known_hosts.old",
+    "authorized_keys",
+    "environment",
 ];
 
 /// How far a copy of a home is looked for inside a folder: levels, the nearer first,
@@ -184,6 +217,8 @@ pub(crate) struct Ground {
     names_taken: HashSet<PathBuf>,
     /// Why it is not known where the home's hidden files lead. Then no folder is a bot's.
     unseen: Option<String>,
+    /// Copies of a home are looked for: not in the folder a bot has already.
+    seeks_copies: bool,
 }
 
 /// A folder that was opened, on its way down from the home.
@@ -227,6 +262,7 @@ impl Ground {
             above_taken: HashMap::new(),
             names_taken: taken.iter().map(|(_, path)| path.clone()).collect(),
             unseen: linked.as_ref().err().cloned(),
+            seeks_copies: true,
             home,
         };
         for (what, path) in never {
@@ -253,6 +289,14 @@ impl Ground {
             mark(&mut ground.taken, &mut ground.above_taken, &end, &bot);
         }
         Ok(ground)
+    }
+
+    /// The same for a bot whose folder was taken for good before.
+    pub fn of_one_that_has_its_folder(self) -> Ground {
+        Ground {
+            seeks_copies: false,
+            ..self
+        }
     }
 
     /// `folder` as it is named from the home on.
@@ -312,14 +356,18 @@ impl Ground {
         if at.depth == 1 {
             return Err(top_folder());
         }
-        match self.stands(&at) {
-            Stands::Free => Ok(Fit {
-                git: repository(&at.fd),
-                id: at.id,
-                path: at.path,
-            }),
-            Stands::Holds(no) => Err(no),
+        if let Stands::Holds(no) = self.stands(&at) {
+            return Err(no);
         }
+        if let Some(copy) = self.seeks_copies.then(|| copy_in(&at.fd)).flatten() {
+            let why = format!("it holds what looks like a copy of a home: {copy}");
+            return Err(Unfit::new(FolderProblem::NotAllowed, why));
+        }
+        Ok(Fit {
+            git: repository(&at.fd),
+            id: at.id,
+            path: at.path,
+        })
     }
 
     /// Where the new folder `path` would be: nothing is there, and what is to hold it can.
@@ -444,10 +492,7 @@ impl Ground {
     /// The home itself.
     fn top(&self) -> Result<At, Unfit> {
         if let Some(why) = &self.unseen {
-            return Err(Unfit::cannot_work(format!(
-                "no folder of the home is a bot's while it is not known where the home's hidden files \
-                 lead: {why}"
-            )));
+            return Err(Unfit::cannot_work(unseen(why)));
         }
         let fail = |e: Errno| Unfit::cannot_work(format!("cannot open the home: {e}"));
         let fd = open_folder(CWD, &self.home).map_err(fail)?;
@@ -502,8 +547,10 @@ impl Ground {
             return Err(Unfit::taken(bot, "works in it, or in one around it"));
         }
         closed_to_others(&stat)?;
-        if any_of(&into.fd, &KEYS)? {
-            return not("it has what a home has at its top, keys or startup files");
+        if self.seeks_copies
+            && let Some(mark) = mark_of_a_home(&into.fd)?
+        {
+            return not(&format!("it looks like a copy of a home: it has {mark}"));
         }
         if bare(&into.fd)? {
             return not("it is a bare repository, or in one");
@@ -582,7 +629,7 @@ impl Ground {
         }
     }
 
-    /// Whether `at`, which is ordinary, can be chosen as far as what it holds goes.
+    /// Whether `at`, which is ordinary, can be chosen as far as what it is known to hold goes.
     fn stands(&self, at: &At) -> Stands {
         if let Some(bot) = self.above_taken.get(&at.id) {
             return Stands::Holds(Unfit::taken(bot, "works inside it"));
@@ -591,8 +638,6 @@ impl Ground {
             format!("it holds a folder no bot may have: {what}")
         } else if self.mounts.iter().any(|m| m.starts_with(&at.path)) {
             "it holds a mount".into()
-        } else if at.depth > 1 && holds_copy(&at.fd) {
-            "it holds a folder with what a home has at its top, keys or startup files".into()
         } else {
             return Stands::Free;
         };
@@ -638,6 +683,13 @@ impl Ground {
             git: false,
         })
     }
+}
+
+/// Why no folder is a bot's while `why` keeps the node from knowing where the hidden files lead.
+pub(crate) fn unseen(why: &str) -> String {
+    format!(
+        "no folder of the home is a bot's while it is not known where the home's hidden files lead: {why}"
+    )
 }
 
 fn top_folder() -> Unfit {
@@ -723,50 +775,76 @@ fn any_of(at: &OwnedFd, names: &[&str]) -> Result<bool, Unfit> {
     Ok(false)
 }
 
-/// Whether a folder in `at` has [`KEYS`] at its top, as far as this looks ([`COPY_DEPTH`],
-/// [`COPY_ENTRIES`], [`COPY_FOLDERS`]). Beyond a mount, through a link and in a `.git` it does not.
-fn holds_copy(at: &OwnedFd) -> bool {
+/// What says that a folder in `at` is a copy of a home ([`mark_of_a_home`]), by its path from there on,
+/// as far as this looks ([`COPY_DEPTH`], [`COPY_ENTRIES`], [`COPY_FOLDERS`]). Beyond a mount, through a
+/// link and in a `.git` it does not.
+fn copy_in(at: &OwnedFd) -> Option<String> {
     let (mut entries, mut folders) = (0, 0);
     let mut ahead = VecDeque::from([(PathBuf::from("."), 0)]);
     while let Some((path, depth)) = ahead.pop_front() {
         folders += 1;
         if folders > COPY_FOLDERS {
-            return false;
+            return None;
         }
         let Ok(fd) = step(at, path.as_path()) else {
             continue;
         };
+        if depth > 0
+            && let Ok(Some(mark)) = mark_of_a_home(&fd)
+        {
+            let path = path.strip_prefix(".").unwrap_or(&path).to_string_lossy();
+            let path = broker::git::for_owner(&path, crate::MOST_SHOWN, false);
+            return Some(format!("{path} has {mark}"));
+        }
         let Some(read) = readable(&fd).ok().and_then(|fd| Dir::read_from(fd).ok()) else {
             continue;
         };
         for entry in read.flatten() {
             entries += 1;
             if entries > COPY_ENTRIES {
-                return false;
+                return None;
             }
             let name = entry.file_name().to_bytes();
-            if matches!(name, b"." | b"..") {
-                continue;
-            }
-            if depth > 0 && is_key(&fd, name) {
-                return true;
-            }
             let folder = matches!(entry.file_type(), FileType::Directory | FileType::Unknown);
-            if folder && depth < COPY_DEPTH && name != b".git" {
+            if folder && depth < COPY_DEPTH && !matches!(name, b"." | b".." | b".git") {
                 ahead.push_back((path.join(OsStr::from_bytes(name)), depth + 1));
             }
         }
     }
-    false
+    None
 }
 
-/// Whether `name`, which is in `at`, is one of [`KEYS`], or holds one.
-fn is_key(at: &OwnedFd, name: &[u8]) -> bool {
-    KEYS.iter().any(|key| match key.split_once('/') {
-        None => key.as_bytes() == name,
-        Some((first, _)) => {
-            first.as_bytes() == name && statat(at, *key, AtFlags::SYMLINK_NOFOLLOW).is_ok()
+/// What of a home `at` has at its top, if that tells a copy of one: one of [`SECRETS`], or two of
+/// [`STARTUP`] and a `.ssh` without a key.
+fn mark_of_a_home(at: &OwnedFd) -> Result<Option<String>, Unfit> {
+    let mut marks = Vec::new();
+    for name in SECRETS {
+        if any_of(at, &[name])? {
+            if name != ".ssh" || holds_a_key(at) {
+                return Ok(Some(name.into()));
+            }
+            marks.push(name);
         }
+    }
+    for name in STARTUP {
+        if any_of(at, &[name])? {
+            marks.push(name);
+        }
+    }
+    Ok((marks.len() > 1).then(|| marks.join(" and ")))
+}
+
+/// Whether the `.ssh` of `at` may hold a key: what is no folder this can read may.
+fn holds_a_key(at: &OwnedFd) -> bool {
+    let Ok(read) = step(at, ".ssh").and_then(|fd| Dir::read_from(readable(&fd)?)) else {
+        return true;
+    };
+    read.into_iter().any(|entry| {
+        entry.map_or(true, |entry| {
+            let name = entry.file_name().to_string_lossy();
+            let no_key = matches!(&*name, "." | "..") || name.ends_with(".pub");
+            !no_key && !NO_KEYS.contains(&&*name)
+        })
     })
 }
 
@@ -825,8 +903,16 @@ fn sync(at: &OwnedFd) -> Result<(), Unfit> {
         .map_err(|e| Unfit::cannot_work(format!("cannot write it to the disk: {e}")))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many folders this thread opened to read.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `at` opened to be read: what the walk opens is only a place.
 fn readable(at: &OwnedFd) -> rustix::io::Result<OwnedFd> {
+    #[cfg(test)]
+    READ.set(READ.get() + 1);
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     openat(at, ".", flags, Mode::empty())
 }

@@ -89,6 +89,32 @@
 //!    the bot, and says so. The adapter leaves it out, and says on the terminal that the computer has it
 //!    and cannot read its record. The node says why on its own.
 //! 6. **`forgetting` is the port's `Leaving`**: `stop` is answered as done, and it cannot come back.
+//! 7. **What the port has no word for, at `make` and at `folders`.** `Away` has the service ask again for
+//!    as long as it gives the computer, and then tell the owner that the computer cannot be reached.
+//!    Final is `NotMade::Folder` with `CannotWork` at `make`, and `CannotWork` at `folders`: the owner
+//!    reads that no bot can work there, which is what the service says of an `IsThere` of a held or kept bot
+//!    too. With each, the adapter says the node's word on the terminal.
+//!
+//!    | The node answers | At `make` | At `folders` | Why |
+//!    |---|---|---|---|
+//!    | `notStarted` | `Away` | `Away` | It is undone, and most of what stops a start passes: the engine or a disk that was busy. The folder is not to blame, and one that lasts ends as a computer out of reach, which the owner may try again. It is asked for no more than once in 2 seconds, for each time the node makes the bot and undoes it |
+//!    | `inFile` | Final | Does not come | The owner's file has the id, and will the next time too. It is no `IsThere`: the service would send `stop` for the file's bot |
+//!    | `unreadable` | Final | Does not come | The same until the owner mends the record, and it says no state for an `IsThere` |
+//!    | `noApp` | `Away` | `Away` | This node takes no bot at all. `forbid` is answered so already, so the computer never comes near |
+//!    | `notOffered` | Final | Does not come | It lasts as long as this node runs. Today only `change` with a folder gets it, which the port has not |
+//!    | `notUnderstood` | Final | Final | The same line is not understood the next time. The adapter keeps a generation over 9999 from being asked for |
+//!
+//!    At `keep`, `takeBack` and `stop` each of these but `notStarted` and `noApp` is `Cannot`.
+//! 8. **`Made.project` and `Made.program` are not sent: the adapter builds them**, from the configuration
+//!    file the node was started with. `project` is `app.bot.launch.home`, with every link in it followed,
+//!    and [`Placed::folder`] below it. `program` is `run` and below it `<bot>/provider`. Nothing else tells
+//!    where they are, and neither goes to a client.
+//! 9. **A folder that was listed as [`Free`](FolderIs::Free) may be refused at `make`**, with `notAllowed`:
+//!    a list does not look inside the folders it shows, and `make` does, for a copy of a home. The refusal
+//!    is shown to the owner as any other, on the folder they chose.
+//! 10. **A bot whose `stands` is `tooLong` or `notStarted` may come up by itself**, as after a start of the
+//!     node that did not know yet where the owner's settings are linked from. It is `Kept`, and nothing is
+//!     asked for it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -245,7 +271,8 @@ pub struct Standing {
     /// Absent when the node cannot read its record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<Recorded>,
-    /// Why it does not run. Absent when it does.
+    /// Why it does not run. Absent when it does. With [`No::TooLong`] the node still finds out whether it
+    /// may, and starts it by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands: Option<No>,
 }
@@ -291,7 +318,7 @@ pub struct Folder {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum FolderIs {
-    /// It can be opened, and chosen for a bot.
+    /// It can be opened, and chosen for a bot. What only a look inside it tells is told by `make`.
     Free,
     /// It can be opened and not chosen: a bot works inside it.
     HoldsBot,
@@ -367,7 +394,7 @@ pub enum FolderProblem {
     /// It, or one around it, is another user's or can be written by one.
     OthersCanWrite,
     /// No bot can work in it, for any other reason. Every folder gets this in a home with more hidden
-    /// files than the node looks through.
+    /// files than the node looks through. The node's terminal says where they are.
     CannotWork,
 }
 

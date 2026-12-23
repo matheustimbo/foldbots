@@ -397,7 +397,8 @@ impl Refusals {
 
 impl<E: Engine + Provision> Node<E> {
     /// Opens the broker on the policy, then starts each bot that passed the configuration's
-    /// checks, then each from the app that its record says runs, with the descriptors [`fds::room`]
+    /// checks, then each from the app that its record says runs, or leaves those to [`Node::go_on`] when it
+    /// takes long to know whether they may ([`app`]), with the descriptors [`fds::room`]
     /// and the memory [`memory::room`] leave. A bot that fails is refused alone.
     /// Call it in a Tokio runtime.
     pub async fn start(config: Config, engine: E) -> Result<Node<E>, StartError> {
@@ -411,16 +412,12 @@ impl<E: Engine + Provision> Node<E> {
         mut room: Room,
     ) -> Result<Node<E>, StartError> {
         let engine = Arc::new(engine);
-        let mut from_app = Vec::new();
         let mut app = None;
         let mut strays = Vec::new();
         if let Some(section) = config.app.take() {
             let mut refused = Vec::new();
-            let (bots, pass) = AppBots::open(section, &config, &mut refused)
-                .await
-                .map_err(StartError)?;
+            let bots = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
             config.refused.extend(refused);
-            from_app = pass;
             strays = bots.strays().map_err(StartError)?;
             app = Some(bots);
         }
@@ -429,15 +426,10 @@ impl<E: Engine + Provision> Node<E> {
             .as_ref()
             .map(|app| app.app().steps.clone())
             .unwrap_or_default();
-        let rules = from_app
-            .iter()
-            .filter_map(|bot| Some((bot.id.clone(), app.as_ref()?.mode(bot.id.as_str())?)))
-            .collect();
         let joint = Arc::new(Joint::new(
             config.policy.clone(),
             config.asks_for_login.clone(),
             app_on_login,
-            rules,
         ));
         let source = joint.clone();
         let (broker, loaded) = Broker::open_reading(
@@ -455,6 +447,7 @@ impl<E: Engine + Provision> Node<E> {
         let credential = bot::credential(&config).map_err(StartError)?;
         let run = config.run.path();
         let per_bot = per_bot(engine.as_ref());
+        let whole = room;
         let mut refused = Refusals(config.refused.clone());
         let (mut warnings, no_engine) = judged(engine.version().await);
         warnings.extend(strays);
@@ -482,7 +475,7 @@ impl<E: Engine + Provision> Node<E> {
         // Which bots start, decided before any does.
         let mut chosen = VecDeque::new();
         let mut waiting = VecDeque::new();
-        for bot in config.bots.iter().chain(&from_app) {
+        for bot in &config.bots {
             if let Some(reason) = &no_engine {
                 refused.say(bot.id.as_str(), reason.clone());
                 continue;
@@ -506,10 +499,15 @@ impl<E: Engine + Provision> Node<E> {
                 }
             }
         }
+        // Of one whose name the file has, nothing is in `run`.
+        let from_app = app.iter().flat_map(|app| app.to_start());
+        let from_app = from_app.filter(|bot| !config.names(bot));
+        let from_app: Vec<String> = from_app.map(str::to_owned).collect();
         let keep: HashSet<&str> = chosen
             .iter()
             .chain(&waiting)
             .map(|(b, _)| b.id.as_str())
+            .chain(from_app.iter().map(String::as_str))
             .collect();
         let withdrawn = withdraw(run, &keep, &listed, engine.as_ref(), &mut refused).await;
 
@@ -549,10 +547,10 @@ impl<E: Engine + Provision> Node<E> {
             let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
             refused.say(bot.id.as_str(), reason);
         }
-        let unfinished = app.as_mut().map(|app| {
-            app.told(&refused.0);
-            app.unfinished()
-        });
+        let unfinished = app.as_ref().map(AppBots::unfinished);
+        // Their programs go too when a stop signal cuts this start short.
+        let folders = from_app.iter().map(|bot| run.join(bot));
+        partial.folders.extend(folders);
         let mut node = Node {
             config,
             engine,
@@ -568,6 +566,7 @@ impl<E: Engine + Provision> Node<E> {
             warnings,
             said: Vec::new(),
         };
+        node.start_app(whole).await;
         node.finish(unfinished.unwrap_or_default()).await;
         partial.folders.clear();
         Ok(node)
@@ -704,6 +703,10 @@ async fn undo<E: Provision>(
     reason
 }
 
+const WITHDRAWN: &str = "its registration from an earlier run is withdrawn";
+const STAYS_REGISTERED: &str = "the engine refused to withdraw its registration from an earlier run: it \
+                                may still start this bot's provider";
+
 /// Removes the service's files for every bot folder in `run` but `keep`'s, and withdraws every
 /// registration of `listed` that is provably this node's, but `keep`'s. Returns the bots gone
 /// from the configuration that were withdrawn. A bot refused at this start has its withdrawal,
@@ -735,20 +738,29 @@ async fn withdraw<E: Provision>(
         }
         let refused_now = refused.has(bot.as_str());
         match engine.unregister(bot, start).await {
-            Ok(()) if refused_now => refused.say(
-                bot.as_str(),
-                "its registration from an earlier run is withdrawn".into(),
-            ),
+            Ok(()) if refused_now => refused.say(bot.as_str(), WITHDRAWN.into()),
             Ok(()) => withdrawn.push(bot.clone()),
-            Err(_) => refused.say(
-                bot.as_str(),
-                "the engine refused to withdraw its registration from an earlier run: it may \
-                 still start this bot's provider"
-                    .into(),
-            ),
+            Err(_) => refused.say(bot.as_str(), STAYS_REGISTERED.into()),
         }
     }
     withdrawn
+}
+
+/// Leaves the engine nothing of `bot`, which was refused, to start, and says what came of it when there
+/// was something or it stays.
+async fn withdraw_one<E: Provision>(run: &Path, bot: &str, engine: &E) -> Option<String> {
+    if let Err(e) = bot::clear(&run.join(bot)) {
+        return Some(format!("its files from an earlier run stay: {e}"));
+    }
+    let id = BotId::new(bot);
+    let listed = engine.registered().await.ok()?;
+    let (_, start) = listed
+        .iter()
+        .find(|(listed, start)| *listed == id && is_ours(run, listed, start))?;
+    Some(match engine.unregister(&id, start).await {
+        Ok(()) => WITHDRAWN.into(),
+        Err(_) => STAYS_REGISTERED.into(),
+    })
 }
 
 impl<E: Engine> Node<E> {

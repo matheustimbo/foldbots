@@ -2,10 +2,12 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use node_protocol::Choice;
 use serde_json::{Value, json};
-use service::app::{Make, No};
+use service::app::{Limit, Make, No};
+use service::config::Config;
 use service::folders::Unfit;
 use service::records::{Publishes, State};
 use service::{Node, StartError};
@@ -14,21 +16,36 @@ use super::*;
 
 pub const LOGIN: &str = "claude-login-in-jail";
 
+/// Longer than any step takes.
+const ROOMY: Duration = Duration::from_secs(600);
+
+/// The limit of a step whose time is not what the test is of.
+pub fn roomy() -> Limit {
+    Limit::within(ROOMY)
+}
+
 /// A lab whose configuration takes bots from the app. Its root is the owner's home.
 pub struct App {
     pub lab: Lab,
     pub file: Value,
+    /// The folder of the home that holds the node's records and those bots' places.
+    pub own: &'static str,
 }
 
 impl App {
     /// With the file's bots `bots`, each on the lab's key.
     pub fn new(bots: &[&str]) -> App {
+        App::with_own("fb", bots)
+    }
+
+    /// [`App::new`], with `own` for the folder of the node's records and places.
+    pub fn with_own(own: &'static str, bots: &[&str]) -> App {
         let lab = Lab::new();
-        private(&lab.root.join("fb"));
+        private(&lab.root.join(own));
         let bots = bots.iter().map(|bot| lab.bot(bot)).collect();
         let mut file = lab.file(bots, "http://127.0.0.1:9");
         file["app"] = json!({
-            "home": lab.root.join("fb"),
+            "home": lab.root.join(own),
             "never": [lab.root.join("never")],
             "models": {"strongest": "one", "fastest": "two"},
             "bot": {"provider": "claude-code", "launch": {
@@ -39,7 +56,7 @@ impl App {
                           "fusermount": "/usr/bin/true"},
             }},
         });
-        App { lab, file }
+        App { lab, file, own }
     }
 
     /// The mould's bots on a made-up login of the owner's.
@@ -55,8 +72,18 @@ impl App {
         self
     }
 
+    /// The configuration, with time for each step that a loaded computer does not run out of. A test of
+    /// the time a step has gives its own.
+    pub fn config(&self) -> Config {
+        let mut config = self.lab.config(&self.file);
+        if let Some(app) = &mut config.app {
+            app.within = ROOMY;
+        }
+        config
+    }
+
     pub async fn try_start(&self, engine: &LabEngine) -> Result<Node<LabEngine>, StartError> {
-        Node::start(self.lab.config(&self.file), engine.clone()).await
+        Node::start(self.config(), engine.clone()).await
     }
 
     pub async fn start(&self, engine: &LabEngine) -> Node<LabEngine> {
@@ -99,11 +126,14 @@ impl App {
     }
 
     pub fn record(&self, bot: &str) -> PathBuf {
-        self.lab.root.join(format!("fb/node/bots/{bot}.json"))
+        self.lab
+            .root
+            .join(self.own)
+            .join(format!("node/bots/{bot}.json"))
     }
 
     pub fn places(&self, bot: &str) -> PathBuf {
-        self.lab.root.join("fb/bots").join(bot)
+        self.lab.root.join(self.own).join("bots").join(bot)
     }
 
     pub fn socket(&self, bot: &str) -> PathBuf {
@@ -116,8 +146,8 @@ impl App {
 
     /// Writes `record` over the bot's, as no step would.
     pub fn write(&self, bot: &str, record: &str) {
-        private(&self.lab.root.join("fb/node"));
-        private(&self.lab.root.join("fb/node/bots"));
+        private(&self.lab.root.join(self.own).join("node"));
+        private(&self.lab.root.join(self.own).join("node/bots"));
         std::fs::write(self.record(bot), record).unwrap();
         std::fs::set_permissions(self.record(bot), PermissionsExt::from_mode(0o600)).unwrap();
     }
@@ -125,7 +155,7 @@ impl App {
     /// A kept record of `bot` in `folder`, with its places, as an earlier node left them.
     pub fn kept(&self, bot: &str, folder: &Path) {
         self.write(bot, &self.text(bot, folder, "asksToSend", &json!("kept")));
-        private(&self.lab.root.join("fb/bots"));
+        private(&self.lab.root.join(self.own).join("bots"));
         for at in ["", "g1", "g1/private", "g1/state"] {
             private(&self.places(bot).join(at));
         }

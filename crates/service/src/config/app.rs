@@ -32,11 +32,12 @@
 //!   whose settings the launcher's git follows outside every jail; and the engine's own folder,
 //!   with its secrets, its state and programs it runs.
 
-use serde_json::json;
 use std::time::Duration;
 
+use serde_json::json;
+
 use super::*;
-use crate::folders::{Plan, holds_programs};
+use crate::folders::{Looks, Plan, holds_programs};
 use crate::steps::Steps;
 
 /// What programs of the owner's run or obey in a project without being asked: no bot from the app writes
@@ -95,8 +96,10 @@ pub struct App {
     pub models: Models,
     /// Told after each thing the node does for a bot from the app.
     pub steps: Steps,
-    /// How long it is taken as known where the hidden files of the owner's home lead.
-    pub links_good_for: Duration,
+    /// When the node looks for where the hidden files of the owner's home lead.
+    pub looks: Looks,
+    /// How long a step may take that is asked for with no limit of its own.
+    pub within: Duration,
     /// The owner's home.
     owner: PathBuf,
     never: Vec<PathBuf>,
@@ -254,7 +257,8 @@ impl App {
             home,
             models: file.models,
             steps: Steps::default(),
-            links_good_for: crate::folders::GOOD_FOR,
+            looks: Looks::default(),
+            within: node_protocol::ANSWER_WITHIN,
             owner: read.launch.home.canonicalize().unwrap_or(read.launch.home),
             never: file.never,
             mould,
@@ -461,6 +465,20 @@ impl Config {
             never,
             taken,
         }
+    }
+
+    /// Where the bots write: all that is `app`'s own, the folders of its bots, `taken`, and of each bot of
+    /// the file what its jail shows it to write, which is its project, its state folder and the git
+    /// directory in the launcher's folder.
+    pub(crate) fn written_by_bots(&self, app: &App, taken: Vec<PathBuf>) -> Vec<PathBuf> {
+        let own = self.owner.places.iter().filter(|place| match place.role {
+            Role::Project | Role::State | Role::Private => true,
+            Role::Socket | Role::ReadOnly => false,
+        });
+        let own = own.map(|place| place.path.clone());
+        let mut all = vec![app.home.path().to_owned()];
+        all.extend(own.chain(taken));
+        all
     }
 
     /// The first path of the owner's that is where `bot`, a bot of `app`'s, writes: in its own places,

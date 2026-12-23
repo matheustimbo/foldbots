@@ -19,7 +19,7 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use node_protocol::{FolderProblem, Placed};
 use serde_json::{Value, json};
-use service::app::{Change, Limit, Make, No};
+use service::app::{Change, Make, No};
 use service::config::OwnerKind;
 use service::folders::Unfit;
 use service::records::{Publishes, State};
@@ -325,24 +325,22 @@ async fn each_new_bot_counts_the_room_of_all_again() {
         memory: service::memory::PER_BOT * bots as u64,
         descriptors: 1_000_000,
     };
-    let full = node.make_with(app.ask("c"), room(1), Limit::start()).await;
+    let full = node.make_with(app.ask("c"), room(1), roomy()).await;
     assert!(
         matches!(&full, Err(No::Full(why)) if why.contains("memory")),
         "{full:?}"
     );
     app.gone("c", &engine);
-    node.make_with(app.ask("c"), room(2), Limit::start())
+    node.make_with(app.ask("c"), room(2), roomy())
         .await
         .unwrap();
-    let full = node.make_with(app.ask("d"), room(2), Limit::start()).await;
+    let full = node.make_with(app.ask("d"), room(2), roomy()).await;
     assert!(matches!(full, Err(No::Full(_))), "{full:?}");
     let descriptors = Room {
         descriptors: 1,
         ..room(9)
     };
-    let full = node
-        .make_with(app.ask("d"), descriptors, Limit::start())
-        .await;
+    let full = node.make_with(app.ask("d"), descriptors, roomy()).await;
     assert!(
         matches!(&full, Err(No::Full(why)) if why.contains("descriptor limit")),
         "{full:?}"
@@ -415,7 +413,7 @@ async fn a_bot_that_touches_what_is_not_its_own_is_refused_alone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_the_engine_said_is_the_owners_is_no_bots_folder() {
     let app = App::new(&["a"]);
-    let config = app.lab.config(&app.file);
+    let config = app.config();
     let owners = app.folder("engine-keeps");
     let engine = LabEngine::default();
     config
@@ -795,7 +793,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     // The engine's folder in the bot's stops it too, with the secrets in it, and so does its
     // session. Around the bot's, it is not the bot's to write, and refuses that bot alone.
     let with = |field: &str, path: &Path, kind| {
-        let config = app.lab.config(&app.file);
+        let config = app.config();
         config.owner.check(field, path, kind).unwrap();
         Node::start(config, engine.clone())
     };
@@ -870,7 +868,7 @@ async fn a_make_refused_for_its_folder_writes_nothing() {
     std::fs::copy("/usr/bin/true", &git).unwrap();
     app.file["app"]["bot"]["launch"]["tools"]["git"] = json!(git);
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let done = Arc::new(AtomicUsize::new(0));
     let count = done.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1042,7 +1040,7 @@ async fn a_record_left_without_its_places_says_that_the_bot_ran() {
     app.write("c", &app.text("c", &work, "asksToSend", &undoing));
     private(&launch::settings::Private::at(&app.places("c").join("g1/private")).git());
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let left = Arc::new(Mutex::new(None));
     let (found, places, record) = (left.clone(), app.places("c"), app.record("c"));
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1131,7 +1129,7 @@ async fn a_stopped_bots_folder_is_still_its_own() {
 async fn a_bot_on_the_owners_login_that_publishes_by_itself_is_refused_alone() {
     let app = App::new(&["a"]).on_login();
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let done = Arc::new(AtomicUsize::new(0));
     let count = done.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1653,7 +1651,7 @@ async fn a_start_dropped_as_it_ends_a_removal_leaves_no_program() {
         hang_listing: Some(2),
         ..LabEngine::default()
     };
-    let starting = Node::start(app.lab.config(&app.file), engine.clone());
+    let starting = Node::start(app.config(), engine.clone());
     let hangs = async {
         let asked = || {
             engine
@@ -1687,7 +1685,7 @@ async fn no_session_can_start_while_the_places_go() {
     let (record, places) = (app.record("c"), app.places("c"));
     let (held, looks) = (Arc::new(OnceLock::<std::fs::File>::new()), Arc::default());
     let (mine, count): (_, Arc<AtomicUsize>) = (held.clone(), Arc::clone(&looks));
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
         if let Some(lock) = mine.get()
             && !places.exists()
@@ -1825,6 +1823,7 @@ async fn killed(root: PathBuf, name: &str, nth: usize) {
     let app = App {
         lab: Lab::at(root),
         file: Value::Null,
+        own: "fb",
     };
     let mut config = Config::load(&app.lab.root.join("node.json")).unwrap();
     let (armed, count) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));

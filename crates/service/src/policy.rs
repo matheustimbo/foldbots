@@ -31,21 +31,12 @@ struct State {
 }
 
 impl Joint {
-    pub(crate) fn new(
-        file: PolicyFile,
-        with_login: Vec<BotId>,
-        app_on_login: bool,
-        app: Vec<(BotId, GitMode)>,
-    ) -> Joint {
-        let state = State {
-            app,
-            ..State::default()
-        };
+    pub(crate) fn new(file: PolicyFile, with_login: Vec<BotId>, app_on_login: bool) -> Joint {
         Joint {
             file,
             with_login,
             app_on_login,
-            state: Mutex::new(state),
+            state: Mutex::default(),
         }
     }
 
@@ -157,7 +148,7 @@ mod tests {
         let path = dir.path().join("policy.json");
         std::fs::write(&path, r#"{"format":1,"revision":4,"bots":{}}"#).unwrap();
         let file = PolicyFile::unjudged(&path);
-        let joint = Arc::new(Joint::new(file, Vec::new(), app_on_login, Vec::new()));
+        let joint = Arc::new(Joint::new(file, Vec::new(), app_on_login));
         let source = joint.clone();
         let read = move || source.read();
         let (broker, loaded) = Broker::open_reading(read, NoEngine, Timing::default()).unwrap();

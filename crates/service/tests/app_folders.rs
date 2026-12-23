@@ -10,14 +10,14 @@ mod support;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use node_protocol::{Answer, BotAt, Choice, FolderIs, FolderProblem, Placed, Publishes, Question};
 use serde_json::{Value, json};
 use service::Node;
 use service::app::{Limit, Make, No};
-use service::config::OwnerKind;
+use service::config::{Config, OwnerKind};
 use service::folders::Unfit;
 use service::records::State;
 use service::steps::Steps;
@@ -26,15 +26,14 @@ use support::*;
 
 async fn forbid(node: &mut Node<LabEngine>, places: &[&Path]) -> Answer {
     let places = places.iter().map(|p| p.to_str().unwrap().into()).collect();
-    node.answer(Question::Forbid { places }, Limit::start())
-        .await
+    node.answer(Question::Forbid { places }, roomy()).await
 }
 
 /// The folders in `path` as the app is shown them.
 async fn listed(node: &mut Node<LabEngine>, path: Option<&str>) -> Result<Vec<String>, Answer> {
     let path = path.map(str::to_owned);
     let question = Question::Folders { path, after: None };
-    match node.answer(question, Limit::start()).await {
+    match node.answer(question, roomy()).await {
         Answer::Folders { folders, more } => {
             assert!(!more);
             Ok(folders.into_iter().map(|folder| folder.name).collect())
@@ -52,7 +51,7 @@ async fn shown(node: &mut Node<LabEngine>, path: &str) -> Option<FolderIs> {
         path: holder,
         after: None,
     };
-    match node.answer(question, Limit::start()).await {
+    match node.answer(question, roomy()).await {
         Answer::Folders { folders, .. } => folders
             .into_iter()
             .find(|folder| folder.name == name)
@@ -295,7 +294,7 @@ fn a_home_shows_the_app_only_what_is_ordinary() {
         "snap",
         "Projetos/site",
         "Documentos",
-        "copia/.ssh",
+        "copia/.gnupg",
         "never/env",
     ] {
         std::fs::create_dir_all(home.join(path)).unwrap();
@@ -343,19 +342,17 @@ async fn nothing_is_listed_or_made_before_the_first_word_of_what_is_forbidden() 
         folder: app.there(&app.folder(bot)),
         publishes: node_protocol::Publishes::AsksToSend,
     };
-    assert_eq!(node.answer(make("c"), Limit::start()).await, first);
+    assert_eq!(node.answer(make("c"), roomy()).await, first);
     // One that is no word leaves it unsaid.
     for places in [vec!["relative"], vec!["/x/../y"], vec!["/x"; 17]] {
         let places = places.into_iter().map(str::to_owned).collect();
-        let said = node
-            .answer(Question::Forbid { places }, Limit::start())
-            .await;
+        let said = node.answer(Question::Forbid { places }, roomy()).await;
         let no = node_protocol::No::NotUnderstood;
         assert_eq!(said, Answer::No { why: no });
     }
     assert_eq!(listed(&mut node, None).await, Err(first));
     assert_eq!(forbid(&mut node, &[]).await, Answer::Done);
-    let made = node.answer(make("c"), Limit::start()).await;
+    let made = node.answer(make("c"), roomy()).await;
     assert!(matches!(made, Answer::Placed(_)), "{made:?}");
 }
 
@@ -402,8 +399,8 @@ async fn forbid_ends_the_work_of_every_bot_there_whatever_one_leaves() {
             app.kept(bot, &app.folder(&format!("store/{bot}")));
         }
         let engine = LabEngine {
-            // The one of the first bot that is taken down.
-            hang_listing: silent.then_some(2),
+            // The one of the first bot that is taken down: the start asks once, and once for each.
+            hang_listing: silent.then_some(5),
             ..LabEngine::default()
         };
         let mut node = app.start(&engine).await;
@@ -431,7 +428,7 @@ async fn forbid_ends_the_work_of_every_bot_there_whatever_one_leaves() {
         }
         assert!(answers(&app, "a").await);
         mode(0o700);
-        assert_eq!(node.answer(question, Limit::start()).await, Answer::Done);
+        assert_eq!(node.answer(question, roomy()).await, Answer::Done);
         for bot in ["c", "d", "e"] {
             assert!(!engine.registered().contains_key(bot), "{bot}");
             assert_eq!(state(&node, bot), State::Kept);
@@ -467,6 +464,285 @@ async fn a_folder_the_owners_settings_are_linked_from_is_no_bots() {
     assert_eq!(problem(&taken), FolderProblem::NotAllowed);
 }
 
+/// What a bot writes in a place of its own, wherever that is, says nothing of where the owner's settings
+/// are: no bot closes another's folder, nor all of them, from there. FoldBots itself is in a hidden
+/// folder of the home.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_a_bot_writes_in_its_own_places_closes_a_folder() {
+    type Writes = fn(&App, &Path);
+    let writes: [(&str, Writes); 4] = [
+        ("a link to where the bots work", |app, own| {
+            symlink(app.lab.root.join("work"), own.join("x")).unwrap();
+        }),
+        ("folders one inside another", |_, own| {
+            let deep: PathBuf = std::iter::repeat_n("d", 70).collect();
+            std::fs::create_dir_all(own.join(deep)).unwrap();
+        }),
+        ("`npm link` in its own project", |app, own| {
+            let at = own.join(".npm/lib/node_modules");
+            std::fs::create_dir_all(&at).unwrap();
+            symlink(app.folder("a"), at.join("a")).unwrap();
+        }),
+        ("a link behind one of the owner's", |app, own| {
+            symlink(app.lab.root.join("work/b"), own.join("tool")).unwrap();
+            let tools = app.lab.root.join(".tools");
+            std::fs::create_dir_all(&tools).unwrap();
+            symlink(own.join("tool"), tools.join("tool")).unwrap();
+        }),
+    ];
+    for (what, write) in writes {
+        // In the places of a bot from the app, and in the state folder and the project of one of the
+        // file, both hidden.
+        for of_the_file in [None, Some("state"), Some("project")] {
+            let mut app = App::with_own(".foldbots", &["f"]);
+            for bot in ["a", "b"] {
+                app.kept(bot, &app.folder(bot));
+            }
+            let own = match of_the_file {
+                None => app.places("a").join("g1/state"),
+                Some(place) => {
+                    let own = app.lab.root.join(".bots").join(place);
+                    private(&app.lab.root.join(".bots"));
+                    private(&own);
+                    app.file["bots"][0]["launch"][place] = json!(own);
+                    own
+                }
+            };
+            write(&app, &own);
+            let mut node = app.start(&LabEngine::default()).await;
+            let what = format!("{what}, of the file: {of_the_file:?}");
+            assert_eq!(refusal(&node, "a"), "", "{what}");
+            assert_eq!(refusal(&node, "b"), "", "{what}");
+            assert_eq!(forbid(&mut node, &[]).await, Answer::Done);
+            node.make(app.ask("c")).await.expect(&what);
+            // The control: a link of the owner's own settings, beside those places.
+            let settings = app.lab.root.join(".config");
+            std::fs::create_dir_all(&settings).unwrap();
+            symlink(app.lab.root.join("work"), settings.join("x")).unwrap();
+            drop(node);
+            let node = app.start(&LabEngine::default()).await;
+            for bot in ["a", "b"] {
+                assert!(refusal(&node, bot).contains("a hidden file"), "{what}");
+            }
+        }
+    }
+}
+
+/// A look for links that begins, and does not end until this is dropped.
+struct HeldLook {
+    gate: Option<Gate>,
+    begun: Arc<AtomicUsize>,
+}
+
+impl HeldLook {
+    fn of(config: &mut Config) -> HeldLook {
+        let gate = Gate(Arc::new(AtomicBool::new(false)));
+        let (open, begun) = (gate.0.clone(), Arc::new(AtomicUsize::new(0)));
+        let count = begun.clone();
+        let looks = &mut config.app.as_mut().unwrap().looks;
+        looks.at_start = Duration::from_millis(200);
+        looks.begun = Steps::new(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+            while !open.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let gate = Some(gate);
+        HeldLook { gate, begun }
+    }
+
+    /// Lets it end, and has the node go on until `done`.
+    async fn ends(&mut self, node: &mut Node<LabEngine>, done: impl Fn(&Node<LabEngine>) -> bool) {
+        self.gate = None;
+        for _ in 0..2000 {
+            node.go_on().await;
+            if done(node) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("nothing came of it: {:?}", node.said());
+    }
+}
+
+/// A late look holds up neither the start nor the file's bots, and is no word that no link is there. The
+/// bots that wait for it come up by themselves, or are refused then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_look_holds_up_only_the_bots_from_the_app() {
+    let app = App::new(&["a"]);
+    let (linked, free) = (app.folder("linked"), app.folder("free"));
+    app.kept("k", &linked);
+    app.kept("m", &free);
+    std::fs::create_dir(app.lab.root.join(".config")).unwrap();
+    symlink(&linked, app.lab.root.join(".config/x")).unwrap();
+    let engine = LabEngine::default();
+    let program = app.lab.program("k");
+    // One an earlier run left.
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::set_permissions(program.parent().unwrap(), PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(&program, "").unwrap();
+    let mut config = app.config();
+    let mut look = HeldLook::of(&mut config);
+    let mut node = Node::start(config, engine.clone()).await.unwrap();
+    assert!(answers(&app, "a").await);
+    for bot in ["k", "m"] {
+        assert!(
+            why(&node, bot).contains("still looks"),
+            "{}",
+            why(&node, bot)
+        );
+        assert!(
+            !app.socket(bot).exists() && !app.lab.program(bot).exists(),
+            "{bot}"
+        );
+    }
+    let said = node.said().join("\n");
+    assert!(
+        said.contains("the bots from the app wait: the node still looks"),
+        "{said}"
+    );
+    // It is for good, and what it waits for is told, not passed over.
+    node.keep("m", 1).await.unwrap();
+    let again = node
+        .make_within(app.ask_in("m", &free), soon_over(200, 400))
+        .await;
+    assert!(
+        matches!(&again, Err(No::DoesNotRun(why)) if why.contains("still looks")),
+        "{again:?}"
+    );
+    let new = node.make_within(app.ask("c"), soon_over(200, 400)).await;
+    assert!(matches!(new, Err(No::TooLong(_))), "{new:?}");
+    assert!(!app.record("c").exists());
+    node.go_on().await;
+    assert!(!app.socket("k").exists() && !app.socket("m").exists());
+    look.ends(&mut node, |node| {
+        node.list().iter().any(|bot| bot.runs.is_ok())
+    })
+    .await;
+    assert_eq!(
+        look.begun.load(Ordering::Relaxed),
+        1,
+        "one look for all of it"
+    );
+    assert!(answers_with_nothing(&app, "m").await);
+    assert!(
+        refusal(&node, "k").contains("a hidden file"),
+        "{}",
+        refusal(&node, "k")
+    );
+    assert!(why(&node, "k").contains("a hidden file"));
+    assert!(!app.lab.program("k").exists());
+    let said = node.said().join("\n");
+    assert!(
+        said.contains("bot m: serving at ") && said.contains("bot k: refused: "),
+        "{said}"
+    );
+    node.go_on().await;
+    assert_eq!(node.said(), Vec::<String>::new());
+}
+
+/// The bots of the file run before anything waits for the look.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_files_bots_are_up_before_the_look_is_waited_for() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    let mut config = app.config();
+    let _look = HeldLook::of(&mut config);
+    config.app.as_mut().unwrap().looks.at_start = Duration::from_secs(3600);
+    let starting = Node::start(config, LabEngine::default());
+    let up = async {
+        while !app.lab.socket("a").exists() || !answers(&app, "a").await {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        _ = starting => panic!("the start did not wait for the look"),
+        () = up => {}
+        () = tokio::time::sleep(Duration::from_secs(60)) => panic!("the file's bot waits"),
+    }
+}
+
+/// A look that fails says where, and is made again by itself, but not all the time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_fails_is_made_again_by_itself() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    let deep = app.lab.root.join(".cache/deep");
+    let folders: PathBuf = std::iter::repeat_n("d", 70).collect();
+    std::fs::create_dir_all(deep.join(folders)).unwrap();
+    let mut config = app.config();
+    let mut look = HeldLook::of(&mut config);
+    look.gate = None;
+    let looks = &mut config.app.as_mut().unwrap().looks;
+    looks.at_start = Duration::from_secs(60);
+    looks.again_in = Duration::from_secs(2);
+    let mut node = Node::start(config, LabEngine::default()).await.unwrap();
+    assert!(answers(&app, "a").await && !app.socket("k").exists());
+    let where_it_is = app.lab.root.join(".cache").display().to_string();
+    let said = node.said().join("\n");
+    for told in [said, why(&node, "k")] {
+        assert!(
+            told.contains(&format!("{where_it_is} holds folders more than 64 deep")),
+            "{told}"
+        );
+    }
+    node.go_on().await;
+    assert_eq!(
+        look.begun.load(Ordering::Relaxed),
+        1,
+        "it was only just made"
+    );
+    std::fs::remove_dir_all(&deep).unwrap();
+    look.ends(&mut node, |node| node.list()[0].runs.is_ok())
+        .await;
+    assert_eq!(look.begun.load(Ordering::Relaxed), 2);
+}
+
+/// A sample in a project refuses it when it is taken, with where it is, and stops no bot that has it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_is_kept_runs_whatever_its_folder_holds_by_now() {
+    let app = App::new(&["a"]);
+    let (kept, new) = (app.folder("kept"), app.folder("new"));
+    let sample = |folder: &Path| {
+        let fixtures = folder.join("tests/fix\u{202E}tures");
+        std::fs::create_dir_all(&fixtures).unwrap();
+        std::fs::write(fixtures.join(".netrc"), "").unwrap();
+    };
+    let mut node = app.start(&LabEngine::default()).await;
+    node.make(app.ask_in("k", &kept)).await.unwrap();
+    node.keep("k", 1).await.unwrap();
+    sample(&kept);
+    std::fs::write(kept.join(".netrc"), "").unwrap();
+    sample(&new);
+    drop(node);
+    let mut node = app.start(&LabEngine::default()).await;
+    assert_eq!(refusal(&node, "k"), "");
+    node.stop("k", 1).await.unwrap();
+    node.take_back("k", 1).await.unwrap();
+    assert!(answers_with_nothing(&app, "k").await);
+    assert_eq!(forbid(&mut node, &[]).await, Answer::Done);
+    assert_eq!(shown(&mut node, "work/new").await, Some(FolderIs::Free));
+    let question = Question::Make {
+        at: BotAt {
+            bot: "c".into(),
+            generation: 1,
+        },
+        folder: app.there(&new),
+        publishes: Publishes::AsksToSend,
+    };
+    let why = node_protocol::No::Folder {
+        problem: FolderProblem::NotAllowed,
+        bot: None,
+    };
+    node.said();
+    assert_eq!(node.answer(question, roomy()).await, Answer::No { why });
+    let said = node.said().join("\n");
+    assert!(
+        said.contains("a copy of a home: tests/fix?tures has .netrc"),
+        "{said}"
+    );
+}
+
 /// Where the links lead is asked again for each bot that is made or comes back, and before anything of
 /// a new one is written.
 #[tokio::test(flavor = "multi_thread")]
@@ -474,9 +750,9 @@ async fn a_link_made_while_the_node_runs_is_seen() {
     let app = App::new(&["a"]);
     let (kept, new) = (app.folder("kept"), app.folder("new"));
     app.kept("k", &kept);
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let section = config.app.as_mut().unwrap();
-    section.links_good_for = Duration::ZERO;
+    section.looks.good_for = Duration::ZERO;
     let (record, written) = (app.record("c"), Arc::new(AtomicBool::new(false)));
     let seen = written.clone();
     section.steps = Steps::new(move || {
@@ -741,7 +1017,7 @@ async fn swaps(
     when: impl Fn() -> bool + Send + Sync + 'static,
     swap: impl Fn() + Send + Sync + 'static,
 ) -> Node<LabEngine> {
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let done = AtomicBool::new(false);
     config.app.as_mut().unwrap().steps = Steps::new(move || {
         if when() && !done.swap(true, Ordering::Relaxed) {
@@ -767,7 +1043,7 @@ async fn a_folder_changed_while_its_bot_is_made_refuses_the_bot() {
         std::fs::rename(folder, folder.with_extension("old")).unwrap();
         std::fs::rename(other, folder).unwrap();
     };
-    let copy: Swap = |folder, _| std::fs::create_dir(folder.join(".ssh")).unwrap();
+    let copy: Swap = |folder, _| std::fs::create_dir(folder.join(".gnupg")).unwrap();
     for (what, swap) in [
         ("a link", link),
         ("others may write", open),
@@ -933,7 +1209,7 @@ async fn a_make_the_engine_does_not_answer_ends_in_time() {
     let mut node = app.start(&engine).await;
     let begun = std::time::Instant::now();
     let cut = node
-        .make_within(app.ask_fresh("c", "tan"), soon_over(500, 3000))
+        .make_within(app.ask_fresh("c", "tan"), soon_over(4000, 8000))
         .await;
     assert!(matches!(cut, Err(No::TooLong(_))), "{cut:?}");
     assert!(begun.elapsed() < Duration::from_secs(10));
@@ -975,7 +1251,8 @@ async fn a_stop_the_engine_does_not_answer_ends_in_time() {
     let app = App::new(&[]);
     app.kept("c", &app.folder("c"));
     let engine = LabEngine {
-        hang_listing: Some(2),
+        // The start asks once, and once for the bot.
+        hang_listing: Some(3),
         ..LabEngine::default()
     };
     let mut node = app.start(&engine).await;
@@ -1004,7 +1281,7 @@ async fn a_long_removal_is_cut_and_goes_on() {
     let app = App::new(&["a"]);
     let engine = LabEngine::default();
     let gate = Gate(Arc::new(AtomicBool::new(false)));
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let (open, places, record) = (gate.0.clone(), app.places("c"), app.record("c"));
     let (stands, waited) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let armed = stands.clone();

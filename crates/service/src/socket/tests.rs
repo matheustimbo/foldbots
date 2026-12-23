@@ -136,3 +136,70 @@ fn an_answer_over_the_most_bytes_is_a_refusal() {
         Ok(Answer::No { .. })
     ));
 }
+
+/// A list that is not made for want of the look for links says so on the terminal, late or failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_without_the_look_for_links_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let door = Door::open(&home).unwrap();
+    for (late, what) in [
+        (true, "still looks for where"),
+        (false, "the disk is broken"),
+    ] {
+        let links = Links::of(&home, crate::folders::Looks::default());
+        if !late {
+            links.found(Instant::now(), Err("the disk is broken".into()));
+        }
+        let plan = Plan {
+            home: home.clone(),
+            never: Vec::new(),
+            taken: Vec::new(),
+        };
+        let listing = Listing {
+            plan,
+            links,
+            path: None,
+            after: None,
+        };
+        let (reply, answer) = oneshot::channel();
+        let now = Instant::now();
+        let work = if late {
+            now
+        } else {
+            now + Duration::from_secs(60)
+        };
+        let limit = Limit {
+            work,
+            end: now + Duration::from_secs(60),
+        };
+        let (told, hear) = std::sync::mpsc::channel();
+        let asked = Asked {
+            question: Question::List,
+            limit,
+            reply,
+        };
+        door.list(asked, listing, move |line| {
+            told.send(line.to_owned()).unwrap()
+        });
+        let said = hear.recv_timeout(Duration::from_secs(60)).unwrap();
+        assert!(
+            said.starts_with("the folders of the home, for the app: "),
+            "{said}"
+        );
+        assert!(said.contains(what), "{said}");
+        let why = match late {
+            true => node_protocol::No::TooLong,
+            false => node_protocol::No::Folder {
+                problem: node_protocol::FolderProblem::CannotWork,
+                bot: None,
+            },
+        };
+        assert_eq!(answer.await.unwrap(), no(why));
+    }
+}

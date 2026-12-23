@@ -29,8 +29,8 @@ use tokio::time::timeout_at;
 use broker::{Engine, Provision};
 
 use crate::Node;
-use crate::app::{Change, Limit, Listed, Make, No};
-use crate::folders::{Ground, Links, Plan};
+use crate::app::{Change, Limit, Listed, Make, No, late};
+use crate::folders::{Ground, Links, Plan, unseen};
 use crate::records::State;
 
 /// How many folders are listed at a time. A disk that does not answer holds one of them each.
@@ -105,7 +105,7 @@ impl Door {
                 listing.run(limit)
             });
             if let Ok((answer, why)) = listed.await {
-                if let Some(why @ No::Refused(_)) = why {
+                if let Some(why @ (No::Refused(_) | No::TooLong(_))) = why {
                     say(&format!("the folders of the home, for the app: {why}"));
                 }
                 asked.answer(answer);
@@ -303,8 +303,11 @@ impl Listing {
     /// The answer, and why on the terminal when it is a refusal.
     fn run(self, limit: Limit) -> (Answer, Option<No>) {
         let Some(linked) = self.links.by(limit.work) else {
-            return (no(node_protocol::No::TooLong), None);
+            return (no(node_protocol::No::TooLong), Some(late()));
         };
+        // The answer names the folder that will not do, and this is none's fault.
+        let unknown = linked.as_ref().as_ref().err();
+        let unknown = unknown.map(|why| No::Refused(unseen(why)));
         let listed = Ground::new(self.plan, &linked)
             .map_err(No::Refused)
             .and_then(|ground| {
@@ -315,7 +318,7 @@ impl Listing {
         match listed {
             Ok(Some((folders, more))) => (Answer::Folders { folders, more }, None),
             Ok(None) => (no(node_protocol::No::TooLong), None),
-            Err(why) => (no(spoken(&why)), Some(why)),
+            Err(why) => (no(spoken(&why)), unknown.or(Some(why))),
         }
     }
 }
