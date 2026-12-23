@@ -1,6 +1,6 @@
 // Updating FoldBots, as the owner sees and does it: the row, the page in every state, the band over the app while the
 // version changes, the page that loads itself again, and the notices. The clock moves only by the test's hand.
-import { Timestamp, UpdateRunId, type Device, type UpdateOffer } from "@foldbots/client-contract";
+import { FolderName, FolderNoticeId, Timestamp, UpdateRunId, type Device, type UpdateOffer } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf } from "../../mock/devices.ts";
@@ -949,6 +949,22 @@ describe("the notice of an update", () => {
     await pass(2_000);
     await press("Entendi");
     expect(stripSays()[0]).toBe("Tablet da cozinha começou uma atualização");
+  });
+
+  it("that it failed, with no page to say why, does not stand before the folder that a bot got", async () => {
+    const folder = { noticeId: FolderNoticeId("folder_notice"), clientId: ELSEWHERE.clientId, deviceName: "Notebook", at: Timestamp(NOW.toISOString()), folderName: FolderName("segredos"), waiting: 0 };
+    const seed = { ...scenario("ordinary", NOW), devices: devicesOf("four", "cel", NOW), notices: { [CORAL]: [folder] } };
+    const service = new MockService(seed, { schedule: () => {}, update: updateOf("failedInterrupted", NOW), abilities: ["makeBots", "existingFolders"] });
+    await visit(service, home);
+    expect(stripSays()).toEqual(["Coral trabalha na sua pasta segredos", "Às 14:21, por Notebook"]);
+    // It was not read: it is told once there is a page again.
+    service.offer(["makeBots", "existingFolders", "updates"]);
+    act(() => service.dropConnections());
+    await reconnect();
+    expect(stripSays()[0]).toBe("A atualização não deu certo");
+    await pass(2_000);
+    await press("Ver o motivo");
+    expect(says()).toContain("O computador desligou no meio.");
   });
 
   it("tells the device that began it, on another page, that it failed, and leads to why", async () => {

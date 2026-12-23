@@ -1,7 +1,7 @@
 // The notices that a device put a bot in a folder that already existed. Pure: the state in, what the owner is to be told out.
 import type { Bot, BotFace, BotId, ClientId, Device, FolderNotice, FolderNoticeId, RemovedBot, UpdateNotice } from "@foldbots/client-contract";
 import type { ClientState } from "./model.ts";
-import { isChanging, noticesBehind, ownEnd, shownNotice } from "./update.ts";
+import { canUpdate, isChanging, noticesBehind, ownEnd, shownNotice } from "./update.ts";
 
 /** The oldest notice of a bot that was not dismissed. */
 export interface HeldNotice {
@@ -92,7 +92,8 @@ export function noticeQueue(state: ClientState, newcomers: readonly Device[]): r
     ...newcomers.map((device) => ({ at: Date.parse(device.addedAt), notice: { kind: "device" as const, device } })),
     ...(update === null ? [] : [{ at: Date.parse(update.notice.at), notice: update }]),
   ].toSorted((a, b) => a.at - b.at);
-  const how = ownEnd(state);
+  // Its only way out is the page that says why: with no such page it would stand there for ever, before the folders.
+  const how = canUpdate(state) ? ownEnd(state) : null;
   return [
     ...alarms.map((a) => a.notice),
     ...(how === null ? [] : [{ kind: "ended" as const, how }]),
