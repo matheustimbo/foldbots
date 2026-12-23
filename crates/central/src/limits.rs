@@ -16,6 +16,12 @@ pub struct Limits {
     /// TCP connections before a seat: those that did not ask yet, those in their upgrade, and those
     /// a file or a refusal is on its way to. For one more, the one that has been there longest is closed.
     pub handshakes: usize,
+    /// Of those, the most that are not closed for having been there longest: requests by the outside name that
+    /// carry the credential of a device. Whatever this says, one is always left that may be.
+    pub handshakes_kept: usize,
+    /// Of those, the most for one device: as many files as a browser can ask of the app's page at once. A
+    /// cookie in the wrong hands could else take them all, and the owner's other phones would have none.
+    pub handshakes_kept_per_device: usize,
     /// Bytes of a request's first line and headers. One with more is refused. At least 8 KiB, which is
     /// the least `hyper` works with.
     pub request_head: usize,
@@ -120,6 +126,8 @@ impl Default for Limits {
             connections_per_client: 8,
             refusals: 16,
             handshakes: 256,
+            handshakes_kept: 128,
+            handshakes_kept_per_device: 16,
             request_head: 16 << 10,
             web_files: 512,
             web_bytes: 16 << 20,

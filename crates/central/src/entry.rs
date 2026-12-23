@@ -1,14 +1,14 @@
 //! How a device gets in over HTTP: the bodies of `POST /pair` and `POST /session`, and the credential
 //! in the headers. A credential is hashed as soon as it is read.
 
+use crate::called::Called;
 use crate::http::{Answer, json, refusal};
 use crate::links::Hash;
-use crate::origin::port_of;
 use crate::space::digest;
 use client_contract::bounds::DEVICE_TOKEN_LENGTH;
 use client_contract::{EntryRefusal, EntryRefused};
 use hyper::body::{Body, Incoming};
-use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Response, StatusCode};
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -66,47 +66,54 @@ pub(crate) struct Carried<'a> {
     pub hash: Hash,
 }
 
-/// The name of the service's cookie. A browser shares its cookies between the ports of a host, so the
-/// port is in the name: two services of one computer do not take each other's.
-fn cookie_name(host: &str) -> String {
-    format!("foldbots-{}", port_of(host))
-}
-
 /// The credentials in the headers. A cookie counts only in a request of a page, which carries an
 /// `Origin` the door has judged, and `Authorization` only in one of no page: a stolen token is of no use
 /// inside one. Another program of this computer can set a second cookie of that name, so each counts.
-pub(crate) fn carried<'a>(headers: &'a HeaderMap, host: &str) -> Vec<Carried<'a>> {
-    let read = |name| {
-        let all = headers.get_all(name).iter();
-        all.filter_map(|value| value.to_str().ok())
-    };
-    let tokens: Vec<&str> = if headers.contains_key(header::ORIGIN) {
-        let name = cookie_name(host);
-        read(header::COOKIE)
-            .flat_map(|cookies| cookies.split(';'))
-            .filter_map(|cookie| cookie.trim().split_once('='))
-            .filter(|(found, _)| *found == name)
-            .map(|(_, token)| token)
-            .collect()
-    } else {
-        read(header::AUTHORIZATION)
-            .filter_map(|value| value.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim())
-            .collect()
-    };
+pub(crate) fn carried<'a>(headers: &'a HeaderMap, called: Called<'_>) -> Vec<Carried<'a>> {
+    if headers.contains_key(header::ORIGIN) {
+        return cookies(headers, called);
+    }
+    let bearers = values(headers, header::AUTHORIZATION)
+        .filter_map(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token.trim());
+    of_tokens(bearers)
+}
+
+/// The credentials in the service's cookie, whoever sent it. For what opens nothing: see [`carried`].
+pub(crate) fn cookies<'a>(headers: &'a HeaderMap, called: Called<'_>) -> Vec<Carried<'a>> {
+    let name = called.cookie_name();
+    let own = values(headers, header::COOKIE)
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .filter(|(found, _)| *found == name)
+        .map(|(_, token)| token);
+    of_tokens(own)
+}
+
+fn values(headers: &HeaderMap, name: HeaderName) -> impl Iterator<Item = &str> {
+    let all = headers.get_all(name).into_iter();
+    all.filter_map(|value| value.to_str().ok())
+}
+
+fn of_tokens<'a>(tokens: impl Iterator<Item = &'a str>) -> Vec<Carried<'a>> {
     let fits = |token: &&str| token.len() == DEVICE_TOKEN_LENGTH;
     let carried = |token: &'a str| Carried {
         token,
         hash: digest(token.as_bytes()),
     };
-    tokens.into_iter().filter(fits).map(carried).collect()
+    tokens.filter(fits).map(carried).collect()
 }
 
 /// Gives a browser its credential, or the same one again for its whole life. No script can read it.
-pub(crate) fn set_cookie(answer: &mut Response<Answer>, host: &str, token: &str, life: Duration) {
-    let (name, life) = (cookie_name(host), life.as_secs());
-    let cookie = format!("{name}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={life}");
+pub(crate) fn set_cookie(
+    answer: &mut Response<Answer>,
+    called: Called<'_>,
+    token: &str,
+    life: Duration,
+) {
+    let (name, rules, life) = (called.cookie_name(), called.cookie_rules(), life.as_secs());
+    let cookie = format!("{name}={token}; {rules}; Max-Age={life}");
     if let Ok(mut cookie) = HeaderValue::from_str(&cookie) {
         cookie.set_sensitive(true);
         answer.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -115,7 +122,7 @@ pub(crate) fn set_cookie(answer: &mut Response<Answer>, host: &str, token: &str,
 
 impl Carried<'_> {
     /// Sets the same cookie again.
-    pub fn renew(&self, answer: &mut Response<Answer>, host: &str, life: Duration) {
-        set_cookie(answer, host, self.token, life);
+    pub fn renew(&self, answer: &mut Response<Answer>, called: Called<'_>, life: Duration) {
+        set_cookie(answer, called, self.token, life);
     }
 }

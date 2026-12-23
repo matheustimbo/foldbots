@@ -1,7 +1,7 @@
 //! What the service says over plain HTTP: its routes, and the headers every answer carries. A
 //! connection carries one request, so its stages follow one another and never come back.
 
-use crate::origin;
+use crate::called::Called;
 use crate::web::{File, Web};
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
@@ -71,14 +71,6 @@ fn asks_for_socket(headers: &HeaderMap) -> bool {
         .is_some_and(|to| to.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
-/// The one `Host` of a request, when it is a name of this machine's loopback. A page can make a name
-/// of its own lead here, and the browser then names that host.
-pub(crate) fn loopback_host(headers: &HeaderMap) -> Option<&str> {
-    let mut hosts = headers.get_all(header::HOST).iter();
-    let host = hosts.next()?.to_str().ok()?;
-    (origin::is_loopback_host(host) && hosts.next().is_none()).then_some(host)
-}
-
 /// The answer that gives a file of the web app.
 pub(crate) fn file(file: &File) -> Response<Answer> {
     let mut response = Response::new(Answer(file.bytes.clone()));
@@ -134,17 +126,16 @@ pub(crate) fn done() -> Response<Answer> {
     response
 }
 
-/// Puts on an answer what every one carries. `host` is the loopback name the client called.
-pub(crate) fn guard(headers: &mut HeaderMap, host: Option<&str>) {
-    // Some browsers do not take 'self' for the WebSocket of the page's own host. An IPv6 address
-    // cannot be written in a policy.
-    let socket = host.filter(|host| !host.starts_with('['));
-    let socket = socket.map_or(String::new(), |host| format!(" ws://{host}"));
+/// Puts on an answer what every one carries. `called` is none when the service has no such name.
+pub(crate) fn guard(headers: &mut HeaderMap, called: Option<Called<'_>>) {
+    // Some browsers do not take 'self' for the WebSocket of the page's own host.
+    let socket = called.and_then(Called::socket);
+    let socket = socket.map_or(String::new(), |socket| format!(" {socket}"));
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; \
          connect-src 'self'{socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
-    // A loopback name holds nothing a header may not.
+    // A name of the service holds nothing a header may not.
     if let Ok(policy) = HeaderValue::from_str(&policy) {
         headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     }
