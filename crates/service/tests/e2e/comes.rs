@@ -61,13 +61,14 @@ async fn step<E: broker::Engine + Provision>(node: &mut Node<E>, line: &str) -> 
     answer.map_or_else(|no| no.to_string(), |()| "done".into())
 }
 
-/// A folder removed at the end. The app's home stands apart from the lab's root, whose path would
-/// leave no room for a socket's, in a folder closed to others, as the node wants it.
+/// A folder removed at the end. The app's home stands beside the lab's root, whose path would leave
+/// no room for a socket's, in a folder closed to others, as the node wants it. That folder is in the
+/// suite's temporary one, which `scripts/node.sh` clears when a test does not get to its end.
 struct Home(PathBuf);
 
 impl Home {
     fn new() -> Home {
-        let home = Home(format!("/tmp/fb{}", std::process::id()).into());
+        let home = Home(std::env::temp_dir().join(format!("fb{}", std::process::id())));
         private(&home.0);
         private(&home.path());
         home

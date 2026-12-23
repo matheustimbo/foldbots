@@ -10,8 +10,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -681,6 +681,137 @@ async fn a_record_that_touches_a_bot_of_the_file_loses() {
     assert!(answers(&app, "a").await);
 }
 
+/// A program the node runs or a secret it reads, where a bot from the app writes, stops the node:
+/// the bot may have written it. Back in its place, the node starts and the bot runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_or_secret_of_the_nodes_where_an_app_bot_writes_stops_the_start() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    let folder = app.folder("c");
+    for bot in ["c", "d"] {
+        node.make(app.ask(bot)).await.unwrap();
+        node.keep(bot, 1).await.unwrap();
+    }
+    node.stop("d", 1).await.unwrap();
+    app.write("e", "not one the node reads");
+    for at in ["", "g1", "g1/state"] {
+        private(&app.places("e").join(at));
+    }
+    let state = |bot: &str| app.places(bot).join("g1/state");
+    for at in [&folder, &app.folder("d"), &state("c"), &state("e")] {
+        std::fs::copy("/usr/bin/true", at.join("program")).unwrap();
+        std::fs::write(at.join("secret"), "MADE-UP-KEY").unwrap();
+        std::fs::set_permissions(at.join("secret"), PermissionsExt::from_mode(0o600)).unwrap();
+    }
+
+    type Edit<'a> = &'a dyn Fn(&mut Value, &Path);
+    let launcher: Edit = &|file, at| file["launcher"] = json!(at.join("program"));
+    let key: Edit = &|file, at| file["upstream"]["credential"] = json!(at.join("secret"));
+    let hand: Edit = &|file, at| {
+        file["bots"][0]["launch"]["tools"]["git"] = json!(at.join("program"));
+    };
+    let mould: Edit = &|file, at| {
+        file["app"]["bot"]["launch"]["tools"]["bwrap"] = json!(at.join("program"));
+    };
+    let login: Edit = &|file, at| {
+        std::fs::copy(at.join("secret"), at.join(".credentials.json")).unwrap();
+        file["app"]["bot"]["model_credential"] = json!(LOGIN);
+        file["app"]["bot"]["claude_config_dir"] = json!(at);
+    };
+    for (edit, field, at, bot) in [
+        (launcher, "launcher", folder.clone(), "c"),
+        (launcher, "launcher", state("c"), "c"),
+        (launcher, "launcher", app.folder("d"), "d"),
+        (launcher, "launcher", state("e"), "e"),
+        (key, "upstream.credential", folder.clone(), "c"),
+        (hand, "launch.tools.git", folder.clone(), "c"),
+        (mould, "launch.tools.bwrap", folder.clone(), "c"),
+        (login, "Claude Code login of app.bot", folder.clone(), "c"),
+    ] {
+        let mut file = app.file.clone();
+        edit(&mut file, &at);
+        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
+        let error = error.to_string();
+        let gone = if bot == "e" {
+            "by hand"
+        } else {
+            "forget the bot"
+        };
+        for says in [field, at.to_str().unwrap(), &format!("bot {bot}"), gone] {
+            assert!(error.contains(says), "{field}: {error}");
+        }
+        assert!(
+            !error.contains('\n') && !error.contains("MADE-UP"),
+            "{error}"
+        );
+    }
+    drop(node);
+    let node = app.start(&engine).await;
+    assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+    drop(node);
+
+    // Beside them it stops nothing, and there the same clash is the new bot's.
+    let beside = app.folder("beside");
+    std::fs::copy("/usr/bin/true", beside.join("program")).unwrap();
+    let mut file = app.file.clone();
+    launcher(&mut file, &beside);
+    let mut node = Node::start(app.lab.config(&file), engine).await.unwrap();
+    let refused = node.make(app.ask_in("f", &beside)).await;
+    assert!(
+        matches!(&refused, Err(No::Refused(why)) if why.contains("launcher")),
+        "{refused:?}"
+    );
+    assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+}
+
+/// A bot of the file whose place is named through a link in the folder of a bot from the app would
+/// have its place where that bot says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_with_a_link_on_the_way_to_a_file_bots_place_is_no_bots() {
+    let mut app = App::new(&["a", "b"]);
+    let work = app.folder("c");
+    let project = app.lab.root.join("b-project");
+    std::os::unix::fs::symlink(&project, work.join("way")).unwrap();
+    std::os::unix::fs::symlink(&project, app.lab.root.join("work/to-b")).unwrap();
+    app.file["bots"][1]["launch"]["project"] = json!(work.join("way"));
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    for (folder, says) in [("c", "a link in bot c's project"), ("to-b", "b's project")] {
+        let ask = app.ask_in("c", &app.lab.root.join("work").join(folder));
+        let refused = node.make(ask).await;
+        assert!(
+            matches!(&refused, Err(No::Refused(why)) if why.contains(says)),
+            "{folder}: {refused:?}"
+        );
+        app.gone("c", &engine);
+    }
+    std::fs::remove_file(work.join("way")).unwrap();
+    app.file["bots"][1]["launch"]["project"] = json!(project);
+    let mut node = app.start(&engine).await;
+    node.make(app.ask("c")).await.expect("the control");
+}
+
+/// What the mould shows every bot is not the node's records. A folder around them holds the bot's
+/// own places too, and is refused for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_only_path_does_not_show_the_records() {
+    let mut app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    drop(app.start(&engine).await);
+    for path in ["fb/node", "fb/node/bots"] {
+        app.file["app"]["bot"]["launch"]["read_only"] = json!([app.lab.root.join(path)]);
+        let mut node = app.start(&engine).await;
+        let refused = node.make(app.ask("c")).await;
+        assert!(
+            matches!(&refused, Err(No::Refused(why))
+                if why.contains("read-only path") && why.contains("node's own records")),
+            "{path}: {refused:?}"
+        );
+    }
+}
+
 /// A bot stopped or refused keeps its folder until it is forgotten.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_bots_folder_is_still_its_own() {
@@ -788,6 +919,43 @@ async fn a_bot_on_the_owners_login_that_publishes_by_itself_is_refused_alone() {
     node.change("c", 1, change).await.unwrap();
 }
 
+/// A change goes back only to what the bot may still do: the mould came to the owner's login after
+/// it was asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_not_taken_back_to_the_forbidden_pair() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    let alone = Make {
+        publishes: Publishes::OnItsOwn,
+        ..app.ask("c")
+    };
+    node.make(alone).await.unwrap();
+    node.keep("c", 1).await.unwrap();
+    let asks = Change {
+        publishes: Some(Publishes::AsksToSend),
+        ..Change::default()
+    };
+    node.change("c", 1, asks).await.unwrap();
+    drop(node);
+
+    let app = app.on_login();
+    let mut node = app.start(&engine).await;
+    assert!(answers_with_nothing(&app, "c").await, "what it is now may");
+    let written = std::fs::read(app.record("c")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(node.take_back("c", 1).await, Err(No::LoginMayNotPublish));
+        assert_eq!(std::fs::read(app.record("c")).unwrap(), written);
+    }
+    assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+    node.keep("c", 1).await.unwrap();
+    assert_eq!(state(&node, "c"), State::Kept);
+    drop(node);
+    let node = app.start(&engine).await;
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+    assert_eq!(app.read("c")["now"]["publishes"], "asksToSend");
+}
+
 // The owner's policy file.
 
 #[tokio::test(flavor = "multi_thread")]
@@ -827,6 +995,14 @@ async fn the_owners_reload_goes_on_by_the_files_own_revisions() {
     app.lab.policy(10, &["a"]);
     assert_eq!(node.reload_policy().unwrap(), 10);
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+
+    // Nor does the last good one come back after a reload that failed.
+    app.lab.policy(9, &["a"]);
+    node.reload_policy().unwrap_err();
+    assert!(!answers(&app, "a").await);
+    node.make(app.ask("d")).await.unwrap();
+    node.take_back("c", 1).await.unwrap();
+    assert!(!answers(&app, "a").await, "the policy before the bad one");
 }
 
 // The steps.
@@ -1002,6 +1178,74 @@ async fn a_bot_whose_session_runs_keeps_its_places_until_it_ends() {
     drop(session);
     node.take_back("c", 1).await.unwrap();
     app.gone("c", &engine);
+}
+
+/// The launcher's lock is the node's until the places are gone, also when no session ever made it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_session_can_start_while_the_places_go() {
+    let app = App::new(&[]);
+    let engine = LabEngine::default();
+    let own = app.places("c").join("g1/private");
+    let lock = launch::settings::Private::at(&own).lock();
+    let (record, places) = (app.record("c"), app.places("c"));
+    let (held, looks) = (Arc::new(OnceLock::<std::fs::File>::new()), Arc::default());
+    let (mine, count): (_, Arc<AtomicUsize>) = (held.clone(), Arc::clone(&looks));
+    let mut config = app.lab.config(&app.file);
+    config.app.as_mut().unwrap().steps = Steps::new(move || {
+        if let Some(lock) = mine.get()
+            && !places.exists()
+            && record.exists()
+        {
+            count.fetch_add(1, Ordering::Relaxed);
+            assert!(lock.try_lock().is_err(), "a session could start");
+        }
+    });
+    let mut node = Node::start(config, engine.clone()).await.unwrap();
+    node.make(app.ask("c")).await.unwrap();
+    held.set(std::fs::File::create(lock).unwrap()).unwrap();
+    node.take_back("c", 1).await.unwrap();
+    assert_eq!(looks.load(Ordering::Relaxed), 1);
+    app.gone("c", &engine);
+}
+
+/// Places with no record are of a bot nobody knows any more. A new one of its name does not get
+/// them, and they are told, not removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn places_no_record_names_are_told_and_given_to_no_bot() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    app.kept("good", &app.folder("good"));
+    app.kept("c", &app.folder("c"));
+    let memory = app.places("c").join("g1/state/memory");
+    std::fs::write(&memory, "another bot's").unwrap();
+    std::fs::remove_file(app.record("c")).unwrap();
+    let mut node = app.start(&engine).await;
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+    let told: Vec<&String> = node.warnings().iter().collect();
+    assert!(
+        matches!(told[..], [one] if one.contains(app.places("c").to_str().unwrap())),
+        "{told:?}"
+    );
+    for generation in [1, 2] {
+        let ask = Make {
+            generation,
+            ..app.ask("c")
+        };
+        let refused = node.make(ask).await;
+        assert!(
+            matches!(&refused, Err(No::Refused(why)) if why.contains("no record")),
+            "{refused:?}"
+        );
+        assert!(!app.record("c").exists() && !engine.registered().contains_key("c"));
+        assert_eq!(std::fs::read_to_string(&memory).unwrap(), "another bot's");
+    }
+    std::fs::remove_dir_all(app.places("c")).unwrap();
+    node.make(app.ask("c")).await.unwrap();
+    assert!(!memory.exists());
+    drop(node);
+    let node = app.start(&engine).await;
+    assert!(node.warnings().is_empty(), "{:?}", node.warnings());
+    assert!(answers_with_nothing(&app, "good").await && answers_with_nothing(&app, "c").await);
 }
 
 /// A bot writes what it likes in its state folder.

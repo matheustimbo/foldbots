@@ -19,7 +19,9 @@
 //! - `bot` is the mould: an entry of `bots` without what the node makes for each.
 //!
 //! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
-//! the mould names (a tool, the login) refuses each bot made from it, alone.
+//! the mould names (a tool, the login) refuses each bot made from it, alone. So does a fault in a
+//! record its bot. Two things together stop the node: a program it runs or a secret it reads, the
+//! mould's too, and a record whose bot writes where that is.
 
 use super::*;
 use crate::steps::Steps;
@@ -188,6 +190,26 @@ impl App {
         self.mould.model_credential.is_some() || self.mould.claude_config_dir.is_some()
     }
 
+    /// The programs and the secret the mould names, where each leads. They pass or not with each bot
+    /// made from it, so none is among the paths known to be the owner's before one did.
+    fn named(&self) -> Vec<Known> {
+        let tools = self.mould.launch.get("tools").and_then(Value::as_object);
+        let tools = tools.into_iter().flatten().filter_map(|(name, path)| {
+            let field = format!("app.bot.launch.tools.{name}");
+            Some((field, PathBuf::from(path.as_str()?), OwnerKind::Program))
+        });
+        let mould = &self.mould;
+        let logins = login_folders_of(mould.claude_config_dir.as_ref(), mould.home());
+        let login = logins.first().filter(|_| self.on_login()).map(|folder| {
+            let field = "the Claude Code login of app.bot".to_owned();
+            (field, folder.join(claude_login::FILE), OwnerKind::Secret)
+        });
+        tools
+            .chain(login)
+            .filter_map(|(field, path, kind)| Some((field, leads_to(&path).ok()?, kind)))
+            .collect()
+    }
+
     /// The folder of `bot`'s own places in `generation`.
     pub(crate) fn own(&self, bot: &str, generation: u32) -> PathBuf {
         self.home
@@ -236,6 +258,44 @@ impl Config {
         }
         out_of_reach(&info, &self.links, &places).map_err(|e| e.0)?;
         Ok(Claim { entry, places })
+    }
+
+    /// Why the node may not start, if a program it runs or a secret it reads is where `bot`, a bot of
+    /// `app`'s that runs or not, may have written: in its own places, of whatever generation, or in
+    /// `folder`, where it works, if its record can be read.
+    pub(crate) fn in_reach(
+        &self,
+        app: &App,
+        bot: &str,
+        folder: Option<&Path>,
+    ) -> Result<Option<String>, String> {
+        let info = mountinfo().map_err(|e| e.0)?;
+        let own = app.home.path().join("bots").join(bot);
+        let gone = match folder {
+            Some(_) => "stop and forget the bot",
+            None => "remove by hand the bot's folder and its record, which cannot be read",
+        };
+        // A folder that leads nowhere holds nothing, and refuses its bot alone.
+        let folder = folder.and_then(|folder| leads_to(folder).ok());
+        let places = [Some(own), folder];
+        for (field, path, kind) in self.owner.known().into_iter().chain(app.named()) {
+            if !matches!(kind, OwnerKind::Program | OwnerKind::Secret) {
+                continue;
+            }
+            for place in places.iter().flatten() {
+                if !not_at_or_below(&info, &path, place)? {
+                    return Ok(Some(format!(
+                        "{field} {} is in {}, where bot {bot}, from the app, writes. The node does \
+                         not start: it would run or read what that bot may have put there. Move it \
+                         out of that folder and name it there. To have it in that folder, start the \
+                         node with it outside, {gone}, and only then move it",
+                        path.display(),
+                        place.display()
+                    )));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The bot of `claim`, its places there now, judged by every rule for a bot of the file, and

@@ -12,6 +12,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use broker::{EngineError, EngineVersion};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 use support::*;
@@ -146,8 +147,20 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
 fn a_node_with_no_bot_stays_up_only_when_it_may_be_given_one() {
     const NAME: &str = "a_node_with_no_bot_stays_up_only_when_it_may_be_given_one";
     if let Some(path) = std::env::var_os(CONFIG) {
-        let code = service::run(&PathBuf::from(path), |_, _, _| async move {
-            Ok((LabEngine::default(), Vec::new()))
+        let code = service::run(&PathBuf::from(path), |engine, _, _| async move {
+            let version = match engine.as_str() {
+                Some("incompatible") => Some(Ok(EngineVersion::Incompatible {
+                    version: "0.0.1".into(),
+                    why: "it is too old".into(),
+                })),
+                Some("silent") => Some(Err(EngineError)),
+                _ => None,
+            };
+            let engine = LabEngine {
+                version,
+                ..LabEngine::default()
+            };
+            Ok((engine, Vec::new()))
         });
         std::process::exit(i32::from(code != ExitCode::SUCCESS));
     }
@@ -182,4 +195,19 @@ fn a_node_with_no_bot_stays_up_only_when_it_may_be_given_one() {
     service.signal(Signal::TERM);
     until(&lines, "stopped");
     assert!(service.0.wait().unwrap().success());
+
+    // Where no bot can start before the node does again, it waits for none.
+    for (engine, says) in [
+        ("incompatible", "it is too old"),
+        ("silent", "cannot be read"),
+    ] {
+        file["engine"] = json!(engine);
+        lab.config(&file);
+        let (service, lines) = Service::of(&lab, NAME);
+        let start = until(&lines, "ready");
+        let line = start.iter().find(|l| l.contains("no bot runs"));
+        let line = line.unwrap_or_else(|| panic!("{start:#?}"));
+        assert!(line.contains(says) && !line.contains("waiting"), "{line}");
+        drop(service);
+    }
 }

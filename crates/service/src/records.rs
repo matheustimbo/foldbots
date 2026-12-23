@@ -9,7 +9,9 @@
 //! A record is written whole to a new file, flushed, and renamed. It is there before anything else
 //! of its bot is, and goes after everything else of it: so whatever a kill leaves, of a bot's
 //! places or of its registration, has a record that names it, or a record's own unfinished file,
-//! which the next start removes.
+//! which the next start removes. A power cut keeps that order too: the places are gone from the disk
+//! before the record goes. Places with no record all the same are told at the start, and no new bot
+//! comes up on them.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File};
@@ -144,19 +146,38 @@ impl Records {
         let text = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
         let name = format!("{}.json", record.bot);
         bot::write(&self.records, &name, &text, 0o600, &self.app.steps)?;
-        self.flush()
+        flush(&self.records)
     }
 
     pub(crate) fn remove(&self, bot: &str) -> Result<(), String> {
         bot::remove(&self.records.join(format!("{bot}.json")))?;
         self.app.steps.done();
-        self.flush()
+        flush(&self.records)
     }
 
-    fn flush(&self) -> Result<(), String> {
-        File::open(&self.records)
-            .and_then(|folder| folder.sync_all())
-            .map_err(|e| format!("cannot write {}: {e}", self.records.display()))
+    /// Whether a new bot may be named `bot`: nothing is where its places will be. What is there is an
+    /// earlier bot's, its memory too. It is refused and not emptied: nobody asked to lose it.
+    pub(crate) fn free(&self, bot: &str) -> Result<(), String> {
+        let at = self.places.join(bot);
+        match std::fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("cannot look at {}: {e}", at.display())),
+            Ok(_) => Err(stray(&at)),
+        }
+    }
+
+    /// What is among the bots' places and has no record in `known`, each told in a line.
+    pub(crate) fn strays(&self, known: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+        let fail = |e: std::io::Error| format!("cannot read {}: {e}", self.places.display());
+        let mut strays = Vec::new();
+        for entry in std::fs::read_dir(&self.places).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            if !known(&entry.file_name().to_string_lossy()) {
+                strays.push(stray(&entry.path()));
+            }
+        }
+        strays.sort();
+        Ok(strays)
     }
 
     /// The places of `bot` that are missing. The exit makes its own.
@@ -174,7 +195,8 @@ impl Records {
         Ok(())
     }
 
-    /// Removes the places of `bot`, whatever it left in them.
+    /// Removes the places of `bot`, whatever it left in them. They are gone from the disk when this
+    /// ends, so a power cut later does not bring them back without their record.
     pub(crate) fn remove_places(&self, bot: &str) -> Result<(), String> {
         let at = self.places.join(bot);
         match launch::asks::remove_tree(&at) {
@@ -183,10 +205,26 @@ impl Records {
             }
             _ => {
                 self.app.steps.done();
-                Ok(())
+                flush(&self.places)
             }
         }
     }
+}
+
+/// Waits until what was made or removed in `folder` is on the disk.
+fn flush(folder: &Path) -> Result<(), String> {
+    File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|e| format!("cannot write {}: {e}", folder.display()))
+}
+
+/// What is said of `at`, among the bots' places, when no record names its bot.
+fn stray(at: &Path) -> String {
+    format!(
+        "{} is there, and no record says whose: it may hold the memory of a bot that is gone. No new \
+         bot gets that name while it is there. Look in it, and move or remove it",
+        at.display()
+    )
 }
 
 /// A folder of this user's alone at `path`, made when it is missing.

@@ -188,8 +188,9 @@ fn may_publish(app: &App, publishes: Publishes) -> Result<(), No> {
 
 impl AppBots {
     /// The records in `app`'s home, and the bots of them to start: each judged alone. One that does
-    /// not pass is told in `refused`. Those that were for good come first, so none loses its
-    /// folder to one that was not.
+    /// not pass is told in `refused`. Those that were for good come first, so none loses its folder to
+    /// one that was not. Only a program the node runs or a secret it reads, where one of them writes,
+    /// is an error: refusing that bot would not undo what it may have written.
     pub(crate) fn open(
         app: App,
         config: &Config,
@@ -197,6 +198,12 @@ impl AppBots {
     ) -> Result<(AppBots, Vec<BotConfig>), String> {
         let records = Records::open(app)?;
         let known = records.all()?;
+        for (bot, record) in &known {
+            let folder = record.as_ref().ok().map(|r| Path::new(&r.now.folder));
+            if let Some(why) = config.in_reach(records.app(), bot, folder)? {
+                return Err(one_line(why.chars()));
+            }
+        }
         let mut order: Vec<String> = known.keys().cloned().collect();
         order.sort_by_key(|bot| matches!(&known[bot], Ok(record) if record.state == State::Held));
         let mut bots = AppBots {
@@ -248,6 +255,7 @@ impl AppBots {
             known.claim = Some(claim.clone());
         }
         let app = self.records.app();
+        // What a change came from gives the bot nothing now: `take_back` judges it.
         may_publish(app, record.now.publishes)?;
         // One that was for good and lost its places is not given empty ones in silence.
         if record.state == State::Held {
@@ -258,6 +266,12 @@ impl AppBots {
         config
             .judge(app, &claim, &self.others(bot))
             .map_err(No::Refused)
+    }
+
+    /// What is among the bots' places and is no known bot's, each told in a line.
+    pub(crate) fn strays(&self) -> Result<Vec<String>, String> {
+        let strays = self.records.strays(|bot| self.known.contains_key(bot))?;
+        Ok(strays.iter().map(|line| one_line(line.chars())).collect())
     }
 
     /// What every bot from the app but `bot` has.
@@ -357,7 +371,10 @@ impl<E: Engine + Provision> Node<E> {
             publishes: ask.publishes,
         };
         match app.known.get(&bot).map(|known| known.record.clone()) {
-            None => app.save(Record::new(bot.clone(), now))?,
+            None => {
+                app.records.free(&bot).map_err(No::Refused)?;
+                app.save(Record::new(bot.clone(), now))?;
+            }
             Some(Err(why)) => return Err(No::Unreadable(why)),
             Some(Ok(record)) => match record.state {
                 _ if record.now != now => return Err(No::Exists),
@@ -436,7 +453,8 @@ impl<E: Engine + Provision> Node<E> {
     }
 
     /// Undoes the last [`Node::make`], [`Node::change`] or [`Node::stop`]. A bot that comes back and
-    /// does not start is there all the same, and [`Node::list`] says why it does not run.
+    /// does not start is there all the same, and [`Node::list`] says why it does not run. A change
+    /// from what the bot may no longer do stays open, for [`Node::keep`].
     pub async fn take_back(&mut self, bot: &str, generation: u32) -> Result<(), No> {
         let record = match self.record(bot, generation) {
             Err(No::Unknown) => return Ok(()),
@@ -447,7 +465,12 @@ impl<E: Engine + Provision> Node<E> {
             State::Kept => return Ok(()),
             State::Leaving { forgetting: true } => return Err(No::Forgotten),
             State::Leaving { forgetting: false } => record.now,
-            State::Changing { before } => before,
+            State::Changing { before } => {
+                let app = self.app.as_ref().ok_or(No::NoApp)?;
+                // The mould may have come to the owner's login since. `keep` is the way out.
+                may_publish(app.app(), before.publishes)?;
+                before
+            }
         };
         self.save(Record {
             now,
@@ -521,7 +544,7 @@ impl<E: Engine + Provision> Node<E> {
             let room = Room::now(fds::room().left);
             self.bring_up(bot, room).await.map_err(|no| no.to_string())
         };
-        // `bring_up` kept why. A rule of the app's alone never makes the policy refused.
+        // `bring_up` kept why. A rule that passed `may_publish` never makes the policy refused.
         debug_assert!(done.is_ok() || !self.runs(bot), "{done:?}");
     }
 
@@ -641,11 +664,13 @@ impl<E: Engine + Provision> Node<E> {
     }
 }
 
-/// The lock of the bot whose launcher's folder is `private`, once no session of it runs. `None` when
-/// none ever did.
+/// The lock of the bot whose launcher's folder is `private`, once no session of it runs. It is made
+/// when none ever did, as the launcher makes it: one that just started may be about to. `None` when
+/// that folder is gone.
 async fn no_session(private: &Path, wait: Duration) -> Result<Option<File>, No> {
     let path = Private::at(private).lock();
-    let lock = match File::options().write(true).open(&path) {
+    let mut open = File::options();
+    let lock = match open.create(true).truncate(false).write(true).open(&path) {
         Ok(lock) => lock,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(No::Stays(format!("cannot open {}: {e}", path.display()))),
@@ -671,5 +696,29 @@ fn word(state: &State) -> &'static str {
         State::Kept => "kept",
         State::Changing { .. } => "changed and not kept yet",
         State::Leaving { .. } => "stopped",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[tokio::test]
+    async fn the_lock_is_held_also_when_no_session_ever_made_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = no_session(dir.path(), Duration::ZERO).await.unwrap();
+        let launcher = File::options()
+            .write(true)
+            .open(Private::at(dir.path()).lock())
+            .expect("the node made it");
+        assert!(launcher.try_lock().is_err());
+        drop(held);
+        launcher.try_lock().unwrap();
+        let again = no_session(dir.path(), Duration::ZERO).await;
+        assert_eq!(again.unwrap_err(), No::StillRuns);
+        let gone = no_session(&dir.path().join("gone"), Duration::ZERO).await;
+        assert!(gone.unwrap().is_none());
     }
 }

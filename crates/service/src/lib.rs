@@ -396,11 +396,13 @@ impl<E: Engine + Provision> Node<E> {
         let engine = Arc::new(engine);
         let mut from_app = Vec::new();
         let mut app = None;
+        let mut strays = Vec::new();
         if let Some(section) = config.app.take() {
             let mut refused = Vec::new();
             let (bots, pass) = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
             config.refused.extend(refused);
             from_app = pass;
+            strays = bots.strays().map_err(StartError)?;
             app = Some(bots);
         }
         let app_on_login = app.as_ref().is_some_and(|app| app.app().on_login());
@@ -435,7 +437,8 @@ impl<E: Engine + Provision> Node<E> {
         let run = config.run.path();
         let per_bot = per_bot(engine.as_ref());
         let mut refused = Refusals(config.refused.clone());
-        let (warnings, no_engine) = judged(engine.version().await);
+        let (mut warnings, no_engine) = judged(engine.version().await);
+        warnings.extend(strays);
 
         // What the engine holds, read once before any bot starts.
         let listed = match engine.registered().await {
@@ -923,8 +926,12 @@ where
             say("no bot runs");
             return ExitCode::from(1);
         }
-        if serving.is_empty() {
-            say("no bot runs: waiting for one from the app");
+        match &node.no_engine {
+            Some(why) => say(&format!(
+                "no bot runs, and none from the app can until the node starts again: {why}"
+            )),
+            None if serving.is_empty() => say("no bot runs: waiting for one from the app"),
+            None => {}
         }
         say("ready");
         let mut look = tokio::time::interval(REFUSED_RUNS_EVERY);
