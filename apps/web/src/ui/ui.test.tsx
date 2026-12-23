@@ -1790,6 +1790,37 @@ describe("conversation", () => {
     expect(log.getAttribute("aria-busy")).toBe("false");
   });
 
+  it("shows what a bot formatted without its marks while it comes, and reads it out the same way", async () => {
+    const { service } = await mount("ordinary", { at: DM });
+    await screen.findByText(/Estou de olho no CI/);
+    const at = { messageId: MessageId("m-stream"), channelId: DM };
+    act(() => void service.emit({ type: "messageCreated", message: writing("m-stream") }));
+    let offset = 0;
+    const shown = () => document.querySelector("[data-message=m-stream] :is(.message-text, .dots)")?.textContent;
+    for (const [text, seen] of [["**", "Escrevendo…"], ["Pron", "Pron"], ["to*", "Pronto"], ["*:\n-", "Pronto:"], [" um", "Pronto:um"]] as const) {
+      act(() => void service.emit({ type: "messageAppended", ...at, offset, text }));
+      offset += text.length;
+      await vi.waitFor(() => expect(shown()).toBe(seen));
+    }
+    act(() => void service.emit({ type: "messageFinished", ...at, length: offset }));
+    await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("Bento: Pronto:\num"), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+  });
+
+  it("shows the marks the owner typed, and formats only what a bot wrote", async () => {
+    const { service } = await mount("away", { at: DM });
+    act(() => {
+      service.post(DM, { kind: "person", personId: OWNER }, "**dono** `x`");
+      service.post(DM, bento, "**bot** [x](https://a.example/)", { state: "failed", failure: "silent" });
+    });
+    expect((await screen.findByText("**dono** `x`")).closest(".message-owner")).not.toBeNull();
+    const [bold] = await screen.findAllByText("bot");
+    expect(bold?.tagName).toBe("STRONG");
+    // What the app says of the message is not part of what the bot wrote.
+    const stopped = screen.getByText(/^O bot ficou tempo demais sem escrever|^Parou antes de terminar/);
+    expect(stopped.closest(".message-text")).toBeNull();
+    expect(stopped.closest(".balloon")).toBe(bold?.closest(".balloon"));
+  });
+
   it("reads a new request out, and none that was there on arrival", async () => {
     const pass = byHand();
     const { service } = await mount("ordinary", { at: DM });
@@ -2252,6 +2283,20 @@ describe("bot faces", () => {
 });
 
 describe("text a bot chooses", () => {
+  it("shows in the list as its words on one line, without marks and with no link, and the owner's as typed", async () => {
+    const { service } = await mount("ordinary");
+    const [at, bot] = [channelOf(BENTO), { kind: "bot", botId: BENTO } as const];
+    const hint = () => row(/Bento/).querySelector(".row-hint");
+    act(() => void service.post(at, bot, "**Pronto**, veja [o PR](https://a.example/1):\n- `um`\n- dois\u2069\u202E"));
+    await vi.waitFor(() => expect(hint()?.textContent).toBe("Pronto, veja o PR: um dois\u202E"));
+    expect(hint()?.getAttribute("dir")).toBe("auto");
+    expect(hint()?.querySelector("*")).toBeNull();
+    act(() => void service.post(at, bot, `${"palavra ".repeat(24)}**impor${"tante".repeat(9)}**`));
+    await vi.waitFor(() => expect(hint()?.textContent).toMatch(/^palavra .* impor(?:tante)*t?a?n?t?e?$/));
+    act(() => void service.post(at, { kind: "person", personId: OWNER }, "**dono** `x`"));
+    await vi.waitFor(() => expect(hint()?.textContent).toBe("Você: **dono** `x`"));
+  });
+
   it("shows a name with no control or invisible character, and keeps an emoji whole", () => {
     expect(displayName("\u202EBento\u200B")).toBe("Bento");
     expect(displayName("Ben\u2066to\u2069\n\u0007")).toBe("Ben to");

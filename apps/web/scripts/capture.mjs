@@ -4,9 +4,10 @@
 // with too little contrast. Then the design's measures against the tokens, the widths from 320 to 1920, the
 // keyboard, a browser that darkens pages by itself, the text bots choose, 200% zoom, a large default font,
 // letters that move under a click (moving.mjs), the approval lock (approval-lock.mjs), two taps at one point
-// (wrong-taps.mjs), and taps that land on another device than the one the owner saw (stray-taps.mjs). The
-// states of the design of the owner's devices come from designed.mjs, those of making a bot from making.mjs,
-// and those of a channel's pages from channels.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
+// (wrong-taps.mjs), hostile text with formatting (formatted.mjs), and taps that land on another device than
+// the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come from
+// designed.mjs, those of making a bot from making.mjs, and those of a channel's pages from channels.mjs, by
+// the design's own names. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -18,6 +19,7 @@ import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.m
 import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
 import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
+import { formatted } from "./formatted.mjs";
 import { making } from "./making.mjs";
 import { channels } from "./channels.mjs";
 import { AGAINST, firstPaint } from "./first-paint.mjs";
@@ -313,6 +315,8 @@ const states = [
     },
   },
   { name: "channel", query: "scenario=busy", hash: channel("release"), ready: (page) => page.locator("[data-message]").first().waitFor() },
+  // Every kind of formatting a bot writes.
+  { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko"), ready: (page) => page.locator(".formatted").waitFor() },
   {
     name: "full",
     query: "scenario=busy&full",
@@ -398,7 +402,7 @@ const CHANNEL = ["design-canal-nome", "design-canal-comprido", "design-canal-apa
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes", "design-tema-auto", ...MAKING, ...CHANNEL].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "formatted", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes", "design-tema-auto", ...MAKING, ...CHANNEL].includes(name));
   await all(chosen, async (state) => {
     const page = await newPage(1920, 900, { theme: "light", day: state.day });
     await show(page, state);
@@ -743,6 +747,7 @@ async function enlarged() {
     { name: "letter", query: "scenario=hostile", hash: channel("bot-bento") },
     { name: "question", query: "scenario=busy", hash: channel("bot-jade") },
     { name: "channel", query: "scenario=busy", hash: channel("release") },
+    { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko") },
     ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao"].map(stateOf),
   ];
   await all(places, async (state) => {
@@ -774,6 +779,9 @@ async function stillness() {
   await page.context().close();
 }
 
+/** A browser with a profile that is kept while it runs, as a person's is: not a private window. */
+const keptProfile = (options) => chromium.launchPersistentContext("", { executablePath, headless: true, locale: "pt-BR", ...options });
+
 /** Runs a part of the check. One that breaks is a difference, and stops no other. */
 const run = async (name, part) => {
   const from = Date.now();
@@ -785,6 +793,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, firstPaints, refusedChannel, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("formatted text", async () => checks.push(...(await formatted(newPage, base, keptProfile, out))));
   await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
   await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
