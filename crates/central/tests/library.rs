@@ -68,8 +68,7 @@ fn other_program(config: std::ffi::OsString) -> ExitCode {
         Ok(|reports: Reports| {
             let first = reports.clone();
             tokio::spawn(async move {
-                let bots: Vec<_> = first.bots().map(|(bot, _)| bot.clone()).collect();
-                for bot in bots {
+                for (bot, _) in first.bots() {
                     let working = Report::Activity(BotActivity::Working);
                     first.report(&bot, working).await.ok();
                 }

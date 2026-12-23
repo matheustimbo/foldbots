@@ -24,6 +24,15 @@ pub struct Held {
     /// The links this client made, and how each ended.
     pub links: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
+    /// Whether a service told of the bots that were removed. This one has none.
+    removed: Option<()>,
+    /// The notice shown of each bot.
+    pub notices: BTreeMap<String, FolderNotice>,
+    /// Every notice of a bot, as it was last read.
+    all_notices: BTreeMap<String, Vec<FolderNotice>>,
+    /// The bot that each command made, and its channel.
+    pub made: BTreeMap<String, String>,
+    pub computer: Option<ComputerState>,
     reads: BTreeMap<String, Option<String>>,
     /// Nothing arrived since the last ping, for so long.
     pinged: Option<u32>,
@@ -139,6 +148,11 @@ impl Held {
                     })
                     .collect();
                 self.requests = s.requests.iter().map(|r| (r.clone(), None)).collect();
+                let shown = |b: &Bot| Some((b.bot_id.0.clone(), b.folder_notice.clone()?));
+                self.notices = s.bots.iter().filter_map(shown).collect();
+                let removed = s.removed_bots.as_ref();
+                self.removed = removed.map(|bots| assert!(bots.is_empty(), "{bots:?}"));
+                self.computer = s.computer.clone();
                 self.space_full = s.space_full;
                 self.away = s.away.as_ref().map(|a| (a.since.0.clone(), a.dismissed));
                 self.devices = s.devices.as_ref().map(|devices| devices.to_vec());
@@ -173,7 +187,20 @@ impl Held {
                 self.links.insert(made.link_id.0.clone(), "open".into());
                 "answered".into()
             }
-            Reply::DevicesRemoved(_) => "answered".into(),
+            Reply::BotMade(made) => {
+                let made = format!("{} {}", made.bot_id.0, made.channel_id.0);
+                self.made.insert(id.to_owned(), made);
+                "answered".into()
+            }
+            Reply::FolderNoticesRead(read) => {
+                self.all_notices
+                    .insert(read.bot_id.0.clone(), read.notices.to_vec());
+                "answered".into()
+            }
+            Reply::DevicesRemoved(_)
+            | Reply::FoldersRead(_)
+            | Reply::BotSettingsRead(_)
+            | Reply::RemovedBotNoticesRead(_) => "answered".into(),
             Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
             Reply::CommandAccepted(_) => "accepted".into(),
             Reply::CommandRejected(r) => {
@@ -305,6 +332,10 @@ impl Held {
                 }
             }
             Event::BotChanged(e) => {
+                match &e.bot.folder_notice {
+                    Some(notice) => self.notices.insert(e.bot.bot_id.0.clone(), notice.clone()),
+                    None => self.notices.remove(&e.bot.bot_id.0),
+                };
                 self.bots
                     .insert(e.bot.bot_id.0.clone(), e.bot.activity.clone());
             }
@@ -350,6 +381,23 @@ impl Held {
                     *dismissed = true;
                 }
             }
+            Event::ChannelChanged(ChannelChanged { channel }) => {
+                let held = self.channels.remove(&channel.channel_id.0);
+                let read_up_to = channel.read_up_to.as_ref().map(|m| m.0.clone());
+                let last = channel.last_message.as_ref();
+                self.channels.insert(
+                    channel.channel_id.0.clone(),
+                    HeldChannel {
+                        unread: channel.unread,
+                        read_up_to,
+                        last_message: last.map(|m| m.message_id.0.clone()),
+                        older_ended: held.as_ref().is_some_and(|c| c.older_ended),
+                        ended: held.as_ref().and_then(|c| c.ended.clone()),
+                        page: held.and_then(|c| c.page),
+                    },
+                );
+            }
+            Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
             Event::DevicesChanged(e) => self.devices = Some(e.devices.to_vec()),
             Event::DeviceLinkEnded(e) => {
@@ -384,6 +432,22 @@ impl Held {
                 })
                 .collect()
         };
+        let own = |n: &FolderNotice| Some(&n.client_id.0) == self.client_id.as_ref();
+        let mut notices = self.notices.clone();
+        notices.retain(|_, n| !own(n) || n.waiting > 0);
+        let notice = |(bot, n): (String, FolderNotice)| {
+            let all = self.all_notices.get(&bot);
+            let current = all.filter(|all| all.first() == Some(&n));
+            let behind = current.map(|all| all[1..].iter().map(|n| n.folder_name.0.clone()));
+            let line = json!({
+                "noticeId": n.notice_id,
+                "folder": n.folder_name.0,
+                "waiting": n.waiting,
+                "behind": behind.map(Iterator::collect::<Vec<_>>),
+            });
+            (bot, line)
+        };
+        let notices: serde_json::Map<_, _> = notices.into_iter().map(notice).collect();
         json!({
             "clientId": self.client_id,
             "position": self.position.map_or(String::new(), |p| p.to_string()),
@@ -411,10 +475,9 @@ impl Held {
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
             "devices": self.devices,
             "links": self.links,
-            // Of version 5, which this service does not serve.
-            "removedBots": null,
-            "notices": {},
-            "made": {},
+            "removedBots": self.removed.map(|()| json!([])),
+            "notices": notices,
+            "made": self.made,
             "commands": self.commands,
         })
     }
