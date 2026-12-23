@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# The rehearsal of docs/first-bot.md: scripts/first-bot.sh from setup to clean, with no terminal, in a
+# lab of its own. Real: the pinned T3 Code, the services, the jail, and a copy of the Claude Code that
+# is installed here, which runs only inside the jail. Made up: the owner's home with its login, and the
+# model (scripts/first-bot-model.mjs), on loopback. apps/web/scripts/first-bot.mjs is the owner, in
+# headless Chromium. At the end nothing is left, and no secret is in what was printed or written.
+# It takes about four minutes: more than two are the pause after which a session has to resume.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+# shellcheck source=scripts/leftovers.sh
+source scripts/leftovers.sh
+
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
+[ -x "$chromium" ] ||
+  fail "this needs Chromium, and ${chromium} is not there. Install it, or name another: FOLDBOTS_CHROMIUM=/path/to/chromium mise run first-bot"
+type -P claude >/dev/null || [ -n "${FOLDBOTS_TEST_CLAUDE:-}" ] ||
+  fail "this needs Claude Code, and there is no \`claude\` on PATH. Install it, or name the program: FOLDBOTS_TEST_CLAUDE=/path/to/claude mise run first-bot"
+node="$(command -v node)" || fail "this needs node. Run it with: mise run first-bot"
+
+LAB="$(mktemp -d /var/tmp/foldbots-first-bot.XXXXXX)"
+guard first-bot
+
+# --- What is made up --------------------------------------------------------------------------------
+
+mkdir -m 700 "$LAB/home" "$LAB/home/.claude" "$LAB/browser" "$LAB/said"
+token="sk-ant-oat01-MADE-UP-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+printf '%s' "$token" >"$LAB/token"
+printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"MADE-UP-refresh","expiresAt":%s000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}' \
+  "$token" "$(($(date +%s) + 86400))" >"$LAB/home/.claude/.credentials.json"
+chmod 600 "$LAB/token" "$LAB/home/.claude/.credentials.json"
+login_before="$(stat -c '%Y %Z %s' "$LAB/home/.claude/.credentials.json")"
+
+"$node" scripts/first-bot-model.mjs "$LAB/token" "$LAB/model-record" >"$LAB/model-port" &
+model=$!
+until [ -s "$LAB/model-port" ]; do
+  kill -0 "$model" 2>/dev/null || fail "the made-up model did not start"
+  sleep 0.1
+done
+read -r page engine <<<"$("$node" -e '
+  const net = require("net"), open = [0, 0].map(() => net.createServer().listen(0, "127.0.0.1"));
+  setTimeout(() => { console.log(open.map((s) => s.address().port).join(" ")); open.forEach((s) => s.close()); }, 50)')"
+
+# Given to each command and not exported: what looks for leftovers would find itself by the lab's path.
+given=(
+  FOLDBOTS_TEST="$LAB/test" FOLDBOTS_TEST_HOME="$LAB/home" FOLDBOTS_TEST_UPSTREAM="http://127.0.0.1:$(cat "$LAB/model-port")"
+  FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine"
+)
+
+# --- The whole path ---------------------------------------------------------------------------------
+
+# One command as the owner runs it, with no terminal. What it said is in $LAB/said, for the search, and
+# is shown with the link's code cut out. The link itself goes to $link alone.
+link=
+run() {
+  local code=0 said
+  echo "\$ scripts/first-bot.sh $*"
+  said="$(env "${given[@]}" scripts/first-bot.sh "$@" 2>&1 </dev/null)" || code=$?
+  link="$(sed -n 's/^ready: //p' <<<"$said")"
+  sed -E 's/^(ready: .*#).*/\1(cut)/' <<<"$said" | tee "$LAB/said/$1.txt"
+  [ "$code" -eq 0 ] || fail "$1 ended with $code"
+}
+
+run setup
+run start
+first_link="$link"
+[ -n "$first_link" ] || fail "start printed no link"
+env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$root/scripts/first-bot.sh" "$chromium" \
+  <<<"$first_link" 2>&1 | tee "$LAB/said/page.txt" ||
+  {
+    run status
+    fail "the page's part failed"
+  }
+run status
+
+# --- No secret where it does not belong -------------------------------------------------------------
+
+{
+  echo "$token"
+  cat "$LAB/test/keys/engine-node" "$LAB/test/keys/engine-central"
+  echo "${first_link#*#}"
+  cat "$LAB/browser/second-code"
+} >"$LAB/secrets"
+[ "$(grep -cE '^.{20,}$' "$LAB/secrets")" -eq 5 ] || fail "the search does not have the five secrets it looks for"
+grep -qF -f "$LAB/secrets" "$LAB/test/keys/engine-node" || fail "the search does not find a session where one is"
+search() {
+  # shellcheck disable=SC2062 # The paths are files to read, not the pattern.
+  { grep -rlaF -f "$LAB/secrets" "$LAB" || true; } |
+    grep -vxF -e "$LAB/secrets" -e "$LAB/token" -e "$LAB/home/.claude/.credentials.json" -e "$LAB/browser/second-code" \
+      -e "$LAB/test/keys/engine-node" -e "$LAB/test/keys/engine-central" || true
+}
+# The words go on standard input, or the grep would find itself.
+on_command_lines() {
+  # shellcheck disable=SC2062
+  { grep -laF -f - /proc/[0-9]*/cmdline 2>/dev/null <"$LAB/secrets" || true; }
+}
+found="$(on_command_lines)$(search)"
+[ -z "$found" ] || fail "a secret is in: $found"
+
+run stop
+found="$(search)"
+[ -z "$found" ] || fail "a secret is in: $found"
+echo "No file, log or output of the test holds the login, a session or a link's code, but the files that are for them."
+grep -q '"login":true' "$LAB/model-record" || fail "the model never saw the made-up login"
+[ "$(grep '"path":"/v1/messages"' "$LAB/model-record" | grep -c '"login":false' || true)" = 0 ] || fail "a message came to the model without the login"
+
+run clean --yes
+[ ! -e "$LAB/test" ] || fail "clean left the folder"
+[ "$(stat -c '%Y %Z %s' "$LAB/home/.claude/.credentials.json")" = "$login_before" ] || fail "the login's file changed"
+
+kill "$model"
+wait "$model" 2>/dev/null || true
+find "$LAB" -mindepth 1 -delete
