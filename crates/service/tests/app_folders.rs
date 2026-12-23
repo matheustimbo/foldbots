@@ -491,9 +491,8 @@ async fn nothing_a_bot_writes_in_its_own_places_closes_a_folder() {
         }),
     ];
     for (what, write) in writes {
-        // In the places of a bot from the app, and in the state folder and the project of one of the
-        // file, both hidden.
-        for of_the_file in [None, Some("state"), Some("project")] {
+        // In the places of a bot from the app, and in each place of one of the file, all hidden.
+        for of_the_file in [None, Some("state"), Some("project"), Some("private")] {
             let mut app = App::with_own(".foldbots", &["f"]);
             for bot in ["a", "b"] {
                 app.kept(bot, &app.folder(bot));
@@ -524,6 +523,32 @@ async fn nothing_a_bot_writes_in_its_own_places_closes_a_folder() {
             for bot in ["a", "b"] {
                 assert!(refusal(&node, bot).contains("a hidden file"), "{what}");
             }
+        }
+    }
+}
+
+/// The owner's settings are linked into a bot's folder. What the bot links to from there is its word, and
+/// closes no other folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_ends_in_a_bots_folder_is_followed_no_further() {
+    for of in ["nobody", "a bot from the app", "a bot of the file"] {
+        let mut app = App::new(&["a"]);
+        let (k, other) = (app.folder("k"), app.folder("other"));
+        match of {
+            "a bot from the app" => app.kept("k", &k),
+            "a bot of the file" => app.file["bots"][0]["launch"]["project"] = json!(k),
+            _ => {}
+        }
+        std::fs::create_dir(k.join("sub")).unwrap();
+        std::fs::create_dir(app.lab.root.join(".tools")).unwrap();
+        symlink(k.join("sub"), app.lab.root.join(".tools/sub")).unwrap();
+        symlink(&other, k.join("sub/x")).unwrap();
+        let mut node = app.start(&LabEngine::default()).await;
+        let made = node.make(app.ask_in("d", &other)).await;
+        match of {
+            // The control: the owner made both links.
+            "nobody" => assert!(unfit(&made).contains("a hidden file"), "{made:?}"),
+            _ => _ = made.expect(of),
         }
     }
 }
@@ -1158,6 +1183,23 @@ async fn the_folder_of_a_record_nobody_reads_goes_to_no_new_bot() {
         let is = FolderIs::TakenByBot { bot: "c".into() };
         assert_eq!(shown(&mut node, "work/w").await, Some(is));
     }
+}
+
+/// Such a record only forbids: naming a folder of the owner's settings, it hides no link in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_nobody_reads_opens_no_folder() {
+    let app = App::new(&["a"]);
+    let plugins = app.folder("plugins");
+    let settings = app.lab.root.join(".config");
+    std::fs::create_dir(&settings).unwrap();
+    symlink(&plugins, settings.join("lua")).unwrap();
+    let text = app.text("c", &settings, "asksToSend", &json!("kept"));
+    let mut record: Value = serde_json::from_str(&text).unwrap();
+    record["format"] = json!(2);
+    app.write("c", &record.to_string());
+    let mut node = app.start(&LabEngine::default()).await;
+    let made = node.make(app.ask_in("d", &plugins)).await;
+    assert!(unfit(&made).contains("a hidden file"), "{made:?}");
 }
 
 /// Left by a kill, or written by another hand.

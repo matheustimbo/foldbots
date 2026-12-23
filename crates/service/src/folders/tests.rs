@@ -495,6 +495,20 @@ fn what_a_look_found_is_good_for_a_while() {
     assert!(links.ready().is_none(), "one that ended well is made again");
 }
 
+/// A place a bot writes is known also when it is come to by another name, as on a disk that is mounted
+/// twice.
+#[test]
+fn no_look_goes_into_a_bots_place_by_another_name() {
+    let home = Home::new();
+    home.dir(".bot");
+    home.link(".bot/x", &home.at("Projetos"));
+    home.link("named", &home.at(".bot"));
+    for (but, found) in [(vec![], 1), (vec![home.at("named")], 0)] {
+        let seen = links::look(&home.home(), &but, BOUND).unwrap();
+        assert_eq!(seen.len(), found, "{seen:?}");
+    }
+}
+
 /// Who asks does not wait longer than it says, and the look it began serves who asks next.
 #[test]
 fn a_look_for_links_goes_on_when_nobody_waits() {

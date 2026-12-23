@@ -50,7 +50,9 @@
 //!   that leads from one to the other. A bot given `Projetos/dots` writes the owner's `~/.bashrc`.
 //! - **Settings linked through a bot's folder.** When the owner's settings are links into the project of a
 //!   bot of the file, and from there on into `Projetos/zsh`, that last folder is not known to hold
-//!   settings: the bot could have made that link.
+//!   settings: the bot could have made that link. The same goes for a link the owner made in a folder of
+//!   settings that is itself the project of a bot of the file: with `~/.config/nvim` as one, what
+//!   `nvim/lua` is a link to may go to a bot from the app.
 //! - **What a bot of before left.** A place is known as a bot's while a record or the configuration names
 //!   it. Of one that was forgotten, its folder is the owner's again, with the links the bot made in it.
 //! - **Why a folder is not shown.** One link of a hidden file into a folder closes that folder whole:

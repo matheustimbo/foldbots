@@ -458,12 +458,11 @@ impl AppBots {
 
     /// What there is to know of the home's links, and no word of a bot's in it.
     fn links(&self, config: &Config) -> Links {
-        let taken = self.known.values().flat_map(|known| {
-            let claimed = known.claim.iter().map(|claim| claim.folder().to_owned());
-            claimed.chain(known.names.iter().cloned())
-        });
-        self.links
-            .but(config.written_by_bots(self.app(), taken.collect()))
+        // What a record that is not read names is not among them: it only forbids, and would hide a link of
+        // the owner's own.
+        let claimed = self.known.values().filter_map(|known| known.claim.as_ref());
+        let taken = claimed.map(|claim| claim.folder().to_owned()).collect();
+        self.links.but(config.written_by_bots(self.app(), taken))
     }
 
     /// The bots a start brings up.
