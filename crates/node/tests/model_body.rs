@@ -1773,7 +1773,7 @@ async fn a_body_that_would_grow_past_the_cap_gets_413() {
     let fill = node::MAX_MODEL_BODY - open.len() - numbers.len() - middle.len() - close.len() - 1;
     let body = format!("{open}{numbers}{middle}{}{close}", "m".repeat(fill));
     assert!(body.len() < node::MAX_MODEL_BODY);
-    let (status, answer) = text(send(exit.socket(), post("/v1/messages", body)).await).await;
+    let (status, answer) = text(send_large(exit.socket(), post("/v1/messages", body)).await).await;
     assert_eq!(status, http::StatusCode::PAYLOAD_TOO_LARGE);
     assert!(answer.is_empty());
     assert!(upstream.seen().is_empty());
