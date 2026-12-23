@@ -8,6 +8,7 @@
 // `mock.service.ask(mock.request(...))`.
 import { decodeCommandRejection } from "@foldbots/client-contract";
 import type { Door } from "../src/core/entry.ts";
+import type { BrowserKey } from "../src/core/key.ts";
 import type { Transport } from "../src/core/transport.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
@@ -16,6 +17,8 @@ import { MockService } from "./service.ts";
 /** How each one readies the door, and the browser when it is not one that is in. */
 const ENTRIES: Readonly<Record<string, (door: MockDoor, key: string, service: MockService) => MockBrowser | undefined>> = {
   notPaired: (door) => door.browser(),
+  /** With a browser that keeps nothing. */
+  notKept: (door) => door.browser(),
   deviceExpired: (door, key) => left(door, key, "deviceExpired"),
   deviceRemoved: (door, key) => left(door, key, "deviceRemoved"),
   /** A moment after the page has the space. */
@@ -78,7 +81,7 @@ function left(door: MockDoor, key: string, why: "deviceRemoved" | "deviceExpired
   return browser;
 }
 
-export function mockService(params: URLSearchParams, key: string): { transport: Transport; door: Door } {
+export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey } {
   const seed = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const service = new MockService({ ...seed, away });
@@ -93,7 +96,8 @@ export function mockService(params: URLSearchParams, key: string): { transport: 
     }, 400);
   }
   const door = new MockDoor();
-  const browser = ENTRIES[params.get("entry") ?? ""]?.(door, key, service) ?? door.browser(key);
+  const entry = params.get("entry") ?? "";
+  const browser = ENTRIES[entry]?.(door, key, service) ?? door.browser(key);
   Object.assign(window, { mock: { service, door, request } });
-  return { transport: service.transport, door: browser };
+  return { transport: service.transport, door: browser, own: { key, kept: kept && entry !== "notKept" } };
 }

@@ -96,6 +96,9 @@ const reloadPage = () => window.location.reload();
 /** An installation that does not say where its service is. */
 export const NoAddress = () => <Splash text={t.app.noAddress} />;
 
+/** Until the browser gives the key that the client needs. */
+export const Starting = () => <Splash text={t.app.connecting} />;
+
 export function App() {
   const entry = useClientPart((s) => s.entry);
   const status = useClientPart((s) => s.status);

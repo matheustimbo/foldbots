@@ -4,7 +4,7 @@ import { decodePairRequest, decodeSessionRequest, type EntryRefusal } from "@fol
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "../../mock/door.ts";
-import { BENTO, channelOf, scenario } from "../../mock/scenario.ts";
+import { BENTO, ROUNDS, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService } from "../../mock/service.ts";
 import { serveDoor, type DoorServer } from "../../mock/socket-server.mjs";
 import { CONNECT_TIMEOUT_MS, ENTRY_SAID_MS, FoldClient, RECONNECT_FIRST_MS, RECONNECT_MAX_MS } from "./client.ts";
@@ -29,6 +29,7 @@ interface PageOptions {
   door: MockDoor;
   browser?: MockBrowser;
   key?: string;
+  kept?: boolean;
   link?: Link | null;
   service?: MockService;
   clock?: Clock;
@@ -36,7 +37,7 @@ interface PageOptions {
 }
 
 /** One load of the page, in a browser that other loads may share. */
-async function load({ door, browser = door.browser(), key = KEY, link = null, service = new MockService(scenario("away"), { schedule: () => {} }), clock = new Clock(), inTurn }: PageOptions) {
+async function load({ door, browser = door.browser(), key = KEY, kept = true, link = null, service = new MockService(scenario("away"), { schedule: () => {} }), clock = new Clock(), inTurn }: PageOptions) {
   let sockets = 0;
   const transport = {
     connect: (...args: Parameters<typeof service.transport.connect>) => {
@@ -44,7 +45,7 @@ async function load({ door, browser = door.browser(), key = KEY, link = null, se
       return service.transport.connect(...args);
     },
   };
-  const client = new FoldClient(transport, { setTimer: clock.setTimer, random: () => 1 - Number.EPSILON, entry: { door: browser, key, name: NAME, link, ...(inTurn && { inTurn }) } });
+  const client = new FoldClient(transport, { setTimer: clock.setTimer, random: () => 1 - Number.EPSILON, entry: { door: browser, key, kept, name: NAME, link, ...(inTurn && { inTurn }) } });
   running.add(client);
   const steps: string[] = [];
   client.subscribe(() => {
@@ -61,10 +62,11 @@ const link = (code: string = MOCK_CODE): Link => ({ code });
 const refusal = (why: EntryRefusal, lostText = false): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText } });
 
 describe("what an answer says of this device", () => {
-  it("only a 401 of /session says that it is not authorised, whatever comes with it", () => {
+  it("only a 401 of /session that gives a reason says that it is not authorised", () => {
     for (const why of ["notPaired", "deviceRemoved", "deviceExpired"]) expect(judgeSession({ status: 401, body: refused(why) })).toEqual({ is: "refused", why });
     expect(judgeSession({ status: 401, body: refused("aReasonOfLater") })).toEqual({ is: "refused", why: { raw: "aReasonOfLater" } });
-    for (const body of ["", "<html>", "{}"]) expect(judgeSession({ status: 401, body })).toEqual({ is: "refused", why: "notPaired" });
+    // Something else on the way may answer 401 too.
+    for (const body of ["", "<html>", "{}"]) expect(judgeSession({ status: 401, body }), body).toEqual({ is: "unknown" });
     // The same words under another status say nothing.
     for (const status of [200, 400, 403, 410, 413, 429, 500, 503]) expect(judgeSession({ status, body: refused("deviceRemoved") }), String(status)).toEqual({ is: "unknown" });
     expect(judgeSession(null)).toEqual({ is: "unknown" });
@@ -104,10 +106,13 @@ describe("the link in the address", () => {
   });
 
   it("is not a conversation's address, nor anything on another page", () => {
-    for (const address of ["/pair#/c/channel-1", "/#/c/channel-1", "/", "/other#x"]) {
+    for (const address of ["/#/c/channel-1", "/", "/other#x"]) {
       expect(open(address), address).toBeNull();
       expect(here()).toBe(address);
     }
+    // On this path a link pasted over the conversation would change only what follows the `#`, and no page would load to read it.
+    expect(open("/pair?a=b#/c/channel-1")).toBeNull();
+    expect(here()).toBe("/?a=b#/c/channel-1");
   });
 });
 
@@ -239,6 +244,56 @@ describe("a connection that ends", () => {
     expect(await lost(({ client }) => client.holdsUnsent(() => true)())).toEqual(said(false));
   });
 
+  it("says that an answer on its way was lost when it was one of the owner's own, whichever way it ends", async () => {
+    const lost = async (reply: "words" | "none", taken: boolean, byDoor: boolean) => {
+      const door = new MockDoor();
+      const service = new MockService(scenario("busy"), { schedule: () => {} });
+      const page = await load({ door, browser: door.browser(KEY), service });
+      page.client.showRequest(ROUNDS);
+      await page.clock.settle();
+      service.goSilent(!taken);
+      expect(page.client.answer(ROUNDS, reply === "none" ? { answer: "dismiss" } : { answer: "reply", replies: [{ chosen: [], ownWords: "Três vezes" }] })).toBe(true);
+      await page.clock.settle();
+      service.goSilent(false);
+      door.leave("deviceRemoved");
+      if (byDoor) service.refuseConnections(true);
+      service.dropConnections(byDoor ? undefined : "deviceRemoved");
+      await page.clock.advance(4 * RECONNECT_FIRST_MS);
+      const { entry } = page.state();
+      return entry?.step === "refused" ? entry.lostText : entry;
+    };
+    expect([await lost("words", false, false), await lost("words", false, true)]).toEqual([true, true]);
+    expect([await lost("words", true, false), await lost("none", false, false)], "the service has it, or it had no text").toEqual([false, false]);
+  });
+
+  it("with deviceRemoved forgets what was shown, for whoever starts it again", async () => {
+    const door = new MockDoor();
+    const { service, client, clock, state } = await load({ door, browser: door.browser(KEY) });
+    client.show(DM);
+    await clock.settle();
+    service.dropConnections("deviceRemoved");
+    const before = service.commands.length;
+    client.start();
+    await clock.settle();
+    expect([state().status, state().histories.size]).toEqual(["live", 0]);
+    expect(service.commands.slice(before).map(({ command }) => command.type)).toEqual(["hello", "readState"]);
+  });
+
+  it("with an answer of 401 from something else keeps what it held, and goes on", async () => {
+    const door = new MockDoor();
+    const { service, client, clock, state } = await load({ door, browser: door.browser(KEY) });
+    client.holdsUnsent(() => true);
+    service.refuseConnections(true);
+    service.dropConnections();
+    door.answersOnly({ status: 401, body: "<!doctype html>" });
+    await clock.advance(4 * RECONNECT_FIRST_MS);
+    expect(state()).toMatchObject({ entry: null, space: { name: "Lume" } });
+    service.refuseConnections(false);
+    door.answersOnly();
+    await clock.advance(RECONNECT_MAX_MS);
+    expect(state()).toMatchObject({ status: "live", entry: null });
+  });
+
   it("with any other reason keeps what it held", async () => {
     const door = new MockDoor();
     const { service, state } = await load({ door, browser: door.browser(KEY) });
@@ -264,6 +319,53 @@ describe("a page opened by a link", () => {
     door.leave(why);
     const { steps, state } = await load({ door, browser, link: link(door.link()) });
     expect([steps, state().status]).toEqual([["pairing", "paired"], "live"]);
+  });
+
+  it("and removed while it says that it got in goes on saying that it was removed", async () => {
+    const door = new MockDoor();
+    const page = await load({ door, link: link(door.link()) });
+    expect(page.state().entry?.step).toBe("paired");
+    page.service.dropConnections("deviceRemoved");
+    await page.clock.advance(2 * ENTRY_SAID_MS);
+    expect([page.state(), page.clock.pending]).toEqual([refusal("deviceRemoved"), 0]);
+  });
+
+  it.each<[string, readonly string[], (door: MockDoor) => MockBrowser]>([
+    ["the browser is in already", ["/session"], (door) => door.browser(KEY)],
+    ["it let the browser in", ["/session", "/pair", "/session"], (door) => door.browser()],
+    [
+      "the service is older than links",
+      ["/session"],
+      (door) => {
+        door.answersOnly({ status: 404, body: "" });
+        return door.browser(KEY);
+      },
+    ],
+  ])("forgets it when %s", async (_, asked, as) => {
+    const door = new MockDoor();
+    const code = door.link();
+    const page = await load({ door, browser: as(door), link: link(code) });
+    expect(page.state().status).toBe("live");
+    // The one answer that a link still held would be used for.
+    door.answersOnly({ status: 401, body: refused("notPaired") });
+    page.service.refuseConnections(true);
+    page.service.dropConnections();
+    await page.clock.advance(4 * RECONNECT_FIRST_MS);
+    expect([page.state(), page.paths()]).toEqual([refusal("notPaired"), [...asked, "/session"]]);
+  });
+
+  it("goes on out of turn when the browser refuses it a turn", async () => {
+    const door = new MockDoor();
+    const page = await load({ door, link: link(door.link()), inTurn: () => Promise.reject(new DOMException("denied", "SecurityError")) });
+    expect([page.steps, page.state().status]).toEqual([["pairing", "paired"], "live"]);
+  });
+
+  it("is one device still when the same browser uses another link", async () => {
+    const door = new MockDoor();
+    await load({ door, link: link(door.link()) });
+    // Its cookie is gone, and its key is not.
+    const again = await load({ door, link: link(door.link("N".repeat(22))) });
+    expect([again.steps, door.devices]).toEqual([["pairing", "paired"], 1]);
   });
 
   it("does not use it when the browser is in already", async () => {
@@ -325,6 +427,20 @@ describe("a page opened by a link", () => {
     expect([page.state(), page.paths(), page.sockets()]).toEqual([refusal("linkUnknown"), ["/session"], 0]);
   });
 
+  it("is not used by a tab whose key the browser does not keep", async () => {
+    const door = new MockDoor();
+    const page = await load({ door, kept: false, link: link(door.link()) });
+    await page.clock.advance(10 * RECONNECT_MAX_MS);
+    expect([page.state().entry, page.paths(), page.sockets(), door.devices]).toEqual([{ step: "refused", why: "notKept", lostText: false }, ["/session"], 0, 0]);
+    expect((await load({ door, link: link() })).steps).toEqual(["pairing", "paired"]);
+  });
+
+  it("goes on with a key the browser does not keep when the service is older than links", async () => {
+    const door = new MockDoor();
+    door.answersOnly({ status: 404, body: "" });
+    expect((await load({ door, kept: false })).state()).toMatchObject({ status: "live", entry: null });
+  });
+
   it("whose answer is lost sends the same body again, and is one device", async () => {
     const door = new MockDoor();
     door.link();
@@ -336,6 +452,16 @@ describe("a page opened by a link", () => {
     const [first, second, ...more] = page.browser.asked.filter((a) => a.path === "/pair").map((a) => a.body);
     expect([second, more]).toEqual([first, []]);
     expect([page.steps, page.state().status, door.devices]).toEqual([["pairing", "", "pairing", "paired"], "live", 1]);
+  });
+
+  it("whose answer is lost is let in by the same link though a newer one was made", async () => {
+    const door = new MockDoor();
+    door.link();
+    door.loseNext("/pair");
+    const page = await load({ door, link: link() });
+    door.link("N".repeat(22));
+    await page.clock.advance(RECONNECT_FIRST_MS);
+    expect([page.state().status, door.devices]).toEqual(["live", 1]);
   });
 
   it("whose answer is lost, and whose link then ends, hears linkUsed", async () => {
@@ -419,8 +545,67 @@ describe("a page opened by a link", () => {
     answer();
     await two.clock.settle();
     await two.clock.settle();
+    await two.clock.settle();
     expect([one.steps, two.steps, door.devices]).toEqual([["pairing", "paired"], ["alreadyIn"], 1]);
     expect((await load({ door, browser })).state().status).toBe("live");
+  });
+
+  it("in two tabs that take no turns leaves the browser a cookie that is good, whichever answer comes last", async () => {
+    const door = new MockDoor();
+    const browser = door.browser();
+    const code = link(door.link());
+    const release = door.holdNext("/pair");
+    const first = await load({ door, browser, link: code });
+    const second = await load({ door, browser, link: code });
+    release(); // the credential that the second tab's took the place of
+    await first.clock.settle();
+    expect([first.state().status, second.state().status]).toEqual(["live", "live"]);
+    expect([(await load({ door, browser })).state().status, door.devices]).toEqual(["live", 1]);
+  });
+
+  it("does not say that it got in when the browser keeps no cookie, nor asks for one for ever", async () => {
+    const door = new MockDoor();
+    door.link();
+    const asked: MockBrowser["asked"][number][] = [];
+    const forgets: MockBrowser = {
+      asked,
+      holdsCookie: false,
+      post: (path, body, signal) => {
+        asked.push({ path, body });
+        return door.browser().post(path, body, signal);
+      },
+    };
+    const page = await load({ door, browser: forgets, link: link() });
+    await page.clock.advance(10 * RECONNECT_MAX_MS);
+    expect([page.steps, page.sockets(), door.devices]).toEqual([["pairing", 'refused "notKept"'], 0, 1]);
+    expect(asked.length).toBeLessThan(12);
+  });
+
+  it("and does not hear whether it is in keeps the link, and asks again", async () => {
+    const door = new MockDoor();
+    const browser = door.browser();
+    door.link();
+    const release = door.holdNext("/pair");
+    const page = await load({ door, browser, link: link() });
+    door.answersOnly(null);
+    release();
+    await page.clock.settle();
+    expect(page.state()).toMatchObject({ status: "offline", entry: null });
+    door.answersOnly();
+    await page.clock.advance(RECONNECT_FIRST_MS);
+    expect([page.steps, page.state().status, door.devices]).toEqual([["pairing", "", "paired"], "live", 1]);
+  });
+
+  it("and removed at once says so, and does not try the link again", async () => {
+    const door = new MockDoor();
+    door.link();
+    const browser = door.browser();
+    const release = door.holdNext("/pair");
+    const page = await load({ door, browser, link: link() });
+    door.leave("deviceRemoved");
+    release();
+    await page.clock.settle();
+    expect([page.state(), page.paths()]).toEqual([refusal("deviceRemoved"), ["/session", "/pair", "/session"]]);
   });
 
   it("is asked nothing after it was stopped in its turn", async () => {

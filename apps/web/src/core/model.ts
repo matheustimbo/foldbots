@@ -18,7 +18,6 @@ import {
   type CommandRejection,
   type EndedRequest as EndedAsRead,
   type EndedRequestsRead,
-  type EntryRefusal,
   type Event,
   type Message,
   type MessageId,
@@ -34,6 +33,7 @@ import {
   type StateRead,
   type Timestamp,
 } from "@foldbots/client-contract";
+import type { Barred } from "./entry.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
 export type ConnectionStatus = "connecting" | "live" | "offline" | "outdated";
@@ -110,10 +110,10 @@ export type Entry =
   | { readonly step: "pairing" }
   /** A link let it in just now, by this name. */
   | { readonly step: "paired"; readonly name: string }
-  /** It was authorised before it opened a link, which stays unused. */
+  /** It was authorised already when it opened a link, which it did not use. Another may have. */
   | { readonly step: "alreadyIn" }
   /** Nothing more is asked until the page loads again. `lostText`: the owner had written something that was not sent. */
-  | { readonly step: "refused"; readonly why: EntryRefusal; readonly lostText: boolean };
+  | { readonly step: "refused"; readonly why: Barred; readonly lostText: boolean };
 
 export interface ClientState {
   readonly status: ConnectionStatus;
@@ -265,7 +265,7 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
 });
 
 /** This device is not authorised: nothing of the space stays. */
-export const shutOut = (why: EntryRefusal, lostText: boolean): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText } });
+export const shutOut = (why: Barred, lostText: boolean): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText } });
 
 /** A command is over, with no effect. */
 export function refused(state: ClientState, commandId: CommandId, refusal: Refusal): ClientState {
@@ -688,8 +688,13 @@ export function outgoingTexts(state: ClientState, channelId: ChannelId): Outgoin
   return [...texts.values()];
 }
 
-/** Whether a message of the owner's was not taken by the service, as far as this client knows. */
-export const hasUnsentMessage = ({ outgoing }: ClientState): boolean => outgoing.some(({ status }) => status !== "accepted");
+/**
+ * Whether the owner made a message or an answer of their own that the service did not take, as far as this client
+ * knows. To approve or refuse with nothing more is a press, and not a text.
+ */
+export const hasUnsentText = ({ outgoing, answers }: ClientState): boolean =>
+  outgoing.some(({ status }) => status !== "accepted") ||
+  [...answers.values()].some(({ status, reply }) => status !== "accepted" && (reply.answer === "reply" || reply.answer === "denyWithNote"));
 
 /** The messages to show for a channel: the history held, under what is still being read again. */
 export function shownHistory(state: ClientState, channelId: ChannelId): History | undefined {

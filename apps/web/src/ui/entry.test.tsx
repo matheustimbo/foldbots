@@ -3,7 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "../../mock/door.ts";
-import { CORAL, MUSGO, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";
+import { CORAL, MUSGO, VEGA, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";
 import { MockService } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
 import { t } from "../i18n/index.ts";
@@ -32,14 +32,16 @@ interface Page {
   known?: boolean;
   browser?: MockBrowser;
   link?: string;
+  /** The browser keeps the key it offers. */
+  kept?: boolean;
   name?: ScenarioName;
   before?: (door: MockDoor, service: MockService) => void;
 }
 
-function open({ door = new MockDoor(), known = false, browser = door.browser(known ? KEY : undefined), link, name = "busy", before }: Page) {
+function open({ door = new MockDoor(), known = false, browser = door.browser(known ? KEY : undefined), link, kept = true, name = "busy", before }: Page) {
   const service = new MockService(scenario(name), { schedule: () => {} });
   before?.(door, service);
-  const client = new FoldClient(service.transport, { entry: { door: browser, key: KEY, name: NAME, link: link === undefined ? null : { code: link } } });
+  const client = new FoldClient(service.transport, { entry: { door: browser, key: KEY, kept, name: NAME, link: link === undefined ? null : { code: link } } });
   clients.push(client);
   client.start();
   const reactions = botReactions();
@@ -71,7 +73,7 @@ describe("the page says", () => {
     ],
     ["that it is authorising", { link: MOCK_CODE, before: (door) => door.holdNext("/pair") }, "Autorizando este aparelho…"],
     ["what the device is called once in", { link: MOCK_CODE, before: (door) => door.link() }, "Pronto. Este aparelho foi autorizado como Chrome no Android."],
-    ["that the link was not needed", { known: true, link: MOCK_CODE, before: (door) => door.link() }, "Este aparelho já estava autorizado. O link não foi gasto."],
+    ["that the link was not needed", { known: true, link: MOCK_CODE, before: (door) => door.link() }, "Este aparelho já estava autorizado e não precisou deste link."],
     ["that the link is not one", { link: MOCK_CODE }, "Este link não vale. Copie o link inteiro, ou gere outro e abra aqui."],
     ["that a link cut short is not one", { link: MOCK_CODE.slice(1), before: (door) => door.link() }, "Este link não vale. Copie o link inteiro, ou gere outro e abra aqui."],
     ["that a link without its code is not one", { link: "" }, "Este link não vale. Copie o link inteiro, ou gere outro e abra aqui."],
@@ -84,7 +86,7 @@ describe("the page says", () => {
           door.endLinks();
         },
       },
-      "Este link não vale mais. Ele venceu ou deu lugar a um mais novo. Gere outro e abra aqui.",
+      `Este link não vale mais. Ele venceu, foi cancelado ou deu lugar a um mais novo. Abra aqui um link novo. ${PAIR}`,
     ],
     [
       "that there are too many devices",
@@ -95,7 +97,7 @@ describe("the page says", () => {
           door.full = true;
         },
       },
-      "Já há 32 aparelhos autorizados. Remova um e abra o link de novo.",
+      "Já há 32 aparelhos autorizados. Remova um e abra o link de novo. No computador do FoldBots, repita o comando que inicia o serviço com a palavra devices no fim para ver os aparelhos, e com remove e o id para remover um.",
     ],
     [
       "that there were too many attempts",
@@ -105,7 +107,7 @@ describe("the page says", () => {
           door.guessed = true;
         },
       },
-      "Muitas tentativas. Espere um minuto e abra o link de novo.",
+      "Muitas tentativas. Confira se o link está inteiro, ou gere outro e abra aqui.",
     ],
     [
       "that the service did not understand",
@@ -116,6 +118,11 @@ describe("the page says", () => {
       "that it is not authorised, for a reason of a later version",
       { before: (door) => door.answersOnly({ status: 401, body: '{"reason":"aReasonOfLater"}' }) },
       `Este aparelho ainda não foi autorizado. Abra aqui um link de autorização. ${PAIR}`,
+    ],
+    [
+      "that the browser keeps nothing",
+      { kept: false, link: MOCK_CODE, before: (door) => door.link() },
+      "Este navegador não guardou o que identifica este aparelho, e sem isso ele não entra. Se a janela é anônima, use uma comum. Se não é, permita que este endereço guarde dados. Depois recarregue a página, ou abra de novo o link.",
     ],
     [
       "that no service answers",
@@ -145,7 +152,7 @@ describe("the page says", () => {
 
   it("nothing of a program by its name, nor of one way as the only one", () => {
     const sentences = Object.values(t.entry.refused);
-    expect(sentences).toHaveLength(9);
+    expect(sentences).toHaveLength(10);
     for (const sentence of sentences) expect(sentence).not.toMatch(/foldbots-|\b(só|somente|apenas)\b/i);
   });
 });
@@ -179,8 +186,10 @@ describe("a device removed with its page open", () => {
     await field();
     const ofTheSpace = ["Documentação", "Musgo", channelOf(MUSGO)];
     for (const text of ofTheSpace) expect(page()).toContain(text);
+    const entries = window.history.length;
     remove(opened);
     expect(said()).toBe(REMOVED);
+    expect(window.history.length, "the back button does not lead to it").toBe(entries);
     for (const text of [...ofTheSpace, "Lume"]) expect(page()).not.toContain(text);
     expect(document.body.textContent).toBe(REMOVED);
   });
@@ -219,6 +228,18 @@ describe("a device removed with its page open", () => {
     const [option] = await screen.findAllByRole("checkbox");
     if (option === undefined) throw new Error("the letter has no option");
     await opened.user.click(option);
+    remove(opened);
+    expect(said()).toBe(REMOVED + LOST);
+  });
+
+  it("says so of an answer written in the field that the service did not take", async () => {
+    window.location.hash = `#/c/${channelOf(VEGA)}`;
+    const opened = open({ known: true });
+    const answer = await screen.findByRole<HTMLInputElement>("textbox", { name: /^Responder com suas palavras/ });
+    opened.service.goSilent(true);
+    await opened.user.type(answer, "Três vezes{Enter}");
+    expect(answer.value, "it left the field").toBe("");
+    expect(opened.client.getState().answers.size).toBe(1);
     remove(opened);
     expect(said()).toBe(REMOVED + LOST);
   });

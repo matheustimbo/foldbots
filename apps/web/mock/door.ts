@@ -61,9 +61,9 @@ export class MockDoor {
   /** Ten wrong codes came in the last minute. */
   guessed = false;
 
-  /** Opens a link, as the computer's command does. The one before ends. */
+  /** Opens a link, as the computer's command does. The one before ends, and one that was used still answers a repeat. */
   link(code = MOCK_CODE): string {
-    for (const link of this.#links.values()) link.over = true;
+    for (const link of this.#links.values()) if (link.used === null) link.over = true;
     this.#links.set(code, { over: false, used: null });
     return code;
   }
@@ -184,9 +184,10 @@ export class MockDoor {
     if (link.used !== null && !again) return no("linkUsed");
     if (link.over) return no("linkExpired");
     if (this.full && !again) return no("tooManyDevices");
-    const device = link.used?.device ?? { key: asks.key, standing: "in" as const };
+    const known = [...this.#devices.values()].find((d) => d.key === asks.key && d.standing === "in");
+    const device = link.used?.device ?? known ?? { key: asks.key, standing: "in" as const };
     // A new credential takes the place of the one before.
-    for (const [token, known] of this.#devices) if (known === device) this.#devices.delete(token);
+    for (const [token, whose] of this.#devices) if (whose === device) this.#devices.delete(token);
     link.used = { key: asks.key, device };
     return { answer: { status: 200, body: JSON.stringify(encodePairAnswer({ clientId: ClientId("client-this-browser") })) }, token: this.#credential(device) };
   }

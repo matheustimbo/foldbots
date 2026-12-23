@@ -8,42 +8,48 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
 import { FoldClient } from "./core/client.ts";
-import { httpDoor, oneTabAtATime, takeLink, type Door } from "./core/entry.ts";
-import { clientKey } from "./core/key.ts";
+import { httpDoor, oneTabAtATime, takeLink, type Door, type Link } from "./core/entry.ts";
+import { browserKey, keyInBrowser, type BrowserKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
 import type { Transport } from "./core/transport.ts";
 import { followDevice } from "./theme/theme.ts";
-import { App, NoAddress } from "./ui/App.tsx";
+import { App, NoAddress, Starting } from "./ui/App.tsx";
 import { ClientContext } from "./ui/client-context.ts";
 import { deviceName } from "./ui/device.ts";
-
-// Before anything else: the code is not to stay in the address, nor in the history.
-const link = takeLink(window.location, window.history);
 
 interface Service {
   readonly transport: Transport;
   readonly door: Door;
+  readonly own: BrowserKey;
 }
 
-async function pickService(key: string): Promise<Service | null> {
+async function pickService(own: BrowserKey): Promise<Service | null> {
   // Vite replaces MODE at build time, so every build but `--mode mock` drops the mock entirely.
   if (import.meta.env.MODE === "mock") {
     const { mockService } = await import("../mock/dev.ts");
-    return mockService(new URLSearchParams(window.location.search), key);
+    return mockService(new URLSearchParams(window.location.search), own);
   }
   const served = document.querySelector<HTMLMetaElement>('meta[name="foldbots-service"]')?.content;
   const address = serviceAddress([served, import.meta.env.VITE_FOLDBOTS_SERVICE_URL], window.location.href);
-  return address === null ? null : { transport: webSocketTransport(address, key), door: httpDoor(address) };
+  return address === null ? null : { transport: webSocketTransport(address, own.key), door: httpDoor(address), own };
 }
 
+/** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
+async function newClient(link: Link | null): Promise<FoldClient | null> {
+  const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
+  return service && new FoldClient(service.transport, { entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+}
+
+// Before anything else: the code is not to stay in the address, nor in the history.
+const making = newClient(takeLink(window.location, window.history));
 followDevice();
-const root = document.getElementById("root");
-if (root === null) throw new Error("no #root element");
-const key = clientKey(() => window.localStorage);
-const service = await pickService(key);
-const client = service && new FoldClient(service.transport, { entry: { door: service.door, key, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+const element = document.getElementById("root");
+if (element === null) throw new Error("no #root element");
+const root = createRoot(element);
+root.render(<Starting />);
+const client = await making;
 client?.start();
-createRoot(root).render(
+root.render(
   <StrictMode>
     {client === null ? (
       <NoAddress />

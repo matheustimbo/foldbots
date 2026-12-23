@@ -2,7 +2,7 @@
 // each conversation, what is filled in a letter, and the owner's answers as they gave them.
 import { isBlank, type BotRequestId, type ChannelId, type Timestamp } from "@foldbots/client-contract";
 import { createContext } from "react";
-import { hasUnsentMessage, type ClientState } from "../core/model.ts";
+import { hasUnsentText, type ClientState } from "../core/model.ts";
 import type { Draft } from "./draft.ts";
 import type { Filled } from "./Letter.tsx";
 import { isEmpty } from "./Questions.tsx";
@@ -26,7 +26,7 @@ export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), 
 /** Whether a page that is loaded again, or shut out, loses anything of the owner's: a text, or an answer half filled in, that was not sent. */
 export const hasUnsent = ({ drafts, filled }: Memory, state: ClientState): boolean =>
   [...drafts.values()].some(({ text }) => !isBlank(text)) ||
-  hasUnsentMessage(state) ||
+  hasUnsentText(state) ||
   state.requests.some(({ requestId }) => {
     const letter = filled.get(requestId);
     return letter !== undefined && (!isBlank(letter.note) || letter.drafts.some((draft) => !isEmpty(draft)));

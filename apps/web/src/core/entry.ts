@@ -23,15 +23,23 @@ export interface Link {
  */
 export type Verdict = { readonly is: "in" | "older" | "unknown" } | { readonly is: "refused"; readonly why: EntryRefusal };
 
-/** Only a 401 says that the device is not authorised, and it says so whatever comes with it. */
+/** Why this device gets no further. `notKept`: the browser does not keep its key, so no link would let it in for good. */
+export type Barred = EntryRefusal | "notKept";
+
+/**
+ * Only a 401 with a reason says that the device is not authorised, a reason this build does not know too. Something
+ * else on the way, or on the service's port, may answer 401 as well, and the space is not dropped for that.
+ */
 export function judgeSession(answer: DoorAnswer | null): Verdict {
   switch (answer?.status) {
     case 204:
       return { is: "in" };
     case 404:
       return { is: "older" };
-    case 401:
-      return { is: "refused", why: reasonIn(answer.body) ?? "notPaired" };
+    case 401: {
+      const why = reasonIn(answer.body);
+      return why === null ? { is: "unknown" } : { is: "refused", why };
+    }
     default:
       return { is: "unknown" };
   }
@@ -82,9 +90,11 @@ export function pairBody({ code }: Link, key: string, name: string): string | nu
  * starts with a slash, and the address of a conversation always does.
  */
 export function takeLink({ pathname, search, hash }: Pick<Location, "pathname" | "search" | "hash">, history: Pick<History, "replaceState">): Link | null {
-  if (pathname !== "/pair" || hash.startsWith("#/")) return null;
-  history.replaceState(null, "", `/${search}`);
-  return { code: hash.slice(1) };
+  if (pathname !== "/pair") return null;
+  // A conversation leaves the path too: a link pasted over it there would load no page to read it.
+  const isLink = !hash.startsWith("#/");
+  history.replaceState(null, "", `/${search}${isLink ? "" : hash}`);
+  return isLink ? { code: hash.slice(1) } : null;
 }
 
 /** The door of the service whose socket is at `service`. */
@@ -102,11 +112,14 @@ export const httpDoor = (service: string): Door => ({
   },
 });
 
+/** How long a tab waits for its turn: longer than another takes to ask three times and hear nothing. */
+const TURN_WAIT_MS = 60_000;
+
 /**
  * Runs `run` in one tab of this browser at a time. The tabs share one cookie: of two that use a link at
  * once, the credential that is still good could reach the browser before the one it replaced.
  */
 export async function oneTabAtATime<T>(run: () => Promise<T>): Promise<T> {
   // A browser has no locks in a page that did not come over HTTPS or from the computer itself.
-  return "locks" in navigator ? navigator.locks.request("foldbots.entry", run) : run();
+  return "locks" in navigator ? navigator.locks.request("foldbots.entry", { signal: AbortSignal.timeout(TURN_WAIT_MS) }, run) : run();
 }

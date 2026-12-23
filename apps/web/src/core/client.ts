@@ -19,14 +19,13 @@ import {
   type CloseReason,
   type Command,
   type CommandEnvelope,
-  type EntryRefusal,
   type MessageId,
   type QuestionReply,
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentMessage, initialState, offeredAnswers, received, refused, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
-import { judgePair, judgeSession, pairBody, sessionBody, type Door, type DoorAnswer, type Link, type Verdict } from "./entry.ts";
+import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, offeredAnswers, received, refused, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
+import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import type { Connection, Transport } from "./transport.ts";
 
 /** What the client gets this device in with. */
@@ -34,6 +33,8 @@ export interface EntryOptions {
   readonly door: Door;
   /** The key it offers on every connection. */
   readonly key: string;
+  /** Whether the other tabs of this browser, and those to come, offer the same key. */
+  readonly kept: boolean;
   /** What this device calls itself. */
   readonly name: string;
   /** The link the page was opened by. The client forgets its code as soon as it is of no more use. */
@@ -87,6 +88,8 @@ export const REQUEST_READS = 4;
  * shorter than it takes to read what the next request asks.
  */
 export const ANSWER_GUARD_MS = 1_000;
+/** How often a link is used for a credential that this browser then holds. */
+const PAIR_TRIES = 4;
 /** How long the page says that this device got in before it shows the space. */
 export const ENTRY_SAID_MS = 3_000;
 /** Events that arrive together reach the screen together, at most this often. */
@@ -114,9 +117,12 @@ export class FoldClient {
   // The connection. `#generation` grows with each one and each loss, so a stale one's callbacks do nothing.
   #generation = 0;
   #connection: Connection | null = null;
-  readonly #entry: EntryOptions | null;
-  /** The link that opened the page, while it may still be of use. `sent`: a request with it went out. */
-  #link: (Link & { readonly sent: boolean }) | null;
+  readonly #entry: Omit<EntryOptions, "link"> | null = null;
+  /**
+   * The link that opened the page, while it may still be of use. `sent`: a request with it went out. `let`: how
+   * often the service said that it let this device in.
+   */
+  #link: (Link & { readonly sent: boolean; readonly let: number }) | null = null;
   /** The service is asked about this device before the next connection: at the start, and after one that never opened. */
   #asks = true;
   /** Runs while the page says that this device got in. */
@@ -169,8 +175,11 @@ export class FoldClient {
     this.#newCommandId = options.newCommandId ?? (() => CommandId(crypto.randomUUID()));
     this.#setTimer = options.setTimer ?? defaultTimer;
     this.#random = options.random ?? Math.random;
-    this.#entry = options.entry ?? null;
-    this.#link = options.entry?.link ? { ...options.entry.link, sent: false } : null;
+    if (options.entry !== undefined) {
+      const { link, ...entry } = options.entry;
+      this.#entry = entry;
+      this.#link = link && { ...link, sent: false, let: 0 }; // the only place that holds it, or it could not be forgotten
+    }
   }
 
   readonly getState = (): ClientState => this.#state;
@@ -479,12 +488,12 @@ export class FoldClient {
   }
 
   /** Asks the service about this device, and opens the socket unless it says that the device is not authorised. */
-  async #enter(entry: EntryOptions): Promise<void> {
+  async #enter(entry: Omit<EntryOptions, "link">): Promise<void> {
     const generation = this.#generation;
     const current = () => this.#running && generation === this.#generation;
     const knock = async () => (current() ? this.#knock(entry, current) : null);
     const { inTurn } = entry;
-    const next = await (this.#link === null || inTurn === undefined ? knock() : inTurn(knock));
+    const next = await (this.#link === null || inTurn === undefined ? knock() : inTurn(knock).catch(knock)); // refused a turn, it goes on without one
     if (next === null || !current()) return;
     if (next === "open") this.#open();
     else if (next === "again") this.#lost();
@@ -492,34 +501,51 @@ export class FoldClient {
   }
 
   /** What comes next: the socket, the same questions after a wait, or nothing more. Null once the connection is not `current`. */
-  async #knock({ door, key, name }: EntryOptions, current: () => boolean): Promise<"open" | "again" | Extract<Verdict, { is: "refused" }> | null> {
+  async #knock(entry: Omit<EntryOptions, "link">, current: () => boolean): Promise<"open" | "again" | { readonly why: Barred } | null> {
+    const { door, key, kept, name } = entry;
     const session = judgeSession(await this.#ask(door, "/session", sessionBody(key)));
     if (!current()) return null;
+    // The credential would be good for this page alone, and the link spent.
+    if (session.is === "refused" && !kept) return { why: "notKept" };
     const link = this.#link;
     if (link === null) return session.is === "refused" ? session : "open"; // what is not known here, the socket finds out
     // Used now, it could be spent on a device that is in already.
-    if (session.is === "unknown") return "again";
+    if (session.is === "unknown") return this.#notNow();
     if (session.is !== "refused") {
       this.#link = null;
       if (session.is === "in") this.#say(link.sent ? { step: "paired", name } : { step: "alreadyIn" });
       return "open";
     }
+    // Let in, and not in: another tab's older credential came last, and this one asks again, by the same link. Or the
+    // browser keeps none, or the device was removed at once.
+    if (link.let > 0 && (session.why !== "notPaired" || link.let === PAIR_TRIES)) {
+      this.#link = null;
+      return session.why === "notPaired" ? { why: "notKept" } : session;
+    }
     const body = pairBody(link, key, name);
     if (body === null) {
       this.#link = null;
-      return { is: "refused", why: "linkUnknown" };
+      return { why: "linkUnknown" };
     }
     this.#link = { ...link, sent: true };
-    this.#set({ ...this.#state, entry: { step: "pairing" } });
+    if (this.#state.entry === null) this.#set({ ...this.#state, entry: { step: "pairing" } });
     const paired = judgePair(await this.#ask(door, "/pair", body));
     if (!current()) return null;
-    if (paired.is === "refused" || paired.is === "in") this.#link = null;
-    if (paired.is === "refused") return paired;
-    if (paired.is === "in") {
-      this.#say({ step: "paired", name });
-      return "open";
+    if (paired.is === "refused") {
+      this.#link = null;
+      return paired;
     }
-    this.#set({ ...this.#state, entry: null });
+    if (paired.is === "in") {
+      // Whether the browser holds a credential that is good, only the service can say.
+      this.#link = { ...link, sent: true, let: link.let + 1 };
+      return this.#knock(entry, current);
+    }
+    return this.#notNow();
+  }
+
+  /** The service said nothing of this device: the page no longer says that it is being authorised, until it asks again. */
+  #notNow(): "again" {
+    if (this.#state.entry !== null) this.#set({ ...this.#state, entry: null });
     return "again";
   }
 
@@ -547,8 +573,8 @@ export class FoldClient {
   }
 
   /** This device is not authorised, or no longer: drops all this client holds of the space, and stops. */
-  #shutOut(why: EntryRefusal): void {
-    const lostText = hasUnsentMessage(this.#state) || [...this.#unsent].some((check) => check());
+  #shutOut(why: Barred): void {
+    const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
     this.#link = null;
     for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#marked, this.#toMark]) held.clear();
