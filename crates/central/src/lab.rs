@@ -22,6 +22,7 @@ use crate::engine::{
     Refused, Report,
 };
 use crate::program::{self, Told};
+use crate::server::Options;
 use crate::space::{Seed, SeedChannel};
 use crate::{Reports, Step};
 use client_contract::*;
@@ -316,11 +317,20 @@ fn channel_key(channel: &ChannelId) -> String {
     format!("{}:", channel.0)
 }
 
+/// What a test changes in the service it starts.
+#[derive(Default)]
+pub struct Trial {
+    /// The step of its work at which it ends itself with SIGKILL, counted from 1.
+    pub kill_at: Option<u64>,
+    /// How long a link for another device lasts, in place of the time in [`crate::Limits`].
+    pub link_life: Option<Duration>,
+}
+
 /// Runs the service over the configuration file at `path` with the lab as its engine, until SIGTERM
 /// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the lab plays every bot
-/// a store has, one that left an earlier list included. `kill_at` ends the process with SIGKILL at that step of its work, counted
-/// from 1, and takes the pauses out of the scripts.
-pub fn run(path: &Path, kill_at: Option<u64>) -> ExitCode {
+/// a store has, one that left an earlier list included. With a step to end at, the scripts
+/// have no pauses.
+pub fn run(path: &Path, Trial { kill_at, link_life }: Trial) -> ExitCode {
     program::in_runtime(async |told: Told| {
         let config = Config::read(path)?;
         let seed = config.bots.is_none().then(seed).transpose()?;
@@ -335,7 +345,13 @@ pub fn run(path: &Path, kill_at: Option<u64>) -> ExitCode {
         });
         let pace = Duration::from_millis(if kill_at.is_some() { 0 } else { 40 });
         let lab = |reports| Lab::new(reports, pace);
-        let (central, folder) = program::start(config, seed, on_step, lab).await?;
+        let change = |options: &mut Options| {
+            options.on_step = on_step;
+            if let Some(life) = link_life {
+                options.limits.link_life = life;
+            }
+        };
+        let (central, folder) = program::start(config, seed, change, lab).await?;
         Lab::wake(&central.reports()).await;
         program::until_told(central, told, path, &folder).await
     })

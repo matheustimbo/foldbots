@@ -71,11 +71,11 @@ async function serveApp(address) {
 
 /**
  * The network between a page and its service: it carries bytes as they are, and can fail. What goes
- * the way that `loses` names ("toPage" or "toService") never arrives.
+ * the way that `loses` names ("toPage" or "toService") never arrives, and `lost` counts it.
  */
 async function layWire() {
   const pairs = new Set();
-  const wire = { to: 0, loses: null, down: false, taken: 0, mayFail: false };
+  const wire = { to: 0, loses: null, lost: 0, down: false, taken: 0, mayFail: false };
   const server = createTcpServer((page) => {
     wire.taken++;
     if (wire.down) return page.destroy();
@@ -84,8 +84,9 @@ async function layWire() {
     pairs.add(pair);
     // What one side sent before it left still arrives: the service closes after a file.
     for (const [socket, other] of [pair, [service, page]]) socket.on("error", () => {}).on("close", () => (pairs.delete(pair), other.end()));
-    page.on("data", (bytes) => wire.loses === "toService" || service.write(bytes));
-    service.on("data", (bytes) => wire.loses === "toPage" || page.write(bytes));
+    const carry = (way, to) => (bytes) => (wire.loses === way ? wire.lost++ : to.write(bytes));
+    page.on("data", carry("toService", service));
+    service.on("data", carry("toPage", page));
   });
   wire.port = await listen(server);
   /** Cuts every connection, with no close frame. */
@@ -108,6 +109,8 @@ async function layWire() {
   return wire;
 }
 
+/** The most devices a space takes, as the contract says it (`bounds::DEVICES_MAX`). */
+const DEVICES_MAX = 32;
 /** What the second client calls itself: the devices a flow counts are the others. */
 const SECOND = "o outro cliente";
 
@@ -192,15 +195,26 @@ class Service {
 
   /** Lets in a client that is no browser: what it brings to every connection. */
   async letIn(name) {
-    const key = randomBytes(24).toString("base64url");
     const { code, used } = await this.link();
+    const device = await this.enters(code, name);
+    await within(used, "pair never heard that the link was used");
+    return device;
+  }
+
+  /** The same, by the link with this code. */
+  async enters(code, name) {
+    const { status, key, body } = await this.asksToEnter(code, name);
+    assert.equal(status, 200, "/pair");
+    return { key, headers: { authorization: `Bearer ${JSON.parse(body).token}` } };
+  }
+
+  /** What the door answers one that brings this code, and the key it brought. */
+  async asksToEnter(code, name) {
+    const key = randomBytes(24).toString("base64url");
     const asking = ask({ host: "127.0.0.1", port: this.port, path: "/pair", method: "POST" });
     asking.end(JSON.stringify({ code, key, name }));
     const [response] = await within(once(asking, "response"), "the service never answered /pair");
-    const body = Buffer.concat(await response.toArray()).toString();
-    assert.equal(response.statusCode, 200, "/pair");
-    await within(used, "pair never heard that the link was used");
-    return { key, headers: { authorization: `Bearer ${JSON.parse(body).token}` } };
+    return { status: response.statusCode, key, body: Buffer.concat(await response.toArray()).toString() };
   }
 
   /** Runs `use` on the store. The service locks it, so only while it is stopped. */
@@ -1334,6 +1348,12 @@ const flows = {
     assert.deepEqual(others, []);
     assert.match(await service.command("devices"), /^Safari no iPhone\n.*\n {2}added \S+ over the network,/m);
 
+    // A link made on its screen has the name that another device reaches, and is a code for a camera too.
+    await toDevices(page);
+    const made = await makeLink(page);
+    assert.match(made, new RegExp(`^${name.replaceAll(".", "\\.")}/pair#[\\w-]{22}$`));
+    assert.equal(await page.getByRole("img", { name: "Código com o link para o outro aparelho" }).count(), 1);
+
     // This computer goes on as before, by its own name.
     const here = await newPage();
     await letIn(here, `http://127.0.0.1:${service.port}`);
@@ -1378,6 +1398,411 @@ const flows = {
     assert.deepEqual([...offered], [old]);
     assert.deepEqual(await keysOf(page), [old]);
   },
+
+  async "a link made on the screen lets another device in, and the screen says who came in"({ newPage, open, client, service }) {
+    const page = await open();
+    await toDevices(page);
+    const url = await makeLink(page);
+    const other = refusable(await newPage());
+    await comesIn(other, url, "Notebook da sala");
+    await other.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "Notebook da sala entrou.");
+    const [first, second] = await named(client, "Chrome no Linux", "Notebook da sala");
+    assert.deepEqual([second.addedBy, second.authorRemoved], [first.clientId, false]);
+    assert.equal((await service.devices()).length, 2);
+    // Known here, so no notice of it is left, and the list has it under the one that let it in.
+    await when(page, page.locator(".link-card, .card").getByRole("button", { name: "Fui eu", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
+    await until(async () => assert.match(await rowOf(page, "Notebook da sala"), /Por Chrome no Linux, hoje/));
+    await until(async () => assert.equal((await named(client, "Notebook da sala"))[0].noticed, true));
+    // Whoever has the link now gets nothing by it.
+    const late = refusable(await newPage());
+    await comesIn(late, url, "Outro");
+    await late.getByText("Outro aparelho já entrou com este link.").waitFor();
+    assert.equal((await service.devices()).length, 2);
+  },
+
+  async "the code of a link made on the screen is nowhere but in the entry of the one that got in"({ newPage, open }) {
+    const page = await newPage();
+    const maker = await keepsWatch(page);
+    await open(undefined, page);
+    await toDevices(page);
+    const url = await makeLink(page);
+    const code = codeIn(url);
+    // While it is open, the screen shows it, and the service sent it once.
+    assert.deepEqual(await maker.placesOf(code), ["page", "socket"]);
+    const other = refusable(await newPage());
+    const guest = await keepsWatch(other);
+    await comesIn(other, url, "Notebook da sala");
+    await other.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "Notebook da sala entrou.");
+    assert.deepEqual(await maker.placesOf(code), ["socket"]);
+    assert.deepEqual(await guest.placesOf(code), ["POST /pair"]);
+    for (const tab of [page, other]) {
+      await tab.reload();
+      await tab.locator(".app").waitFor();
+    }
+    // Loaded again, neither says it any more, and no request of either has it but the one.
+    assert.deepEqual([await maker.placesOf(code), await guest.placesOf(code)], [["socket"], ["POST /pair"]]);
+    for (const tab of [page, other]) assert.deepEqual((await inMemory(tab, [code])).said, [false]);
+  },
+
+  async "a device removed on the screen leaves at once, and every other device reads that who it let in came by a removed one"({ newPage, open, client, service }) {
+    const page = await open();
+    const [guest, second, bystander] = [refusable(await newPage()), await newPage(), await newPage()];
+    await toDevices(page);
+    await comesIn(guest, await makeLink(page), "Notebook da sala");
+    await guest.locator(".app").waitFor();
+    await toDevices(guest);
+    await comesIn(refusable(second), await makeLink(guest), "Tablet");
+    await second.locator(".app").waitFor();
+    const { code, used } = await service.link();
+    await comesIn(refusable(bystander), `${new URL(page.url()).origin}/pair#${code}`, "Celular da Ana");
+    await used;
+    await bystander.locator(".app").waitFor();
+    for (const tab of [page, second, bystander]) {
+      await toDevices(tab);
+      await until(async () => assert.match(await rowOf(tab, "Tablet"), /Por Notebook da sala, hoje/));
+    }
+
+    await removes(page, "Notebook da sala");
+    await guest.getByText("Este aparelho foi removido.").waitFor();
+    assert.doesNotMatch(await guest.content(), /Nino|Lume|ch_/);
+    const card = async (tab) => {
+      const after = tab.locator(".after");
+      await after.waitFor();
+      return plain(await after.innerText());
+    };
+    const says = async () => {
+      const said = await card(page);
+      for (const line of ["Notebook da sala saiu", "1 aparelho entrou por Notebook da sala.", "Tablet"]) assert.ok(said.includes(line), `the card has no "${line}"`);
+    };
+    await says();
+    const cameByOne = (tab) => until(async () => assert.match(await rowOf(tab, "Tablet"), /Entrou por um aparelho removido, hoje/));
+    const others = [second, bystander];
+    for (const tab of others) await cameByOne(tab);
+    // The one it let in is still in.
+    assert.equal((await shown(second)).banner, null);
+    const [tablet] = await named(client, "Tablet");
+    const [maker] = await named(client, "Chrome no Linux");
+    assert.deepEqual([tablet.addedBy, tablet.authorRemoved], [maker.clientId, true]);
+
+    // The service keeps it: each says the same once loaded again.
+    for (const tab of [page, ...others]) {
+      await tab.reload();
+      await tab.locator(".app").waitFor();
+    }
+    await says();
+    for (const tab of others) await cameByOne(tab);
+    await when(page, page.locator(".after").getByRole("button", { name: "Manter", exact: true }), async () => assert.equal(await page.locator(".after").count(), 0));
+    await cameByOne(page);
+    await page.reload();
+    await cameByOne(page);
+    assert.equal(await page.locator(".after").count(), 0, "what was looked at asks no more");
+    assert.deepEqual((await service.devices()).map((d) => d.name).sort(), ["Celular da Ana", "Chrome no Linux", "Tablet"]);
+  },
+
+  async "a device that removes itself is at the entry, with nothing of the space, and the others go on"({ newPage, open, client, service }) {
+    const secret = "um segredo do bot Nino";
+    await client.post("ch_nino", secret);
+    const other = await open("ch_nino");
+    const page = refusable(await newPage());
+    await open("ch_nino", page);
+    await page.getByText(answerTo(secret)).first().waitFor();
+    await page.getByRole("textbox", { name: /^Mensagem para/ }).fill("um rascunho");
+    await toDevices(page);
+    const written = [secret, "um rascunho"];
+    await removes(page, null);
+    await page.getByText("Este aparelho foi removido.").waitFor();
+    await page.getByText("As conversas saíram daqui e continuam nos outros aparelhos.").waitFor();
+    assert.doesNotMatch(await page.content(), /Nino|Lume|ch_|segredo|rascunho/);
+    assert.deepEqual(await inMemory(page, written), { said: [false, false], detached: 0 });
+    const tried = triedBy(page);
+    await wait(3000); // longer than the first tries after a failure
+    assert.equal(triedBy(page), tried, "it connects no more");
+    await page.reload();
+    await page.getByText("Este aparelho foi removido.").waitFor();
+    assert.equal(triedBy(page), tried);
+    const left = await kept(page);
+    assert.doesNotMatch(JSON.stringify([left, await page.evaluate(() => [{ ...localStorage }, { ...sessionStorage }])]), /Nino|Lume|ch_|segredo|rascunho/);
+    assert.equal((await shown(other)).banner, null);
+    await say(other, "ainda aqui");
+    await other.getByText(answerTo("ainda aqui")).first().waitFor();
+    assert.equal((await service.devices()).length, 1);
+  },
+
+  async "the notice of a new device goes away everywhere once one device answers it"({ newPage, open, client }) {
+    const page = await open();
+    await client.ask({ type: "noticeDevice", clientId: (await welcomes(page)).at(-1) });
+    const second = await open();
+    const strip = (tab) => tab.locator(".strip");
+    const mine = (tab) => strip(tab).getByRole("button", { name: "Fui eu", exact: true });
+    await when(page, mine(page), async () => assert.equal(await strip(page).count(), 0));
+    const third = await newPage();
+    await open(undefined, third);
+    for (const tab of [page, second]) await until(async () => assert.match(plain(await strip(tab).innerText()), /^Chrome no Linux entrou/));
+    assert.equal(await strip(third).count(), 0, "a device is not asked about itself");
+    const asked = (await client.state()).devices.find((d) => !d.noticed);
+    assert.equal(asked.clientId, (await welcomes(third)).at(-1));
+    await when(second, mine(second), async () => assert.equal(await strip(second).count(), 0));
+    await until(async () => assert.equal(await strip(page).count(), 0));
+    assert.deepEqual([(await sentBy(page, "noticeDevice")).length, (await sentBy(second, "noticeDevice")).length], [1, 1]);
+    assert.ok((await client.state()).devices.every((d) => d.noticed));
+    for (const tab of [page, second, third]) {
+      await tab.reload();
+      await tab.locator(".app").waitFor();
+      await until(async () => assert.equal((await shown(tab)).banner, null));
+      assert.equal(await strip(tab).count(), 0);
+    }
+  },
+
+  async "a link cancelled on the screen lets no one in"({ newPage, open, client, service }) {
+    const page = await open();
+    await toDevices(page);
+    const url = await makeLink(page);
+    await when(page, page.getByRole("button", { name: "Cancelar o link", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
+    await page.getByText("Link cancelado", { exact: true }).waitFor();
+    const late = refusable(await newPage());
+    await comesIn(late, url, "Outro");
+    await saysOnCard(late, "Link encerrado", "Este link não vale mais.");
+    assert.equal(await late.locator(".app").count(), 0);
+    assert.deepEqual([(await service.devices()).length, (await client.state()).devices.length], [1, 2]);
+    assert.equal(await page.getByRole("button", { name: /^Ver o link aberto/ }).count(), 0);
+  },
+
+  async "a link replaced by another device, and by the computer's command, says so and lets no one in"({ newPage, open, service }) {
+    const page = await open();
+    const other = await open();
+    for (const tab of [page, other]) await toDevices(tab);
+    const refused = async (url) => {
+      const late = refusable(await newPage());
+      await comesIn(late, url, "Outro");
+      await saysOnCard(late, "Link encerrado", "Este link não vale mais.");
+      await late.context().close();
+    };
+    const first = await makeLink(page);
+    const second = await makeLink(other);
+    await saysOnCard(page, "Link trocado", "Este link não vale mais.");
+    await refused(first);
+    const { code, used } = await service.link();
+    await saysOnCard(other, "Link trocado", "Um link mais novo foi feito em outro lugar");
+    await refused(second);
+    assert.equal((await service.devices()).length, 2);
+    // Only the last one lets a device in, and no refused try spent it.
+    const guest = refusable(await newPage());
+    await comesIn(guest, `${new URL(page.url()).origin}/pair#${code}`, "Notebook da sala");
+    await used;
+    await guest.locator(".app").waitFor();
+    assert.equal((await service.devices()).length, 3);
+  },
+
+  async "a link that runs out with the screen open says so, and another can be made"({ newPage, open, client, service, wire }) {
+    // Five minutes is what the owner gets. The lab gives less, and nothing else is changed.
+    const LIFE = 20;
+    const page = await open();
+    await toDevices(page);
+    wire.mayFail = true;
+    client.leave();
+    const startsWith = async (...args) => {
+      await service.end("SIGTERM");
+      service.args = ["--lab", ...args];
+      await service.start();
+      wire.to = service.port;
+      await until(async () => assert.equal((await shown(page)).banner, null));
+    };
+    await startsWith("--lab-link-life", String(LIFE));
+    const url = await makeLink(page);
+    assert.match(await page.locator(".lasts").textContent(), /0:[012]\d$/);
+    await saysOnCard(page, "Link vencido", "Ninguém entrou com ele. Faça outro quando estiver com o aparelho na mão.", LIFE * 1000 + WITHIN);
+    const late = refusable(await newPage());
+    await comesIn(late, url, "Outro");
+    await saysOnCard(late, "Link encerrado", "Este link não vale mais.");
+    assert.equal((await service.devices()).length, 1);
+    await startsWith();
+    await page.getByRole("button", { name: "Fazer outro link", exact: true }).click();
+    const another = await linkOn(page);
+    assert.ok(codeIn(another) !== codeIn(url), "the same link");
+    await comesIn(late, another, "Notebook da sala");
+    await late.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "Notebook da sala entrou.");
+  },
+
+  async "past 32 devices the link page and the entry say so, and each goes on once there is room"({ newPage, open, client, service }) {
+    const page = await open();
+    await toDevices(page);
+    // The computer's command makes ten links in a minute, and so does each device: these make them for one another.
+    const makers = [{ client, made: 0 }];
+    for (let n = 3; n <= DEVICES_MAX; n++) {
+      const maker = makers.find((m) => m.made < 9);
+      maker.made++;
+      const device = await service.enters((await maker.client.ask({ type: "makeDeviceLink" })).code, `Aparelho ${n}`);
+      if (makers.length < 5) makers.push({ client: await Client.connect(service, device), made: 0 });
+    }
+    assert.equal((await client.state()).devices.length, DEVICES_MAX);
+    await until(async () => assert.equal(await page.locator(".device-row").count(), DEVICES_MAX));
+    await page.getByRole("button", { name: "Adicionar aparelho", exact: true }).click();
+    await saysOnCard(page, "Sem lugar", "Já são 32 aparelhos, o máximo.");
+    assert.equal((await client.state()).devices.length, DEVICES_MAX);
+    await page.getByRole("button", { name: "Ver os aparelhos", exact: true }).click();
+    await removes(page, `Aparelho ${DEVICES_MAX}`);
+    await until(async () => assert.equal(await page.locator(".device-row").count(), DEVICES_MAX - 1));
+    const url = await makeLink(page);
+
+    // One link is open at a time, it is made only with a place left, and it is what fills that place. So the service has
+    // no way to refuse an entry for the number of devices, and here its answer is made up, in the contract's words.
+    const guest = refusable(await newPage());
+    await guest.route("**/pair", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ reason: "tooManyDevices" }) }) : route.fallback()));
+    await comesIn(guest, url, "O último");
+    await saysOnCard(guest, "Sem lugar", "Já são 32 aparelhos, o máximo.");
+    assert.equal(await guest.locator(".app").count(), 0);
+    await guest.unroute("**/pair");
+    await guest.getByRole("button", { name: "Tentar de novo", exact: true }).click();
+    await guest.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "O último entrou.");
+    assert.equal((await client.state()).devices.length, DEVICES_MAX);
+  },
+
+  async "the pause after many wrong codes is said and counted, and stops no good link, during it or after"({ newPage, open, service }) {
+    const page = await open();
+    await toDevices(page);
+    const during = await makeLink(page);
+    const wrong = (n) => String(n).padStart(22, "x");
+    const statuses = await Promise.all(Array.from({ length: 10 }, (_, n) => service.asksToEnter(wrong(n), "Alguém").then(({ status }) => status)));
+    const since = Date.now();
+    assert.deepEqual(statuses, Array(10).fill(404));
+    // Whoever guesses hears the pause, and the owner's own link is not kept waiting by them.
+    const paused = refusable(await newPage());
+    await comesIn(paused, `${new URL(page.url()).origin}/pair#${wrong(10)}`, "Alguém");
+    await saysOnCard(paused, "Um minuto de pausa", "Foram muitas tentativas seguidas.");
+    const again = paused.getByRole("button", { name: /^Tentar de novo/ });
+    assert.match(await again.innerText(), /^Tentar de novo em [01]:\d\d$/);
+    assert.equal(await again.getAttribute("aria-disabled"), "true");
+    const guest = refusable(await newPage());
+    await comesIn(guest, during, "Notebook da sala");
+    await guest.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "Notebook da sala entrou.");
+    // One more link, made in the pause.
+    await when(page, page.locator(".card").getByRole("button", { name: "Fui eu", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
+    const after = await makeLink(page);
+    assert.ok(Date.now() - since < 60_000, "the pause was over before the check of it");
+    await until(async () => assert.equal(await again.innerText(), "Tentar de novo"), 60_000 + WITHIN);
+    assert.ok(Date.now() - since >= 60_000, "the pause was too short");
+    await again.click();
+    await saysOnCard(paused, "Link encerrado", "Este link não vale mais."); // the service hears the tries again, and it is still a wrong code
+    await comesIn(paused, after, "Tablet");
+    await paused.locator(".app").waitFor();
+    await saysOnCard(page, "Link usado", "Tablet entrou.");
+    assert.equal((await service.devices()).length, 3);
+  },
+
+  async "a connection that drops in the middle of a removal ends in what the service did, and nothing is removed later"({ open, client, service, wire }) {
+    const page = await open();
+    await service.letIn("Notebook da sala");
+    await service.letIn("Tablet");
+    await toDevices(page);
+    const inside = async () => (await client.state()).devices.map((d) => d.name).filter((name) => name !== SECOND && name !== "Chrome no Linux").sort();
+    const failed = page.getByText("Nada foi removido. O computador do FoldBots não respondeu.");
+
+    // The command never arrives.
+    wire.loses = "toService";
+    await removes(page, "Notebook da sala");
+    wire.mend();
+    wire.drop();
+    await failed.waitFor();
+    assert.deepEqual(await inside(), ["Notebook da sala", "Tablet"]);
+
+    // It arrives, and the answer does not.
+    wire.loses = "toPage";
+    await removes(page, "Tablet");
+    await until(async () => assert.deepEqual(await inside(), ["Notebook da sala"]));
+    assert.equal(await rowNamed(page, "Tablet").count(), 1, "the page does not know yet");
+    wire.mend();
+    wire.drop();
+    await until(async () => assert.equal(await rowNamed(page, "Tablet").count(), 0));
+    await until(async () => assert.equal((await shown(page)).banner, null));
+
+    // With no connection it fails at once, and does not wait to be done.
+    wire.cut();
+    await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"));
+    const sent = (await sentBy(page, "removeDevice")).length;
+    assert.equal(sent, 2, "each was asked once");
+    await removes(page, "Notebook da sala", () => failed.waitFor({ timeout: 1000 }));
+    wire.mend();
+    await until(async () => assert.equal((await shown(page)).banner, null));
+    await wait(1500); // longer than a page that is back takes to send what waited
+    assert.deepEqual([(await sentBy(page, "removeDevice")).length, await inside()], [sent, ["Notebook da sala"]]);
+
+    await removes(page, "Notebook da sala");
+    await until(async () => assert.deepEqual(await inside(), []));
+    await until(async () => assert.equal(await rowNamed(page, "Notebook da sala").count(), 0));
+  },
+
+  async "a connection that drops in the middle of a link leaves no link that the screen says is over, and none is lost"({ open, service, wire }) {
+    const page = await open();
+    await toDevices(page);
+    const add = page.getByRole("button", { name: "Adicionar aparelho", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancelar o link", exact: true });
+    const live = () => until(async () => assert.equal((await shown(page)).banner, null));
+    const asked = (type, n) => until(async () => assert.equal((await sentBy(page, type)).length, n));
+    const status = async (url) => (await service.asksToEnter(codeIn(url), "Alguém")).status;
+    /** The connection drops once the service answered, and the page hears nothing of it. */
+    const answerLost = () => until(async () => assert.ok(wire.lost > 0));
+
+    // The question never arrives, and then the answer does not: each says that there is no link, and the way on.
+    for (const [i, way] of ["toService", "toPage"].entries()) {
+      wire.lost = 0;
+      wire.loses = way;
+      await (i === 0 ? add : page.getByRole("button", { name: "Tentar de novo", exact: true })).click();
+      await asked("makeDeviceLink", i + 1);
+      await answerLost();
+      wire.mend();
+      wire.drop();
+      await saysOnCard(page, "Sem contato", "Não deu para fazer o link.");
+      await live();
+    }
+    await page.getByRole("button", { name: "Tentar de novo", exact: true }).click();
+    const url = await linkOn(page);
+
+    // The same link is on screen after a drop, and can still be cancelled.
+    wire.drop();
+    await until(async () => assert.equal((await welcomes(page)).length, 4));
+    await live();
+    assert.ok((await linkOn(page)) === url, "another link");
+
+    // The cancelling never arrives: the link is good, and the screen says so.
+    wire.loses = "toService";
+    await when(page, cancel, () => asked("endDeviceLink", 1));
+    wire.mend();
+    wire.drop();
+    await saysOnCard(page, "Link para um aparelho", "O link não foi cancelado. O computador do FoldBots não respondeu.");
+    await live();
+    assert.equal(await status(url), 200);
+    await saysOnCard(page, "Link usado", "Alguém entrou.");
+    await when(page, page.locator(".card").getByRole("button", { name: "Fui eu", exact: true }), async () => assert.equal(new URL(page.url()).hash, DEVICES));
+
+    // It arrives, and the answer does not: no one gets in, and the screen does not show it as good.
+    const other = await makeLink(page);
+    wire.lost = 0;
+    wire.loses = "toPage";
+    await when(page, cancel, () => asked("endDeviceLink", 2));
+    await answerLost();
+    wire.mend();
+    wire.drop();
+    await saysOnCard(page, "Link encerrado", "Este link não vale mais.");
+    assert.equal(await status(other), 410);
+
+    // Someone got in while the page was away.
+    await page.getByRole("button", { name: "Fazer outro link", exact: true }).click();
+    const last = await linkOn(page);
+    wire.cut();
+    await until(async () => assert.equal((await shown(page)).banner, "Sem conexão. Tentando de novo…"));
+    const guest = await service.enters(codeIn(last), "Notebook da sala");
+    assert.ok(guest);
+    wire.mend();
+    await saysOnCard(page, "Link encerrado", "Se um aparelho entrou com ele, está na lista.");
+    await page.getByRole("button", { name: "Ver os aparelhos", exact: true }).click();
+    await until(async () => assert.match(await rowOf(page, "Notebook da sala"), /Por Chrome no Linux, hoje/));
+    assert.equal((await service.devices()).length, 3);
+  },
 };
 
 /** Starts the service again as the computer `machine` of the tailnet, and gives its whole name there. */
@@ -1419,6 +1844,75 @@ async function getIn(page, { behind = false } = {}) {
     const press = behind ? goOn.dispatchEvent("click", {}, { timeout: 1000 }) : goOn.click({ timeout: 3000 });
     await press.catch(() => {}); // it went away meanwhile: look again
   }
+}
+
+/** Where the owner's devices are in the address. */
+const DEVICES = "#/ajustes/aparelhos";
+/** A text of the page without the marks that keep a name apart from the words around it. */
+const plain = (text) => text.replace(/[\u2066-\u2069]/g, "");
+
+async function toDevices(page) {
+  await page.goto(new URL(`/${DEVICES}`, page.url()).href);
+  await page.getByRole("heading", { name: "Aparelhos", exact: true }).waitFor();
+}
+
+/** The row of the device of this name. Another may say it too, of who let it in. */
+const rowNamed = (page, name) => page.locator(".device-row").filter({ has: page.locator(".row-text > .fb-text-strong", { hasText: new RegExp(`^${name}$`) }) });
+/** What that row says under the name. */
+const rowOf = async (page, name) => plain(await rowNamed(page, name).locator(".device-hint").textContent({ timeout: 1000 }));
+
+/** The devices of the space with these names, in the order of the names. */
+const named = async (client, ...names) => {
+  const { devices } = await client.state();
+  return names.map((name) => devices.find((d) => d.name === name) ?? assert.fail(`no device is called ${name}`));
+};
+
+/** The link on screen, whole. Never in what a failure says. */
+const linkOn = (page) => page.locator(".link-card .copy-box > span").textContent();
+const makeLink = async (page) => {
+  await page.getByRole("button", { name: "Adicionar aparelho", exact: true }).click();
+  return linkOn(page);
+};
+const codeIn = (url) => url.split("#")[1];
+
+/** Opens a link in `page` and asks to come in under `name`, as the owner does. Whether it gets in is for the flow to see. */
+async function comesIn(page, url, name) {
+  await page.goto(url);
+  await page.getByRole("textbox", { name: "Nome deste aparelho" }).fill(name);
+  await page.getByRole("button", { name: "Entrar", exact: true }).click();
+}
+
+/** A card of the page has this head and says this. */
+const saysOnCard = (page, head, text, ms) =>
+  until(async () => {
+    const cards = (await page.locator(".card").allTextContents()).map(plain);
+    assert.ok(cards.some((card) => card.startsWith(head) && card.includes(text)), `no card says "${head}" and "${text}"`);
+  }, ms);
+
+/**
+ * Presses a button that takes no press in its first second on screen, until `done` holds. A loaded machine draws it
+ * late, and a press that came early did nothing.
+ */
+async function when(page, button, done) {
+  await button.waitFor();
+  await until(async () => {
+    await wait(1100);
+    await button.click({ timeout: 1000 }).catch(() => {}); // it went away: the press before did it
+    await until(done, 1000);
+  });
+}
+
+/**
+ * Removes a device on the devices page, or this one when `name` is null: a press, and a second one once the question
+ * was on screen long enough. It ends when `done` holds, or once the page asked the service.
+ */
+async function removes(page, name, done) {
+  const row = name === null ? page.locator(".device-row").filter({ hasText: "Este aparelho" }) : rowNamed(page, name);
+  if ((await row.getAttribute("aria-expanded")) === "false") await row.click();
+  const asked = async () => (await sentBy(page, "removeDevice")).length;
+  const before = await asked();
+  const button = page.locator(".device-detail .remove");
+  await when(page, button, done ?? (async () => assert.equal(await asked(), before + 1)));
 }
 
 /**
@@ -1574,7 +2068,7 @@ async function run(browser, name, flow, folder) {
       // The browser itself logs a connection that fails. Only a flow that breaks one may see that.
       const failed = wire.mayFail && /^WebSocket connection to '[^']+' failed|^Failed to load resource: net::|^Access to fetch at '[^']+\/session' .* blocked by CORS policy/.test(message.text());
       // It logs as well what the service answers a device that is not in, or a link that lets no one in.
-      const refused = mayBeRefused.has(page) && /\/(session|pair)$/.test(message.location().url) && /the server responded with a status of 4(01|04|10) /.test(message.text());
+      const refused = mayBeRefused.has(page) && /\/(session|pair)$/.test(message.location().url) && /the server responded with a status of 4(01|04|09|10|29) /.test(message.text());
       // The app names no icon, and a browser asks its server for one all the same.
       const icon = message.location().url.endsWith("/favicon.ico");
       if (message.type() === "error" && !failed && !refused && !icon) errors.push(`the console says: ${message.text()} (${message.location().url})`);
@@ -1597,9 +2091,9 @@ async function run(browser, name, flow, folder) {
     await within(used, "pair never heard that the link was used");
     await tab.close();
   };
-  /** The app in a browser of its own that is authorised, once it holds the space. */
-  const open = async (channel) => {
-    const page = await newPage();
+  /** The app in a browser of its own that is authorised, once it holds the space. In `page`, when it is given. */
+  const open = async (channel, page) => {
+    page ??= await newPage();
     await letIn(page);
     await page.goto(`${origin}/${channel ? `#/c/${channel}` : ""}`);
     await page.locator(".app").waitFor();
@@ -1613,9 +2107,10 @@ async function run(browser, name, flow, folder) {
     console.log(`ok   ${name}`);
     return true;
   } catch (error) {
-    // What failed may quote an address, and with it the code of a link.
-    console.log([`FAIL ${name}`, error.stack, ...errors].join("\n").replace(/pair#[\w-]+/g, "pair#…"));
-    for (const page of pages) console.log(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
+    // What failed may quote an address, and a page may show one: with it comes the code of a link.
+    const tell = (text) => console.log(text.replace(/pair#[\w-]+/g, "pair#…"));
+    tell([`FAIL ${name}`, error.stack, ...errors].join("\n"));
+    for (const page of pages) tell(`the page showed: ${await page.evaluate(() => document.body.innerText).catch(String)}`);
     return false;
   } finally {
     for (const page of pages) await page.context().close();
