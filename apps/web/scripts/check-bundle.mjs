@@ -49,9 +49,9 @@ for (const path of dist.filter(text)) {
 const engine = /\bT3(?:\s*Code)?\b|t3code/i;
 // Minified code has identifiers like `t3`, so the build is searched for the name as text only.
 forbid(dist, /T3[\s_-]*Code|t3code/i, "names the engine");
-forbid([...files(join(root, "src")), ...files(join(root, "mock")), join(root, "index.html"), join(root, "../../design/tokens.json")], engine, "names the engine");
+forbid([...files(join(root, "src")), ...files(join(root, "public")), ...files(join(root, "mock")), join(root, "index.html"), join(root, "../../design/tokens.json")], engine, "names the engine");
 
-const sources = [...files(join(root, "src")), ...files(join(root, "mock")), ...files(join(root, "scripts")), join(root, "index.html")];
+const sources = [...files(join(root, "src")), ...files(join(root, "public")), ...files(join(root, "mock")), ...files(join(root, "scripts")), join(root, "index.html")];
 forbid(sources, /[\p{Cc}\p{Cf}\u2028\u2029](?<![\t\n\r])/u, "holds a literal invisible character; write it as an escape");
 
 if (failures.length > 0) {

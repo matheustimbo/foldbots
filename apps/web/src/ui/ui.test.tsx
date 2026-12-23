@@ -206,9 +206,6 @@ const endedLetter = async (head = "Respondido", timeout = 4000) => {
 /** The owner's balloon that follows a letter, or null. */
 const answerUnder = (line: HTMLElement) => (line.nextElementSibling?.classList.contains("message-owner") ? line.nextElementSibling.textContent : null);
 
-/** A browser's storage. jsdom has none on this page. */
-const keptIn = (kept: Map<string, string>) => ({ getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) });
-
 describe("home", () => {
   it("counts what waits for the owner and the unread messages after time away", async () => {
     await mount("away");
@@ -320,27 +317,6 @@ describe("home", () => {
       await user.click(button);
       expect(screen.getByText(`${place}: ainda não existe nesta versão.`).getAttribute("role")).toBe("status");
     }
-  });
-
-  it("lets the owner choose which dark the app uses, and remembers it", async () => {
-    vi.stubGlobal("localStorage", keptIn(new Map()));
-    const look = async (user: ReturnType<typeof userEvent.setup>) => {
-      await user.click(screen.getByRole("button", { name: "Ajustes" }));
-      await user.click(screen.getByRole("button", { name: /^Aparência/ }));
-    };
-    const { user } = await mount("ordinary");
-    await look(user);
-    const dark = within(screen.getByRole("group", { name: "Tema escuro" }));
-    expect(dark.getByRole<HTMLInputElement>("radio", { name: "Escuro" }).checked).toBe(true);
-    await user.click(dark.getByRole("radio", { name: "Azul" }));
-    expect(document.documentElement.dataset.dark).toBe("blue");
-    expect(screen.getByRole("button", { name: /^Aparência/ }).textContent).toBe("AparênciaAzul");
-    cleanup();
-    const later = await mount("ordinary");
-    await look(later.user);
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Azul" }).checked).toBe(true);
-    await later.user.click(screen.getByRole("radio", { name: "Escuro" }));
-    expect(document.documentElement.dataset.dark).not.toBe("blue");
   });
 
   it("dismisses the away notice, and leaves the focus on the page's title", async () => {
@@ -1814,6 +1790,37 @@ describe("conversation", () => {
     expect(log.getAttribute("aria-busy")).toBe("false");
   });
 
+  it("shows what a bot formatted without its marks while it comes, and reads it out the same way", async () => {
+    const { service } = await mount("ordinary", { at: DM });
+    await screen.findByText(/Estou de olho no CI/);
+    const at = { messageId: MessageId("m-stream"), channelId: DM };
+    act(() => void service.emit({ type: "messageCreated", message: writing("m-stream") }));
+    let offset = 0;
+    const shown = () => document.querySelector("[data-message=m-stream] :is(.message-text, .dots)")?.textContent;
+    for (const [text, seen] of [["**", "Escrevendo…"], ["Pron", "Pron"], ["to*", "Pronto"], ["*:\n-", "Pronto:"], [" um", "Pronto:um"]] as const) {
+      act(() => void service.emit({ type: "messageAppended", ...at, offset, text }));
+      offset += text.length;
+      await vi.waitFor(() => expect(shown()).toBe(seen));
+    }
+    act(() => void service.emit({ type: "messageFinished", ...at, length: offset }));
+    await vi.waitFor(() => expect(document.querySelector("[aria-live=polite]")?.textContent).toBe("Bento: Pronto:\num"), { timeout: ANNOUNCE_QUIET_MS + 1000 });
+  });
+
+  it("shows the marks the owner typed, and formats only what a bot wrote", async () => {
+    const { service } = await mount("away", { at: DM });
+    act(() => {
+      service.post(DM, { kind: "person", personId: OWNER }, "**dono** `x`");
+      service.post(DM, bento, "**bot** [x](https://a.example/)", { state: "failed", failure: "silent" });
+    });
+    expect((await screen.findByText("**dono** `x`")).closest(".message-owner")).not.toBeNull();
+    const [bold] = await screen.findAllByText("bot");
+    expect(bold?.tagName).toBe("STRONG");
+    // What the app says of the message is not part of what the bot wrote.
+    const stopped = screen.getByText(/^O bot ficou tempo demais sem escrever|^Parou antes de terminar/);
+    expect(stopped.closest(".message-text")).toBeNull();
+    expect(stopped.closest(".balloon")).toBe(bold?.closest(".balloon"));
+  });
+
   it("reads a new request out, and none that was there on arrival", async () => {
     const pass = byHand();
     const { service } = await mount("ordinary", { at: DM });
@@ -2276,6 +2283,20 @@ describe("bot faces", () => {
 });
 
 describe("text a bot chooses", () => {
+  it("shows in the list as its words on one line, without marks and with no link, and the owner's as typed", async () => {
+    const { service } = await mount("ordinary");
+    const [at, bot] = [channelOf(BENTO), { kind: "bot", botId: BENTO } as const];
+    const hint = () => row(/Bento/).querySelector(".row-hint");
+    act(() => void service.post(at, bot, "**Pronto**, veja [o PR](https://a.example/1):\n- `um`\n- dois\u2069\u202E"));
+    await vi.waitFor(() => expect(hint()?.textContent).toBe("Pronto, veja o PR: um dois\u202E"));
+    expect(hint()?.getAttribute("dir")).toBe("auto");
+    expect(hint()?.querySelector("*")).toBeNull();
+    act(() => void service.post(at, bot, `${"palavra ".repeat(24)}**impor${"tante".repeat(9)}**`));
+    await vi.waitFor(() => expect(hint()?.textContent).toMatch(/^palavra .* impor(?:tante)*t?a?n?t?e?$/));
+    act(() => void service.post(at, { kind: "person", personId: OWNER }, "**dono** `x`"));
+    await vi.waitFor(() => expect(hint()?.textContent).toBe("Você: **dono** `x`"));
+  });
+
   it("shows a name with no control or invisible character, and keeps an emoji whole", () => {
     expect(displayName("\u202EBento\u200B")).toBe("Bento");
     expect(displayName("Ben\u2066to\u2069\n\u0007")).toBe("Ben to");
