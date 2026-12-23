@@ -48,9 +48,6 @@ const ATTEMPTS: u32 = 64;
 /// deleted, the next message finds the thread.
 const AHEAD: u32 = 8;
 
-/// What every bot's thread runs in.
-const MODE: RuntimeMode = RuntimeMode::FullAccess;
-
 /// How many times the connector looks whether what it set on a thread is so.
 const ROUNDS: u32 = 8;
 
@@ -173,6 +170,8 @@ pub(super) struct Place {
     pub selection: ModelSelection,
     /// The program the node service made to start this bot confined.
     pub program: PathBuf,
+    /// Whether the bot asks its owner before it acts. Its confinement is the wall in both.
+    pub mode: RuntimeMode,
     /// The bot's thread may have come to be.
     pub nudge: Notify,
     pub view: watch::Sender<View>,
@@ -199,6 +198,7 @@ impl Place {
         folder: PathBuf,
         selection: ModelSelection,
         program: PathBuf,
+        mode: RuntimeMode,
     ) -> Self {
         Self {
             bot,
@@ -207,6 +207,7 @@ impl Place {
             folder,
             selection,
             program,
+            mode,
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
             halted: AtomicBool::new(false),
@@ -364,6 +365,21 @@ impl Link {
         }))
     }
 
+    /// Whether what T3 Code begins by itself in the thread now runs as the bot, and confined.
+    pub async fn runs_here(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        id: &ThreadId,
+    ) -> Result<bool, Trouble> {
+        if !self.is_registered(client, place).await? {
+            return Ok(false);
+        }
+        let own = |thread: &ThreadSummary| place.owns(Some(&thread.model_selection.instance_id));
+        let held = self.thread(client, id).await?;
+        Ok(matches!(held, Held::Here(thread) if own(&thread)))
+    }
+
     pub async fn thread(&self, client: &T3Client, id: &ThreadId) -> Result<Held, Trouble> {
         match client.call(GetThreadSummary::new(id.clone())).await {
             Ok(answer) if answer.thread.deleted_at.is_some() => Ok(Held::Deleted),
@@ -397,8 +413,8 @@ impl Link {
     /// the bot answered. Again for the same message, it changes nothing.
     ///
     /// The order matters. The thread is on the bot's own instance before this program puts it in
-    /// `full-access`, so that it opens that mode for no other. All that T3 Code begins there on its
-    /// own then runs where this message does. A thread can still be in that mode on another
+    /// the bot's mode, so that it opens `full-access` for no other. All that T3 Code begins there on
+    /// its own then runs where this message does. A thread can still be in that mode on another
     /// instance: a message of any other client moves it there, in the mode it has, and it stays
     /// until this program sees that and puts it back. See `follow.rs`.
     pub async fn send(
@@ -455,14 +471,17 @@ impl Link {
     ///
     /// The turn alone: to stop the thread would end whatever turn began there meanwhile, and T3
     /// Code would then hold the owner's message that waits behind it until they write another.
+    ///
+    /// `of` names the occasion. For one it had before, T3 Code does nothing and says it is done.
     pub async fn interrupt(
         &self,
         client: &T3Client,
         place: &Place,
         thread: &ThreadId,
         run: &RunId,
+        of: &str,
     ) -> Result<bool, Trouble> {
-        let id = ids::command(Does::Stop, run.as_str());
+        let id = ids::command(Does::Stop, of);
         let command = Command::RunInterrupt {
             thread_id: thread.clone(),
             run_id: run.clone(),
@@ -540,7 +559,7 @@ impl Link {
             title: place.name.clone(),
             title_renamed: true,
             model_selection: place.selection.clone(),
-            runtime_mode: RuntimeMode::FullAccess,
+            runtime_mode: place.mode,
             interaction_mode: InteractionMode::Default,
             branch: None,
             worktree_path: None,
@@ -602,9 +621,8 @@ impl Link {
     }
 
     /// Sees that the thread itself is on the bot's instance, since T3 Code begins turns there that
-    /// no message of the connector names one for; that its next turn runs in `full-access`: the
-    /// confinement is the only wall, and a bot that asked would wait for an answer nobody can give;
-    /// and that T3 Code writes no title from what the owner wrote.
+    /// no message of the connector names one for; that its next turn runs in the bot's own mode; and
+    /// that T3 Code writes no title from what the owner wrote.
     async fn put_right(
         &self,
         client: &T3Client,
@@ -614,10 +632,10 @@ impl Link {
         for _ in 0..ROUNDS {
             if !place.owns(Some(&thread.model_selection.instance_id)) {
                 self.put_instance(client, place, &thread).await?;
-            } else if thread.runtime_mode != MODE.as_str() {
+            } else if thread.runtime_mode != place.mode.as_str() {
                 let command = Command::ThreadRuntimeModeSet {
                     thread_id: thread.id.clone(),
-                    runtime_mode: MODE,
+                    runtime_mode: place.mode,
                 };
                 self.put(client, place, &thread, Does::SetMode, command, "the mode")
                     .await?;

@@ -173,14 +173,16 @@
 //! - **After a crash** the service starts from the last commit. What was being written then ends as
 //!   `messageFailed` with the reason `serviceRestarted`, because no one is writing it now, and a bot that was
 //!   thinking, working or writing is `paused` until its engine reports again.
-//! - **The engine gets every message and answer of the owner at least once, in order, per bot.**
-//!   They wait in the store until it takes them. **It may get the same one twice, with the same
+//! - **The engine gets every message and answer of the owner at least once, per bot, each kind in order
+//!   and the answers first.** They wait in the store until it takes them. **It may get the same one twice, with the same
 //!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
 //!   must recognize the id and act once; the service cannot do that for it.
 //! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
 //!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
 //!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,
 //!   marked as failed. [`Written`](engine::Written) says how.
+//! - **It can ask which requests of a bot are open** ([`Reports::open_requests`]), and closes those the
+//!   bot no longer waits on. A request that ended never opens again.
 //! - **No client gets a frame its decoder refuses.** What an engine reports is checked against the
 //!   contract's bounds first. A request that does not fit is denied whole, never cut.
 //!

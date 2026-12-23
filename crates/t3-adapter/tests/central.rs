@@ -1,6 +1,8 @@
 //! `foldbots-server` between a client of the owner's and a T3 Code that does on demand what the real
 //! one does not. The contract suite has the same path over the real one, with the bot confined.
 
+#[path = "central/requests.rs"]
+mod requests;
 #[path = "central/t3.rs"]
 mod t3;
 
@@ -833,7 +835,7 @@ async fn a_turn_elsewhere_that_cannot_be_stopped_yet_is_not_told_as_over() {
             lab.t3.state().refuse.insert(end.into(), why);
             lab.t3.foreign_run(2, "running", over.clone());
             lab.t3
-                .tell("runtime-request.updated", request("r", "command", true));
+                .tell("runtime-request.updated", requests::record("r", "command"));
             lab.t3.tell(
                 "turn-item.updated",
                 json!({
@@ -1382,229 +1384,6 @@ async fn a_full_space_stops_the_turn() {
     assert!(said.contains("bot lia: the space is full"), "{said}");
 }
 
-// ---------- requests ----------
-
-fn request(id: &str, kind: &str, feedback: bool) -> Value {
-    json!({
-        "id": id, "kind": kind, "status": "pending", "nodeId": "n",
-        "responseCapability": {
-            "type": "live", "providerSessionId": "p", "supportsFeedback": feedback
-        },
-        "createdAt": "2026-12-22T00:00:00.000Z", "resolvedAt": null
-    })
-}
-
-/// Every kind of request is refused, and nothing is accepted or picked.
-#[tokio::test]
-async fn what_a_bot_asks_is_refused_and_no_option_is_picked() {
-    let lab = Lab::new().await;
-    let (server, mut owner) = lab.at_work().await;
-    let approval = |id: &str, options: &[&str]| {
-        let options: Vec<Value> = options
-            .iter()
-            .map(|decision| json!({ "decision": decision, "label": decision }))
-            .collect();
-        json!({
-            "type": "approval_request", "id": format!("i-{id}"), "threadId": lab.t3.thread(),
-            "requestId": id, "nodeId": "n", "requestKind": "command", "prompt": "rm x",
-            "status": "waiting", "options": options
-        })
-    };
-    let question = |id: &str, own_words: bool, several: bool| {
-        json!({
-            "type": "user_input_request", "id": format!("i-{id}"), "threadId": lab.t3.thread(),
-            "requestId": id, "nodeId": "n", "status": "waiting",
-            "questions": [{
-                "id": "q", "header": "h", "question": "Erase it?",
-                "allowCustomAnswer": own_words, "multiSelect": several,
-                "options": [{ "label": "Yes", "description": "" }]
-            }]
-        })
-    };
-    let mut aside = request("r-aside", "user_input", false);
-    aside["responseCapability"] = json!({ "type": "message" });
-    let asked = [
-        (
-            request("r-note", "command", true),
-            approval("r-note", &["accept", "decline"]),
-        ),
-        (
-            request("r-form", "mcp-elicitation", false),
-            approval("r-form", &["accept", "decline"]),
-        ),
-        (
-            request("r-cancel", "command", true),
-            approval("r-cancel", &["accept", "cancel"]),
-        ),
-        (
-            request("r-words", "user_input", false),
-            question("r-words", true, false),
-        ),
-        (aside, question("r-aside", true, false)),
-        (
-            request("r-pick", "user_input", false),
-            question("r-pick", false, false),
-        ),
-        // None of several would be an answer too, and the owner never gave it.
-        (
-            request("r-none", "user_input", false),
-            question("r-none", false, true),
-        ),
-    ];
-    let mut answers = Vec::new();
-    for (n, (record, item)) in asked.into_iter().enumerate() {
-        if n == 6 {
-            // The turn before was stopped.
-            lab.t3.foreign(2, "running", &instance("lia"));
-        }
-        lab.t3.tell("runtime-request.updated", record);
-        lab.t3.tell("turn-item.updated", item);
-        let before = 2 + 1 + n;
-        lab.t3.until(|state| state.done.len() > before).await;
-        let answer = lab.t3.state().done[before].clone();
-        answers.push(answer);
-    }
-    let told: Vec<_> = answers
-        .iter()
-        .map(|a| {
-            (
-                a["type"].as_str(),
-                a["decision"].as_str(),
-                a["feedback"].is_string(),
-            )
-        })
-        .collect();
-    let respond = Some("runtime-request.respond");
-    assert_eq!(
-        told,
-        [
-            (respond, Some("decline"), true),
-            (respond, Some("decline"), false),
-            (respond, Some("cancel"), false),
-            (respond, None, false),
-            (Some("thread.user-input.dismiss"), None, false),
-            (Some("run.interrupt"), None, false),
-            (Some("run.interrupt"), None, false),
-        ]
-    );
-    let words = answers[3]["answers"]["q"].as_str().expect("own words");
-    assert!(words.contains("take it as a no"), "{words}");
-    owner.until_it("lia", BotActivity::Idle).await;
-    let said = clean(server.stop().await);
-    assert!(said.contains("bot lia: it asked its owner something (mcp-elicitation)"));
-    assert!(
-        !said.contains("rm x") && !said.contains("Erase it"),
-        "{said}"
-    );
-}
-
-/// A turn that waits for an answer nobody can give is stopped: one whose request cannot be read, or
-/// that never says what it asks, and one whose refusal T3 Code could not hand to the bot.
-#[tokio::test]
-async fn a_turn_that_would_wait_for_ever_is_stopped() {
-    let mut cases = tokio::task::JoinSet::new();
-    for case in [
-        "strange",
-        "nameless",
-        "silent",
-        "unconfirmed",
-        "must be answered",
-    ] {
-        cases.spawn(async move {
-            let lab = Lab::new().await;
-            let (server, mut owner) = lab.at_work().await;
-            let line = match case {
-                "strange" | "nameless" => {
-                    let mut strange = json!({ "status": "pending", "kind": { "new": 1 } });
-                    if case == "strange" {
-                        strange["id"] = json!("r");
-                    }
-                    lab.t3.tell("runtime-request.updated", strange);
-                    "it asked its owner something this program does not read"
-                }
-                "silent" => {
-                    let silent = request("r", "command", true);
-                    lab.t3.tell("runtime-request.updated", silent);
-                    "it asked its owner something (command) that takes no refusal"
-                }
-                "unconfirmed" => {
-                    let item = json!({
-                        "type": "error", "threadId": lab.t3.thread(), "runId": "run-1",
-                        "id": "turn-item:runtime-request-delivery-failure:r", "status": "failed",
-                        "failure": { "class": "provider_error", "message": "4711" }
-                    });
-                    lab.t3.tell("turn-item.updated", item);
-                    "T3 Code cannot say whether the bot learned that its request was refused"
-                }
-                _ => {
-                    let why = "This question needs an answer. Answer it or stop the turn.";
-                    let refuse = ("thread.user-input.dismiss".into(), vec![why.into()]);
-                    lab.t3.state().refuse.extend([refuse]);
-                    let mut asked = request("r", "user_input", false);
-                    asked["responseCapability"] = json!({ "type": "message" });
-                    lab.t3.tell("runtime-request.updated", asked);
-                    lab.t3.tell("turn-item.updated", json!({
-                        "type": "user_input_request", "id": "i", "threadId": lab.t3.thread(),
-                        "requestId": "r", "nodeId": "n", "status": "waiting",
-                        "questions": [{
-                            "id": "q", "header": "h", "question": "?", "allowCustomAnswer": true,
-                            "options": [{ "label": "Yes", "description": "" }]
-                        }]
-                    }));
-                    "it asked its owner something (user_input) that takes no refusal"
-                }
-            };
-            server.says(&format!("bot lia: {line}")).await;
-            owner.until_it("lia", BotActivity::Idle).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(interrupts(&lab), ["run-1"], "{case}");
-            // What the bot does next is not stopped for it.
-            owner.write("lia", "more").await;
-            lab.t3.until_asked(2).await;
-            lab.t3.run(2, "running");
-            owner.until_it("lia", BotActivity::Working).await;
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(interrupts(&lab), ["run-1"], "{case}");
-            let said = clean(server.stop().await);
-            assert!(!said.contains("4711"), "{said}");
-        });
-    }
-    while let Some(case) = cases.join_next().await {
-        case.expect("passed");
-    }
-}
-
-/// T3 Code says that a request takes notes, and then takes none. The refusal goes without one.
-#[tokio::test]
-async fn a_refusal_whose_note_is_not_taken_goes_without_it() {
-    let lab = Lab::new().await;
-    let (server, _owner) = lab.at_work().await;
-    let why = "Feedback requires a live approval that supports it and a decline decision.";
-    let respond = "runtime-request.respond";
-    lab.t3
-        .state()
-        .refuse
-        .insert(respond.into(), vec![why.to_owned()]);
-    lab.t3
-        .tell("runtime-request.updated", request("r", "command", true));
-    lab.t3.tell(
-        "turn-item.updated",
-        json!({
-            "type": "approval_request", "id": "i", "threadId": lab.t3.thread(),
-            "requestId": "r", "nodeId": "n", "requestKind": "command", "prompt": "rm x",
-            "status": "waiting", "options": [{ "decision": "decline", "label": "No" }]
-        }),
-    );
-    lab.t3
-        .until(|state| state.done.iter().any(|c| c["type"] == respond))
-        .await;
-    let answer = &lab.t3.done(respond)[0];
-    assert_eq!(answer["decision"], "decline");
-    assert!(answer["feedback"].is_null(), "{answer}");
-    assert_eq!(lab.t3.refused(respond), 1);
-    clean(server.stop().await);
-}
-
 // ---------- T3 Code comes and goes ----------
 
 #[tokio::test]
@@ -1795,19 +1574,7 @@ async fn kill_at(kind: &'static str, applied: bool) {
             owner.write("lia", "more").await;
             asked.push("more");
         } else {
-            // One that takes only its options is not answered: its turn is stopped.
-            let own_words = kind == "runtime-request.respond";
-            lab.t3
-                .tell("runtime-request.updated", request("r", "user_input", false));
-            let item = json!({
-                "type": "user_input_request", "id": "i", "threadId": lab.t3.thread(),
-                "requestId": "r", "nodeId": "n", "status": "waiting",
-                "questions": [{
-                    "id": "q", "header": "h", "question": "?", "allowCustomAnswer": own_words,
-                    "options": [{ "label": "Yes", "description": "" }]
-                }]
-            });
-            lab.t3.tell("turn-item.updated", item);
+            requests::asks_and_is_answered(&lab, &mut owner, kind).await;
         }
     }
     lab.t3.until(|state| state.holds).await;
@@ -1828,6 +1595,8 @@ async fn kill_at(kind: &'static str, applied: bool) {
     assert_eq!(done.len(), once, "{what}: {done:?}");
     assert_eq!(lab.t3.until_asked(1).await, asked, "{what}");
     assert_eq!(lab.t3.done("project.create").len(), 1, "{what}");
+    let mut owner = Owner::open(server.addr()).await;
+    assert_eq!(owner.waiting("lia").await, [], "{what}");
     lab.t3.thread();
     clean(server.stop().await);
 }

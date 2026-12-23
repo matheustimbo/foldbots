@@ -17,9 +17,12 @@ use tokio::process::{Child, Command as Program};
 
 use super::confined::{Bot, MODEL, private, tool, tool_at, write};
 use super::owner::{self, Owner, Said, Server, soon, whole};
+use super::turn::command;
 use super::turn::stage::*;
-use super::turn::{command, one_tool, questions};
 use super::*;
+
+#[path = "requests.rs"]
+mod requests;
 
 const BOT: &str = "green";
 const SCRIPT: &str = include_str!("../support/scripted_claude.sh");
@@ -706,47 +709,6 @@ async fn a_message_after_a_long_pause_is_answered() {
         owner.until_reads_just(BOT, &both).await;
         assert!(talk.sessions() > sessions, "the session never ended");
         owner.until_it(BOT, BotActivity::Done).await;
-        talk.finish(server).await;
-    })
-    .await;
-}
-
-/// What a bot in full access can still ask is refused, with word of it where one can be given, and
-/// its turn goes on.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs real T3 Code binaries, run: mise run contract"]
-async fn every_request_of_a_bot_is_refused_and_it_goes_on() {
-    each_binary(|bin| async move {
-        let (talk, server, mut owner) = Talk::start(&bin).await;
-        let rule = json!({ "decision_reason": "a rule of the owner" });
-        let mut steps = Vec::new();
-        for one in [
-            one_tool("tool", "Bash", &command("printf lab"), rule),
-            one_tool("ask", "AskUserQuestion", &questions(), json!({})),
-            vec![asks_as_app("app"), waits(), ends(None)],
-        ] {
-            steps.extend(one);
-            steps.pop();
-        }
-        steps.extend([says("n", "I went on without."), ends(None)]);
-        talk.play(&mut owner, "asks", &steps).await;
-        owner
-            .until_reads_just(BOT, &[Said::whole("I went on without.")])
-            .await;
-        owner.until_it(BOT, BotActivity::Done).await;
-        let [tool, ask, app] = &talk.answers()[..] else {
-            panic!("not three answers");
-        };
-        assert_eq!(tool["behavior"], "deny");
-        let why = tool["message"].as_str().unwrap_or_default();
-        assert!(why.contains("take it as a no"), "the bot was not told why");
-        for question in ["Which color?", "Which sizes?"] {
-            let answer = ask["updatedInput"]["answers"][question].as_str();
-            assert!(answer.unwrap_or_default().contains("take it as a no"));
-        }
-        assert_eq!(app["action"], "decline");
-        let said = server.said();
-        assert_eq!(said.matches("it asked its owner something").count(), 3);
         talk.finish(server).await;
     })
     .await;

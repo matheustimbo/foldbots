@@ -398,6 +398,7 @@ mod tests {
             "/f".into(),
             selection,
             "/p".into(),
+            crate::command::RuntimeMode::FullAccess,
         );
         let mut teller = Teller::new(reports, &place);
         let message = json!({

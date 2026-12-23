@@ -72,7 +72,7 @@ pub struct Thread {
     pub messages: Vec<Value>,
     /// A command or an agent of the bot runs in the background.
     pub background: bool,
-    requests: Vec<Value>,
+    pub requests: Vec<Value>,
     items: Vec<Value>,
     deleted: bool,
     /// The selection each queued turn moves the thread to when it begins.
@@ -269,6 +269,26 @@ impl T3 {
         command["threadId"] = json!(self.thread());
         command["commandId"] = json!(id);
         self.shared.command(&mut self.state(), &command)
+    }
+
+    /// What a restart does to the one thread: its turn is over, what a tool asked is too, and a
+    /// question waits on for no turn.
+    pub fn cut(&self, status: &str) {
+        let thread = self.thread();
+        let mut state = self.state();
+        let requests = state.threads[&thread].requests.clone();
+        for mut asked in requests {
+            if asked["kind"] == "user_input" && asked["status"] == "pending" {
+                asked["responseCapability"] = json!({ "type": "message" });
+                let kind = "runtime-request.updated";
+                self.shared.tell(&mut state, &thread, kind, asked);
+            }
+        }
+        self.shared.end_requests(&mut state, &thread, status);
+        if let Some(mut run) = state.threads[&thread].under_way().cloned() {
+            run["status"] = json!("cancelled");
+            self.shared.tell(&mut state, &thread, "run.updated", run);
+        }
     }
 
     /// Something of the one thread changed.
@@ -501,6 +521,9 @@ impl Shared {
             "queued-run.cancel" if !held.is_some_and(waits) => {
                 Some(format!("Run {} is not queued.", text("runId")))
             }
+            "runtime-request.respond" | "thread.user-input.dismiss" => {
+                held.and_then(|held| held.takes_no(command))
+            }
             _ => None,
         };
         if let Some(why) = why {
@@ -588,11 +611,7 @@ impl Shared {
                 self.begin_next(state, &thread);
             }
             "runtime-request.respond" | "thread.user-input.dismiss" => {
-                let requests = &state.threads[&thread].requests;
-                let asked = requests.iter().find(|r| r["id"] == command["requestId"]);
-                let mut asked = asked.expect("a request").clone();
-                asked["status"] = json!("resolved");
-                self.tell(state, &thread, "runtime-request.updated", asked);
+                self.answered(state, &thread, command);
             }
             kind => panic!("no such command: {kind}"),
         }
@@ -611,6 +630,86 @@ impl Shared {
         };
         run["status"] = json!("interrupted");
         self.tell(state, thread, "run.updated", run);
+        self.end_requests(state, thread, "cancelled");
+    }
+}
+
+impl Thread {
+    /// Why T3 Code takes no such answer, in its words.
+    fn takes_no(&self, command: &Value) -> Option<String> {
+        let dismiss = command["type"] == "thread.user-input.dismiss";
+        let id = command["requestId"].as_str().expect("an id");
+        let asked = self.requests.iter().find(|r| r["id"] == id);
+        let status = asked.map(|asked| asked["status"].as_str().expect("a status"));
+        let can = |what: &str| asked.map(|asked| asked["responseCapability"][what].clone());
+        match status {
+            Some("pending") if dismiss && can("type") != Some(json!("message")) => {
+                Some("This question needs an answer. Answer it or stop the turn.".into())
+            }
+            Some("pending")
+                if !command["feedback"].is_null()
+                    && can("supportsFeedback") != Some(json!(true)) =>
+            {
+                Some(
+                    "Feedback requires a live approval that supports it and a decline decision."
+                        .into(),
+                )
+            }
+            Some("pending") => None,
+            _ if dismiss => Some("This question has already been answered.".into()),
+            Some(status) => Some(format!("Runtime request {id} is {status}.")),
+            None => Some(format!("Runtime request {id} was not found.")),
+        }
+    }
+}
+
+/// What the contract suite pins of requests against the real one, in `contract/requests.rs`.
+impl Shared {
+    /// The request ends with the answer. A tool that is cancelled ends its turn, and the answers to
+    /// a question that waits for no turn begin one on the thread's own instance.
+    fn answered(&self, state: &mut State, thread: &str, command: &Value) {
+        let requests = &state.threads[thread].requests;
+        let asked = requests.iter().find(|r| r["id"] == command["requestId"]);
+        let mut asked = asked.expect("a request").clone();
+        asked["status"] = json!("resolved");
+        let dismiss = command["type"] == "thread.user-input.dismiss";
+        if dismiss {
+            asked["decision"] = json!("cancel");
+        }
+        for field in ["decision", "feedback", "answers"] {
+            if !command[field].is_null() {
+                asked[field] = command[field].clone();
+            }
+        }
+        let of_a_tool =
+            !["user_input", "mcp-elicitation"].contains(&asked["kind"].as_str().expect("a kind"));
+        let begins = !dismiss && asked["responseCapability"]["type"] == "message";
+        self.tell(state, thread, "runtime-request.updated", asked);
+        if of_a_tool && command["decision"] == "cancel" {
+            self.end_turn(state, thread, None);
+        }
+        if begins {
+            let held = &state.threads[thread];
+            let n = held.runs.len() + 1;
+            let run = json!({
+                "id": format!("run-{n}"), "threadId": thread, "status": "running",
+                "userMessageId": format!("answers-{n}"),
+                "providerInstanceId": held.about["modelSelection"]["instanceId"]
+            });
+            self.tell(state, thread, "run.updated", run);
+        }
+    }
+
+    /// The requests that wait for the turn end with it.
+    fn end_requests(&self, state: &mut State, thread: &str, status: &str) {
+        let requests = state.threads[thread].requests.clone();
+        for mut asked in requests {
+            let live = asked["responseCapability"]["type"] == "live";
+            if live && asked["status"] == "pending" {
+                asked["status"] = json!(status);
+                self.tell(state, thread, "runtime-request.updated", asked);
+            }
+        }
     }
 
     /// The first turn that waits and is not held begins by itself.

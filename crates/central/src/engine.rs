@@ -34,7 +34,9 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time, in the order the owner made them. The service
+    /// Each bot gets its deliveries one at a time: the answers in the order the owner gave them, and
+    /// then the messages in the order the owner wrote them. An answer passes the messages before it,
+    /// since one of those can wait for the very work that waits for the answer. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
@@ -49,7 +51,7 @@ pub struct EngineError;
 /// Something the owner did that a bot must learn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
-    /// Grows from one delivery to the next, and never names two.
+    /// Never names two deliveries. The later of two messages, or of two answers, has the greater.
     pub id: u64,
     pub bot: BotId,
     pub body: Body,

@@ -545,6 +545,34 @@ without one gave its instance nothing. (`a_turn_that_never_began_gave_its_instan
 
 A refusal is for ever under its id, so each later try goes under the next of the chain.
 
+### What the owner is asked
+
+(`contract/requests.rs`, each named test there)
+
+- The request's own item carries `runId`, the turn that asks. The record does not.
+  (`each_request_reaches_the_owner_and_each_answer_the_bot`) The connector shows a request only when
+  T3 Code names its turn so and that turn is on the bot's instance, whoever began it.
+  (`a_request_that_ends_elsewhere_leaves_the_app`)
+- No request of 0.1.17 is a change of files to the owner: the item of an edit has neither the change
+  nor its lines. It is shown as a permission, with the path as a claim.
+  (`each_request_reaches_the_owner_and_each_answer_the_bot`)
+- The text of an approval that is no command is the tool's name and its whole input, as
+  `WebFetch: {"url":…,"prompt":…}`; for an edit it is `Edit:` and the path. The app takes 200
+  characters of a permission, so a longer one, as most of `Agent` are, is refused and the bot is told.
+  (`each_request_reaches_the_owner_and_each_answer_the_bot`,
+  `a_bot_that_acts_at_once_can_ask_and_hears_why_not`)
+- `cancel` ends the turn of a tool, once Claude Code ends it. For a question and a server's form the
+  connector interrupts the turn, which ends the request as `cancelled`; `cancel` of a form would end
+  the form alone (read in the source). (`the_owner_stops_the_task_on_any_request`)
+- An answer that reaches T3 Code twice under its one id is one answer, also when T3 Code first reads it
+  after the connector died. (`a_request_outlives_the_server_and_its_answer_comes_once`)
+- **An approval is lost when T3 Code dies before it has it.** The card says that the owner approved,
+  the request is `expired`, and the tool never ran. The terminal says so.
+  (`an_approval_dies_with_t3_code`)
+- A question outlives T3 Code. Its answers begin a turn in the thread's own mode and on the thread's
+  own instance, so the connector sends them only while that is the bot's, and registered.
+  (`a_question_outlives_t3_code`)
+
 ### Where the text of a thread goes
 
 T3 Code gives a thread's text to an instance that no command of the connector named in these cases.

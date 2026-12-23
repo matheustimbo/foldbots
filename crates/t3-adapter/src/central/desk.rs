@@ -1,0 +1,475 @@
+//! The requests of one thread on their way to the owner, and the owner's answers on their way back.
+//!
+//! **Nothing here is the only place where something is known.** What waits is what T3 Code says waits,
+//! and what the owner was shown and answered is in the central service's store, by a key made from T3
+//! Code's id. So a start of either side asks both:
+//!
+//! | T3 Code | The store | Then |
+//! |---|---|---|
+//! | waits | never had it | the owner is asked |
+//! | waits | open | the card stays |
+//! | waits | ended: the owner answered | nothing is shown. The answer is on its way |
+//! | does not wait | open | the card closes, with the answer when T3 Code tells one |
+//! | does not wait | ended | nothing |
+//!
+//! Only a request of a turn on the bot's own instance comes here: see `follow.rs`.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use central::Reports;
+use central::engine::{Answer, Ask, Asked, Denial, Ended, Key, Refused, Report};
+use client_contract::{BotActivity, Refusal, RequestAnswer};
+use tokio::time::Instant;
+
+use super::answer;
+use super::ask;
+use super::ids::{self, Does};
+use super::link::{Link, Place, Trouble};
+use super::refuse::{self, Way, Why};
+use super::say::clean;
+use crate::ids::{RunId, RuntimeRequestId, ThreadId};
+use crate::requests::{
+    AnswerError, Ask as Asks, EndedRequest, PendingRequest, RequestKind, RequestRefusal,
+    RequestStatus, ResponseCapability,
+};
+use crate::turn::Tool;
+use crate::{T3Client, T3Error};
+
+/// How long a request may stay one the adapter does not read. What it asks can come after it. A
+/// request that reads waits for the owner as long as it takes.
+const UNREAD: Duration = Duration::from_secs(10);
+
+/// How many answers T3 Code may refuse before the turn is stopped.
+const TRIES: u32 = 5;
+
+/// What the desk works with.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    pub link: &'a Link,
+    pub client: &'a T3Client,
+    pub place: &'a Place,
+    pub thread: &'a ThreadId,
+    pub reports: &'a Reports,
+}
+
+/// A request of the bot that waits, with the tool that asks and the turn.
+pub(super) struct Waits<'a> {
+    pub request: &'a PendingRequest,
+    pub tool: Option<&'a Tool>,
+    pub run: RunId,
+    /// T3 Code says that this turn asks. It is else the turn under way, which is no reason to take
+    /// the request for the bot's.
+    pub named: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// The owner was not asked yet.
+    New,
+    /// The owner is asked.
+    Open,
+    /// The service has the owner's answer, and hands it over.
+    Answered,
+    Refusing(Why),
+    /// T3 Code took an answer, or takes none.
+    Over,
+}
+
+#[derive(Debug)]
+struct Case {
+    request: PendingRequest,
+    /// The tool as it stood when the request first read. What is told of it later, as that it was
+    /// cancelled, does not change what is asked.
+    tool: Option<Tool>,
+    run: RunId,
+    named: bool,
+    since: Instant,
+    stage: Stage,
+    /// The next attempt to tell T3 Code.
+    n: u32,
+    /// T3 Code takes no note with this one.
+    plain: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Desk {
+    cases: HashMap<RuntimeRequestId, Case>,
+    /// What is still to be told of requests that ended. The service knows which of them it shows.
+    ending: Vec<(Key, Ended)>,
+    /// How the requests that no longer wait ended, as far as T3 Code told since the connection.
+    past: HashMap<Key, (RequestStatus, Ended)>,
+    /// The cards from before this connection were compared with what waits.
+    compared: bool,
+}
+
+/// What T3 Code said to an answer.
+enum Heard {
+    Taken,
+    /// The request no longer waits.
+    Gone,
+    /// It takes none of what was tried.
+    Never,
+}
+
+impl Desk {
+    /// Takes a request that no longer waits.
+    pub fn ended(&mut self, thread: &ThreadId, request: EndedRequest) {
+        let key = ids::request(thread, &request.id);
+        let question = request.kind == RequestKind::UserInput;
+        let given = request.answer.as_ref();
+        let given = given.and_then(|answer| answer::given(answer, question));
+        let how = given.map_or(Ended::Withdrawn, Ended::Answered);
+        if self.cases.remove(&request.id).is_some() {
+            self.ending.push((key.clone(), how.clone()));
+        }
+        self.past.insert(key, (request.status, how));
+    }
+
+    /// What the bot does while it waits for the owner. T3 Code says of its turn that it runs. A
+    /// question the bot does not wait on is told only while it does nothing else.
+    pub fn activity(&self, at_work: bool) -> Option<BotActivity> {
+        let aside =
+            |case: &Case| *case.request.response_capability() == ResponseCapability::Message;
+        let open = self.cases.values().filter(|case| case.stage == Stage::Open);
+        let waits = open.filter(|case| !at_work || !aside(case));
+        let question = |case: &Case| *case.request.kind() == RequestKind::UserInput;
+        waits
+            .map(|case| match question(case) {
+                true => BotActivity::Asking,
+                false => BotActivity::AwaitingApproval,
+            })
+            .min_by_key(|activity| *activity == BotActivity::Asking)
+    }
+
+    /// Asks the owner what is new, closes the cards of what ended, and refuses what cannot be shown.
+    pub async fn attend(&mut self, at: &At<'_>, waiting: &[Waits<'_>]) -> Result<(), Trouble> {
+        let waits = |id: &RuntimeRequestId| waiting.iter().any(|w| w.request.id() == id);
+        let gone: Vec<_> = self.cases.extract_if(|id, _| !waits(id)).collect();
+        for (id, _) in gone {
+            // T3 Code no longer lists it, and did not say how it ended.
+            let key = ids::request(at.thread, &id);
+            self.ending.push((key, Ended::Withdrawn));
+        }
+        if !self.compared && !self.compare(at, waiting).await {
+            return Ok(());
+        }
+        self.close(at).await;
+        for Waits {
+            request,
+            tool,
+            run,
+            named,
+        } in waiting
+        {
+            let case = self.cases.entry(request.id().clone());
+            let case = case.or_insert_with(|| Case {
+                request: (*request).clone(),
+                tool: tool.cloned(),
+                run: run.clone(),
+                named: *named,
+                since: Instant::now(),
+                stage: Stage::New,
+                n: 1,
+                plain: false,
+            });
+            if case.request != **request {
+                if *case.request.ask() == Asks::Unread {
+                    case.tool = tool.cloned();
+                }
+                case.request = (*request).clone();
+                (case.run, case.named) = (run.clone(), *named);
+                if matches!(case.stage, Stage::Open | Stage::Answered) {
+                    case.ask(at).await;
+                }
+            }
+            if case.stage == Stage::New {
+                case.ask(at).await;
+            }
+            if let Stage::Refusing(why) = case.stage {
+                case.refuse(at, why).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds the cards of what no longer waits. `false` when the service cannot say now.
+    async fn compare(&mut self, at: &At<'_>, waiting: &[Waits<'_>]) -> bool {
+        let Ok(open) = at.reports.open_requests(&at.place.bot).await else {
+            return false;
+        };
+        let waiting: Vec<_> = waiting
+            .iter()
+            .map(|w| ids::request(at.thread, w.request.id()))
+            .collect();
+        for key in open.into_iter().filter(|key| !waiting.contains(key)) {
+            let how = self.past.get(&key).map(|(_, how)| how.clone());
+            self.ending.push((key, how.unwrap_or(Ended::Withdrawn)));
+        }
+        self.compared = true;
+        true
+    }
+
+    /// Closes the cards of requests that ended. What the service does not take now stays.
+    async fn close(&mut self, at: &At<'_>) {
+        for (key, how) in std::mem::take(&mut self.ending) {
+            if close(at, &key, &how).await == Err(Refused::Unavailable) {
+                self.ending.push((key, how));
+            }
+        }
+    }
+
+    /// Hands T3 Code the owner's answer. `false` when it must come again later. An answer that comes
+    /// again goes under the same id, so T3 Code has it once.
+    pub async fn answer(
+        &mut self,
+        at: &At<'_>,
+        key: &Key,
+        answer: &Answer,
+    ) -> Result<bool, Trouble> {
+        if !self.compared {
+            return Ok(false);
+        }
+        let mut cases = self.cases.iter_mut();
+        let Some((_, case)) = cases.find(|(id, _)| ids::request(at.thread, id) == *key) else {
+            if self
+                .past
+                .get(key)
+                .is_some_and(|past| !came_of(past, answer))
+            {
+                at.place.say(LATE);
+            }
+            return Ok(true);
+        };
+        match case.stage {
+            Stage::New => return Ok(false),
+            Stage::Refusing(_) | Stage::Over => return Ok(true),
+            Stage::Open | Stage::Answered => {}
+        }
+        if !case.may_go(at).await? {
+            return Ok(false);
+        }
+        case.stage = Stage::Answered;
+        case.answer(at, answer).await?;
+        Ok(true)
+    }
+}
+
+/// What the terminal says of an answer that came after T3 Code had ended the request.
+const LATE: &str = "your answer came after its request was over in T3 Code, so nothing came of it";
+
+/// Whether the request ended as this answer has it.
+fn came_of((status, how): &(RequestStatus, Ended), answer: &Answer) -> bool {
+    let given = match how {
+        Ended::Answered(given) if *status == RequestStatus::Resolved => Some(given),
+        _ => None,
+    };
+    match answer {
+        // Both end a request in more than one way.
+        Answer::CancelTask | Answer::Dismiss => true,
+        Answer::ApproveOnce => given == Some(&RequestAnswer::ApproveOnce),
+        Answer::ApproveForSession => given == Some(&RequestAnswer::ApproveForSession),
+        Answer::Deny | Answer::DenyWithNote(_) => {
+            matches!(
+                given,
+                Some(RequestAnswer::Deny | RequestAnswer::DenyWithNote)
+            )
+        }
+        Answer::Reply(_) => given == Some(&RequestAnswer::Reply),
+    }
+}
+
+/// Closes every card of a bot whose thread is gone.
+pub(super) async fn close_all(place: &Place, reports: &Reports) -> Result<(), Refused> {
+    for request in reports.open_requests(&place.bot).await? {
+        let how = Ended::Withdrawn;
+        let ended = Report::RequestEnded { request, how };
+        match reports.report(&place.bot, ended).await {
+            Err(Refused::Unavailable) => return Err(Refused::Unavailable),
+            _ => continue,
+        }
+    }
+    Ok(())
+}
+
+async fn close(at: &At<'_>, key: &Key, how: &Ended) -> Result<(), Refused> {
+    let report = Report::RequestEnded {
+        request: key.clone(),
+        how: how.clone(),
+    };
+    at.reports.report(&at.place.bot, report).await
+}
+
+/// Whether the owner was asked this once: the service holds it, open or not.
+pub(super) async fn was_shown(at: &At<'_>, request: &RuntimeRequestId) -> bool {
+    let key = ids::request(at.thread, request);
+    close(at, &key, &Ended::Withdrawn).await != Err(Refused::Unknown)
+}
+
+impl Case {
+    fn key(&self, at: &At<'_>) -> Key {
+        ids::request(at.thread, self.request.id())
+    }
+
+    /// Asks the owner, or finds why not. Asking again the same changes nothing.
+    async fn ask(&mut self, at: &At<'_>) {
+        let read = self.named && *self.request.ask() != Asks::Unread;
+        if !read {
+            if self.since.elapsed() >= UNREAD {
+                self.turn_down(at, Why::Unread).await;
+            }
+            return;
+        }
+        let channel = &at.place.channel;
+        let key = self.key(at);
+        let asked = ask::ask(&self.request, self.tool.as_ref(), key, channel);
+        let asked = match asked {
+            Ok(asked) => asked,
+            Err(why) => return self.turn_down(at, why).await,
+        };
+        let mut taken = show(at, asked.clone()).await;
+        let reused = Err(Refused::Denied(Denial::KeyReused));
+        if taken == reused && asked.refusals.contains(&Refusal::Dismiss) {
+            // T3 Code let the question be put aside only after a restart of its own. The card is from
+            // before, and says the same but for that.
+            let refusals = asked.refusals.into_iter();
+            let refusals = refusals.filter(|refusal| *refusal != Refusal::Dismiss);
+            let before = Asked {
+                refusals: refusals.collect(),
+                ..asked
+            };
+            taken = show(at, before).await;
+        }
+        match taken {
+            Ok(()) => self.stage = Stage::Open,
+            Err(Refused::Ended) => self.stage = Stage::Answered,
+            // Asked again when something happens, or at the next look.
+            Err(Refused::Unavailable) => {}
+            Err(Refused::Full) => self.turn_down(at, Why::Full).await,
+            Err(Refused::Denied(denial)) => self.turn_down(at, Why::Denied(denial)).await,
+            Err(_) => self.turn_down(at, Why::Unread).await,
+        }
+    }
+
+    /// The request will be refused, and a card of it closes first.
+    async fn turn_down(&mut self, at: &At<'_>, why: Why) {
+        close(at, &self.key(at), &Ended::Withdrawn).await.ok();
+        self.stage = Stage::Refusing(why);
+        (self.n, self.plain) = (1, false);
+    }
+
+    async fn refuse(&mut self, at: &At<'_>, why: Why) -> Result<(), Trouble> {
+        let note = why.note();
+        let what = clean(self.request.kind().as_str());
+        let way = |case: &Self| Ok(refuse::way(&case.request, &note, case.plain));
+        let end = match self.tell(at, Does::Refuse, way).await? {
+            Heard::Gone => None,
+            Heard::Taken => Some("so it was refused, and the bot was told so"),
+            Heard::Never if self.stop(at).await? => {
+                Some("and it takes no refusal, so its turn was stopped")
+            }
+            // No turn waits for it, so there is none to end.
+            Heard::Never if self.request.dismiss().is_ok() => {
+                Some("and it takes no refusal, so it waits in its thread in T3 Code")
+            }
+            Heard::Never => return Ok(()),
+        };
+        self.stage = Stage::Over;
+        let Some(end) = end else { return Ok(()) };
+        // One that still waits comes again with each connection.
+        let about = format!("refusal {}", self.key(at).as_str());
+        let line = match why {
+            Why::Untakable => {
+                format!("T3 Code did not take your answer to what it asked ({what}), {end}")
+            }
+            _ => format!(
+                "it asked its owner something ({what}) that the app does not show: {}, {end}",
+                why.reason()
+            ),
+        };
+        at.place.tell_once(about, &line);
+        Ok(())
+    }
+
+    /// Whether an answer may reach T3 Code now. One to a question that waits for no turn begins a
+    /// turn, on whatever instance the thread is on.
+    async fn may_go(&self, at: &At<'_>) -> Result<bool, Trouble> {
+        if *self.request.response_capability() != ResponseCapability::Message {
+            return Ok(true);
+        }
+        at.link.runs_here(at.client, at.place, at.thread).await
+    }
+
+    async fn answer(&mut self, at: &At<'_>, answer: &Answer) -> Result<(), Trouble> {
+        let way = |case: &Self| answer::way(&case.request, answer, case.plain);
+        let stops = *answer == Answer::CancelTask;
+        // T3 Code ends no turn with a question that waits for none.
+        let aside = self.request.dismiss().is_ok();
+        match self.tell(at, Does::Answer, way).await? {
+            Heard::Gone => at.place.say(LATE),
+            Heard::Taken if !stops || !aside => {}
+            Heard::Taken | Heard::Never if stops => {
+                self.stop(at).await?;
+            }
+            Heard::Taken => {}
+            Heard::Never => {
+                self.stage = Stage::Refusing(Why::Untakable);
+                (self.n, self.plain) = (1, false);
+                return Ok(());
+            }
+        }
+        self.stage = Stage::Over;
+        Ok(())
+    }
+
+    /// Ends the turn that asks, and no other. `false` when T3 Code refuses, as when it is over.
+    async fn stop(&self, at: &At<'_>) -> Result<bool, Trouble> {
+        let of = self.key(at);
+        let ended = at
+            .link
+            .interrupt(at.client, at.place, at.thread, &self.run, of.as_str());
+        ended.await
+    }
+
+    /// Tells T3 Code what `way` says, each try under the next id once T3 Code refused one.
+    async fn tell(
+        &mut self,
+        at: &At<'_>,
+        does: Does,
+        way: impl Fn(&Self) -> Result<Way, AnswerError>,
+    ) -> Result<Heard, Trouble> {
+        let first = ids::command(does, self.key(at).as_str());
+        while self.n <= TRIES {
+            let id = ids::attempt(&first, self.n);
+            let sent = match way(self) {
+                Ok(Way::Respond(answer)) => at.client.call(answer.with_command_id(id)).await,
+                Ok(Way::PutAside(dismiss)) => at.client.call(dismiss.with_command_id(id)).await,
+                Ok(Way::Stop) | Err(_) => return Ok(Heard::Never),
+            };
+            let Err(error) = sent else {
+                return Ok(Heard::Taken);
+            };
+            match RequestRefusal::read(&error) {
+                Some(
+                    RequestRefusal::Ended(_)
+                    | RequestRefusal::NotFound
+                    | RequestRefusal::NotWaiting
+                    | RequestRefusal::ThreadNotFound,
+                ) => return Ok(Heard::Gone),
+                Some(RequestRefusal::NeedsAnswer) => return Ok(Heard::Never),
+                Some(RequestRefusal::FeedbackNotTaken) => self.plain = true,
+                Some(RequestRefusal::RefusedBefore) => {}
+                None if matches!(error, T3Error::Rejected { .. }) => {}
+                None => return Err(Trouble::of("the answer to a request", &error)),
+            }
+            self.n += 1;
+        }
+        Ok(Heard::Never)
+    }
+}
+
+async fn show(at: &At<'_>, asked: Asked) -> Result<(), Refused> {
+    debug_assert!(!matches!(asked.ask, Ask::ChangeFiles { .. }));
+    let report = Report::Asked(Box::new(asked));
+    at.reports.report(&at.place.bot, report).await
+}

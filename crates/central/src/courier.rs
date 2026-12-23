@@ -108,6 +108,21 @@ impl Reports {
         answered.await.map_err(|_| Refused::Unavailable)
     }
 
+    /// The bot's requests that are open: neither the owner nor the engine ended them. An engine that
+    /// starts, or lost sight of a bot, compares them with what the bot still waits for, and reports the
+    /// others as [`Report::RequestEnded`]: nothing else closes them. The same holds for this as for
+    /// [`message`](Self::message): it changes nothing, and races with a report that has no answer yet.
+    pub async fn open_requests(&self, bot: &BotId) -> Result<Vec<Key>, Refused> {
+        let gate = self.bots.get(bot).ok_or(Refused::Unknown)?;
+        let room = gate.room.clone().acquire_owned().await;
+        let place = room.map_err(|_| Refused::Unavailable)?;
+        let (answer, answered) = oneshot::channel();
+        let job = Job::OpenRequests(bot.clone(), place, answer);
+        let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
+        queued.map_err(|_| Refused::Unavailable)?;
+        answered.await.map_err(|_| Refused::Unavailable)
+    }
+
     /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
     /// the core is bounded, and so is what one report costs it.
     fn within_size(&self, report: Report) -> Result<Report, Refused> {
@@ -134,7 +149,8 @@ impl Reports {
     }
 }
 
-/// Hands one bot's deliveries over, one at a time and in order, for as long as the service runs.
+/// Hands one bot's deliveries over, one at a time and in the order [`Engine::deliver`] says, for as
+/// long as the service runs.
 pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: BotId) {
     let Some(served) = shared.served.get(&bot) else {
         return;
