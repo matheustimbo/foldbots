@@ -18,9 +18,9 @@ use client_contract::{
     BotTrouble, Channel, Cheek, Command, CommandEnvelope, CommandRejection, ComputerState,
     Decision, Device, DeviceLinkEnding, DeviceWay, EntryRefusal, EntryRefused, Event,
     EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
-    Look, Message, MessageState, Mouth, Publishes, Refusal, RemovedBot, Reply, ReplyEnvelope,
-    RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary, Resolution, Shape,
-    Strength, SuspendReason, TaskState, Temperament,
+    Look, Message, MessageState, Mouth, Publishes, Refusal, RemovedBot, RemovedBotNotice, Reply,
+    ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary,
+    Resolution, Shape, Strength, SuspendReason, TaskState, Temperament,
 };
 use serde_json::{Map, Value};
 
@@ -74,6 +74,7 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::ResumeBot(_) => "resumeBot".into(),
         Command::RemoveBot(_) => "removeBot".into(),
         Command::ReadRemovedBots(_) => "readRemovedBots".into(),
+        Command::ReadRemovedBotNotices(_) => "readRemovedBotNotices".into(),
         Command::MakeChannel(_) => "makeChannel".into(),
         Command::EditChannel(_) => "editChannel".into(),
         Command::RemoveChannel(_) => "removeChannel".into(),
@@ -140,6 +141,8 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(state.devices.iter().flat_map(|d| d.iter()).map(device));
             let removed = state.removed_bots.iter().flat_map(|r| r.iter());
             words.extend(removed.map(removed_bot));
+            let notices = state.removed_bot_notices.iter().flat_map(|n| n.iter());
+            words.extend(notices.map(removed_bot_notice));
             words.extend(state.computer.as_ref().map(computer));
             words.extend(state.abilities.iter().flat_map(|a| a.iter()).map(ability));
             words.join(" ")
@@ -162,6 +165,8 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
                 let request = with_kind("request", &ended.request);
                 format!("{request} {}", resolution(&ended.resolution))
             }));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
             words.join(" ")
         }
         Reply::DevicesRemoved(_) => "devicesRemoved".into(),
@@ -190,6 +195,11 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         Reply::RemovedBotsRead(read) => {
             let mut words = vec!["removedBotsRead".to_string()];
             words.extend(read.removed_bots.iter().map(removed_bot));
+            words.join(" ")
+        }
+        Reply::RemovedBotNoticesRead(read) => {
+            let mut words = vec!["removedBotNoticesRead".to_string()];
+            words.extend(read.notices.iter().map(removed_bot_notice));
             words.join(" ")
         }
         Reply::ChannelMade(_) => "channelMade".into(),
@@ -272,6 +282,10 @@ fn removed_bot(bot: &RemovedBot) -> String {
         None => "-".into(),
     };
     format!("removed {} {last}", look(&bot.look))
+}
+
+fn removed_bot_notice(of: &RemovedBotNotice) -> String {
+    format!("notice {}", look(&of.bot.look))
 }
 
 fn folder_choice(choice: &FolderChoice) -> String {
@@ -615,6 +629,7 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::MadeInFile => "madeInFile".into(),
         CommandRejection::TooMany => "tooMany".into(),
         CommandRejection::WaitingFull => "waitingFull".into(),
+        CommandRejection::NoticesFull => "noticesFull".into(),
         CommandRejection::SpaceNotEmpty => "spaceNotEmpty".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),

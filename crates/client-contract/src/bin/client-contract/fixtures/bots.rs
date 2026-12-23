@@ -132,19 +132,75 @@ fn edit(bot: &str) -> EditBot {
 
 fn notice() -> FolderNotice {
     FolderNotice {
+        notice_id: FolderNoticeId("notice_1".into()),
         client_id: ClientId("cl_phone".into()),
         device_name: text("Safari on iPhone"),
         folder_name: FolderName("cartazes".into()),
         at: at("09:30:00"),
+        waiting: 0,
     }
 }
 
-fn longest_notice() -> FolderNotice {
+fn longest_notice(n: usize) -> FolderNotice {
     FolderNotice {
+        notice_id: FolderNoticeId(longest_id("notice", n)),
         client_id: ClientId(longest_id("cl", 0)),
         device_name: longest(),
         folder_name: longest_name(),
         at: longest_time(),
+        waiting: u32::MAX,
+    }
+}
+
+/// A page of a channel's requests that ended, one of each of these bots.
+fn ended_by(bots: Vec<RemovedBot>) -> Reply {
+    let asked = |(n, bot): (usize, &RemovedBot)| EndedRequest {
+        request: RequestSummary {
+            request_id: BotRequestId(format!("req_{n}")),
+            bot_id: bot.bot_id.clone(),
+            channel_id: channel_id("ch_team"),
+            opened_at: at("09:15:00"),
+            title: text("May I run this command?"),
+            summary: ClaimedSummary("Run the tests".into()),
+            kind: Some(RequestKind::RunCommand),
+            place: Some(RequestPlace { after: None }),
+        },
+        resolution: Resolution::TaskCancelled,
+    };
+    Reply::EndedRequestsRead(EndedRequestsRead {
+        position: Uint64(158),
+        channel_id: channel_id("ch_team"),
+        requests: list(bots.iter().enumerate().map(asked).collect()),
+        has_older: false,
+        removed_bots: Some(list(bots.iter().map(face).collect())),
+    })
+}
+
+/// The notice of a bot that was removed, as it travels apart from the bot.
+fn apart(bot: &RemovedBot) -> RemovedBotNotice {
+    RemovedBotNotice {
+        bot: face(bot),
+        notice: bot.folder_notice.clone().expect("a notice"),
+    }
+}
+
+/// As many as a list of `count` takes, the last with every string at its bound.
+fn notices_up_to(count: usize) -> Vec<RemovedBotNotice> {
+    let short = |n| RemovedBotNotice {
+        bot: face(&short_removed(n)),
+        notice: FolderNotice {
+            notice_id: FolderNoticeId(longest_id("notice", n)),
+            ..notice()
+        },
+    };
+    let last = apart(&longest_removed(count - 1));
+    (0..count - 1).map(short).chain([last]).collect()
+}
+
+fn seen(bot: &str, notice: &str) -> SeenNotice {
+    SeenNotice {
+        bot_id: bot_id(bot),
+        notice_id: FolderNoticeId(notice.into()),
     }
 }
 
@@ -209,6 +265,21 @@ fn fofa() -> RemovedBot {
     }
 }
 
+/// One removed before those a state holds, with a notice that others wait behind.
+fn vela() -> RemovedBot {
+    RemovedBot {
+        bot_id: bot_id("bot_vela"),
+        name: text("Vela"),
+        channel_id: channel_id("ch_vela"),
+        folder_notice: Some(FolderNotice {
+            notice_id: FolderNoticeId("notice_2".into()),
+            waiting: 3,
+            ..notice()
+        }),
+        ..gota()
+    }
+}
+
 fn longest_removed(n: usize) -> RemovedBot {
     RemovedBot {
         bot_id: BotId(longest_id("bot", n)),
@@ -226,7 +297,7 @@ fn longest_removed(n: usize) -> RemovedBot {
             sent_at: longest_time(),
             text: longest(),
         }),
-        folder_notice: Some(longest_notice()),
+        folder_notice: Some(longest_notice(n)),
     }
 }
 
@@ -288,6 +359,8 @@ fn empty_state() -> StateRead {
         spaces: Some(list(spaces())),
         removed_bots: Some(list(vec![])),
         older_removed_bots: Some(false),
+        removed_bot_notices: Some(list(vec![])),
+        older_removed_bot_notices: Some(false),
         had_bots: Some(false),
         computer: Some(ComputerState::Reachable),
         abilities: Some(list(vec![])),
@@ -510,14 +583,33 @@ fn commands() -> Vec<Fixture> {
             "cmd_notice_bots",
             &[],
             Command::NoticeBots(NoticeBots {
-                bot_ids: list(vec![bot_id("bot_pipa"), bot_id("bot_gota")]),
+                notices: list(vec![
+                    seen("bot_pipa", "notice_1"),
+                    seen("bot_gota", "notice_4"),
+                ]),
             }),
         ),
         command(
             "cmd_notice_bots_bounds",
             &[LengthBounds],
             Command::NoticeBots(NoticeBots {
-                bot_ids: list((0..BOTS_MAX).map(|n| BotId(longest_id("bot", n))).collect()),
+                notices: list(
+                    (0..BOTS_MAX)
+                        .map(|n| seen(&longest_id("bot", n), &longest_id("notice", n)))
+                        .collect(),
+                ),
+            }),
+        ),
+        command(
+            "cmd_read_removed_bot_notices",
+            &[Absent],
+            Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }),
+        ),
+        command(
+            "cmd_read_removed_bot_notices_older",
+            &[LengthBounds],
+            Command::ReadRemovedBotNotices(ReadRemovedBotNotices {
+                before: Some(BotId(longest_id("bot", 0))),
             }),
         ),
         command(
@@ -713,7 +805,7 @@ fn events() -> Vec<Fixture> {
                 bot_id: BotId(longest_id("bot", 0)),
                 space_id: Some(SpaceId(longest_id("sp", 0))),
                 trouble: Some(BotTrouble::Unknown(longest_value())),
-                folder_notice: Some(longest_notice()),
+                folder_notice: Some(longest_notice(0)),
                 ..pipa_made()
             }),
         ),
@@ -766,7 +858,13 @@ fn events() -> Vec<Fixture> {
             148,
             Event::BotRemoved(BotRemoved { bot: gota() }),
         ),
-        // Again, once a device dismissed its notice.
+        // Again, once a device dismissed a notice: the next comes, and then none.
+        event(
+            "evt_bot_removed_next_notice",
+            &[],
+            149,
+            Event::BotRemoved(BotRemoved { bot: vela() }),
+        ),
         event(
             "evt_bot_removed_notice_dismissed",
             &[Absent],
@@ -864,6 +962,8 @@ fn replies() -> Vec<Fixture> {
                 channels: list(vec![team()]),
                 removed_bots: Some(list(vec![fofa(), gota()])),
                 older_removed_bots: Some(true),
+                removed_bot_notices: Some(list(vec![apart(&vela())])),
+                older_removed_bot_notices: Some(true),
                 had_bots: Some(true),
                 computer: Some(ComputerState::Unreachable),
                 abilities: Some(list(abilities())),
@@ -877,6 +977,8 @@ fn replies() -> Vec<Fixture> {
             Reply::StateRead(StateRead {
                 spaces: Some(list(most_spaces())),
                 removed_bots: Some(list(removed_up_to(REMOVED_BOTS_MAX))),
+                removed_bot_notices: Some(list(notices_up_to(REMOVED_BOT_NOTICES_MAX))),
+                older_removed_bot_notices: Some(true),
                 computer: Some(ComputerState::Unknown(longest_value())),
                 abilities: Some(list(longest_abilities())),
                 ..empty_state()
@@ -911,6 +1013,18 @@ fn replies() -> Vec<Fixture> {
                     .map(|n| face(&longest_removed(n)))
                     .collect(),
             ),
+        ),
+        reply(
+            "rpl_ended_requests_read_by_removed_bots",
+            &[Absent],
+            "cmd_read_ended_requests_newest",
+            ended_by(vec![gota(), fofa()]),
+        ),
+        reply(
+            "rpl_ended_requests_read_by_removed_bots_bounds",
+            &[LengthBounds, UnknownEnumValue],
+            "cmd_read_ended_requests_newest",
+            ended_by((0..PAGE_REMOVED_BOTS_MAX).map(longest_removed).collect()),
         ),
         reply(
             "rpl_folders_read",
@@ -1025,6 +1139,26 @@ fn replies() -> Vec<Fixture> {
             }),
         ),
         reply(
+            "rpl_removed_bot_notices_read",
+            &[],
+            "cmd_read_removed_bot_notices",
+            Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                position: Uint64(159),
+                notices: list(vec![apart(&vela()), apart(&gota())]),
+                has_older: false,
+            }),
+        ),
+        reply(
+            "rpl_removed_bot_notices_read_bounds",
+            &[LengthBounds, UnknownEnumValue],
+            "cmd_read_removed_bot_notices_older",
+            Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                position: Uint64(160),
+                notices: list(notices_up_to(REMOVED_BOT_NOTICES_PAGE_MAX)),
+                has_older: true,
+            }),
+        ),
+        reply(
             "rpl_channel_made",
             &[],
             "cmd_make_channel",
@@ -1089,6 +1223,11 @@ fn refusals() -> Vec<Fixture> {
             "rpl_rejected_waiting_full",
             "cmd_post_message_to_one",
             WaitingFull,
+        ),
+        rejected(
+            "rpl_rejected_notices_full",
+            "cmd_edit_bot_whole",
+            NoticesFull,
         ),
         rejected(
             "rpl_rejected_space_not_empty",

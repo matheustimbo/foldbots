@@ -562,6 +562,10 @@ fn an_older_client_takes_the_largest_page_of_ended_requests() {
     });
     let ended =
         json!({ "request": request, "resolution": { "by": value, "n": "n".repeat(left - 1) } });
+    let look = json!({ "shape": value, "color": value, "eyes": value, "mouth": value, "cheek": value, "temperament": value });
+    let face = json!({
+        "botId": id, "name": "n".repeat(bounds::BOT_NAME_MAX), "job": "j".repeat(bounds::BOT_JOB_MAX), "look": look,
+    });
     let page = |kind: &str| {
         let reply = json!({
             "type": kind,
@@ -569,6 +573,7 @@ fn an_older_client_takes_the_largest_page_of_ended_requests() {
             "channelId": id,
             "requests": vec![ended.clone(); bounds::ENDED_REQUESTS_MAX],
             "hasOlder": true,
+            "removedBots": vec![face.clone(); bounds::PAGE_REMOVED_BOTS_MAX],
         });
         json!({ "commandId": id, "at": "2026-12-19T10:00:00.123456789Z", "reply": reply })
     };

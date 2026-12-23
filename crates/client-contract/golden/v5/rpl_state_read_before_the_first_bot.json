@@ -21,6 +21,8 @@
     ],
     "removedBots": [],
     "olderRemovedBots": false,
+    "removedBotNotices": [],
+    "olderRemovedBotNotices": false,
     "hadBots": false,
     "computer": "reachable",
     "abilities": [

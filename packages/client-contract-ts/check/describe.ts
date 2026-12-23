@@ -41,6 +41,7 @@ import {
   type Publishes,
   type Refusal,
   type RemovedBot,
+  type RemovedBotNotice,
   type ReplyEnvelope,
   type RequestAnswer,
   type RequestDetail,
@@ -93,6 +94,7 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "resumeBot":
     case "removeBot":
     case "readRemovedBots":
+    case "readRemovedBotNotices":
     case "makeChannel":
     case "editChannel":
     case "removeChannel":
@@ -186,6 +188,7 @@ export function describeReply(envelope: ReplyEnvelope): string {
         away(reply.away),
         ...(reply.devices ?? []).map(device),
         ...(reply.removedBots ?? []).map(removedBot),
+        ...(reply.removedBotNotices ?? []).map(removedBotNotice),
         ...(reply.computer === undefined ? [] : [computer(reply.computer)]),
         ...(reply.abilities ?? []).map(ability),
       ].join(" ");
@@ -197,8 +200,10 @@ export function describeReply(envelope: ReplyEnvelope): string {
       return `botSettingsRead ${settings(reply.settings)}`;
     case "removedBotsRead":
       return ["removedBotsRead", ...reply.removedBots.map(removedBot)].join(" ");
+    case "removedBotNoticesRead":
+      return ["removedBotNoticesRead", ...reply.notices.map(removedBotNotice)].join(" ");
     case "endedRequestsRead":
-      return ["endedRequestsRead", ...reply.requests.map((r) => `${withKind("request", r.request)} ${resolution(r.resolution)}`)].join(" ");
+      return ["endedRequestsRead", ...reply.requests.map((r) => `${withKind("request", r.request)} ${resolution(r.resolution)}`), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "requestRead":
       return `requestRead ${reply.approvalToken} ${request(reply.request)}`;
     case "commandRejected":
@@ -288,6 +293,8 @@ function bot(value: Bot): string {
 function removedBot({ look: face, lastMessage }: RemovedBot): string {
   return `removed ${look(face)} ${lastMessage === null ? "-" : author(lastMessage.author)}`;
 }
+
+const removedBotNotice = ({ bot: { look: face } }: RemovedBotNotice): string => `notice ${look(face)}`;
 
 function folderChoice(value: FolderChoice): string {
   switch (value.kind) {
@@ -709,6 +716,7 @@ function rejection(value: CommandRejection): string {
     case "madeInFile":
     case "tooMany":
     case "waitingFull":
+    case "noticesFull":
     case "spaceNotEmpty":
       return value;
     default:

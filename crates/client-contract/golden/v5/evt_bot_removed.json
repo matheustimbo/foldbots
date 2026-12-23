@@ -28,10 +28,12 @@
         "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
       },
       "folderNotice": {
+        "noticeId": "notice_1",
         "clientId": "cl_phone",
         "deviceName": "Safari on iPhone",
         "folderName": "cartazes",
-        "at": "2026-12-23T09:30:00Z"
+        "at": "2026-12-23T09:30:00Z",
+        "waiting": 0
       }
     }
   }

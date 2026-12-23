@@ -265,7 +265,7 @@ fn takes(command: &Command) -> Option<Vec<Ability>> {
         Command::MakeSpace(_) | Command::RenameSpace(_) | Command::RemoveSpace(_) => {
             vec![Ability::Spaces]
         }
-        Command::NoticeBots(_) => vec![],
+        Command::NoticeBots(_) | Command::ReadRemovedBotNotices(_) => vec![],
         Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
         _ => return None,
     })
@@ -318,5 +318,40 @@ fn a_message_is_answered_by_the_bots_it_names_or_by_all() {
         };
         let then = hearing(&ids(case.get("botIds")), &ids(case.get("to")));
         assert_eq!(then, case["then"], "{}", case["about"]);
+    }
+}
+
+/// A page of the folders inside one whose folders are `names`, and whether there are more.
+fn folder_page(
+    names: &[String],
+    home: bool,
+    after: Option<&str>,
+    size: usize,
+) -> (Vec<String>, bool) {
+    const OURS: &str = "FoldBots";
+    let others = names.iter().filter(|n| !home || *n != OURS).cloned();
+    let list: Vec<String> = match after {
+        Some(last) => others.skip_while(|n| n != last).skip(1).collect(),
+        None if home => std::iter::once(OURS.to_string()).chain(others).collect(),
+        None => others.collect(),
+    };
+    let more = list.len() > size;
+    (list.into_iter().take(size).collect(), more)
+}
+
+#[test]
+fn the_folder_of_the_bots_comes_first_and_once() {
+    let cases = cases();
+    let pages = cases["folderPages"].as_array().expect("folderPages");
+    assert!(!pages.is_empty());
+    for case in pages {
+        let names: Vec<String> = serde_json::from_value(case["names"].clone()).expect("names");
+        let home = case["home"].as_bool().expect("home");
+        let size = case["size"].as_u64().expect("size") as usize;
+        let (page, more) = folder_page(&names, home, case["after"].as_str(), size);
+        assert_eq!(json!(page), case["then"], "{}", case["about"]);
+        assert_eq!(more, case["more"], "{}", case["about"]);
+        // What a client sends next is never the folder that comes out of its place.
+        assert!(!(home && more && page.last().is_some_and(|n| n == "FoldBots")));
     }
 }

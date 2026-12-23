@@ -149,6 +149,14 @@ final class _Removed {
   };
 }
 
+/// Notices by the id of their bot.
+typedef _Notices = Map<String, FolderNotice>;
+
+void _setNotice(_Notices notices, BotId bot, FolderNotice? notice) =>
+    notice == null
+    ? notices.remove(bot.value)
+    : notices[bot.value] = notice;
+
 /// `items` with an older page in front of its anchor, or as they are when the anchor is gone.
 List<T>? _inFront<T>(List<T>? items, List<T> page, bool Function(T) isAnchor) {
   final at = items?.indexWhere(isAnchor) ?? -1;
@@ -170,6 +178,9 @@ Map<String, Object?> replay(List<Object?> steps) {
   // How each link this client made stands, by its id: open, how it ended, or over.
   final links = <String, String>{};
   List<_Removed>? removedBots;
+  // The notice of each bot in `bots`, and of each removed bot told of apart from `removedBots`.
+  var liveNotices = <String, FolderNotice>{};
+  var noticesApart = <String, FolderNotice>{};
   // The ids of what a command made, by the command's.
   final made = <String, String>{};
   final commands = <String, String>{};
@@ -270,6 +281,13 @@ Map<String, Object?> replay(List<Object?> steps) {
             };
             requests = reply.requests.map(_Asked.new).toList();
             removedBots = reply.removedBots?.map(_Removed.new).toList();
+            liveNotices = {
+              for (final b in reply.bots) b.botId.value: ?b.folderNotice,
+            };
+            noticesApart = {
+              for (final n in reply.removedBotNotices ?? const <Never>[])
+                n.bot.botId.value: n.notice,
+            };
             spaceFull = reply.spaceFull;
             devices = reply.devices?.map((d) => d.toJson()).toList();
             // One held as open that the state does not name ended while the client was away.
@@ -303,6 +321,10 @@ Map<String, Object?> replay(List<Object?> steps) {
                     page,
                     (b) => b.bot.botId.value == anchor,
                   );
+          case RemovedBotNoticesRead(:final notices):
+            for (final n in notices) {
+              noticesApart[n.bot.botId.value] = n.notice;
+            }
           case BotMade(:final botId, :final channelId):
             made[commandId.value] = '${botId.value} ${channelId.value}';
           case ChannelMade(:final channelId):
@@ -415,6 +437,7 @@ Map<String, Object?> replay(List<Object?> steps) {
             }
           case BotChanged(:final bot):
             bots[bot.botId.value] = bot.activity.toJson();
+            _setNotice(liveNotices, bot.botId, bot.folderNotice);
           case BotActivityChanged(:final botId, :final activity):
             if (!bots.containsKey(botId.value)) {
               lost();
@@ -455,15 +478,19 @@ Map<String, Object?> replay(List<Object?> steps) {
           case ChannelRemoved(:final channelId):
             channels.remove(channelId.value);
           case BotRemoved(:final bot):
-            bots.remove(bot.botId.value);
+            final wasThere = bots.remove(bot.botId.value) != null;
+            liveNotices.remove(bot.botId.value);
+            if (noticesApart.containsKey(bot.botId.value)) {
+              _setNotice(noticesApart, bot.botId, bot.folderNotice);
+            }
             final page = channels.remove(bot.channelId.value)?.page;
             final removed = removedBots ??= [];
             final i = removed.indexWhere((b) => b.bot.botId == bot.botId);
             if (i >= 0) {
               removed[i].bot = bot;
-            } else {
+            } else if (wasThere) {
               removed.add(_Removed(bot, page));
-            }
+            } // or it was removed before those the client holds, and comes with their page
           case SpaceFullChanged(:final full):
             spaceFull = full;
           case DevicesChanged(devices: final changed):
@@ -478,6 +505,10 @@ Map<String, Object?> replay(List<Object?> steps) {
             break; // version 1 kinds, kinds this build does not know, and what the state does not hold
         }
     }
+  }
+  final notices = {...noticesApart, ...liveNotices};
+  for (final b in removedBots ?? const <_Removed>[]) {
+    _setNotice(notices, b.bot.botId, b.bot.folderNotice);
   }
   return {
     'clientId': clientId,
@@ -496,6 +527,15 @@ Map<String, Object?> replay(List<Object?> steps) {
     'devices': devices,
     'links': links,
     'removedBots': removedBots?.map((b) => b.toJson()).toList(),
+    'notices': {
+      for (final MapEntry(:key, value: n) in notices.entries)
+        if (n.clientId.value != clientId || n.waiting > 0)
+          key: {
+            'noticeId': n.noticeId.value,
+            'folder': n.folderName.value,
+            'waiting': n.waiting,
+          },
+    },
     'made': made,
     'commands': commands,
   };

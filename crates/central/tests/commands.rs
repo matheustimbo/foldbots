@@ -1106,6 +1106,8 @@ async fn a_client_of_version_five_hears_that_nothing_of_it_works() {
         "spaces",
         "removedBots",
         "olderRemovedBots",
+        "removedBotNotices",
+        "olderRemovedBotNotices",
         "hadBots",
         "computer",
         "abilities",

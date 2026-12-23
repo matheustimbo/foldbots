@@ -429,6 +429,8 @@ impl<'a> Tx<'a> {
             spaces: None,
             removed_bots: None,
             older_removed_bots: None,
+            removed_bot_notices: None,
+            older_removed_bot_notices: None,
             had_bots: None,
             computer: None,
             abilities: None,
@@ -523,6 +525,7 @@ impl<'a> Tx<'a> {
             channel_id: channel.clone(),
             requests: fits(List::new(requests))?,
             has_older,
+            removed_bots: None,
         })
     }
 

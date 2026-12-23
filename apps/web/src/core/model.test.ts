@@ -42,6 +42,8 @@ describe("the recorded sequences", () => {
       "ended_older_than_page.json",
       "failed_message.json",
       "lost_piece.json",
+      "notice_seen_late.json",
+      "notices_of_removed_bots.json",
       "older_page_after_state.json",
       "reconnect_mid_stream.json",
       "request_place.json",
@@ -66,10 +68,10 @@ describe("the recorded sequences", () => {
       }
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    // The devices and their links are of version 4, the removed bots and what a command made of
-    // version 5, and this app holds none of them yet.
-    const { liveness, devices, links, removedBots, made } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, devices, links, removedBots, made }).toEqual(expected);
+    // The devices and their links are of version 4, the removed bots, the notices, and what a command
+    // made of version 5, and this app holds none of them yet.
+    const { liveness, devices, links, removedBots, notices, made } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, devices, links, removedBots, notices, made }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });

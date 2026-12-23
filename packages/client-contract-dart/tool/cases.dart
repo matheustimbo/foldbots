@@ -125,7 +125,7 @@ List<Ability>? takes(Command command) {
     EditChannel() ||
     RemoveChannel() => [AbilityKnown.channels],
     MakeSpace() || RenameSpace() || RemoveSpace() => [AbilityKnown.spaces],
-    NoticeBots() => [],
+    NoticeBots() || ReadRemovedBotNotices() => [],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };
@@ -145,6 +145,24 @@ Object hearing(List<String> botIds, List<String> to) {
     return 'invalid';
   }
   return to.isEmpty ? botIds : botIds.where(to.contains).toList();
+}
+
+/// A page of the folders inside one whose folders are [names], and whether there are more.
+(List<String>, bool) folderPage(
+  List<String> names, {
+  required bool home,
+  required String? after,
+  required int size,
+}) {
+  final others = [
+    for (final name in names)
+      if (!home || name != 'FoldBots') name,
+  ];
+  final list = switch (after) {
+    final last? => others.sublist(others.indexOf(last) + 1),
+    null => [if (home) 'FoldBots', ...others],
+  };
+  return (list.take(size).toList(), list.length > size);
 }
 
 void main(List<String> args) {
@@ -170,6 +188,8 @@ void main(List<String> args) {
       .cast<Map<String, Object?>>();
   final hearers = (cases['hearers']! as List<Object?>)
       .cast<Map<String, Object?>>();
+  final folderPages = (cases['folderPages']! as List<Object?>)
+      .cast<Map<String, Object?>>();
   List<String> ids(Object? list) =>
       (list as List<Object?>? ?? const []).cast<String>();
   List<Device> devicesOf(Object? list) => [
@@ -185,6 +205,7 @@ void main(List<String> args) {
       answers,
       offers,
       hearers,
+      folderPages,
     ].any((list) => list.isEmpty))
       'no case',
     for (final one in blank)
@@ -236,6 +257,17 @@ void main(List<String> args) {
       if (jsonEncode(hearing(ids(one['botIds']), ids(one['to']))) !=
           jsonEncode(one['then']))
         'hearers: ${one['about']}',
+    for (final one in folderPages)
+      if (folderPage(
+            ids(one['names']),
+            home: one['home']! as bool,
+            after: one['after'] as String?,
+            size: one['size']! as int,
+          )
+          case (final page, final more)
+          when jsonEncode(page) != jsonEncode(one['then']) ||
+              more != one['more'])
+        'folders: ${one['about']}',
   ];
   if (wrong.isNotEmpty) {
     stderr.writeln('FAIL dart cases: ${wrong.join(', ')}');
@@ -245,6 +277,7 @@ void main(List<String> args) {
     '   ok: dart agrees on ${blank.length} texts, ${known.length} close reasons, '
     '${removals.length} removals, ${authors.length} lists of authors, '
     '${links.length} links that ended, ${answers.length} answers to makeDeviceLink, '
-    '${offers.length} commands offered or not, and ${hearers.length} lists of who answers',
+    '${offers.length} commands offered or not, ${hearers.length} lists of who answers, '
+    'and ${folderPages.length} pages of folders',
   );
 }

@@ -471,6 +471,7 @@ sealed class Command {
       'resumeBot' => ResumeBot.fromJson(o, at),
       'removeBot' => RemoveBot.fromJson(o, at),
       'readRemovedBots' => ReadRemovedBots.fromJson(o, at),
+      'readRemovedBotNotices' => ReadRemovedBotNotices.fromJson(o, at),
       'makeChannel' => MakeChannel.fromJson(o, at),
       'editChannel' => EditChannel.fromJson(o, at),
       'removeChannel' => RemoveChannel.fromJson(o, at),
@@ -641,7 +642,8 @@ final class ReadMessages extends Command {
 }
 
 /// Mark a channel read up to a message, and every message before it. The service moves the
-/// marker only forward, and sends `unreadChanged` to every client.
+/// marker only forward, and sends `unreadChanged` to every client. The conversation of a removed bot has
+/// no marker, and gets `notFound`: a client sends none for it.
 final class MarkRead extends Command {
   const MarkRead({required this.channelId, required this.upTo});
   final ChannelId channelId;
@@ -978,9 +980,12 @@ final class EndDeviceLink extends Command {
 /// [`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.
 ///
 /// The list holds only what the owner may see there: no hidden folder, no link, no file, and not
-/// that something was left out. `FoldBots` is always in the first list, also before it exists. A
-/// path that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it
-/// exists or not.
+/// that something was left out. A path that cannot be opened gets `folderRefused`, one with a hidden
+/// name `notAllowed` whether it exists or not.
+///
+/// The folders come in the order of their names, but for one: `FoldBots` is the first of the home's,
+/// also before it exists. It does not come again at the place of its name, and as a page that has more
+/// after it is full, no client sends it as `after`.
 final class ReadFolders extends Command {
   const ReadFolders({this.path, this.after});
 
@@ -1109,7 +1114,9 @@ final class ReadBotSettings extends Command {
 /// or none does: a name that is taken leaves the folder as it was.
 ///
 /// With `folder` the bot starts over in the new one: it forgets the talk so far, which the owner
-/// still reads, and no file is copied.
+/// still reads, and no file is copied. One that already existed leaves one more
+/// [`FolderNotice`](crate::FolderNotice), or gets `noticesFull` when the bot has as many as the service
+/// keeps.
 ///
 /// While the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its
 /// activity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also
@@ -1186,38 +1193,42 @@ final class EditBot extends Command {
   };
 }
 
-/// The owner saw the notice that these bots were put in a folder that already existed. The service
-/// dismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in
-/// a `botRemoved` when it was removed.
+/// The owner saw these [notices](crate::FolderNotice) of bots put in a folder that already existed. The
+/// service dismisses each for every client. The bot then comes in a `botChanged`, or in a `botRemoved`
+/// when it was removed, with the next notice that waited, or with none.
 ///
-/// It names several because a new device can find many. All of them are dismissed or none is. Any
-/// that this device put there gets `invalid`: a device cannot dismiss its own notice, and the client
-/// says to do it on another. Any that does not exist gets `notFound`. When none has a notice, the
-/// answer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,
-/// is `invalid`.
+/// It names the notice and not the bot alone, because by the time it arrives another can be there. The
+/// service dismisses one only while it is the one shown of its bot, and ignores the others: they were
+/// dismissed already. When it dismisses none, the answer is `commandAccepted` with `alreadyApplied`. So
+/// one sent again, hours later too, never dismisses what the owner did not see.
+///
+/// It gets `invalid`, and dismisses none, when this device left one of those that are shown: a device
+/// cannot dismiss its own notice, and the client says to do it on another. So does an empty list, or
+/// one that names a bot twice. A bot that never was gets `notFound`. A client with more notices to
+/// dismiss than one command takes sends several commands.
 final class NoticeBots extends Command {
-  const NoticeBots({required this.botIds});
-  final List<BotId> botIds;
+  const NoticeBots({required this.notices});
+  final List<SeenNotice> notices;
   factory NoticeBots.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'noticeBots') {
       _fail('$at.type', 'expected noticeBots');
     }
     return NoticeBots(
-      botIds: [
+      notices: [
         for (final (i0, x0) in _list(
-          _need(o, 'botIds', at),
-          '$at.botIds',
+          _need(o, 'notices', at),
+          '$at.notices',
           50,
         ).indexed)
-          BotId(_text(x0, '$at.botIds[$i0]', 64)),
+          SeenNotice.fromJson(x0, '$at.notices[$i0]'),
       ],
     );
   }
   @override
   Map<String, Object?> toJson() => {
     'type': 'noticeBots',
-    'botIds': [for (final x0 in botIds) x0.value],
+    'notices': [for (final x0 in notices) x0.toJson()],
   };
 }
 
@@ -1308,6 +1319,37 @@ final class ReadRemovedBots extends Command {
   };
 }
 
+/// Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with
+/// `removedBotNoticesRead`, at most
+/// [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
+///
+/// Without `before`, it is of the bots removed last. With `before`, of those removed just before that
+/// one: every removed bot serves, with a notice or without. A client reads them each time a state
+/// says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
+/// the first notice it was told of, though it was dismissed since, or, when it was told of none, the
+/// first of the state's `removedBots`.
+final class ReadRemovedBotNotices extends Command {
+  const ReadRemovedBotNotices({this.before});
+  final BotId? before;
+  factory ReadRemovedBotNotices.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readRemovedBotNotices') {
+      _fail('$at.type', 'expected readRemovedBotNotices');
+    }
+    return ReadRemovedBotNotices(
+      before: switch (o['before']) {
+        null => null,
+        final v => BotId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readRemovedBotNotices',
+    if (before case final v?) 'before': v.value,
+  };
+}
+
 /// Make a channel with 2 to [`CHANNEL_BOTS_MAX`](crate::bounds::CHANNEL_BOTS_MAX) bots, all of its
 /// own space. The service answers with [`ChannelMade`](crate::ChannelMade), whole again to a resend,
 /// and sends `channelChanged`.
@@ -1354,6 +1396,10 @@ final class MakeChannel extends Command {
 /// Change a channel's name, its bots, or both: what is absent stays as it is. It takes what
 /// [`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or
 /// names a bot's own conversation.
+///
+/// What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
+/// `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
+/// a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
 final class EditChannel extends Command {
   const EditChannel({required this.channelId, this.name, this.botIds});
   final ChannelId channelId;
@@ -1392,8 +1438,10 @@ final class EditChannel extends Command {
   };
 }
 
-/// Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own
-/// conversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`.
+/// Remove a channel with its history, for good. What the bots were doing there stops now, and what waited
+/// for them there is dropped. The service ends each request open there and each message being written
+/// there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
+/// `invalid`: it goes with the bot. One that is not there gets `notFound`.
 final class RemoveChannel extends Command {
   const RemoveChannel({required this.channelId});
   final ChannelId channelId;
@@ -1458,7 +1506,8 @@ final class RenameSpace extends Command {
 
 /// Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,
 /// gets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots
-/// move to the first space.
+/// move to the first space, with no event of their own: see `spaceId` in
+/// [`RemovedBot`](crate::RemovedBot).
 final class RemoveSpace extends Command {
   const RemoveSpace({required this.spaceId});
   final SpaceId spaceId;
@@ -1811,18 +1860,25 @@ extension type const DeviceLinkId(String value) {}
 /// `..`.
 ///
 /// The shape says only that it is such a path. Whether the folder is there, and whether a bot may
-/// have it, the computer says.
+/// have it, the computer says. It holds each name to what [`FolderName`] says of one.
 extension type const FolderPath(String value) {
   /// The shape every value has, as the schema writes it.
   static final shape = RegExp(
-    r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$',
+    r'^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$',
   );
 }
 
-/// The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`.
+/// The name of one folder, without the path to it: no `/`, no NUL, and neither empty, `.`, nor
+/// `..`.
+///
+/// The bound counts characters, and a file system counts bytes: the computer refuses a name too
+/// long for it with `cannotWork`. Nobody normalises a name, on either side, so two that look the
+/// same can be two folders. A character that only looks like a `/` is one of the name.
 extension type const FolderName(String value) {
   /// The shape every value has, as the schema writes it.
-  static final shape = RegExp(r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*$');
+  static final shape = RegExp(
+    r'^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$',
+  );
 }
 
 /// A [Space](crate#glossary).
@@ -2196,7 +2252,9 @@ final class UseFolder extends FolderChoice {
 /// The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`].
 extension type const NewFolderName(String value) {
   /// The shape every value has, as the schema writes it.
-  static final shape = RegExp(r'^([^/.]|[.][^/.]|[.][.][^/])[^/]*$');
+  static final shape = RegExp(
+    r'^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$',
+  );
 }
 
 /// Whether a bot asks before it acts on the computer. Either way it reaches only its own folder:
@@ -2302,6 +2360,30 @@ final class StrengthUnknown implements Strength {
   @override
   String toJson() => raw;
 }
+
+/// A notice the owner saw, and the bot it is about.
+final class SeenNotice {
+  const SeenNotice({required this.botId, required this.noticeId});
+  final BotId botId;
+  final FolderNoticeId noticeId;
+  factory SeenNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return SeenNotice(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      noticeId: FolderNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'botId': botId.value,
+    'noticeId': noticeId.value,
+  };
+}
+
+/// One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the
+/// same twice.
+extension type const FolderNoticeId(String value) {}
 
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
@@ -2840,7 +2922,9 @@ final class UnreadChanged extends Event {
 
 /// A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From
 /// version 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused
-/// or resumed it, it got into trouble or out of it, or a device dismissed its folder's notice.
+/// or resumed it, it got into trouble or out of it, or its notices changed. When a device dismissed
+/// one, this carries the next that waited, or none. When one more came, it carries the same as before,
+/// with one more waiting.
 final class BotChanged extends Event {
   const BotChanged({required this.bot});
   final Bot bot;
@@ -3064,8 +3148,10 @@ final class ChannelChanged extends Event {
   };
 }
 
-/// The owner removed a channel, with its history. The client drops what it holds of it. A bot's own
-/// conversation is never removed: see [`BotRemoved`].
+/// The owner removed a channel, with its history. The client drops what it holds of it. Before it, a
+/// `botRequestResolved` with `taskCancelled` ends each request open there, and a `messageFailed` with
+/// `stopped` each message being written there. A bot's own conversation is never removed: see
+/// [`BotRemoved`].
 final class ChannelRemoved extends Event {
   const ChannelRemoved({required this.channelId});
   final ChannelId channelId;
@@ -3091,11 +3177,15 @@ final class ChannelRemoved extends Event {
 /// the channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and
 /// can still read it, but writes nothing there.
 ///
-/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After
-/// it, a `channelChanged` comes for each channel the bot was in, without it.
+/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open, and a
+/// `messageFailed` with `stopped` each message it was writing. After it, a `channelChanged` comes for
+/// each channel the bot was in, without it.
 ///
-/// It comes again, for a bot the client holds as removed already, when a device dismisses the notice
-/// of its folder. It then replaces what the client held of it.
+/// It comes again, for a bot removed before, when a device dismisses a notice of its folder, and
+/// carries the next that waited, or none. A client that holds the bot as a removed one replaces it. One
+/// that does not leaves it out: it was removed before those the client holds, and comes with their
+/// page. Either way the notice here takes the place of the one the client holds in a
+/// [`RemovedBotNotice`](crate::RemovedBotNotice) of the bot, or takes it away.
 final class BotRemoved extends Event {
   const BotRemoved({required this.bot});
   final RemovedBot bot;
@@ -3615,8 +3705,8 @@ final class Bot {
   /// service older than version 5.
   final BotTrouble? trouble;
 
-  /// A device put it in a folder that already existed, and no other dismissed the notice. Absent
-  /// when there is none, and from a service older than version 5.
+  /// A device put it in a folder that already existed, and no other dismissed the notice: the oldest
+  /// such one. Absent when there is none, and from a service older than version 5.
   final FolderNotice? folderNotice;
   factory Bot.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
@@ -3769,18 +3859,34 @@ final class BotTroubleUnknown implements BotTrouble {
 /// every other device shows the notice until one of them dismisses it with
 /// [`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.
 ///
-/// It is there also when the space has one device alone, which cannot dismiss it: the next one the
-/// owner authorises shows it. It outlives the bot's removal, on its
-/// [`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only.
+/// No notice takes the place of another, or whoever moved the bot again could hide where it was. The
+/// service keeps those of a bot in the order they happened. The wire shows the oldest one that was
+/// not dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most
+/// [`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it
+/// in one more folder that exists, with `noticesFull`. A folder made for it still works.
+///
+/// A notice is there also when the space has one device alone, which cannot dismiss it: the next one
+/// the owner authorises shows it. It outlives its device, and the bot's removal: a client finds it
+/// on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
+/// and shows every one it is told of, once for each bot.
+///
+/// The device that left the one shown shows it only while others wait behind it, and says that it is
+/// dismissed on another device: it has no other sign of those that wait, which another may have left.
 final class FolderNotice {
   const FolderNotice({
+    required this.noticeId,
     required this.clientId,
     required this.deviceName,
     required this.folderName,
     required this.at,
+    required this.waiting,
   });
 
-  /// The device that put the bot there. It shows no notice, and cannot dismiss it.
+  /// What `noticeBots` names it by. Its `at` would not do: two can have the same, when the service's
+  /// clock goes back.
+  final FolderNoticeId noticeId;
+
+  /// The device that put the bot there. It cannot dismiss the notice.
   final ClientId clientId;
 
   /// What that device called itself then. It may have left the list of devices since. A claim, as
@@ -3790,9 +3896,15 @@ final class FolderNotice {
   /// The folder, by its last name alone, as it was then. A removed bot has it nowhere else.
   final FolderName folderName;
   final Timestamp at;
+
+  /// How many of the same bot wait behind this one.
+  final int waiting;
   factory FolderNotice.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return FolderNotice(
+      noticeId: FolderNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
       clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
       deviceName: _text(_need(o, 'deviceName', at), '$at.deviceName', 40),
       folderName: FolderName(
@@ -3807,13 +3919,16 @@ final class FolderNotice {
       at: Timestamp(
         _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
       ),
+      waiting: _int(_need(o, 'waiting', at), '$at.waiting', 0, 4294967295),
     );
   }
   Map<String, Object?> toJson() => {
+    'noticeId': noticeId.value,
     'clientId': clientId.value,
     'deviceName': deviceName,
     'folderName': folderName.value,
     'at': at.value,
+    'waiting': waiting,
   };
 }
 
@@ -4444,7 +4559,8 @@ final class RemovedBot {
   final String? job;
   final Look look;
 
-  /// The space its conversation is in: its own, or the first one once the owner removed that.
+  /// The space its conversation is in. One that is not in the list of spaces counts as the first of
+  /// them: when the owner removes a space, no event says so of each removed bot.
   final SpaceId spaceId;
 
   /// Its own conversation with the owner. What it wrote in a channel stays in that channel.
@@ -4613,6 +4729,7 @@ sealed class Reply {
       'botMade' => BotMade.fromJson(o, at),
       'botSettingsRead' => BotSettingsRead.fromJson(o, at),
       'removedBotsRead' => RemovedBotsRead.fromJson(o, at),
+      'removedBotNoticesRead' => RemovedBotNoticesRead.fromJson(o, at),
       'channelMade' => ChannelMade.fromJson(o, at),
       'spaceMade' => SpaceMade.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
@@ -4698,6 +4815,8 @@ final class StateRead extends Reply {
     this.spaces,
     this.removedBots,
     this.olderRemovedBots,
+    this.removedBotNotices,
+    this.olderRemovedBotNotices,
     this.hadBots,
     this.computer,
     this.abilities,
@@ -4761,6 +4880,15 @@ final class StateRead extends Reply {
   /// Others were removed before the first of `removedBots`. Absent from a service older than
   /// version 5.
   final bool? olderRemovedBots;
+
+  /// The notices that were not dismissed of bots removed before the first of `removedBots`: the last
+  /// of those, the one removed first first. A client shows them beside the ones its `bots` and
+  /// `removedBots` have. Absent from a service older than version 5.
+  final List<RemovedBotNotice>? removedBotNotices;
+
+  /// There are more, of bots removed earlier. The client reads them all at once, with
+  /// `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+  final bool? olderRemovedBotNotices;
 
   /// The owner had a bot once, one written by hand included. Once true it stays true. A client
   /// guides the owner through the first bot while it is false. Absent from a service older than
@@ -4845,6 +4973,17 @@ final class StateRead extends Reply {
         null => null,
         final v => _bool(v, '$at.olderRemovedBots'),
       },
+      removedBotNotices: switch (o['removedBotNotices']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBotNotices', 4).indexed)
+            RemovedBotNotice.fromJson(x0, '$at.removedBotNotices[$i0]'),
+        ],
+      },
+      olderRemovedBotNotices: switch (o['olderRemovedBotNotices']) {
+        null => null,
+        final v => _bool(v, '$at.olderRemovedBotNotices'),
+      },
       hadBots: switch (o['hadBots']) {
         null => null,
         final v => _bool(v, '$at.hadBots'),
@@ -4882,6 +5021,9 @@ final class StateRead extends Reply {
     if (removedBots case final v?)
       'removedBots': [for (final x0 in v) x0.toJson()],
     if (olderRemovedBots case final v?) 'olderRemovedBots': v,
+    if (removedBotNotices case final v?)
+      'removedBotNotices': [for (final x0 in v) x0.toJson()],
+    if (olderRemovedBotNotices case final v?) 'olderRemovedBotNotices': v,
     if (hadBots case final v?) 'hadBots': v,
     if (computer case final v?) 'computer': v.toJson(),
     if (abilities case final v?) 'abilities': [for (final x0 in v) x0.toJson()],
@@ -4918,9 +5060,9 @@ final class MessagesRead extends Reply {
   final bool hasOlder;
 
   /// Each removed bot that wrote a message of this page, once, so that the message keeps a name and
-  /// a face. A page with messages of more of them than this holds would not fit a frame, so the
-  /// service ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and
-  /// from a service older than version 5.
+  /// a face. A page has messages of no more of them than this holds: the service ends it sooner, with
+  /// fewer messages and `hasOlder`. Absent when there is none, and from a service older than
+  /// version 5.
   final List<BotFace>? removedBots;
   factory MessagesRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
@@ -4944,7 +5086,7 @@ final class MessagesRead extends Reply {
       removedBots: switch (o['removedBots']) {
         null => null,
         final v => [
-          for (final (i0, x0) in _list(v, '$at.removedBots', 8).indexed)
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
             BotFace.fromJson(x0, '$at.removedBots[$i0]'),
         ],
       },
@@ -5077,6 +5219,7 @@ final class EndedRequestsRead extends Reply {
     required this.channelId,
     required this.requests,
     required this.hasOlder,
+    this.removedBots,
   });
 
   /// As in [`MessagesRead`]: it does not set the last `seq` applied.
@@ -5088,6 +5231,10 @@ final class EndedRequestsRead extends Reply {
 
   /// Requests opened before the first one here ended too.
   final bool hasOlder;
+
+  /// Each removed bot that asked one of these, once, as in [`MessagesRead`]. The page of messages
+  /// around a request need not name its bot: it can have asked and written nothing there.
+  final List<BotFace>? removedBots;
   factory EndedRequestsRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'endedRequestsRead') {
@@ -5107,6 +5254,13 @@ final class EndedRequestsRead extends Reply {
           EndedRequest.fromJson(x0, '$at.requests[$i0]'),
       ],
       hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
     );
   }
   @override
@@ -5116,6 +5270,8 @@ final class EndedRequestsRead extends Reply {
     'channelId': channelId.value,
     'requests': [for (final x0 in requests) x0.toJson()],
     'hasOlder': hasOlder,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
   };
 }
 
@@ -5209,7 +5365,8 @@ final class DeviceLinkMade extends Reply {
 
 /// A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer
 /// had when it looked: no event says that a folder came or went, so a client reads again when the
-/// owner comes back to the list.
+/// owner comes back to the list. A client shows the folders in the order they come, `FoldBots` first in
+/// the home.
 final class FoldersRead extends Reply {
   const FoldersRead({required this.folders, required this.more});
   final List<FolderEntry> folders;
@@ -5352,6 +5509,51 @@ final class RemovedBotsRead extends Reply {
     'type': 'removedBotsRead',
     'position': position.toString(),
     'removedBots': [for (final x0 in removedBots) x0.toJson()],
+    'hasOlder': hasOlder,
+  };
+}
+
+/// A page of the notices of removed bots, in answer to `readRemovedBotNotices`. It holds them as they are
+/// at `position`, and `botRemoved` applies on top. A client adds them to those it holds, one for each
+/// bot.
+final class RemovedBotNoticesRead extends Reply {
+  const RemovedBotNoticesRead({
+    required this.position,
+    required this.notices,
+    required this.hasOlder,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+
+  /// The one of the bot removed first comes first.
+  final List<RemovedBotNotice> notices;
+
+  /// There are more, of bots removed before the first one here.
+  final bool hasOlder;
+  factory RemovedBotNoticesRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removedBotNoticesRead') {
+      _fail('$at.type', 'expected removedBotNoticesRead');
+    }
+    return RemovedBotNoticesRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      notices: [
+        for (final (i0, x0) in _list(
+          _need(o, 'notices', at),
+          '$at.notices',
+          20,
+        ).indexed)
+          RemovedBotNotice.fromJson(x0, '$at.notices[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removedBotNoticesRead',
+    'position': position.toString(),
+    'notices': [for (final x0 in notices) x0.toJson()],
     'hasOlder': hasOlder,
   };
 }
@@ -5504,13 +5706,70 @@ final class AwayKindUnknown implements AwayKind {
   String toJson() => raw;
 }
 
+/// The notice of a bot that was removed, with what a client needs to show it and to dismiss it. It
+/// travels apart from the removed bots, because a client is told of the last of those alone: whoever
+/// put a bot in a folder could remove it, and then others, until no device was told.
+final class RemovedBotNotice {
+  const RemovedBotNotice({required this.bot, required this.notice});
+  final BotFace bot;
+  final FolderNotice notice;
+  factory RemovedBotNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RemovedBotNotice(
+      bot: BotFace.fromJson(_need(o, 'bot', at), '$at.bot'),
+      notice: FolderNotice.fromJson(_need(o, 'notice', at), '$at.notice'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'bot': bot.toJson(),
+    'notice': notice.toJson(),
+  };
+}
+
+/// The name and the face of a bot that was removed, for the messages it left in a channel.
+final class BotFace {
+  const BotFace({
+    required this.botId,
+    required this.name,
+    this.job,
+    required this.look,
+  });
+  final BotId botId;
+  final String name;
+
+  /// As in [`Bot`]. Absent when the owner gave none.
+  final String? job;
+  final Look look;
+  factory BotFace.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return BotFace(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      job: switch (o['job']) {
+        null => null,
+        final v => _text(v, '$at.job', 24),
+      },
+      look: Look.fromJson(_need(o, 'look', at), '$at.look'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'botId': botId.value,
+    'name': name,
+    if (job case final v?) 'job': v,
+    'look': look.toJson(),
+  };
+}
+
 /// A part of the contract that a service does now, so that parts can arrive one at a time. A
 /// client shows closed what it takes and the service does not list. The service answers
 /// `notOffered` to a command, or to a value in one, whose ability it does not list.
 ///
-/// Every command of version 5 takes one. Two take none of their own: `noticeBots`, which works
-/// where a state shows a notice, and the field `to` of `postMessage`, which works where a channel
-/// has more than one bot.
+/// Every command of version 5 takes one, but two that work where a state shows a notice:
+/// `noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+/// and works where a channel has more than one bot.
+///
+/// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
+/// the pages that use them begin with `readFolders` and `readBotSettings`.
 sealed class Ability {
   static Ability fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -5567,40 +5826,6 @@ final class AbilityUnknown implements Ability {
   final String raw;
   @override
   String toJson() => raw;
-}
-
-/// The name and the face of a bot that was removed, for the messages it left in a channel.
-final class BotFace {
-  const BotFace({
-    required this.botId,
-    required this.name,
-    this.job,
-    required this.look,
-  });
-  final BotId botId;
-  final String name;
-
-  /// As in [`Bot`]. Absent when the owner gave none.
-  final String? job;
-  final Look look;
-  factory BotFace.fromJson(Object? j, [String at = r'$']) {
-    final o = _obj(j, at);
-    return BotFace(
-      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
-      name: _text(_need(o, 'name', at), '$at.name', 40),
-      job: switch (o['job']) {
-        null => null,
-        final v => _text(v, '$at.job', 24),
-      },
-      look: Look.fromJson(_need(o, 'look', at), '$at.look'),
-    );
-  }
-  Map<String, Object?> toJson() => {
-    'botId': botId.value,
-    'name': name,
-    if (job case final v?) 'job': v,
-    'look': look.toJson(),
-  };
 }
 
 /// A [Request](crate#glossary) that waits for its owner, whole.
@@ -6296,6 +6521,11 @@ enum CommandRejectionKnown implements CommandRejection {
   /// A bot that is paused or out of reach has as many messages waiting as the service keeps. The
   /// same id stays refused. The text goes again, as a new command, once the bot is back.
   waitingFull('waitingFull'),
+
+  /// The bot has as many [notices](crate::FolderNotice) that wait as the service keeps
+  /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some
+  /// first.
+  noticesFull('noticesFull'),
 
   /// The space has a bot or a channel, or is the last one.
   spaceNotEmpty('spaceNotEmpty'),

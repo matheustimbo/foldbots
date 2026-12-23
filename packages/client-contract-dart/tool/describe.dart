@@ -31,6 +31,7 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   ResumeBot() => 'resumeBot',
   RemoveBot() => 'removeBot',
   ReadRemovedBots() => 'readRemovedBots',
+  ReadRemovedBotNotices() => 'readRemovedBotNotices',
   MakeChannel() => 'makeChannel',
   EditChannel() => 'editChannel',
   RemoveChannel() => 'removeChannel',
@@ -104,6 +105,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     :final away,
     :final devices,
     :final removedBots,
+    :final removedBotNotices,
     :final computer,
     :final abilities,
   ) =>
@@ -115,6 +117,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     _away(away),
     ...?devices?.map(_device),
     ...?removedBots?.map(_removedBot),
+    ...?removedBotNotices?.map(_removedBotNotice),
     if (computer case final computer?) _computer(computer),
     ...?abilities?.map(_ability),
   ].join(' '),
@@ -123,11 +126,12 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     ...messages.map(_message),
     ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
   ].join(' '),
-  EndedRequestsRead(:final requests) => [
+  EndedRequestsRead(:final requests, :final removedBots) => [
     'endedRequestsRead',
     ...requests.map(
       (r) => '${_withKind('request', r.request)} ${_resolution(r.resolution)}',
     ),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
   ].join(' '),
   RequestRead(:final approvalToken, :final request) =>
     'requestRead ${approvalToken.value} ${_request(request)}',
@@ -149,6 +153,10 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   RemovedBotsRead(:final removedBots) => [
     'removedBotsRead',
     ...removedBots.map(_removedBot),
+  ].join(' '),
+  RemovedBotNoticesRead(:final notices) => [
+    'removedBotNoticesRead',
+    ...notices.map(_removedBotNotice),
   ].join(' '),
   ChannelMade() => 'channelMade',
   SpaceMade() => 'spaceMade',
@@ -219,6 +227,8 @@ String _removedBot(RemovedBot bot) =>
       null => '-',
       final last => _author(last.author),
     }}';
+
+String _removedBotNotice(RemovedBotNotice of) => 'notice ${_look(of.bot.look)}';
 
 String _folderChoice(FolderChoice choice) => switch (choice) {
   FreshFolder() => 'fresh',
@@ -504,6 +514,7 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.madeInFile => 'madeInFile',
   CommandRejectionKnown.tooMany => 'tooMany',
   CommandRejectionKnown.waitingFull => 'waitingFull',
+  CommandRejectionKnown.noticesFull => 'noticesFull',
   CommandRejectionKnown.spaceNotEmpty => 'spaceNotEmpty',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };

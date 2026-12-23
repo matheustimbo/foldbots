@@ -330,6 +330,7 @@ export const ptBR = {
     madeInFile: "Esse bot foi escrito num arquivo do computador e só muda lá.",
     tooMany: "Você chegou ao limite.",
     waitingFull: "Já há mensagens demais esperando esse bot.",
+    noticesFull: "Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.",
     spaceNotEmpty: "Só depois de remover os bots e os canais.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",

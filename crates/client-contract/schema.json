@@ -422,6 +422,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadRemovedBotNotices",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readRemovedBotNotices"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/MakeChannel",
           "type": "object",
           "properties": {
@@ -536,6 +549,7 @@
                   "resumeBot",
                   "removeBot",
                   "readRemovedBots",
+                  "readRemovedBotNotices",
                   "makeChannel",
                   "editChannel",
                   "removeChannel",
@@ -731,7 +745,7 @@
         "channelId",
         "upTo"
       ],
-      "description": "Mark a channel read up to a message, and every message before it. The service moves the\nmarker only forward, and sends `unreadChanged` to every client."
+      "description": "Mark a channel read up to a message, and every message before it. The service moves the\nmarker only forward, and sends `unreadChanged` to every client. The conversation of a removed bot has\nno marker, and gets `notFound`: a client sends none for it."
     },
     "BotRequestId": {
       "type": "string",
@@ -1079,14 +1093,14 @@
     "FolderPath": {
       "type": "string",
       "maxLength": 1024,
-      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$",
-      "description": "A folder, by the names on the way down to it from the owner's home, with `/` between them, as\nin `Projetos/cartazes`. The home itself is not named: no path starts with `/`, and a client\ndrops a `~/` or a `/` at either end that the owner typed. No name in it is empty, `.`, or\n`..`.\n\nThe shape says only that it is such a path. Whether the folder is there, and whether a bot may\nhave it, the computer says."
+      "pattern": "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*([/]([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*)*$",
+      "description": "A folder, by the names on the way down to it from the owner's home, with `/` between them, as\nin `Projetos/cartazes`. The home itself is not named: no path starts with `/`, and a client\ndrops a `~/` or a `/` at either end that the owner typed. No name in it is empty, `.`, or\n`..`.\n\nThe shape says only that it is such a path. Whether the folder is there, and whether a bot may\nhave it, the computer says. It holds each name to what [`FolderName`] says of one."
     },
     "FolderName": {
       "type": "string",
       "maxLength": 255,
-      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$",
-      "description": "The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`."
+      "pattern": "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$",
+      "description": "The name of one folder, without the path to it: no `/`, no NUL, and neither empty, `.`, nor\n`..`.\n\nThe bound counts characters, and a file system counts bytes: the computer refuses a name too\nlong for it with `cannotWork`. Nobody normalises a name, on either side, so two that look the\nsame can be two folders. A character that only looks like a `/` is one of the name."
     },
     "ReadFolders": {
       "type": "object",
@@ -1114,7 +1128,7 @@
           "description": "The last name of the page before. Absent for the first page."
         }
       },
-      "description": "Read the folders inside one, for the owner to choose where a bot works. The service asks the\ncomputer, and answers with `foldersRead`, a page of at most\n[`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.\n\nThe list holds only what the owner may see there: no hidden folder, no link, no file, and not\nthat something was left out. `FoldBots` is always in the first list, also before it exists. A\npath that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it\nexists or not."
+      "description": "Read the folders inside one, for the owner to choose where a bot works. The service asks the\ncomputer, and answers with `foldersRead`, a page of at most\n[`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.\n\nThe list holds only what the owner may see there: no hidden folder, no link, no file, and not\nthat something was left out. A path that cannot be opened gets `folderRefused`, one with a hidden\nname `notAllowed` whether it exists or not.\n\nThe folders come in the order of their names, but for one: `FoldBots` is the first of the home's,\nalso before it exists. It does not come again at the place of its name, and as a page that has more\nafter it is full, no client sends it as `after`."
     },
     "SpaceId": {
       "type": "string",
@@ -1384,7 +1398,7 @@
     "NewFolderName": {
       "type": "string",
       "maxLength": 64,
-      "pattern": "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$",
+      "pattern": "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$",
       "description": "The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`]."
     },
     "FreshFolder": {
@@ -1621,23 +1635,44 @@
       "required": [
         "botId"
       ],
-      "description": "Change a bot. What the owner did not change stays absent, and stays as it is. All of it applies\nor none does: a name that is taken leaves the folder as it was.\n\nWith `folder` the bot starts over in the new one: it forgets the talk so far, which the owner\nstill reads, and no file is copied.\n\nWhile the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its\nactivity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also\nrefuses with `madeInFile` a bot written by hand, whatever changes (`renameBot` still names one),\nwith `invalid` a command that gives nothing to change or a text that is\n[blank](crate::is_blank), and with what [`MakeBot`] is refused with."
+      "description": "Change a bot. What the owner did not change stays absent, and stays as it is. All of it applies\nor none does: a name that is taken leaves the folder as it was.\n\nWith `folder` the bot starts over in the new one: it forgets the talk so far, which the owner\nstill reads, and no file is copied. One that already existed leaves one more\n[`FolderNotice`](crate::FolderNotice), or gets `noticesFull` when the bot has as many as the service\nkeeps.\n\nWhile the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its\nactivity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also\nrefuses with `madeInFile` a bot written by hand, whatever changes (`renameBot` still names one),\nwith `invalid` a command that gives nothing to change or a text that is\n[blank](crate::is_blank), and with what [`MakeBot`] is refused with."
+    },
+    "SeenNotice": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "noticeId": {
+          "$ref": "#/$defs/FolderNoticeId"
+        }
+      },
+      "required": [
+        "botId",
+        "noticeId"
+      ],
+      "description": "A notice the owner saw, and the bot it is about."
+    },
+    "FolderNoticeId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the\nsame twice."
     },
     "NoticeBots": {
       "type": "object",
       "properties": {
-        "botIds": {
+        "notices": {
           "type": "array",
           "items": {
-            "$ref": "#/$defs/BotId"
+            "$ref": "#/$defs/SeenNotice"
           },
           "maxItems": 50
         }
       },
       "required": [
-        "botIds"
+        "notices"
       ],
-      "description": "The owner saw the notice that these bots were put in a folder that already existed. The service\ndismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in\na `botRemoved` when it was removed.\n\nIt names several because a new device can find many. All of them are dismissed or none is. Any\nthat this device put there gets `invalid`: a device cannot dismiss its own notice, and the client\nsays to do it on another. Any that does not exist gets `notFound`. When none has a notice, the\nanswer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,\nis `invalid`."
+      "description": "The owner saw these [notices](crate::FolderNotice) of bots put in a folder that already existed. The\nservice dismisses each for every client. The bot then comes in a `botChanged`, or in a `botRemoved`\nwhen it was removed, with the next notice that waited, or with none.\n\nIt names the notice and not the bot alone, because by the time it arrives another can be there. The\nservice dismisses one only while it is the one shown of its bot, and ignores the others: they were\ndismissed already. When it dismisses none, the answer is `commandAccepted` with `alreadyApplied`. So\none sent again, hours later too, never dismisses what the owner did not see.\n\nIt gets `invalid`, and dismisses none, when this device left one of those that are shown: a device\ncannot dismiss its own notice, and the client says to do it on another. So does an empty list, or\none that names a bot twice. A bot that never was gets `notFound`. A client with more notices to\ndismiss than one command takes sends several commands."
     },
     "PauseBot": {
       "type": "object",
@@ -1692,6 +1727,22 @@
       },
       "description": "Read a page of the bots that were removed, older than those the state holds. The service answers\nwith `removedBotsRead`, at most [`REMOVED_BOTS_PAGE_MAX`](crate::bounds::REMOVED_BOTS_PAGE_MAX) of\nthem.\n\nWithout `before`, it is the newest page. With `before`, it holds those removed just before that\none. A client sends the first one it holds as `before`, until a page says `hasOlder: false`."
     },
+    "ReadRemovedBotNotices": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "description": "Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with\n`removedBotNoticesRead`, at most\n[`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.\n\nWithout `before`, it is of the bots removed last. With `before`, of those removed just before that\none: every removed bot serves, with a notice or without. A client reads them each time a state\nsays `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of\nthe first notice it was told of, though it was dismissed since, or, when it was told of none, the\nfirst of the state's `removedBots`."
+    },
     "MakeChannel": {
       "type": "object",
       "properties": {
@@ -1745,7 +1796,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation."
+      "description": "Change a channel's name, its bots, or both: what is absent stays as it is. It takes what\n[`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or\nnames a bot's own conversation.\n\nWhat a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the\n`channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and\na `messageFailed` with `stopped` each message it was writing there. The bots that stay go on."
     },
     "RemoveChannel": {
       "type": "object",
@@ -1757,7 +1808,7 @@
       "required": [
         "channelId"
       ],
-      "description": "Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own\nconversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`."
+      "description": "Remove a channel with its history, for good. What the bots were doing there stops now, and what waited\nfor them there is dropped. The service ends each request open there and each message being written\nthere, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets\n`invalid`: it goes with the bot. One that is not there gets `notFound`."
     },
     "MakeSpace": {
       "type": "object",
@@ -1799,7 +1850,7 @@
       "required": [
         "spaceId"
       ],
-      "description": "Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,\ngets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots\nmove to the first space."
+      "description": "Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,\ngets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots\nmove to the first space, with no event of their own: see `spaceId` in\n[`RemovedBot`](crate::RemovedBot)."
     },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
@@ -2911,7 +2962,7 @@
               "type": "null"
             }
           ],
-          "description": "A device put it in a folder that already existed, and no other dismissed the notice. Absent\nwhen there is none, and from a service older than version 5."
+          "description": "A device put it in a folder that already existed, and no other dismissed the notice: the oldest\nsuch one. Absent when there is none, and from a service older than version 5."
         }
       },
       "required": [
@@ -3007,9 +3058,13 @@
     "FolderNotice": {
       "type": "object",
       "properties": {
+        "noticeId": {
+          "$ref": "#/$defs/FolderNoticeId",
+          "description": "What `noticeBots` names it by. Its `at` would not do: two can have the same, when the service's\nclock goes back."
+        },
         "clientId": {
           "$ref": "#/$defs/ClientId",
-          "description": "The device that put the bot there. It shows no notice, and cannot dismiss it."
+          "description": "The device that put the bot there. It cannot dismiss the notice."
         },
         "deviceName": {
           "type": "string",
@@ -3022,15 +3077,23 @@
         },
         "at": {
           "$ref": "#/$defs/Timestamp"
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many of the same bot wait behind this one."
         }
       },
       "required": [
+        "noticeId",
         "clientId",
         "deviceName",
         "folderName",
-        "at"
+        "at",
+        "waiting"
       ],
-      "description": "A device put a bot in a folder that already existed, by making the bot or by changing its\nfolder. Who holds an authorised device can reach the files of every ordinary folder that way, so\nevery other device shows the notice until one of them dismisses it with\n[`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.\n\nIt is there also when the space has one device alone, which cannot dismiss it: the next one the\nowner authorises shows it. It outlives the bot's removal, on its\n[`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only."
+      "description": "A device put a bot in a folder that already existed, by making the bot or by changing its\nfolder. Who holds an authorised device can reach the files of every ordinary folder that way, so\nevery other device shows the notice until one of them dismisses it with\n[`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.\n\nNo notice takes the place of another, or whoever moved the bot again could hide where it was. The\nservice keeps those of a bot in the order they happened. The wire shows the oldest one that was\nnot dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most\n[`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it\nin one more folder that exists, with `noticesFull`. A folder made for it still works.\n\nA notice is there also when the space has one device alone, which cannot dismiss it: the next one\nthe owner authorises shows it. It outlives its device, and the bot's removal: a client finds it\non a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],\nand shows every one it is told of, once for each bot.\n\nThe device that left the one shown shows it only while others wait behind it, and says that it is\ndismissed on another device: it has no other sign of those that wait, which another may have left."
     },
     "BotChanged": {
       "type": "object",
@@ -3042,7 +3105,7 @@
       "required": [
         "bot"
       ],
-      "description": "A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From\nversion 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused\nor resumed it, it got into trouble or out of it, or a device dismissed its folder's notice."
+      "description": "A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From\nversion 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused\nor resumed it, it got into trouble or out of it, or its notices changed. When a device dismissed\none, this carries the next that waited, or none. When one more came, it carries the same as before,\nwith one more waiting."
     },
     "BotActivityChanged": {
       "type": "object",
@@ -3663,7 +3726,7 @@
       "required": [
         "channelId"
       ],
-      "description": "The owner removed a channel, with its history. The client drops what it holds of it. A bot's own\nconversation is never removed: see [`BotRemoved`]."
+      "description": "The owner removed a channel, with its history. The client drops what it holds of it. Before it, a\n`botRequestResolved` with `taskCancelled` ends each request open there, and a `messageFailed` with\n`stopped` each message being written there. A bot's own conversation is never removed: see\n[`BotRemoved`]."
     },
     "RemovedBot": {
       "type": "object",
@@ -3688,7 +3751,7 @@
         },
         "spaceId": {
           "$ref": "#/$defs/SpaceId",
-          "description": "The space its conversation is in: its own, or the first one once the owner removed that."
+          "description": "The space its conversation is in. One that is not in the list of spaces counts as the first of\nthem: when the owner removes a space, no event says so of each removed bot."
         },
         "channelId": {
           "$ref": "#/$defs/ChannelId",
@@ -3741,7 +3804,7 @@
       "required": [
         "bot"
       ],
-      "description": "The owner removed a bot. The client takes it out of the bots, takes its own conversation out of\nthe channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and\ncan still read it, but writes nothing there.\n\nBefore it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After\nit, a `channelChanged` comes for each channel the bot was in, without it.\n\nIt comes again, for a bot the client holds as removed already, when a device dismisses the notice\nof its folder. It then replaces what the client held of it."
+      "description": "The owner removed a bot. The client takes it out of the bots, takes its own conversation out of\nthe channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and\ncan still read it, but writes nothing there.\n\nBefore it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open, and a\n`messageFailed` with `stopped` each message it was writing. After it, a `channelChanged` comes for\neach channel the bot was in, without it.\n\nIt comes again, for a bot removed before, when a device dismisses a notice of its folder, and\ncarries the next that waited, or none. A client that holds the bot as a removed one replaces it. One\nthat does not leaves it out: it was removed before those the client holds, and comes with their\npage. Either way the notice here takes the place of the one the client holds in a\n[`RemovedBotNotice`](crate::RemovedBotNotice) of the bot, or takes it away."
     },
     "Space": {
       "type": "object",
@@ -4002,6 +4065,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/RemovedBotNoticesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "removedBotNoticesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/ChannelMade",
           "type": "object",
           "properties": {
@@ -4052,6 +4128,7 @@
                   "botMade",
                   "botSettingsRead",
                   "removedBotsRead",
+                  "removedBotNoticesRead",
                   "channelMade",
                   "spaceMade"
                 ]
@@ -4177,6 +4254,51 @@
       ],
       "description": "What a notice after time away counts."
     },
+    "RemovedBotNotice": {
+      "type": "object",
+      "properties": {
+        "bot": {
+          "$ref": "#/$defs/BotFace"
+        },
+        "notice": {
+          "$ref": "#/$defs/FolderNotice"
+        }
+      },
+      "required": [
+        "bot",
+        "notice"
+      ],
+      "description": "The notice of a bot that was removed, with what a client needs to show it and to dismiss it. It\ntravels apart from the removed bots, because a client is told of the last of those alone: whoever\nput a bot in a folder could remove it, and then others, until no device was told."
+    },
+    "BotFace": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "job": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 24,
+          "description": "As in [`Bot`]. Absent when the owner gave none."
+        },
+        "look": {
+          "$ref": "#/$defs/Look"
+        }
+      },
+      "required": [
+        "botId",
+        "name",
+        "look"
+      ],
+      "description": "The name and the face of a bot that was removed, for the messages it left in a channel."
+    },
     "Ability": {
       "anyOf": [
         {
@@ -4235,7 +4357,7 @@
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one. Two take none of their own: `noticeBots`, which works\nwhere a state shows a notice, and the field `to` of `postMessage`, which works where a channel\nhas more than one bot."
+      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one, but two that work where a state shows a notice:\n`noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,\nand works where a channel has more than one bot.\n\nA service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:\nthe pages that use them begin with `readFolders` and `readBotSettings`."
     },
     "StateRead": {
       "type": "object",
@@ -4342,6 +4464,24 @@
           ],
           "description": "Others were removed before the first of `removedBots`. Absent from a service older than\nversion 5."
         },
+        "removedBotNotices": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/RemovedBotNotice"
+          },
+          "maxItems": 4,
+          "description": "The notices that were not dismissed of bots removed before the first of `removedBots`: the last\nof those, the one removed first first. A client shows them beside the ones its `bots` and\n`removedBots` have. Absent from a service older than version 5."
+        },
+        "olderRemovedBotNotices": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "There are more, of bots removed earlier. The client reads them all at once, with\n`readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5."
+        },
         "hadBots": {
           "type": [
             "boolean",
@@ -4383,35 +4523,6 @@
       ],
       "description": "The state of the space as the owner sees it, in answer to `readState`. It holds no message\nhistory: a client reads that in pages with `readMessages`. The client replaces everything it\nholds with it, drops the pages it held, and takes `position` as the last `seq` it applied."
     },
-    "BotFace": {
-      "type": "object",
-      "properties": {
-        "botId": {
-          "$ref": "#/$defs/BotId"
-        },
-        "name": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "job": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 24,
-          "description": "As in [`Bot`]. Absent when the owner gave none."
-        },
-        "look": {
-          "$ref": "#/$defs/Look"
-        }
-      },
-      "required": [
-        "botId",
-        "name",
-        "look"
-      ],
-      "description": "The name and the face of a bot that was removed, for the messages it left in a channel."
-    },
     "MessagesRead": {
       "type": "object",
       "properties": {
@@ -4442,8 +4553,8 @@
           "items": {
             "$ref": "#/$defs/BotFace"
           },
-          "maxItems": 8,
-          "description": "Each removed bot that wrote a message of this page, once, so that the message keeps a name and\na face. A page with messages of more of them than this holds would not fit a frame, so the\nservice ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and\nfrom a service older than version 5."
+          "maxItems": 4,
+          "description": "Each removed bot that wrote a message of this page, once, so that the message keeps a name and\na face. A page has messages of no more of them than this holds: the service ends it sooner, with\nfewer messages and `hasOlder`. Absent when there is none, and from a service older than\nversion 5."
         }
       },
       "required": [
@@ -5112,6 +5223,11 @@
         },
         {
           "type": "string",
+          "const": "noticesFull",
+          "description": "The bot has as many [notices](crate::FolderNotice) that wait as the service keeps\n([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some\nfirst."
+        },
+        {
+          "type": "string",
           "const": "spaceNotEmpty",
           "description": "The space has a bot or a channel, or is the last one."
         },
@@ -5245,6 +5361,17 @@
         "hasOlder": {
           "type": "boolean",
           "description": "Requests opened before the first one here ended too."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "Each removed bot that asked one of these, once, as in [`MessagesRead`]. The page of messages\naround a request need not name its bot: it can have asked and written nothing there."
         }
       },
       "required": [
@@ -5390,7 +5517,7 @@
         "folders",
         "more"
       ],
-      "description": "A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer\nhad when it looked: no event says that a folder came or went, so a client reads again when the\nowner comes back to the list."
+      "description": "A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer\nhad when it looked: no event says that a folder came or went, so a client reads again when the\nowner comes back to the list. A client shows the folders in the order they come, `FoldBots` first in\nthe home."
     },
     "BotMade": {
       "type": "object",
@@ -5480,6 +5607,33 @@
         "hasOlder"
       ],
       "description": "A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at\n`position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client\nholds. An older page goes in front of the one it was read with, and is dropped when the client no\nlonger holds that one."
+    },
+    "RemovedBotNoticesRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RemovedBotNotice"
+          },
+          "maxItems": 20,
+          "description": "The one of the bot removed first comes first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "There are more, of bots removed before the first one here."
+        }
+      },
+      "required": [
+        "position",
+        "notices",
+        "hasOlder"
+      ],
+      "description": "A page of the notices of removed bots, in answer to `readRemovedBotNotices`. It holds them as they are\nat `position`, and `botRemoved` applies on top. A client adds them to those it holds, one for each\nbot."
     },
     "ChannelMade": {
       "type": "object",

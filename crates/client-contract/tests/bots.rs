@@ -56,6 +56,21 @@ fn a_folder_is_named_from_the_home_on() {
     ] {
         assert!(read_folders(path).is_ok(), "{path:?} is a path");
     }
+    // The format counts characters, takes what only looks like a `/`, and tells apart two ways to
+    // write one letter: the computer has the last word on a name.
+    let bytes = "ç".repeat(FOLDER_NAME_MAX);
+    for path in [
+        "a\u{2215}b",
+        "a\u{ff0f}..",
+        "caf\u{e9}",
+        "cafe\u{301}",
+        &bytes,
+    ] {
+        let Ok(Command::ReadFolders(read)) = read_folders(path) else {
+            panic!("{path:?} is a path");
+        };
+        assert_eq!(read.path.map(|p| p.0).as_deref(), Some(path));
+    }
     let long = "x".repeat(FOLDER_PATH_MAX + 1);
     for path in [
         "",
@@ -72,6 +87,11 @@ fn a_folder_is_named_from_the_home_on() {
         "a/..",
         "a/./b",
         "a/../b",
+        "\0",
+        "a\0",
+        ".\0",
+        "a/b\0c",
+        "a/..\0",
         long.as_str(),
     ] {
         assert!(read_folders(path).is_err(), "{path:?} is no path");
@@ -99,6 +119,9 @@ fn a_folders_name_is_one_name_and_never_a_path() {
         "/home/owner/Projetos",
         "Projetos/cartazes",
         "a/",
+        "\0",
+        "a\0b",
+        "..\0",
     ] {
         assert!(
             listed(name).is_err() && !fresh(name) && !after(name),
@@ -114,7 +137,10 @@ fn a_folders_name_is_one_name_and_never_a_path() {
 /// What a leak would show. No word of a type or of an error holds it.
 const FOLDER: &str = "QQfolder";
 
-fn frames_with(folder: &str) -> [Value; 10] {
+fn frames_with(folder: &str) -> [Value; 11] {
+    let notice = json!({
+        "noticeId": "notice_1", "clientId": "cl_1", "deviceName": "Safari", "folderName": folder, "at": AT, "waiting": 0,
+    });
     let choice = |kind: &str, field: &str| json!({ "kind": kind, field: folder });
     let make = |choice: Value| {
         json!({
@@ -126,8 +152,11 @@ fn frames_with(folder: &str) -> [Value; 10] {
         json!({ "event": { "type": "botRemoved", "bot": {
             "botId": "bot_1", "name": "Pipa", "look": look(), "spaceId": "sp_1", "channelId": "ch_1", "removedAt": AT,
             "lastMessage": null,
-            "folderNotice": { "clientId": "cl_1", "deviceName": "Safari", "folderName": folder, "at": AT },
+            "folderNotice": notice,
         } } }),
+        json!({ "reply": { "type": "removedBotNoticesRead", "position": "1", "hasOlder": false, "notices": [
+            { "bot": { "botId": "bot_1", "name": "Pipa", "look": look() }, "notice": notice },
+        ] } }),
         json!({ "command": { "type": "readFolders", "path": folder } }),
         json!({ "command": { "type": "readFolders", "after": folder } }),
         json!({ "command": make(choice("fresh", "name")) }),
@@ -232,7 +261,10 @@ fn id() -> String {
 }
 
 fn notice() -> Value {
-    json!({ "clientId": id(), "deviceName": "n".repeat(DEVICE_NAME_MAX), "folderName": "f".repeat(FOLDER_NAME_MAX), "at": AT })
+    json!({
+        "noticeId": id(), "clientId": id(), "deviceName": "n".repeat(DEVICE_NAME_MAX),
+        "folderName": "f".repeat(FOLDER_NAME_MAX), "at": AT, "waiting": u32::MAX,
+    })
 }
 
 /// The preview of a message whose author is of a kind the reader does not know, at its weight.
@@ -298,11 +330,22 @@ fn an_older_reader_keeps_every_new_reply_at_its_largest() {
             "removedBots": vec![removed_bot(); n], "hasOlder": true,
         })
     };
+    let apart = json!({
+        "bot": { "botId": id(), "name": "n".repeat(BOT_NAME_MAX), "job": "j".repeat(BOT_JOB_MAX), "look": look() },
+        "notice": notice(),
+    });
+    let notices = |n: usize| {
+        json!({
+            "type": "removedBotNoticesRead", "position": u64::MAX.to_string(),
+            "notices": vec![apart.clone(); n], "hasOlder": true,
+        })
+    };
     let path = "p".repeat(FOLDER_PATH_MAX);
     let value = "v".repeat(UNKNOWN_VALUE_MAX);
     for new in [
         folders(FOLDERS_MAX),
         removed(REMOVED_BOTS_PAGE_MAX),
+        notices(REMOVED_BOT_NOTICES_PAGE_MAX),
         json!({ "type": "botMade", "botId": id(), "channelId": id(), "folder": path }),
         json!({ "type": "botSettingsRead", "botId": id(), "settings": {
             "folder": path, "acts": value, "publishes": value, "strength": value,
@@ -338,7 +381,8 @@ fn an_older_service_keeps_every_new_command_at_its_largest() {
             "type": "editBot", "botId": id(), "name": name, "job": job, "look": look(), "folder": choice,
             "acts": value, "publishes": value, "strength": value,
         }),
-        json!({ "type": "noticeBots", "botIds": ids(BOTS_MAX) }),
+        json!({ "type": "noticeBots", "notices": vec![json!({ "botId": id(), "noticeId": id() }); BOTS_MAX] }),
+        json!({ "type": "readRemovedBotNotices", "before": id() }),
         json!({ "type": "pauseBot", "botId": id() }),
         json!({ "type": "resumeBot", "botId": id() }),
         json!({ "type": "removeBot", "botId": id() }),
@@ -375,7 +419,7 @@ fn a_message_that_names_nobody_is_written_as_before() {
 #[test]
 fn a_list_too_short_is_the_services_to_refuse() {
     for short in [
-        json!({ "type": "noticeBots", "botIds": [] }),
+        json!({ "type": "noticeBots", "notices": [] }),
         json!({ "type": "makeChannel", "spaceId": "sp_1", "name": "Equipe", "botIds": ["bot_1"] }),
         json!({ "type": "editChannel", "channelId": "ch_1" }),
         json!({ "type": "editBot", "botId": "bot_1" }),
@@ -383,4 +427,21 @@ fn a_list_too_short_is_the_services_to_refuse() {
     ] {
         assert!(command(short.clone()).is_ok(), "{short}");
     }
+}
+
+/// A later version adds abilities, and a client of this one must read the state that lists them.
+#[test]
+fn a_state_lists_up_to_32_abilities() {
+    let state = |count: usize| {
+        let abilities: Vec<String> = (0..count).map(|n| format!("x-unknown-{n}")).collect();
+        reply(json!({
+            "type": "stateRead", "position": "1", "space": { "name": "Lume" }, "owner": "p_owner",
+            "bots": [], "channels": [], "requests": [], "away": null, "abilities": abilities,
+        }))
+    };
+    let Ok(Reply::StateRead(read)) = state(32) else {
+        panic!("a state with 32 abilities was refused");
+    };
+    assert_eq!(read.abilities.map(|a| a.len()), Some(32));
+    assert!(state(33).is_err());
 }

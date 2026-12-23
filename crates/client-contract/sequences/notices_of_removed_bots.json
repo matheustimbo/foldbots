@@ -1,0 +1,392 @@
+{
+  "contractVersion": 5,
+  "about": "The state holds the last notices of bots removed earlier than the ones it lists, and a page brings the others. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 5
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 5,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1200",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [],
+          "channels": [],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [
+            {
+              "botId": "bot_gota",
+              "name": "Gota",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_gota",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null
+            }
+          ],
+          "olderRemovedBots": true,
+          "removedBotNotices": [
+            {
+              "bot": {
+                "botId": "bot_mola",
+                "name": "Mola",
+                "look": {
+                  "shape": "cat",
+                  "color": "peach",
+                  "eyes": "sparkle",
+                  "mouth": "double",
+                  "cheek": "freckles",
+                  "temperament": "calm"
+                }
+              },
+              "notice": {
+                "noticeId": "notice_6",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "folderName": "festa",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 1
+              }
+            },
+            {
+              "bot": {
+                "botId": "bot_vela",
+                "name": "Vela",
+                "look": {
+                  "shape": "cat",
+                  "color": "peach",
+                  "eyes": "sparkle",
+                  "mouth": "double",
+                  "cheek": "freckles",
+                  "temperament": "calm"
+                }
+              },
+              "notice": {
+                "noticeId": "notice_7",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "contas",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 1
+              }
+            }
+          ],
+          "olderRemovedBotNotices": true,
+          "hadBots": false,
+          "computer": "reachable",
+          "abilities": [
+            "makeBots",
+            "removeBots"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "notices-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readRemovedBotNotices",
+          "before": "bot_mola"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1201",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRemoved",
+          "bot": {
+            "botId": "bot_vela",
+            "name": "Vela",
+            "look": {
+              "shape": "cat",
+              "color": "peach",
+              "eyes": "sparkle",
+              "mouth": "double",
+              "cheek": "freckles",
+              "temperament": "calm"
+            },
+            "spaceId": "sp_lume",
+            "channelId": "ch_vela",
+            "removedAt": "2026-12-21T07:45:00Z",
+            "lastMessage": null,
+            "folderNotice": {
+              "noticeId": "notice_8",
+              "clientId": "client_phone_1",
+              "deviceName": "Safari on iPhone",
+              "folderName": "fotos",
+              "at": "2026-12-20T18:00:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "notices-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "removedBotNoticesRead",
+          "position": "1201",
+          "notices": [
+            {
+              "bot": {
+                "botId": "bot_nina",
+                "name": "Nina",
+                "look": {
+                  "shape": "cat",
+                  "color": "peach",
+                  "eyes": "sparkle",
+                  "mouth": "double",
+                  "cheek": "freckles",
+                  "temperament": "calm"
+                }
+              },
+              "notice": {
+                "noticeId": "notice_2",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "cartas",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0
+              }
+            },
+            {
+              "bot": {
+                "botId": "bot_lupa",
+                "name": "Lupa",
+                "look": {
+                  "shape": "cat",
+                  "color": "peach",
+                  "eyes": "sparkle",
+                  "mouth": "double",
+                  "cheek": "freckles",
+                  "temperament": "calm"
+                }
+              },
+              "notice": {
+                "noticeId": "notice_4",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "notas",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0
+              }
+            }
+          ],
+          "hasOlder": false
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1202",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botRemoved",
+          "bot": {
+            "botId": "bot_lupa",
+            "name": "Lupa",
+            "look": {
+              "shape": "cat",
+              "color": "peach",
+              "eyes": "sparkle",
+              "mouth": "double",
+              "cheek": "freckles",
+              "temperament": "calm"
+            },
+            "spaceId": "sp_lume",
+            "channelId": "ch_lupa",
+            "removedAt": "2026-12-21T07:45:00Z",
+            "lastMessage": null
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "removed-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readRemovedBots",
+          "before": "bot_gota"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "removed-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "removedBotsRead",
+          "position": "1202",
+          "removedBots": [
+            {
+              "botId": "bot_lupa",
+              "name": "Lupa",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_lupa",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null
+            },
+            {
+              "botId": "bot_vela",
+              "name": "Vela",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_vela",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null,
+              "folderNotice": {
+                "noticeId": "notice_8",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "fotos",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0
+              }
+            }
+          ],
+          "hasOlder": true
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "1202",
+    "ignored": 0,
+    "stale": [],
+    "bots": {},
+    "channels": {},
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": null,
+    "links": {},
+    "removedBots": [
+      {
+        "botId": "bot_lupa",
+        "channelId": "ch_lupa",
+        "notice": null,
+        "page": null
+      },
+      {
+        "botId": "bot_vela",
+        "channelId": "ch_vela",
+        "notice": "fotos",
+        "page": null
+      },
+      {
+        "botId": "bot_gota",
+        "channelId": "ch_gota",
+        "notice": null,
+        "page": null
+      }
+    ],
+    "notices": {
+      "bot_mola": {
+        "noticeId": "notice_6",
+        "folder": "festa",
+        "waiting": 1
+      },
+      "bot_nina": {
+        "noticeId": "notice_2",
+        "folder": "cartas",
+        "waiting": 0
+      },
+      "bot_vela": {
+        "noticeId": "notice_8",
+        "folder": "fotos",
+        "waiting": 0
+      }
+    },
+    "made": {},
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "notices-1-7c1e44b09a2d4f63": "answered",
+      "removed-1-7c1e44b09a2d4f63": "answered"
+    }
+  }
+}

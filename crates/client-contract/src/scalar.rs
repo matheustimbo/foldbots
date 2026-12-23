@@ -123,6 +123,9 @@ branded_strings!(
     BotId: ID_MAX,
     /// A [Space](crate#glossary).
     SpaceId: ID_MAX,
+    /// One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the
+    /// same twice.
+    FolderNoticeId: ID_MAX,
     /// A person who uses the service.
     PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).
@@ -176,12 +179,17 @@ branded_strings!(
     /// `..`.
     ///
     /// The shape says only that it is such a path. Whether the folder is there, and whether a bot may
-    /// have it, the computer says.
-    FolderPath (secret): FOLDER_PATH_MAX; shape "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$" folder_path,
-    /// The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`.
-    FolderName (secret): FOLDER_NAME_MAX; shape "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$" folder_name,
+    /// have it, the computer says. It holds each name to what [`FolderName`] says of one.
+    FolderPath (secret): FOLDER_PATH_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*([/]([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*)*$" folder_path,
+    /// The name of one folder, without the path to it: no `/`, no NUL, and neither empty, `.`, nor
+    /// `..`.
+    ///
+    /// The bound counts characters, and a file system counts bytes: the computer refuses a name too
+    /// long for it with `cannotWork`. Nobody normalises a name, on either side, so two that look the
+    /// same can be two folders. A character that only looks like a `/` is one of the name.
+    FolderName (secret): FOLDER_NAME_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$" folder_name,
     /// The name of a folder to make in `FoldBots`, of the same shape as a [`FolderName`].
-    NewFolderName (secret): NEW_FOLDER_NAME_MAX; shape "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$" folder_name,
+    NewFolderName (secret): NEW_FOLDER_NAME_MAX; shape "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$" folder_name,
 );
 
 /// Whether `s` has the shape of a [`FolderPath`].
@@ -191,7 +199,7 @@ fn folder_path(s: &str) -> bool {
 
 /// Whether `s` has the shape of a [`FolderName`].
 fn folder_name(s: &str) -> bool {
-    !matches!(s, "" | "." | "..") && !s.contains('/')
+    !matches!(s, "" | "." | "..") && !s.contains(['/', '\0'])
 }
 
 /// Whether `s` has the shape of a [`Timestamp`].

@@ -62,8 +62,8 @@ pub struct Bot {
     /// service older than version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<BotTrouble>,
-    /// A device put it in a folder that already existed, and no other dismissed the notice. Absent
-    /// when there is none, and from a service older than version 5.
+    /// A device put it in a folder that already existed, and no other dismissed the notice: the oldest
+    /// such one. Absent when there is none, and from a service older than version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_notice: Option<FolderNotice>,
 }
@@ -92,7 +92,8 @@ pub struct RemovedBot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job: Option<Text<BOT_JOB_MAX>>,
     pub look: Look,
-    /// The space its conversation is in: its own, or the first one once the owner removed that.
+    /// The space its conversation is in. One that is not in the list of spaces counts as the first of
+    /// them: when the owner removes a space, no event says so of each removed bot.
     pub space_id: SpaceId,
     /// Its own conversation with the owner. What it wrote in a channel stays in that channel.
     pub channel_id: ChannelId,
@@ -175,9 +176,12 @@ open_enum!(
     /// client shows closed what it takes and the service does not list. The service answers
     /// `notOffered` to a command, or to a value in one, whose ability it does not list.
     ///
-    /// Every command of version 5 takes one. Two take none of their own: `noticeBots`, which works
-    /// where a state shows a notice, and the field `to` of `postMessage`, which works where a channel
-    /// has more than one bot.
+    /// Every command of version 5 takes one, but two that work where a state shows a notice:
+    /// `noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+    /// and works where a channel has more than one bot.
+    ///
+    /// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
+    /// the pages that use them begin with `readFolders` and `readBotSettings`.
     Ability {
         /// `makeBot`, with a folder that is `fresh` or that it is to `make`; `readFolders`; and
         /// `readBotSettings`.

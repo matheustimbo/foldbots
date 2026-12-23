@@ -6,7 +6,7 @@ use crate::bounds::{
     ATTACHMENTS_MAX, BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, BOTS_MAX, CHANNEL_BOTS_MAX,
     MEDIA_TYPE_MAX, MESSAGE_TEXT_MAX, NAME_MAX, SHA256_HEX_MAX, SPACE_NAME_MAX,
 };
-use crate::folder::FolderChoice;
+use crate::folder::{FolderChoice, SeenNotice};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
@@ -97,6 +97,7 @@ pub enum Command {
     ResumeBot(ResumeBot),
     RemoveBot(RemoveBot),
     ReadRemovedBots(ReadRemovedBots),
+    ReadRemovedBotNotices(ReadRemovedBotNotices),
     MakeChannel(MakeChannel),
     EditChannel(EditChannel),
     RemoveChannel(RemoveChannel),
@@ -181,7 +182,8 @@ pub struct ReadMessages {
 }
 
 /// Mark a channel read up to a message, and every message before it. The service moves the
-/// marker only forward, and sends `unreadChanged` to every client.
+/// marker only forward, and sends `unreadChanged` to every client. The conversation of a removed bot has
+/// no marker, and gets `notFound`: a client sends none for it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkRead {
@@ -314,9 +316,12 @@ pub struct EndDeviceLink {
 /// [`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.
 ///
 /// The list holds only what the owner may see there: no hidden folder, no link, no file, and not
-/// that something was left out. `FoldBots` is always in the first list, also before it exists. A
-/// path that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it
-/// exists or not.
+/// that something was left out. A path that cannot be opened gets `folderRefused`, one with a hidden
+/// name `notAllowed` whether it exists or not.
+///
+/// The folders come in the order of their names, but for one: `FoldBots` is the first of the home's,
+/// also before it exists. It does not come again at the place of its name, and as a page that has more
+/// after it is full, no client sends it as `after`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadFolders {
@@ -365,7 +370,9 @@ pub struct ReadBotSettings {
 /// or none does: a name that is taken leaves the folder as it was.
 ///
 /// With `folder` the bot starts over in the new one: it forgets the talk so far, which the owner
-/// still reads, and no file is copied.
+/// still reads, and no file is copied. One that already existed leaves one more
+/// [`FolderNotice`](crate::FolderNotice), or gets `noticesFull` when the bot has as many as the service
+/// keeps.
 ///
 /// While the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its
 /// activity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also
@@ -392,19 +399,23 @@ pub struct EditBot {
     pub strength: Option<Strength>,
 }
 
-/// The owner saw the notice that these bots were put in a folder that already existed. The service
-/// dismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in
-/// a `botRemoved` when it was removed.
+/// The owner saw these [notices](crate::FolderNotice) of bots put in a folder that already existed. The
+/// service dismisses each for every client. The bot then comes in a `botChanged`, or in a `botRemoved`
+/// when it was removed, with the next notice that waited, or with none.
 ///
-/// It names several because a new device can find many. All of them are dismissed or none is. Any
-/// that this device put there gets `invalid`: a device cannot dismiss its own notice, and the client
-/// says to do it on another. Any that does not exist gets `notFound`. When none has a notice, the
-/// answer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,
-/// is `invalid`.
+/// It names the notice and not the bot alone, because by the time it arrives another can be there. The
+/// service dismisses one only while it is the one shown of its bot, and ignores the others: they were
+/// dismissed already. When it dismisses none, the answer is `commandAccepted` with `alreadyApplied`. So
+/// one sent again, hours later too, never dismisses what the owner did not see.
+///
+/// It gets `invalid`, and dismisses none, when this device left one of those that are shown: a device
+/// cannot dismiss its own notice, and the client says to do it on another. So does an empty list, or
+/// one that names a bot twice. A bot that never was gets `notFound`. A client with more notices to
+/// dismiss than one command takes sends several commands.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NoticeBots {
-    pub bot_ids: List<BotId, BOTS_MAX>,
+    pub notices: List<SeenNotice, BOTS_MAX>,
 }
 
 /// Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it
@@ -448,6 +459,22 @@ pub struct ReadRemovedBots {
     pub before: Option<BotId>,
 }
 
+/// Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with
+/// `removedBotNoticesRead`, at most
+/// [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
+///
+/// Without `before`, it is of the bots removed last. With `before`, of those removed just before that
+/// one: every removed bot serves, with a notice or without. A client reads them each time a state
+/// says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
+/// the first notice it was told of, though it was dismissed since, or, when it was told of none, the
+/// first of the state's `removedBots`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadRemovedBotNotices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<BotId>,
+}
+
 /// Make a channel with 2 to [`CHANNEL_BOTS_MAX`](crate::bounds::CHANNEL_BOTS_MAX) bots, all of its
 /// own space. The service answers with [`ChannelMade`](crate::ChannelMade), whole again to a resend,
 /// and sends `channelChanged`.
@@ -466,6 +493,10 @@ pub struct MakeChannel {
 /// Change a channel's name, its bots, or both: what is absent stays as it is. It takes what
 /// [`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or
 /// names a bot's own conversation.
+///
+/// What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
+/// `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
+/// a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EditChannel {
@@ -477,8 +508,10 @@ pub struct EditChannel {
     pub bot_ids: Option<List<BotId, CHANNEL_BOTS_MAX>>,
 }
 
-/// Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own
-/// conversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`.
+/// Remove a channel with its history, for good. What the bots were doing there stops now, and what waited
+/// for them there is dropped. The service ends each request open there and each message being written
+/// there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
+/// `invalid`: it goes with the bot. One that is not there gets `notFound`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveChannel {
@@ -505,7 +538,8 @@ pub struct RenameSpace {
 
 /// Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,
 /// gets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots
-/// move to the first space.
+/// move to the first space, with no event of their own: see `spaceId` in
+/// [`RemovedBot`](crate::RemovedBot).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveSpace {
@@ -567,6 +601,7 @@ impl<'de> Deserialize<'de> for Command {
             "resumeBot" => Self::ResumeBot(member.known()?),
             "removeBot" => Self::RemoveBot(member.known()?),
             "readRemovedBots" => Self::ReadRemovedBots(member.known()?),
+            "readRemovedBotNotices" => Self::ReadRemovedBotNotices(member.known()?),
             "makeChannel" => Self::MakeChannel(member.known()?),
             "editChannel" => Self::EditChannel(member.known()?),
             "removeChannel" => Self::RemoveChannel(member.known()?),

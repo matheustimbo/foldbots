@@ -1,8 +1,8 @@
 // The rules no frame carries, against cases.json: which texts are blank, which close reasons this
 // build knows, which devices are left when one is removed, which have an author the list does not
 // hold, what a client says of a link that ended while it was away, what it does with the answer to
-// `makeDeviceLink`, which commands it may send to a service, and which bots answer a message. The
-// devices, the replies, and the commands are read with the generated decoder.
+// `makeDeviceLink`, which commands it may send to a service, which bots answer a message, and which
+// folders a page holds. The devices, the replies, and the commands are read with the generated decoder.
 //
 //   node check/cases.mjs <cases.json>
 
@@ -16,7 +16,7 @@ if (!file) {
   console.error("usage: node check/cases.mjs <cases.json>");
   process.exit(2);
 }
-const { blank, closeReasons, removals, authors, openLinks, linkAnswers, offers, hearers } = JSON.parse(fs.readFileSync(file, "utf8"));
+const { blank, closeReasons, removals, authors, openLinks, linkAnswers, offers, hearers, folderPages } = JSON.parse(fs.readFileSync(file, "utf8"));
 assert.ok(blank.length > 0 && closeReasons.known.length > 0);
 for (const { text, blank: want } of blank) assert.equal(isBlank(text), want, JSON.stringify(text));
 for (const { reason } of closeReasons.known) assert.equal(decodeCloseReason(reason), reason);
@@ -123,6 +123,7 @@ const takes = (command) => {
     case "removeSpace":
       return ["spaces"];
     case "noticeBots":
+    case "readRemovedBotNotices":
       return [];
     case "postMessage":
       return command.to?.length > 0 ? [] : null;
@@ -141,6 +142,15 @@ for (const { about, version, abilities = [], command, offered } of offers) {
   assert.equal(taken === null || (version >= 5 && taken.every((a) => abilities.includes(a))), offered, about);
 }
 for (const { about, botIds, to, then } of hearers) assert.deepEqual(hearing(botIds, to), then, about);
+
+// A page of the folders inside one whose folders are `names`.
+const folderPage = ({ names, home, after, size }) => {
+  const others = names.filter((n) => !home || n !== "FoldBots");
+  const list = after !== undefined ? others.slice(others.indexOf(after) + 1) : home ? ["FoldBots", ...others] : others;
+  return { then: list.slice(0, size), more: list.length > size };
+};
+assert.ok(folderPages.length > 0);
+for (const { about, then, more, ...asked } of folderPages) assert.deepEqual(folderPage(asked), { then, more }, about);
 console.log(
-  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, and ${hearers.length} lists of who answers`,
+  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, ${hearers.length} lists of who answers, and ${folderPages.length} pages of folders`,
 );

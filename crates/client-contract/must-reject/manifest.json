@@ -92,6 +92,10 @@
       "envelope": "command",
       "why": "A folder's name holds at most 255 characters."
     },
+    "cmd_folder_after_nul": {
+      "envelope": "command",
+      "why": "The name of a folder holds no NUL."
+    },
     "cmd_folder_path_1025_characters": {
       "envelope": "command",
       "why": "A folder's path holds at most 1,024 characters."
@@ -103,6 +107,10 @@
     "cmd_folder_path_empty_name": {
       "envelope": "command",
       "why": "No name of a path is empty."
+    },
+    "cmd_folder_path_nul": {
+      "envelope": "command",
+      "why": "The path of a folder holds no NUL."
     },
     "cmd_folder_path_one_dot": {
       "envelope": "command",
@@ -208,6 +216,10 @@
       "envelope": "command",
       "why": "A folder to make has a name."
     },
+    "cmd_new_folder_name_nul": {
+      "envelope": "command",
+      "why": "The name of a new folder holds no NUL."
+    },
     "cmd_new_folder_name_two_dots": {
       "envelope": "command",
       "why": "A folder to make is not the one above."
@@ -218,7 +230,15 @@
     },
     "cmd_notice_bots_51": {
       "envelope": "command",
-      "why": "One command dismisses the notices of at most 50 bots."
+      "why": "One command dismisses at most 50 notices."
+    },
+    "cmd_notice_bots_without_bot": {
+      "envelope": "command",
+      "why": "A dismissal says which bot the notice is about."
+    },
+    "cmd_notice_bots_without_notice_id": {
+      "envelope": "command",
+      "why": "A dismissal names the notice the owner saw, and not the bot alone."
     },
     "cmd_notice_device_without_client": {
       "envelope": "command",
@@ -496,6 +516,10 @@
       "envelope": "event",
       "why": "The folder's name in a notice holds at most 255 characters."
     },
+    "evt_folder_notice_name_nul": {
+      "envelope": "event",
+      "why": "The name of a folder holds no NUL."
+    },
     "evt_folder_notice_path_from_home": {
       "envelope": "event",
       "why": "A notice names the folder by its last name alone, without the way to it."
@@ -504,9 +528,29 @@
       "envelope": "event",
       "why": "A notice names the folder by its last name alone."
     },
+    "evt_folder_notice_without_client": {
+      "envelope": "event",
+      "why": "A notice says which device left it, which cannot dismiss it."
+    },
+    "evt_folder_notice_without_device_name": {
+      "envelope": "event",
+      "why": "A notice says what the device called itself: it may have left the list since."
+    },
     "evt_folder_notice_without_folder_name": {
       "envelope": "event",
       "why": "A notice says which folder it is about: a removed bot has it nowhere else."
+    },
+    "evt_folder_notice_without_notice_id": {
+      "envelope": "event",
+      "why": "A notice has an id, which its dismissal names."
+    },
+    "evt_folder_notice_without_time": {
+      "envelope": "event",
+      "why": "A notice says when the bot was put there."
+    },
+    "evt_folder_notice_without_waiting": {
+      "envelope": "event",
+      "why": "A notice says how many wait behind it."
     },
     "evt_high_surrogate_at_end_of_string": {
       "envelope": "event",
@@ -880,6 +924,10 @@
       "envelope": "reply",
       "why": "A page holds at most 32 ended requests."
     },
+    "rpl_ended_requests_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page of ended requests names at most 4 removed bots."
+    },
     "rpl_file_path_4097_characters": {
       "envelope": "reply",
       "why": "A path holds at most 4,096 code points. The service denies a request for a longer one, and never cuts it."
@@ -924,9 +972,9 @@
       "envelope": "reply",
       "why": "A page of history holds at most 16 messages."
     },
-    "rpl_page_9_removed_bots": {
+    "rpl_page_5_removed_bots": {
       "envelope": "reply",
-      "why": "A page of messages names at most 8 removed bots."
+      "why": "A page of messages names at most 4 removed bots."
     },
     "rpl_reason_1001_characters": {
       "envelope": "reply",
@@ -951,6 +999,22 @@
     "rpl_refusal_as_tagged_object": {
       "envelope": "reply",
       "why": "A refusal is a string."
+    },
+    "rpl_removed_bot_notice_without_bot": {
+      "envelope": "reply",
+      "why": "A notice that travels apart says whose it is: the client may not hold the bot."
+    },
+    "rpl_removed_bot_notice_without_notice": {
+      "envelope": "reply",
+      "why": "What travels apart from a removed bot is its notice."
+    },
+    "rpl_removed_bot_notices_21": {
+      "envelope": "reply",
+      "why": "A page holds at most 20 notices of removed bots."
+    },
+    "rpl_removed_bot_notices_without_has_older": {
+      "envelope": "reply",
+      "why": "A page says whether there are more: the client reads them all."
     },
     "rpl_removed_bots_21": {
       "envelope": "reply",
@@ -983,6 +1047,10 @@
     "rpl_state_read_devices_33": {
       "envelope": "reply",
       "why": "The state holds at most 32 devices."
+    },
+    "rpl_state_read_removed_bot_notices_5": {
+      "envelope": "reply",
+      "why": "A state holds at most 4 notices of bots removed earlier."
     },
     "rpl_state_read_removed_bots_31": {
       "envelope": "reply",

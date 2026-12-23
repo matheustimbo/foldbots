@@ -169,6 +169,8 @@
             }
           ],
           "olderRemovedBots": true,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
           "hadBots": true,
           "computer": "reachable",
           "abilities": [
@@ -298,10 +300,12 @@
               "text": "Printing"
             },
             "folderNotice": {
+              "noticeId": "notice_1",
               "clientId": "client_phone_1",
               "deviceName": "Safari on iPhone",
               "folderName": "festa",
-              "at": "2026-12-20T18:00:00Z"
+              "at": "2026-12-20T18:00:00Z",
+              "waiting": 0
             }
           }
         }
@@ -623,6 +627,7 @@
         ]
       }
     ],
+    "notices": {},
     "made": {},
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",

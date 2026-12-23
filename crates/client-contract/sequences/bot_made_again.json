@@ -62,6 +62,8 @@
           ],
           "removedBots": [],
           "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
           "hadBots": false,
           "computer": "reachable",
           "abilities": [
@@ -241,6 +243,8 @@
           ],
           "removedBots": [],
           "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
           "hadBots": true,
           "computer": "reachable",
           "abilities": [
@@ -357,6 +361,7 @@
     "devices": null,
     "links": {},
     "removedBots": [],
+    "notices": {},
     "made": {
       "make-1-7c1e44b09a2d4f63": "bot_pipa ch_pipa"
     },

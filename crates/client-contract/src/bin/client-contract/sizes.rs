@@ -6,8 +6,8 @@
 //!
 //! - every string at its bound, each code point a control character written `\u00XX`: 6 bytes;
 //!   a string held to a shape of ASCII (a timestamp, an approval token) holds only what JSON writes
-//!   as is, one byte each. The shape of a folder's name leaves out only `/`, so it counts as any
-//!   string does;
+//!   as is, one byte each. The shape of a folder's name leaves out only `/` and NUL, so it counts as
+//!   any string does;
 //! - every list and map full, every optional field present, every nullable field filled;
 //! - every enum value an unknown one at its bound, every union member the largest one;
 //! - an unknown union member at its weight, 22 bytes a unit: a unit is one value or one code

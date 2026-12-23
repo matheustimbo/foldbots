@@ -349,6 +349,7 @@
     "devices": null,
     "links": {},
     "removedBots": null,
+    "notices": {},
     "made": {},
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",

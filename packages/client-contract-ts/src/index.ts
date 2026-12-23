@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -398,6 +398,8 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeRemoveBot(o, at);
     case "readRemovedBots":
       return decodeReadRemovedBots(o, at);
+    case "readRemovedBotNotices":
+      return decodeReadRemovedBotNotices(o, at);
     case "makeChannel":
       return decodeMakeChannel(o, at);
     case "editChannel":
@@ -466,6 +468,8 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeRemoveBot(v);
     case "readRemovedBots":
       return encodeReadRemovedBots(v);
+    case "readRemovedBotNotices":
+      return encodeReadRemovedBotNotices(v);
     case "makeChannel":
       return encodeMakeChannel(v);
     case "editChannel":
@@ -604,7 +608,8 @@ export function encodeReadMessages(v: ReadMessages): Record<string, unknown> {
 }
 /**
  * Mark a channel read up to a message, and every message before it. The service moves the
- * marker only forward, and sends `unreadChanged` to every client.
+ * marker only forward, and sends `unreadChanged` to every client. The conversation of a removed bot has
+ * no marker, and gets `notFound`: a client sends none for it.
  */
 export interface MarkRead {
   readonly type: "markRead";
@@ -942,9 +947,12 @@ export function encodeEndDeviceLink(v: EndDeviceLink): Record<string, unknown> {
  * [`FOLDERS_MAX`](crate::bounds::FOLDERS_MAX) of them.
  *
  * The list holds only what the owner may see there: no hidden folder, no link, no file, and not
- * that something was left out. `FoldBots` is always in the first list, also before it exists. A
- * path that cannot be opened gets `folderRefused`, one with a hidden name `notAllowed` whether it
- * exists or not.
+ * that something was left out. A path that cannot be opened gets `folderRefused`, one with a hidden
+ * name `notAllowed` whether it exists or not.
+ *
+ * The folders come in the order of their names, but for one: `FoldBots` is the first of the home's,
+ * also before it exists. It does not come again at the place of its name, and as a page that has more
+ * after it is full, no client sends it as `after`.
  */
 export interface ReadFolders {
   readonly type: "readFolders";
@@ -960,8 +968,8 @@ export function decodeReadFolders(j: unknown, at = "$"): ReadFolders {
   const $after = own(o, "after");
   return {
     type: "readFolders",
-    ...($path === undefined || $path === null ? {} : { path: (shaped($path, `${at}.path`, 0, 1024, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$/) as FolderPath) }),
-    ...($after === undefined || $after === null ? {} : { after: (shaped($after, `${at}.after`, 0, 255, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*$/) as FolderName) }),
+    ...($path === undefined || $path === null ? {} : { path: (shaped($path, `${at}.path`, 0, 1024, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$/) as FolderPath) }),
+    ...($after === undefined || $after === null ? {} : { after: (shaped($after, `${at}.after`, 0, 255, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$/) as FolderName) }),
   };
 }
 export function encodeReadFolders(v: ReadFolders): Record<string, unknown> {
@@ -1055,7 +1063,9 @@ export function encodeReadBotSettings(v: ReadBotSettings): Record<string, unknow
  * or none does: a name that is taken leaves the folder as it was.
  *
  * With `folder` the bot starts over in the new one: it forgets the talk so far, which the owner
- * still reads, and no file is copied.
+ * still reads, and no file is copied. One that already existed leaves one more
+ * [`FolderNotice`](crate::FolderNotice), or gets `noticesFull` when the bot has as many as the service
+ * keeps.
  *
  * While the bot works, one that gives `folder`, `acts`, or `strength` gets `botWorking`: its
  * activity is `thinking`, `working`, `writing`, `awaitingApproval`, or `asking`. The service also
@@ -1110,32 +1120,36 @@ export function encodeEditBot(v: EditBot): Record<string, unknown> {
   };
 }
 /**
- * The owner saw the notice that these bots were put in a folder that already existed. The service
- * dismisses it for every client: each bot comes in a `botChanged` without its `folderNotice`, or in
- * a `botRemoved` when it was removed.
+ * The owner saw these [notices](crate::FolderNotice) of bots put in a folder that already existed. The
+ * service dismisses each for every client. The bot then comes in a `botChanged`, or in a `botRemoved`
+ * when it was removed, with the next notice that waited, or with none.
  *
- * It names several because a new device can find many. All of them are dismissed or none is. Any
- * that this device put there gets `invalid`: a device cannot dismiss its own notice, and the client
- * says to do it on another. Any that does not exist gets `notFound`. When none has a notice, the
- * answer is `commandAccepted` with `alreadyApplied`. An empty list, or one that names a bot twice,
- * is `invalid`.
+ * It names the notice and not the bot alone, because by the time it arrives another can be there. The
+ * service dismisses one only while it is the one shown of its bot, and ignores the others: they were
+ * dismissed already. When it dismisses none, the answer is `commandAccepted` with `alreadyApplied`. So
+ * one sent again, hours later too, never dismisses what the owner did not see.
+ *
+ * It gets `invalid`, and dismisses none, when this device left one of those that are shown: a device
+ * cannot dismiss its own notice, and the client says to do it on another. So does an empty list, or
+ * one that names a bot twice. A bot that never was gets `notFound`. A client with more notices to
+ * dismiss than one command takes sends several commands.
  */
 export interface NoticeBots {
   readonly type: "noticeBots";
-  readonly botIds: readonly BotId[];
+  readonly notices: readonly SeenNotice[];
 }
 export function decodeNoticeBots(j: unknown, at = "$"): NoticeBots {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "noticeBots") fail(`${at}.type`, "expected noticeBots");
   return {
     type: "noticeBots",
-    botIds: arr(need(o, "botIds", at), `${at}.botIds`, 50).map((x0, i0) => (text(x0, `${at}.botIds[${i0}]`, 64) as BotId)),
+    notices: arr(need(o, "notices", at), `${at}.notices`, 50).map((x0, i0) => decodeSeenNotice(x0, `${at}.notices[${i0}]`)),
   };
 }
 export function encodeNoticeBots(v: NoticeBots): Record<string, unknown> {
   return {
     type: "noticeBots",
-    botIds: v.botIds.map((x0) => x0),
+    notices: v.notices.map((x0) => encodeSeenNotice(x0)),
   };
 }
 /**
@@ -1236,6 +1250,36 @@ export function encodeReadRemovedBots(v: ReadRemovedBots): Record<string, unknow
   };
 }
 /**
+ * Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with
+ * `removedBotNoticesRead`, at most
+ * [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
+ *
+ * Without `before`, it is of the bots removed last. With `before`, of those removed just before that
+ * one: every removed bot serves, with a notice or without. A client reads them each time a state
+ * says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
+ * the first notice it was told of, though it was dismissed since, or, when it was told of none, the
+ * first of the state's `removedBots`.
+ */
+export interface ReadRemovedBotNotices {
+  readonly type: "readRemovedBotNotices";
+  readonly before?: BotId;
+}
+export function decodeReadRemovedBotNotices(j: unknown, at = "$"): ReadRemovedBotNotices {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readRemovedBotNotices") fail(`${at}.type`, "expected readRemovedBotNotices");
+  const $before = own(o, "before");
+  return {
+    type: "readRemovedBotNotices",
+    ...($before === undefined || $before === null ? {} : { before: (text($before, `${at}.before`, 64) as BotId) }),
+  };
+}
+export function encodeReadRemovedBotNotices(v: ReadRemovedBotNotices): Record<string, unknown> {
+  return {
+    type: "readRemovedBotNotices",
+    ...(v.before === undefined ? {} : { before: v.before }),
+  };
+}
+/**
  * Make a channel with 2 to [`CHANNEL_BOTS_MAX`](crate::bounds::CHANNEL_BOTS_MAX) bots, all of its
  * own space. The service answers with [`ChannelMade`](crate::ChannelMade), whole again to a resend,
  * and sends `channelChanged`.
@@ -1272,6 +1316,10 @@ export function encodeMakeChannel(v: MakeChannel): Record<string, unknown> {
  * Change a channel's name, its bots, or both: what is absent stays as it is. It takes what
  * [`MakeChannel`] takes and is refused as it is, and with `invalid` also when it gives neither, or
  * names a bot's own conversation.
+ *
+ * What a bot that leaves was doing there stops now, and what waited for it there is dropped. Before the
+ * `channelChanged`, a `botRequestResolved` with `taskCancelled` ends each request it had open there, and
+ * a `messageFailed` with `stopped` each message it was writing there. The bots that stay go on.
  */
 export interface EditChannel {
   readonly type: "editChannel";
@@ -1301,8 +1349,10 @@ export function encodeEditChannel(v: EditChannel): Record<string, unknown> {
   };
 }
 /**
- * Remove a channel with its history, for good. The service sends `channelRemoved`. A bot's own
- * conversation gets `invalid`: it goes with the bot. One that is not there gets `notFound`.
+ * Remove a channel with its history, for good. What the bots were doing there stops now, and what waited
+ * for them there is dropped. The service ends each request open there and each message being written
+ * there, and then sends [`ChannelRemoved`](crate::ChannelRemoved). A bot's own conversation gets
+ * `invalid`: it goes with the bot. One that is not there gets `notFound`.
  */
 export interface RemoveChannel {
   readonly type: "removeChannel";
@@ -1373,7 +1423,8 @@ export function encodeRenameSpace(v: RenameSpace): Record<string, unknown> {
 /**
  * Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,
  * gets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots
- * move to the first space.
+ * move to the first space, with no event of their own: see `spaceId` in
+ * [`RemovedBot`](crate::RemovedBot).
  */
 export interface RemoveSpace {
   readonly type: "removeSpace";
@@ -1713,12 +1764,19 @@ export const DeviceLinkId = (value: string): DeviceLinkId => value as DeviceLink
  * `..`.
  *
  * The shape says only that it is such a path. Whether the folder is there, and whether a bot may
- * have it, the computer says.
+ * have it, the computer says. It holds each name to what [`FolderName`] says of one.
  */
 export type FolderPath = string & { readonly __brand: "FolderPath" };
 export const FolderPath = (value: string): FolderPath => value as FolderPath;
 
-/** The name of one folder, without the path to it: no `/`, and neither empty, `.`, nor `..`. */
+/**
+ * The name of one folder, without the path to it: no `/`, no NUL, and neither empty, `.`, nor
+ * `..`.
+ *
+ * The bound counts characters, and a file system counts bytes: the computer refuses a name too
+ * long for it with `cannotWork`. Nobody normalises a name, on either side, so two that look the
+ * same can be two folders. A character that only looks like a `/` is one of the name.
+ */
 export type FolderName = string & { readonly __brand: "FolderName" };
 export const FolderName = (value: string): FolderName => value as FolderName;
 
@@ -1972,7 +2030,7 @@ export function decodeFreshFolder(j: unknown, at = "$"): FreshFolder {
   if (tagOf(o, "kind", at) !== "fresh") fail(`${at}.kind`, "expected fresh");
   return {
     kind: "fresh",
-    name: (shaped(need(o, "name", at), `${at}.name`, 0, 64, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*$/) as NewFolderName),
+    name: (shaped(need(o, "name", at), `${at}.name`, 0, 64, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$/) as NewFolderName),
   };
 }
 export function encodeFreshFolder(v: FreshFolder): Record<string, unknown> {
@@ -1995,7 +2053,7 @@ export function decodeMakeFolder(j: unknown, at = "$"): MakeFolder {
   if (tagOf(o, "kind", at) !== "make") fail(`${at}.kind`, "expected make");
   return {
     kind: "make",
-    path: (shaped(need(o, "path", at), `${at}.path`, 0, 1024, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$/) as FolderPath),
+    path: (shaped(need(o, "path", at), `${at}.path`, 0, 1024, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$/) as FolderPath),
   };
 }
 export function encodeMakeFolder(v: MakeFolder): Record<string, unknown> {
@@ -2017,7 +2075,7 @@ export function decodeUseFolder(j: unknown, at = "$"): UseFolder {
   if (tagOf(o, "kind", at) !== "use") fail(`${at}.kind`, "expected use");
   return {
     kind: "use",
-    path: (shaped(need(o, "path", at), `${at}.path`, 0, 1024, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$/) as FolderPath),
+    path: (shaped(need(o, "path", at), `${at}.path`, 0, 1024, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$/) as FolderPath),
   };
 }
 export function encodeUseFolder(v: UseFolder): Record<string, unknown> {
@@ -2094,6 +2152,32 @@ export function decodeStrength(j: unknown, at = "$"): Strength {
 export function encodeStrength(v: Strength): string {
   return typeof v === "string" ? v : v.raw;
 }
+
+/** A notice the owner saw, and the bot it is about. */
+export interface SeenNotice {
+  readonly botId: BotId;
+  readonly noticeId: FolderNoticeId;
+}
+export function decodeSeenNotice(j: unknown, at = "$"): SeenNotice {
+  const o = obj(j, at);
+  return {
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as FolderNoticeId),
+  };
+}
+export function encodeSeenNotice(v: SeenNotice): Record<string, unknown> {
+  return {
+    botId: v.botId,
+    noticeId: v.noticeId,
+  };
+}
+
+/**
+ * One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the
+ * same twice.
+ */
+export type FolderNoticeId = string & { readonly __brand: "FolderNoticeId" };
+export const FolderNoticeId = (value: string): FolderNoticeId => value as FolderNoticeId;
 
 /**
  * One frame from the service: an event of the space's history, which has a `seq`, or the reply
@@ -2601,7 +2685,9 @@ export function encodeUnreadChanged(v: UnreadChanged): Record<string, unknown> {
 /**
  * A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From
  * version 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused
- * or resumed it, it got into trouble or out of it, or a device dismissed its folder's notice.
+ * or resumed it, it got into trouble or out of it, or its notices changed. When a device dismissed
+ * one, this carries the next that waited, or none. When one more came, it carries the same as before,
+ * with one more waiting.
  */
 export interface BotChanged {
   readonly type: "botChanged";
@@ -2819,8 +2905,10 @@ export function encodeChannelChanged(v: ChannelChanged): Record<string, unknown>
   };
 }
 /**
- * The owner removed a channel, with its history. The client drops what it holds of it. A bot's own
- * conversation is never removed: see [`BotRemoved`].
+ * The owner removed a channel, with its history. The client drops what it holds of it. Before it, a
+ * `botRequestResolved` with `taskCancelled` ends each request open there, and a `messageFailed` with
+ * `stopped` each message being written there. A bot's own conversation is never removed: see
+ * [`BotRemoved`].
  */
 export interface ChannelRemoved {
   readonly type: "channelRemoved";
@@ -2845,11 +2933,15 @@ export function encodeChannelRemoved(v: ChannelRemoved): Record<string, unknown>
  * the channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and
  * can still read it, but writes nothing there.
  *
- * Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After
- * it, a `channelChanged` comes for each channel the bot was in, without it.
+ * Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open, and a
+ * `messageFailed` with `stopped` each message it was writing. After it, a `channelChanged` comes for
+ * each channel the bot was in, without it.
  *
- * It comes again, for a bot the client holds as removed already, when a device dismisses the notice
- * of its folder. It then replaces what the client held of it.
+ * It comes again, for a bot removed before, when a device dismisses a notice of its folder, and
+ * carries the next that waited, or none. A client that holds the bot as a removed one replaces it. One
+ * that does not leaves it out: it was removed before those the client holds, and comes with their
+ * page. Either way the notice here takes the place of the one the client holds in a
+ * [`RemovedBotNotice`](crate::RemovedBotNotice) of the bot, or takes it away.
  */
 export interface BotRemoved {
   readonly type: "botRemoved";
@@ -3299,8 +3391,8 @@ export interface Bot {
    */
   readonly trouble?: BotTrouble;
   /**
-   * A device put it in a folder that already existed, and no other dismissed the notice. Absent
-   * when there is none, and from a service older than version 5.
+   * A device put it in a folder that already existed, and no other dismissed the notice: the oldest
+   * such one. Absent when there is none, and from a service older than version 5.
    */
   readonly folderNotice?: FolderNotice;
 }
@@ -3404,12 +3496,27 @@ export function encodeBotTrouble(v: BotTrouble): string {
  * every other device shows the notice until one of them dismisses it with
  * [`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.
  *
- * It is there also when the space has one device alone, which cannot dismiss it: the next one the
- * owner authorises shows it. It outlives the bot's removal, on its
- * [`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only.
+ * No notice takes the place of another, or whoever moved the bot again could hide where it was. The
+ * service keeps those of a bot in the order they happened. The wire shows the oldest one that was
+ * not dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most
+ * [`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it
+ * in one more folder that exists, with `noticesFull`. A folder made for it still works.
+ *
+ * A notice is there also when the space has one device alone, which cannot dismiss it: the next one
+ * the owner authorises shows it. It outlives its device, and the bot's removal: a client finds it
+ * on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
+ * and shows every one it is told of, once for each bot.
+ *
+ * The device that left the one shown shows it only while others wait behind it, and says that it is
+ * dismissed on another device: it has no other sign of those that wait, which another may have left.
  */
 export interface FolderNotice {
-  /** The device that put the bot there. It shows no notice, and cannot dismiss it. */
+  /**
+   * What `noticeBots` names it by. Its `at` would not do: two can have the same, when the service's
+   * clock goes back.
+   */
+  readonly noticeId: FolderNoticeId;
+  /** The device that put the bot there. It cannot dismiss the notice. */
   readonly clientId: ClientId;
   /**
    * What that device called itself then. It may have left the list of devices since. A claim, as
@@ -3419,22 +3526,28 @@ export interface FolderNotice {
   /** The folder, by its last name alone, as it was then. A removed bot has it nowhere else. */
   readonly folderName: FolderName;
   readonly at: Timestamp;
+  /** How many of the same bot wait behind this one. */
+  readonly waiting: number;
 }
 export function decodeFolderNotice(j: unknown, at = "$"): FolderNotice {
   const o = obj(j, at);
   return {
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as FolderNoticeId),
     clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
     deviceName: text(need(o, "deviceName", at), `${at}.deviceName`, 40),
-    folderName: (shaped(need(o, "folderName", at), `${at}.folderName`, 0, 255, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*$/) as FolderName),
+    folderName: (shaped(need(o, "folderName", at), `${at}.folderName`, 0, 255, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$/) as FolderName),
     at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    waiting: int(need(o, "waiting", at), `${at}.waiting`, 0, 4294967295),
   };
 }
 export function encodeFolderNotice(v: FolderNotice): Record<string, unknown> {
   return {
+    noticeId: v.noticeId,
     clientId: v.clientId,
     deviceName: v.deviceName,
     folderName: v.folderName,
     at: v.at,
+    waiting: v.waiting,
   };
 }
 
@@ -4003,7 +4116,10 @@ export interface RemovedBot {
   /** As in [`Bot`]. Absent when the owner gave none. */
   readonly job?: string;
   readonly look: Look;
-  /** The space its conversation is in: its own, or the first one once the owner removed that. */
+  /**
+   * The space its conversation is in. One that is not in the list of spaces counts as the first of
+   * them: when the owner removes a space, no event says so of each removed bot.
+   */
   readonly spaceId: SpaceId;
   /** Its own conversation with the owner. What it wrote in a channel stays in that channel. */
   readonly channelId: ChannelId;
@@ -4121,7 +4237,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | RemovedBotsRead | ChannelMade | SpaceMade | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -4159,6 +4275,8 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeBotSettingsRead(o, at);
     case "removedBotsRead":
       return decodeRemovedBotsRead(o, at);
+    case "removedBotNoticesRead":
+      return decodeRemovedBotNoticesRead(o, at);
     case "channelMade":
       return decodeChannelMade(o, at);
     case "spaceMade":
@@ -4195,6 +4313,8 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeBotSettingsRead(v);
     case "removedBotsRead":
       return encodeRemovedBotsRead(v);
+    case "removedBotNoticesRead":
+      return encodeRemovedBotNoticesRead(v);
     case "channelMade":
       return encodeChannelMade(v);
     case "spaceMade":
@@ -4314,6 +4434,17 @@ export interface StateRead {
    */
   readonly olderRemovedBots?: boolean;
   /**
+   * The notices that were not dismissed of bots removed before the first of `removedBots`: the last
+   * of those, the one removed first first. A client shows them beside the ones its `bots` and
+   * `removedBots` have. Absent from a service older than version 5.
+   */
+  readonly removedBotNotices?: readonly RemovedBotNotice[];
+  /**
+   * There are more, of bots removed earlier. The client reads them all at once, with
+   * `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+   */
+  readonly olderRemovedBotNotices?: boolean;
+  /**
    * The owner had a bot once, one written by hand included. Once true it stays true. A client
    * guides the owner through the first bot while it is false. Absent from a service older than
    * version 5, which does not tell.
@@ -4341,6 +4472,8 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
   const $spaces = own(o, "spaces");
   const $removedBots = own(o, "removedBots");
   const $olderRemovedBots = own(o, "olderRemovedBots");
+  const $removedBotNotices = own(o, "removedBotNotices");
+  const $olderRemovedBotNotices = own(o, "olderRemovedBotNotices");
   const $hadBots = own(o, "hadBots");
   const $computer = own(o, "computer");
   const $abilities = own(o, "abilities");
@@ -4359,6 +4492,8 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
     ...($spaces === undefined || $spaces === null ? {} : { spaces: arr($spaces, `${at}.spaces`, 20).map((x0, i0) => decodeSpace(x0, `${at}.spaces[${i0}]`)) }),
     ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 30).map((x0, i0) => decodeRemovedBot(x0, `${at}.removedBots[${i0}]`)) }),
     ...($olderRemovedBots === undefined || $olderRemovedBots === null ? {} : { olderRemovedBots: bool($olderRemovedBots, `${at}.olderRemovedBots`) }),
+    ...($removedBotNotices === undefined || $removedBotNotices === null ? {} : { removedBotNotices: arr($removedBotNotices, `${at}.removedBotNotices`, 4).map((x0, i0) => decodeRemovedBotNotice(x0, `${at}.removedBotNotices[${i0}]`)) }),
+    ...($olderRemovedBotNotices === undefined || $olderRemovedBotNotices === null ? {} : { olderRemovedBotNotices: bool($olderRemovedBotNotices, `${at}.olderRemovedBotNotices`) }),
     ...($hadBots === undefined || $hadBots === null ? {} : { hadBots: bool($hadBots, `${at}.hadBots`) }),
     ...($computer === undefined || $computer === null ? {} : { computer: decodeComputerState($computer, `${at}.computer`) }),
     ...($abilities === undefined || $abilities === null ? {} : { abilities: arr($abilities, `${at}.abilities`, 32).map((x0, i0) => decodeAbility(x0, `${at}.abilities[${i0}]`)) }),
@@ -4380,6 +4515,8 @@ export function encodeStateRead(v: StateRead): Record<string, unknown> {
     ...(v.spaces === undefined ? {} : { spaces: v.spaces.map((x0) => encodeSpace(x0)) }),
     ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeRemovedBot(x0)) }),
     ...(v.olderRemovedBots === undefined ? {} : { olderRemovedBots: v.olderRemovedBots }),
+    ...(v.removedBotNotices === undefined ? {} : { removedBotNotices: v.removedBotNotices.map((x0) => encodeRemovedBotNotice(x0)) }),
+    ...(v.olderRemovedBotNotices === undefined ? {} : { olderRemovedBotNotices: v.olderRemovedBotNotices }),
     ...(v.hadBots === undefined ? {} : { hadBots: v.hadBots }),
     ...(v.computer === undefined ? {} : { computer: encodeComputerState(v.computer) }),
     ...(v.abilities === undefined ? {} : { abilities: v.abilities.map((x0) => encodeAbility(x0)) }),
@@ -4410,9 +4547,9 @@ export interface MessagesRead {
   readonly hasOlder: boolean;
   /**
    * Each removed bot that wrote a message of this page, once, so that the message keeps a name and
-   * a face. A page with messages of more of them than this holds would not fit a frame, so the
-   * service ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and
-   * from a service older than version 5.
+   * a face. A page has messages of no more of them than this holds: the service ends it sooner, with
+   * fewer messages and `hasOlder`. Absent when there is none, and from a service older than
+   * version 5.
    */
   readonly removedBots?: readonly BotFace[];
 }
@@ -4426,7 +4563,7 @@ export function decodeMessagesRead(j: unknown, at = "$"): MessagesRead {
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     messages: arr(need(o, "messages", at), `${at}.messages`, 16).map((x0, i0) => decodeMessage(x0, `${at}.messages[${i0}]`)),
     hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
-    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 8).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
   };
 }
 export function encodeMessagesRead(v: MessagesRead): Record<string, unknown> {
@@ -4547,16 +4684,23 @@ export interface EndedRequestsRead {
   readonly requests: readonly EndedRequest[];
   /** Requests opened before the first one here ended too. */
   readonly hasOlder: boolean;
+  /**
+   * Each removed bot that asked one of these, once, as in [`MessagesRead`]. The page of messages
+   * around a request need not name its bot: it can have asked and written nothing there.
+   */
+  readonly removedBots?: readonly BotFace[];
 }
 export function decodeEndedRequestsRead(j: unknown, at = "$"): EndedRequestsRead {
   const o = obj(j, at);
   if (tagOf(o, "type", at) !== "endedRequestsRead") fail(`${at}.type`, "expected endedRequestsRead");
+  const $removedBots = own(o, "removedBots");
   return {
     type: "endedRequestsRead",
     position: u64(need(o, "position", at), `${at}.position`),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
     requests: arr(need(o, "requests", at), `${at}.requests`, 32).map((x0, i0) => decodeEndedRequest(x0, `${at}.requests[${i0}]`)),
     hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+    ...($removedBots === undefined || $removedBots === null ? {} : { removedBots: arr($removedBots, `${at}.removedBots`, 4).map((x0, i0) => decodeBotFace(x0, `${at}.removedBots[${i0}]`)) }),
   };
 }
 export function encodeEndedRequestsRead(v: EndedRequestsRead): Record<string, unknown> {
@@ -4566,6 +4710,7 @@ export function encodeEndedRequestsRead(v: EndedRequestsRead): Record<string, un
     channelId: v.channelId,
     requests: v.requests.map((x0) => encodeEndedRequest(x0)),
     hasOlder: v.hasOlder,
+    ...(v.removedBots === undefined ? {} : { removedBots: v.removedBots.map((x0) => encodeBotFace(x0)) }),
   };
 }
 /**
@@ -4646,7 +4791,8 @@ export function encodeDeviceLinkMade(v: DeviceLinkMade): Record<string, unknown>
 /**
  * A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer
  * had when it looked: no event says that a folder came or went, so a client reads again when the
- * owner comes back to the list.
+ * owner comes back to the list. A client shows the folders in the order they come, `FoldBots` first in
+ * the home.
  */
 export interface FoldersRead {
   readonly type: "foldersRead";
@@ -4692,7 +4838,7 @@ export function decodeBotMade(j: unknown, at = "$"): BotMade {
     type: "botMade",
     botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
     channelId: (text(need(o, "channelId", at), `${at}.channelId`, 64) as ChannelId),
-    folder: (shaped(need(o, "folder", at), `${at}.folder`, 0, 1024, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$/) as FolderPath),
+    folder: (shaped(need(o, "folder", at), `${at}.folder`, 0, 1024, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$/) as FolderPath),
   };
 }
 export function encodeBotMade(v: BotMade): Record<string, unknown> {
@@ -4755,6 +4901,38 @@ export function encodeRemovedBotsRead(v: RemovedBotsRead): Record<string, unknow
     type: "removedBotsRead",
     position: v.position.toString(),
     removedBots: v.removedBots.map((x0) => encodeRemovedBot(x0)),
+    hasOlder: v.hasOlder,
+  };
+}
+/**
+ * A page of the notices of removed bots, in answer to `readRemovedBotNotices`. It holds them as they are
+ * at `position`, and `botRemoved` applies on top. A client adds them to those it holds, one for each
+ * bot.
+ */
+export interface RemovedBotNoticesRead {
+  readonly type: "removedBotNoticesRead";
+  /** As in [`MessagesRead`]: it does not set the last `seq` applied. */
+  readonly position: bigint;
+  /** The one of the bot removed first comes first. */
+  readonly notices: readonly RemovedBotNotice[];
+  /** There are more, of bots removed before the first one here. */
+  readonly hasOlder: boolean;
+}
+export function decodeRemovedBotNoticesRead(j: unknown, at = "$"): RemovedBotNoticesRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "removedBotNoticesRead") fail(`${at}.type`, "expected removedBotNoticesRead");
+  return {
+    type: "removedBotNoticesRead",
+    position: u64(need(o, "position", at), `${at}.position`),
+    notices: arr(need(o, "notices", at), `${at}.notices`, 20).map((x0, i0) => decodeRemovedBotNotice(x0, `${at}.notices[${i0}]`)),
+    hasOlder: bool(need(o, "hasOlder", at), `${at}.hasOlder`),
+  };
+}
+export function encodeRemovedBotNoticesRead(v: RemovedBotNoticesRead): Record<string, unknown> {
+  return {
+    type: "removedBotNoticesRead",
+    position: v.position.toString(),
+    notices: v.notices.map((x0) => encodeRemovedBotNotice(x0)),
     hasOlder: v.hasOlder,
   };
 }
@@ -4882,39 +5060,26 @@ export function encodeAwayKind(v: AwayKind): string {
 }
 
 /**
- * A part of the contract that a service does now, so that parts can arrive one at a time. A
- * client shows closed what it takes and the service does not list. The service answers
- * `notOffered` to a command, or to a value in one, whose ability it does not list.
- *
- * Every command of version 5 takes one. Two take none of their own: `noticeBots`, which works
- * where a state shows a notice, and the field `to` of `postMessage`, which works where a channel
- * has more than one bot.
+ * The notice of a bot that was removed, with what a client needs to show it and to dismiss it. It
+ * travels apart from the removed bots, because a client is told of the last of those alone: whoever
+ * put a bot in a folder could remove it, and then others, until no device was told.
  */
-export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | AbilityUnknown;
-/** A value this build does not know, sent by a newer one. Keeps the value. */
-export interface AbilityUnknown {
-  readonly raw: string;
+export interface RemovedBotNotice {
+  readonly bot: BotFace;
+  readonly notice: FolderNotice;
 }
-export function decodeAbility(j: unknown, at = "$"): Ability {
-  const s = text(j, at, 64);
-  switch (s) {
-    case "makeBots":
-    case "existingFolders":
-    case "editBots":
-    case "changeFolder":
-    case "pauseBots":
-    case "removeBots":
-    case "channels":
-    case "spaces":
-    case "asksFirst":
-    case "publishOnItsOwn":
-      return s;
-    default:
-      return { raw: s };
-  }
+export function decodeRemovedBotNotice(j: unknown, at = "$"): RemovedBotNotice {
+  const o = obj(j, at);
+  return {
+    bot: decodeBotFace(need(o, "bot", at), `${at}.bot`),
+    notice: decodeFolderNotice(need(o, "notice", at), `${at}.notice`),
+  };
 }
-export function encodeAbility(v: Ability): string {
-  return typeof v === "string" ? v : v.raw;
+export function encodeRemovedBotNotice(v: RemovedBotNotice): Record<string, unknown> {
+  return {
+    bot: encodeBotFace(v.bot),
+    notice: encodeFolderNotice(v.notice),
+  };
 }
 
 /** The name and the face of a bot that was removed, for the messages it left in a channel. */
@@ -4942,6 +5107,45 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
     ...(v.job === undefined ? {} : { job: v.job }),
     look: encodeLook(v.look),
   };
+}
+
+/**
+ * A part of the contract that a service does now, so that parts can arrive one at a time. A
+ * client shows closed what it takes and the service does not list. The service answers
+ * `notOffered` to a command, or to a value in one, whose ability it does not list.
+ *
+ * Every command of version 5 takes one, but two that work where a state shows a notice:
+ * `noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+ * and works where a channel has more than one bot.
+ *
+ * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
+ * the pages that use them begin with `readFolders` and `readBotSettings`.
+ */
+export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | AbilityUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface AbilityUnknown {
+  readonly raw: string;
+}
+export function decodeAbility(j: unknown, at = "$"): Ability {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "makeBots":
+    case "existingFolders":
+    case "editBots":
+    case "changeFolder":
+    case "pauseBots":
+    case "removeBots":
+    case "channels":
+    case "spaces":
+    case "asksFirst":
+    case "publishOnItsOwn":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeAbility(v: Ability): string {
+  return typeof v === "string" ? v : v.raw;
 }
 
 /**
@@ -5425,7 +5629,7 @@ export function encodeRecommendation(v: Recommendation): Record<string, unknown>
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "spaceNotEmpty" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -5453,6 +5657,7 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "madeInFile":
     case "tooMany":
     case "waitingFull":
+    case "noticesFull":
     case "spaceNotEmpty":
     case "busy":
       return s;
@@ -5538,7 +5743,7 @@ export function decodeFolderEntry(j: unknown, at = "$"): FolderEntry {
   const o = obj(j, at);
   const $botId = own(o, "botId");
   return {
-    name: (shaped(need(o, "name", at), `${at}.name`, 0, 255, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*$/) as FolderName),
+    name: (shaped(need(o, "name", at), `${at}.name`, 0, 255, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*$/) as FolderName),
     state: decodeFolderState(need(o, "state", at), `${at}.state`),
     git: bool(need(o, "git", at), `${at}.git`),
     ...($botId === undefined || $botId === null ? {} : { botId: (text($botId, `${at}.botId`, 64) as BotId) }),
@@ -5588,7 +5793,7 @@ export interface BotSettings {
 export function decodeBotSettings(j: unknown, at = "$"): BotSettings {
   const o = obj(j, at);
   return {
-    folder: (shaped(need(o, "folder", at), `${at}.folder`, 0, 1024, /^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$/) as FolderPath),
+    folder: (shaped(need(o, "folder", at), `${at}.folder`, 0, 1024, /^([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*([/]([^/.\u0000]|[.][^/.\u0000]|[.][.][^/\u0000])[^/\u0000]*)*$/) as FolderPath),
     acts: decodeActs(need(o, "acts", at), `${at}.acts`),
     publishes: decodePublishes(need(o, "publishes", at), `${at}.publishes`),
     strength: decodeStrength(need(o, "strength", at), `${at}.strength`),

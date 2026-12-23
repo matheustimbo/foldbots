@@ -28,10 +28,12 @@
         "paused": false,
         "madeInFile": false,
         "folderNotice": {
+          "noticeId": "notice_1",
           "clientId": "cl_phone",
           "deviceName": "Safari on iPhone",
           "folderName": "cartazes",
-          "at": "2026-12-23T09:30:00Z"
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 0
         }
       }
     ],
@@ -104,14 +106,42 @@
           "text": "The HEIC test failed on Linux with a 64-bit ARM processor."
         },
         "folderNotice": {
+          "noticeId": "notice_1",
           "clientId": "cl_phone",
           "deviceName": "Safari on iPhone",
           "folderName": "cartazes",
-          "at": "2026-12-23T09:30:00Z"
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 0
         }
       }
     ],
     "olderRemovedBots": true,
+    "removedBotNotices": [
+      {
+        "bot": {
+          "botId": "bot_vela",
+          "name": "Vela",
+          "job": "Release",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_2",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 3
+        }
+      }
+    ],
+    "olderRemovedBotNotices": true,
     "hadBots": true,
     "computer": "unreachable",
     "abilities": [

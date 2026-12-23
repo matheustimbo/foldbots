@@ -24,7 +24,7 @@ const sample = {
   $defs: {
     Id: { type: "string", maxLength: 8 },
     Token: { type: "string", minLength: 3, maxLength: 6, pattern: "^[A-Za-z0-9_-]*$" },
-    Folder: { type: "string", maxLength: 9, pattern: "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$" },
+    Folder: { type: "string", maxLength: 9, pattern: "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*([/]([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*)*$" },
     Frame: {
       description: "A ping or a pong, told apart by its key.",
       oneOf: [{ $ref: "#/$defs/Ping" }, { $ref: "#/$defs/Pong" }],
@@ -173,8 +173,8 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 // that is not ASCII.
 const tokenErrors = ["ab", "", "abcdefg", "ab cd", "ab+/", "abé", "😀😀😀", "abc\n", 123];
 // Paths the sample's Folder refuses: one from the root, an empty name, `.` and `..` in each place,
-// and one too long.
-const folderErrors = ["", "/a", "a/", "a//b", ".", "..", "./a", "a/.", "a/./b", "a/..", "../a", "a/../b", "a/b/c/d/ef"];
+// one too long, and NUL in each place.
+const folderErrors = ["", "/a", "a/", "a//b", ".", "..", "./a", "a/.", "a/./b", "a/..", "../a", "a/../b", "a/b/c/d/ef", "\0", "a\0b", "a/\0"];
 // A root reads a frame's text.
 const text = (v) => JSON.stringify(v);
 const withField = (key, value) => Object.assign(clone(full), { [key]: value });

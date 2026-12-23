@@ -67,54 +67,6 @@
           "cheek": "plain",
           "temperament": "calm"
         }
-      },
-      {
-        "botId": "bot_6",
-        "name": "Gota",
-        "look": {
-          "shape": "cat",
-          "color": "peach",
-          "eyes": "round",
-          "mouth": "smile",
-          "cheek": "plain",
-          "temperament": "calm"
-        }
-      },
-      {
-        "botId": "bot_7",
-        "name": "Gota",
-        "look": {
-          "shape": "cat",
-          "color": "peach",
-          "eyes": "round",
-          "mouth": "smile",
-          "cheek": "plain",
-          "temperament": "calm"
-        }
-      },
-      {
-        "botId": "bot_8",
-        "name": "Gota",
-        "look": {
-          "shape": "cat",
-          "color": "peach",
-          "eyes": "round",
-          "mouth": "smile",
-          "cheek": "plain",
-          "temperament": "calm"
-        }
-      },
-      {
-        "botId": "bot_9",
-        "name": "Gota",
-        "look": {
-          "shape": "cat",
-          "color": "peach",
-          "eyes": "round",
-          "mouth": "smile",
-          "cheek": "plain",
-          "temperament": "calm"
-        }
       }
     ]
   }

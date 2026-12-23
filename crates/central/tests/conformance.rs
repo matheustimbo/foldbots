@@ -1041,7 +1041,12 @@ async fn play(path: &Path) -> (Value, Value) {
 
 /// Runs of a service that makes and removes bots, which this one does not do yet: it answers those
 /// commands with `unknownCommand`. The slice that serves version 5 plays them, and empties the list.
-const NOT_SERVED: [&str; 2] = ["bot_made_again", "bot_removed_while_read"];
+const NOT_SERVED: [&str; 4] = [
+    "bot_made_again",
+    "bot_removed_while_read",
+    "notice_seen_late",
+    "notices_of_removed_bots",
+];
 
 /// The recorded sequences this service can play.
 fn sequences() -> Vec<PathBuf> {

@@ -182,6 +182,8 @@ fn state(devices: Vec<Device>, open_link_id: Option<DeviceLinkId>) -> Reply {
         spaces: None,
         removed_bots: None,
         older_removed_bots: None,
+        removed_bot_notices: None,
+        older_removed_bot_notices: None,
         had_bots: None,
         computer: None,
         abilities: None,

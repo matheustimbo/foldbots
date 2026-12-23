@@ -33,9 +33,9 @@ const BRAND_PATTERNS = new Set([
   // An RFC 3339 instant in UTC, in one shape: crates/client-contract/src/scalar.rs, Timestamp.
   "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$",
   // One name of a folder, and names with `/` between: scalar.rs, FolderName and FolderPath. Half of a
-  // surrogate pair is neither `/` nor `.`, so to read by UTF-16 unit changes nothing.
-  "^([^/.]|[.][^/.]|[.][.][^/])[^/]*$",
-  "^([^/.]|[.][^/.]|[.][.][^/])[^/]*([/]([^/.]|[.][^/.]|[.][.][^/])[^/]*)*$",
+  // surrogate pair is none of `/`, `.`, and NUL, so to read by UTF-16 unit changes nothing.
+  "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*$",
+  "^([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*([/]([^/.\\u0000]|[.][^/.\\u0000]|[.][.][^/\\u0000])[^/\\u0000]*)*$",
 ]);
 const INT_RANGES = {
   int8: [-(2 ** 7), 2 ** 7 - 1], uint8: [0, 2 ** 8 - 1],

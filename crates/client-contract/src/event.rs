@@ -310,7 +310,9 @@ pub struct UnreadChanged {
 
 /// A bot was added, or its name, role, look, or pin changed. Replaces what the client held. From
 /// version 5 also when anything else [`Bot`] holds changed, but its activity alone: the owner paused
-/// or resumed it, it got into trouble or out of it, or a device dismissed its folder's notice.
+/// or resumed it, it got into trouble or out of it, or its notices changed. When a device dismissed
+/// one, this carries the next that waited, or none. When one more came, it carries the same as before,
+/// with one more waiting.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotChanged {
@@ -398,8 +400,10 @@ pub struct ChannelChanged {
     pub channel: Channel,
 }
 
-/// The owner removed a channel, with its history. The client drops what it holds of it. A bot's own
-/// conversation is never removed: see [`BotRemoved`].
+/// The owner removed a channel, with its history. The client drops what it holds of it. Before it, a
+/// `botRequestResolved` with `taskCancelled` ends each request open there, and a `messageFailed` with
+/// `stopped` each message being written there. A bot's own conversation is never removed: see
+/// [`BotRemoved`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelRemoved {
@@ -410,11 +414,15 @@ pub struct ChannelRemoved {
 /// the channels, and holds it as a removed one. It keeps the pages it holds of the conversation, and
 /// can still read it, but writes nothing there.
 ///
-/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open. After
-/// it, a `channelChanged` comes for each channel the bot was in, without it.
+/// Before it, a `botRequestResolved` with `taskCancelled` ends each request the bot had open, and a
+/// `messageFailed` with `stopped` each message it was writing. After it, a `channelChanged` comes for
+/// each channel the bot was in, without it.
 ///
-/// It comes again, for a bot the client holds as removed already, when a device dismisses the notice
-/// of its folder. It then replaces what the client held of it.
+/// It comes again, for a bot removed before, when a device dismisses a notice of its folder, and
+/// carries the next that waited, or none. A client that holds the bot as a removed one replaces it. One
+/// that does not leaves it out: it was removed before those the client holds, and comes with their
+/// page. Either way the notice here takes the place of the one the client holds in a
+/// [`RemovedBotNotice`](crate::RemovedBotNotice) of the bot, or takes it away.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRemoved {

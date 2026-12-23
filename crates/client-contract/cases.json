@@ -308,8 +308,9 @@
     { "about": "A space.", "version": 5, "abilities": ["spaces"], "command": { "type": "makeSpace", "name": "Casa" }, "offered": true },
     { "about": "A space renamed, where only channels are made.", "version": 5, "abilities": ["channels"], "command": { "type": "renameSpace", "spaceId": "sp_1", "name": "Casa" }, "offered": false },
     { "about": "A space removed.", "version": 5, "abilities": ["spaces"], "command": { "type": "removeSpace", "spaceId": "sp_1" }, "offered": true },
-    { "about": "The notice of a folder, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "noticeBots", "botIds": ["bot_1"] }, "offered": true },
-    { "about": "The same, to a service of version 4.", "version": 4, "command": { "type": "noticeBots", "botIds": ["bot_1"] }, "offered": false },
+    { "about": "The notice of a folder, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": true },
+    { "about": "The notices of bots removed earlier, which take none either: the owner sees them where no bot can be removed.", "version": 5, "abilities": [], "command": { "type": "readRemovedBotNotices", "before": "bot_1" }, "offered": true },
+    { "about": "The same, to a service of version 4.", "version": 4, "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": false },
     { "about": "A message for one bot, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [], "to": ["bot_1"] }, "offered": true },
     { "about": "The same, to a service of version 4, where every bot would answer.", "version": 4, "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [], "to": ["bot_1"] }, "offered": false },
     { "about": "A message that names nobody, to a service of version 4.", "version": 4, "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [] }, "offered": true }
@@ -323,5 +324,14 @@
     { "about": "One named twice.", "botIds": ["bot_1", "bot_2"], "to": ["bot_1", "bot_1"], "then": "invalid" },
     { "about": "The bot's own conversation, which names it.", "botIds": ["bot_1"], "to": ["bot_1"], "then": ["bot_1"] },
     { "about": "Every bot of the channel was removed.", "botIds": [], "then": "notFound" }
+  ],
+  "folderPages": [
+    { "about": "The home, with FoldBots among the others: it comes first, and once.", "home": true, "names": ["Documentos", "FoldBots", "Projetos"], "size": 4, "then": ["FoldBots", "Documentos", "Projetos"], "more": false },
+    { "about": "The home before FoldBots exists.", "home": true, "names": ["Documentos", "Projetos"], "size": 4, "then": ["FoldBots", "Documentos", "Projetos"], "more": false },
+    { "about": "A home with more names before it than a page holds. The page still starts with it, and the last name is another.", "home": true, "names": ["A", "B", "C", "D", "E", "FoldBots", "G"], "size": 4, "then": ["FoldBots", "A", "B", "C"], "more": true },
+    { "about": "The next page, which passes the place of its name and does not repeat it.", "home": true, "names": ["A", "B", "C", "D", "E", "FoldBots", "G"], "after": "C", "size": 4, "then": ["D", "E", "G"], "more": false },
+    { "about": "A page that is full, and the last.", "home": true, "names": ["A", "B", "FoldBots"], "size": 3, "then": ["FoldBots", "A", "B"], "more": false },
+    { "about": "Another folder, where a folder of that name is one like the others.", "home": false, "names": ["A", "FoldBots", "G"], "size": 2, "then": ["A", "FoldBots"], "more": true },
+    { "about": "The page after it there.", "home": false, "names": ["A", "FoldBots", "G"], "after": "FoldBots", "size": 2, "then": ["G"], "more": false }
   ]
 }

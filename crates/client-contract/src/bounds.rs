@@ -66,15 +66,25 @@ pub const CHANNELS_MAX: usize = 100;
 pub const CHANNEL_BOTS_MAX: usize = 8;
 /// Spaces the owner can have.
 pub const SPACES_MAX: usize = 20;
-/// Removed bots one state holds, those removed last. A state at its worst fits a frame with 37, and
-/// this leaves room for what a later version adds to it.
+/// Removed bots one state holds, those removed last. A state at its worst fits a frame with 31 of them
+/// beside its [`REMOVED_BOT_NOTICES_MAX`] notices, which leaves a later version some room.
 pub const REMOVED_BOTS_MAX: usize = 30;
 /// Removed bots in one page. As an older reader keeps a reply it does not know, a page at its worst
 /// weighs less than [`UNKNOWN_REPLY`], which one of [`REMOVED_BOTS_MAX`] does not.
 pub const REMOVED_BOTS_PAGE_MAX: usize = 20;
-/// Removed bots named beside one page of a channel's history: the most that fits with a full page,
-/// each at its worst.
-pub const PAGE_REMOVED_BOTS_MAX: usize = 8;
+/// Notices of one bot that were not dismissed. The service alone holds to it: a reader takes a greater
+/// count, so that a later service can keep more.
+pub const FOLDER_NOTICES_MAX: usize = 20;
+/// Notices of removed bots one state holds, beside its [`REMOVED_BOTS_MAX`] removed bots. A state at its
+/// worst fits a frame with 7. This leaves room for what a later version adds to it.
+pub const REMOVED_BOT_NOTICES_MAX: usize = 4;
+/// Notices of removed bots in one page. One at its worst weighs less than [`UNKNOWN_REPLY`] with 36, and
+/// this leaves room for what a later version adds to a notice.
+pub const REMOVED_BOT_NOTICES_PAGE_MAX: usize = 20;
+/// Removed bots named beside one page of a channel's history or of its ended requests. More would fit
+/// with a full page of history at its worst, 9 of them. This leaves room for a small field that a later
+/// version adds to each message.
+pub const PAGE_REMOVED_BOTS_MAX: usize = 4;
 /// Parts of the contract a service says it does. There are 10 now, and a reader refuses a longer
 /// list, so this leaves room for those of later versions.
 pub const ABILITIES_MAX: usize = 32;

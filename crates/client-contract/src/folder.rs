@@ -1,10 +1,13 @@
 //! The folder a bot works in, as a client may see it: named from the owner's home on, never by its
 //! real path.
 
+use crate::bot::BotFace;
 use crate::bounded::Text;
 use crate::bounds::DEVICE_NAME_MAX;
 use crate::open::{Member, UnknownMember, open_enum};
-use crate::scalar::{BotId, ClientId, FolderName, FolderPath, NewFolderName, Timestamp};
+use crate::scalar::{
+    BotId, ClientId, FolderName, FolderNoticeId, FolderPath, NewFolderName, Timestamp,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -96,13 +99,26 @@ open_enum!(
 /// every other device shows the notice until one of them dismisses it with
 /// [`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.
 ///
-/// It is there also when the space has one device alone, which cannot dismiss it: the next one the
-/// owner authorises shows it. It outlives the bot's removal, on its
-/// [`RemovedBot`](crate::RemovedBot). A bot put in another such folder has the newer notice only.
+/// No notice takes the place of another, or whoever moved the bot again could hide where it was. The
+/// service keeps those of a bot in the order they happened. The wire shows the oldest one that was
+/// not dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most
+/// [`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it
+/// in one more folder that exists, with `noticesFull`. A folder made for it still works.
+///
+/// A notice is there also when the space has one device alone, which cannot dismiss it: the next one
+/// the owner authorises shows it. It outlives its device, and the bot's removal: a client finds it
+/// on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
+/// and shows every one it is told of, once for each bot.
+///
+/// The device that left the one shown shows it only while others wait behind it, and says that it is
+/// dismissed on another device: it has no other sign of those that wait, which another may have left.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderNotice {
-    /// The device that put the bot there. It shows no notice, and cannot dismiss it.
+    /// What `noticeBots` names it by. Its `at` would not do: two can have the same, when the service's
+    /// clock goes back.
+    pub notice_id: FolderNoticeId,
+    /// The device that put the bot there. It cannot dismiss the notice.
     pub client_id: ClientId,
     /// What that device called itself then. It may have left the list of devices since. A claim, as
     /// in [`Device`](crate::Device).
@@ -110,6 +126,26 @@ pub struct FolderNotice {
     /// The folder, by its last name alone, as it was then. A removed bot has it nowhere else.
     pub folder_name: FolderName,
     pub at: Timestamp,
+    /// How many of the same bot wait behind this one.
+    pub waiting: u32,
+}
+
+/// The notice of a bot that was removed, with what a client needs to show it and to dismiss it. It
+/// travels apart from the removed bots, because a client is told of the last of those alone: whoever
+/// put a bot in a folder could remove it, and then others, until no device was told.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedBotNotice {
+    pub bot: BotFace,
+    pub notice: FolderNotice,
+}
+
+/// A notice the owner saw, and the bot it is about.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenNotice {
+    pub bot_id: BotId,
+    pub notice_id: FolderNoticeId,
 }
 
 open_enum!(

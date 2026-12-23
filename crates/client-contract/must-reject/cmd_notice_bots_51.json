@@ -2,58 +2,211 @@
   "commandId": "cmd_must-reject-0f3a9c2e7b5d",
   "command": {
     "type": "noticeBots",
-    "botIds": [
-      "bot_1",
-      "bot_2",
-      "bot_3",
-      "bot_4",
-      "bot_5",
-      "bot_6",
-      "bot_7",
-      "bot_8",
-      "bot_9",
-      "bot_10",
-      "bot_11",
-      "bot_12",
-      "bot_13",
-      "bot_14",
-      "bot_15",
-      "bot_16",
-      "bot_17",
-      "bot_18",
-      "bot_19",
-      "bot_20",
-      "bot_21",
-      "bot_22",
-      "bot_23",
-      "bot_24",
-      "bot_25",
-      "bot_26",
-      "bot_27",
-      "bot_28",
-      "bot_29",
-      "bot_30",
-      "bot_31",
-      "bot_32",
-      "bot_33",
-      "bot_34",
-      "bot_35",
-      "bot_36",
-      "bot_37",
-      "bot_38",
-      "bot_39",
-      "bot_40",
-      "bot_41",
-      "bot_42",
-      "bot_43",
-      "bot_44",
-      "bot_45",
-      "bot_46",
-      "bot_47",
-      "bot_48",
-      "bot_49",
-      "bot_50",
-      "bot_51"
+    "notices": [
+      {
+        "botId": "bot_1",
+        "noticeId": "notice_1"
+      },
+      {
+        "botId": "bot_2",
+        "noticeId": "notice_2"
+      },
+      {
+        "botId": "bot_3",
+        "noticeId": "notice_3"
+      },
+      {
+        "botId": "bot_4",
+        "noticeId": "notice_4"
+      },
+      {
+        "botId": "bot_5",
+        "noticeId": "notice_5"
+      },
+      {
+        "botId": "bot_6",
+        "noticeId": "notice_6"
+      },
+      {
+        "botId": "bot_7",
+        "noticeId": "notice_7"
+      },
+      {
+        "botId": "bot_8",
+        "noticeId": "notice_8"
+      },
+      {
+        "botId": "bot_9",
+        "noticeId": "notice_9"
+      },
+      {
+        "botId": "bot_10",
+        "noticeId": "notice_10"
+      },
+      {
+        "botId": "bot_11",
+        "noticeId": "notice_11"
+      },
+      {
+        "botId": "bot_12",
+        "noticeId": "notice_12"
+      },
+      {
+        "botId": "bot_13",
+        "noticeId": "notice_13"
+      },
+      {
+        "botId": "bot_14",
+        "noticeId": "notice_14"
+      },
+      {
+        "botId": "bot_15",
+        "noticeId": "notice_15"
+      },
+      {
+        "botId": "bot_16",
+        "noticeId": "notice_16"
+      },
+      {
+        "botId": "bot_17",
+        "noticeId": "notice_17"
+      },
+      {
+        "botId": "bot_18",
+        "noticeId": "notice_18"
+      },
+      {
+        "botId": "bot_19",
+        "noticeId": "notice_19"
+      },
+      {
+        "botId": "bot_20",
+        "noticeId": "notice_20"
+      },
+      {
+        "botId": "bot_21",
+        "noticeId": "notice_21"
+      },
+      {
+        "botId": "bot_22",
+        "noticeId": "notice_22"
+      },
+      {
+        "botId": "bot_23",
+        "noticeId": "notice_23"
+      },
+      {
+        "botId": "bot_24",
+        "noticeId": "notice_24"
+      },
+      {
+        "botId": "bot_25",
+        "noticeId": "notice_25"
+      },
+      {
+        "botId": "bot_26",
+        "noticeId": "notice_26"
+      },
+      {
+        "botId": "bot_27",
+        "noticeId": "notice_27"
+      },
+      {
+        "botId": "bot_28",
+        "noticeId": "notice_28"
+      },
+      {
+        "botId": "bot_29",
+        "noticeId": "notice_29"
+      },
+      {
+        "botId": "bot_30",
+        "noticeId": "notice_30"
+      },
+      {
+        "botId": "bot_31",
+        "noticeId": "notice_31"
+      },
+      {
+        "botId": "bot_32",
+        "noticeId": "notice_32"
+      },
+      {
+        "botId": "bot_33",
+        "noticeId": "notice_33"
+      },
+      {
+        "botId": "bot_34",
+        "noticeId": "notice_34"
+      },
+      {
+        "botId": "bot_35",
+        "noticeId": "notice_35"
+      },
+      {
+        "botId": "bot_36",
+        "noticeId": "notice_36"
+      },
+      {
+        "botId": "bot_37",
+        "noticeId": "notice_37"
+      },
+      {
+        "botId": "bot_38",
+        "noticeId": "notice_38"
+      },
+      {
+        "botId": "bot_39",
+        "noticeId": "notice_39"
+      },
+      {
+        "botId": "bot_40",
+        "noticeId": "notice_40"
+      },
+      {
+        "botId": "bot_41",
+        "noticeId": "notice_41"
+      },
+      {
+        "botId": "bot_42",
+        "noticeId": "notice_42"
+      },
+      {
+        "botId": "bot_43",
+        "noticeId": "notice_43"
+      },
+      {
+        "botId": "bot_44",
+        "noticeId": "notice_44"
+      },
+      {
+        "botId": "bot_45",
+        "noticeId": "notice_45"
+      },
+      {
+        "botId": "bot_46",
+        "noticeId": "notice_46"
+      },
+      {
+        "botId": "bot_47",
+        "noticeId": "notice_47"
+      },
+      {
+        "botId": "bot_48",
+        "noticeId": "notice_48"
+      },
+      {
+        "botId": "bot_49",
+        "noticeId": "notice_49"
+      },
+      {
+        "botId": "bot_50",
+        "noticeId": "notice_50"
+      },
+      {
+        "botId": "bot_51",
+        "noticeId": "notice_51"
+      }
     ]
   }
 }

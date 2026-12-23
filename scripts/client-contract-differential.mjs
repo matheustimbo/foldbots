@@ -9,6 +9,7 @@
 // The set is the same on every run: its random choices come from a fixed seed.
 
 import fs from "node:fs";
+import path from "node:path";
 
 const [out] = process.argv.slice(2);
 if (!out) {
@@ -170,8 +171,8 @@ for (const [text] of stamps) {
 
 // The names of folders: every string of up to 5 pieces, so that each place of a `/` and a `.` is
 // met, at the start, between two, and at the end.
-const pieces = [["/", "/"], [".", "."], ["a", "a"], ["\\u002f", "/"], ["😀", "😀"], ["\\n", "\n"]];
-const isName = (s) => s !== "" && s !== "." && s !== ".." && !s.includes("/");
+const pieces = [["/", "/"], [".", "."], ["a", "a"], ["\\u002f", "/"], ["😀", "😀"], ["\\n", "\n"], ["\\u0000", "\0"]];
+const isName = (s) => s !== "" && s !== "." && s !== ".." && !/[/\0]/.test(s);
 let folders = [["", ""]];
 for (let length = 0; length <= 5; length++) {
   for (const [text, read] of folders) {
@@ -184,6 +185,53 @@ for (let length = 0; length <= 5; length++) {
   const next = length === 4 ? pieces.slice(0, 3) : pieces;
   if (length === 4) folders = folders.filter(([text]) => /^[/.a]*$/.test(text));
   folders = folders.flatMap(([text, read]) => next.map(([t, r]) => [text + t, read + r]));
+}
+
+// ---------- a field left out ----------
+
+// Each frame that version 5 recorded and version 4 did not, with each member of its command, event,
+// or reply left out once. It is refused, but for the members written here, which may be absent.
+const MAY_BE_ABSENT = [
+  /^postMessage\.to$/,
+  /^makeBot\.role$/,
+  /^editBot\.(name|job|look|folder|acts|publishes|strength)$/,
+  /^editChannel\.(name|botIds)$/,
+  /^readFolders\.(path|after)$/,
+  /^(readRemovedBots|readRemovedBotNotices)\.before$/,
+  /^(botChanged\.bot|stateRead\.bots\[\])\.(job|spaceId|paused|madeInFile|trouble|folderNotice)$/,
+  /^(botRemoved\.bot|(removedBotsRead|stateRead)\.removedBots\[\])\.(job|folderNotice)$/,
+  /^(removedBotNoticesRead\.notices|stateRead\.removedBotNotices)\[\]\.bot\.job$/,
+  /^(messagesRead|endedRequestsRead)\.removedBots(\[\]\.job)?$/,
+  /^endedRequestsRead\.requests\[\]\.request\.(kind|place)$/,
+  /^(channelChanged\.channel|stateRead\.channels\[\])\.spaceId$/,
+  /^stateRead\.(spaceFull|spaces|removedBots|olderRemovedBots|removedBotNotices|olderRemovedBotNotices|hadBots|computer|abilities)$/,
+  /^devicesChanged\.devices\[\]\.(addedBy|authorRemoved)$/,
+  /^commandRejected\.(folderProblem|botId)$/,
+  /^foldersRead\.folders\[\]\.botId$/,
+];
+const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");
+const framesOf = (version) => fs.readdirSync(path.join(golden, version)).filter((f) => /^(cmd|evt|rpl)_/.test(f));
+const membersOf = (value, at, keys = []) =>
+  value === null || typeof value !== "object"
+    ? []
+    : Object.keys(value).flatMap((key) => {
+        const here = Array.isArray(value) ? `${at}[]` : `${at}.${key}`;
+        const inside = membersOf(value[key], here, [...keys, key]);
+        return Array.isArray(value) ? inside : [{ at: here, keys: [...keys, key] }, ...inside];
+      });
+const older = new Set(framesOf("v4"));
+for (const file of framesOf("v5")) {
+  // The frames at their bounds have the same members, and an unknown member is kept as it comes.
+  if (older.has(file) || /_(bounds|unknown)/.test(file)) continue;
+  const text = fs.readFileSync(path.join(golden, "v5", file), "utf8");
+  const envelope = { cmd: "command", evt: "event", rpl: "reply" }[file.slice(0, 3)];
+  const { [envelope]: body } = JSON.parse(text);
+  for (const { at, keys } of membersOf(body, body.type)) {
+    const frame = JSON.parse(text);
+    const holder = keys.slice(0, -1).reduce((value, key) => value[key], frame[envelope]);
+    delete holder[keys.at(-1)];
+    add("left out", envelope, JSON.stringify(frame), MAY_BE_ABSENT.some((shape) => shape.test(at)));
+  }
 }
 
 // ---------- size and depth ----------
@@ -211,4 +259,4 @@ for (const n of [FRAME_DEPTH_MAX - 2, FRAME_DEPTH_MAX - 1]) {
 
 fs.writeFileSync(out, JSON.stringify({ cases }));
 const count = (family) => cases.filter((c) => c.family === family).length;
-console.log(`differential set: ${cases.length} frames: ${count("number")} number spellings, ${count("escape") + count("key")} key and escape arrangements, ${count("shape")} shaped strings, ${count("size") + count("depth")} of size and depth`);
+console.log(`differential set: ${cases.length} frames: ${count("number")} number spellings, ${count("escape") + count("key")} key and escape arrangements, ${count("shape")} shaped strings, ${count("left out")} with a field left out, ${count("size") + count("depth")} of size and depth`);

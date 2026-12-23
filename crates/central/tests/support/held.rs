@@ -413,6 +413,7 @@ impl Held {
             "links": self.links,
             // Of version 5, which this service does not serve.
             "removedBots": null,
+            "notices": {},
             "made": {},
             "commands": self.commands,
         })

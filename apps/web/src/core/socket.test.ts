@@ -134,8 +134,8 @@ describe("the recorded sequences over a socket", () => {
       }
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored, devices, links, removedBots, made } = expected;
-    expect({ ...recorded(client.getState()), liveness, commands, ignored, devices, links, removedBots, made }).toEqual(expected);
+    const { commands, ignored, devices, links, removedBots, notices, made } = expected;
+    expect({ ...recorded(client.getState()), liveness, commands, ignored, devices, links, removedBots, notices, made }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */

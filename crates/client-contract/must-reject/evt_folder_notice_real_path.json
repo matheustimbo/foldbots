@@ -19,10 +19,12 @@
       "removedAt": "2026-12-23T10:00:00Z",
       "lastMessage": null,
       "folderNotice": {
+        "noticeId": "notice_1",
         "clientId": "cl_phone",
         "deviceName": "Safari on iPhone",
         "folderName": "/home/owner/Projetos/cartazes",
-        "at": "2026-12-23T10:00:00Z"
+        "at": "2026-12-23T10:00:00Z",
+        "waiting": 0
       }
     }
   }

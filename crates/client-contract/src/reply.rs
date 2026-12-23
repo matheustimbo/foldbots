@@ -6,12 +6,13 @@ use crate::bot::{
 use crate::bounded::{List, Text};
 use crate::bounds::{
     ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDERS_MAX,
-    OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX,
-    SERVICE_ADDRESS_MAX, SPACES_MAX,
+    OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX, REMOVED_BOT_NOTICES_MAX,
+    REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX, SERVICE_ADDRESS_MAX,
+    SPACES_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
-use crate::folder::{FolderEntry, FolderProblem};
+use crate::folder::{FolderEntry, FolderProblem, RemovedBotNotice};
 use crate::message::{Channel, Message};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{BotRequest, EndedRequest, RequestSummary};
@@ -104,6 +105,7 @@ pub enum Reply {
     BotMade(BotMade),
     BotSettingsRead(BotSettingsRead),
     RemovedBotsRead(RemovedBotsRead),
+    RemovedBotNoticesRead(RemovedBotNoticesRead),
     ChannelMade(ChannelMade),
     SpaceMade(SpaceMade),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
@@ -191,6 +193,15 @@ pub struct StateRead {
     /// version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_removed_bots: Option<bool>,
+    /// The notices that were not dismissed of bots removed before the first of `removedBots`: the last
+    /// of those, the one removed first first. A client shows them beside the ones its `bots` and
+    /// `removedBots` have. Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bot_notices: Option<List<RemovedBotNotice, REMOVED_BOT_NOTICES_MAX>>,
+    /// There are more, of bots removed earlier. The client reads them all at once, with
+    /// `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_removed_bot_notices: Option<bool>,
     /// The owner had a bot once, one written by hand included. Once true it stays true. A client
     /// guides the owner through the first bot while it is false. Absent from a service older than
     /// version 5, which does not tell.
@@ -228,9 +239,9 @@ pub struct MessagesRead {
     /// Older messages exist before the first one here.
     pub has_older: bool,
     /// Each removed bot that wrote a message of this page, once, so that the message keeps a name and
-    /// a face. A page with messages of more of them than this holds would not fit a frame, so the
-    /// service ends it sooner, with fewer messages and `hasOlder`. Absent when there is none, and
-    /// from a service older than version 5.
+    /// a face. A page has messages of no more of them than this holds: the service ends it sooner, with
+    /// fewer messages and `hasOlder`. Absent when there is none, and from a service older than
+    /// version 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
@@ -254,6 +265,10 @@ pub struct EndedRequestsRead {
     pub requests: List<EndedRequest, ENDED_REQUESTS_MAX>,
     /// Requests opened before the first one here ended too.
     pub has_older: bool,
+    /// Each removed bot that asked one of these, once, as in [`MessagesRead`]. The page of messages
+    /// around a request need not name its bot: it can have asked and written nothing there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
 /// An open request, whole, in answer to `readRequest`. A request never changes, so it needs no
@@ -305,7 +320,8 @@ pub struct DeviceLinkMade {
 
 /// A page of the folders inside one, in answer to `readFolders`, by name. It is what the computer
 /// had when it looked: no event says that a folder came or went, so a client reads again when the
-/// owner comes back to the list.
+/// owner comes back to the list. A client shows the folders in the order they come, `FoldBots` first in
+/// the home.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FoldersRead {
@@ -347,6 +363,20 @@ pub struct RemovedBotsRead {
     /// The one removed first comes first.
     pub removed_bots: List<RemovedBot, REMOVED_BOTS_PAGE_MAX>,
     /// Others were removed before the first one here.
+    pub has_older: bool,
+}
+
+/// A page of the notices of removed bots, in answer to `readRemovedBotNotices`. It holds them as they are
+/// at `position`, and `botRemoved` applies on top. A client adds them to those it holds, one for each
+/// bot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedBotNoticesRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    /// The one of the bot removed first comes first.
+    pub notices: List<RemovedBotNotice, REMOVED_BOT_NOTICES_PAGE_MAX>,
+    /// There are more, of bots removed before the first one here.
     pub has_older: bool,
 }
 
@@ -453,6 +483,10 @@ open_enum!(
         /// A bot that is paused or out of reach has as many messages waiting as the service keeps. The
         /// same id stays refused. The text goes again, as a new command, once the bot is back.
         WaitingFull = "waitingFull",
+        /// The bot has as many [notices](crate::FolderNotice) that wait as the service keeps
+        /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some
+        /// first.
+        NoticesFull = "noticesFull",
         /// The space has a bot or a channel, or is the last one.
         SpaceNotEmpty = "spaceNotEmpty",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
@@ -507,6 +541,7 @@ impl<'de> Deserialize<'de> for Reply {
             "botMade" => Self::BotMade(member.known()?),
             "botSettingsRead" => Self::BotSettingsRead(member.known()?),
             "removedBotsRead" => Self::RemovedBotsRead(member.known()?),
+            "removedBotNoticesRead" => Self::RemovedBotNoticesRead(member.known()?),
             "channelMade" => Self::ChannelMade(member.known()?),
             "spaceMade" => Self::SpaceMade(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),

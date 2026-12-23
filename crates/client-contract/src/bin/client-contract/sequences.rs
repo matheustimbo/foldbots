@@ -48,6 +48,9 @@
 //!   history of the conversation it holds, as a channel's. A conversation moves here from
 //!   `channels` when its bot is removed, with its page, and a page asked before lands here. Null
 //!   while no service said.
+//! - `notices`: every [`FolderNotice`] the client shows, by the bot's id, from whichever place told of
+//!   it: its id, the last name of the folder, and how many wait behind it. One that this client left
+//!   is there only while others wait.
 //! - `made`: what the answer to `makeBot`, `makeChannel`, or `makeSpace` says was made, by the id
 //!   of the command: the ids, with a space between them.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
@@ -76,6 +79,8 @@ pub fn all() -> Vec<Sequence> {
         device_chain(),
         bot_made_again(),
         bot_removed_while_read(),
+        notice_seen_late(),
+        notices_of_removed_bots(),
     ]
 }
 
@@ -184,6 +189,8 @@ fn state_read_with(s: State, space_full: bool) -> Reply {
         spaces: None,
         removed_bots: None,
         older_removed_bots: None,
+        removed_bot_notices: None,
+        older_removed_bot_notices: None,
         had_bots: None,
         computer: None,
         abilities: None,
@@ -467,6 +474,7 @@ fn reconnect_mid_stream() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -636,6 +644,7 @@ fn approve_with_token() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -743,6 +752,7 @@ fn older_page_after_state() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -865,6 +875,7 @@ fn failed_message() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -926,6 +937,7 @@ fn request_place() -> Sequence {
             channel_id: ch(),
             requests: list(requests),
             has_older,
+            removed_bots: None,
         })
     };
     let done = || Message {
@@ -1025,6 +1037,7 @@ fn request_place() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1080,6 +1093,7 @@ fn ended_older_than_page() -> Sequence {
             channel_id: ch(),
             requests: list(requests),
             has_older: true,
+            removed_bots: None,
         })
     };
     let state = state_read(State {
@@ -1152,6 +1166,7 @@ fn ended_older_than_page() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1244,6 +1259,7 @@ fn silent_peer() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1521,6 +1537,7 @@ fn device_chain() -> Sequence {
             "link_5": "over",
         },
         "removedBots": null,
+        "notices": {},
         "made": {},
         "commands": commands,
     });
@@ -1579,6 +1596,8 @@ fn state_of_bots(position: u64, bots: Vec<Bot>, channels: Vec<Channel>) -> State
         }])),
         removed_bots: Some(list(vec![])),
         older_removed_bots: Some(false),
+        removed_bot_notices: Some(list(vec![])),
+        older_removed_bot_notices: Some(false),
         computer: Some(ComputerState::Reachable),
         abilities: Some(list(vec![Ability::MakeBots, Ability::RemoveBots])),
     }
@@ -1664,6 +1683,7 @@ fn bot_made_again() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": [],
+        "notices": {},
         "made": { id("make-1").0: "bot_pipa ch_pipa" },
         "commands": {
             id("hello-1").0: "answered",
@@ -1723,32 +1743,9 @@ fn bot_removed_while_read() -> Sequence {
         channel_id: ChannelId("ch_pipa".into()),
         ..run_command("req_print", 44, Some("m_3"))
     };
-    let removed = |name: &str, channel: &str, last: Option<&Message>, folder: Option<&str>| {
-        let bot = bot(
-            &format!("bot_{}", name.to_lowercase()),
-            name,
-            BotActivity::Idle,
-        );
-        RemovedBot {
-            bot_id: bot.bot_id,
-            name: bot.name,
-            job: None,
-            look: bot.look,
-            space_id: lume(),
-            channel_id: ChannelId(channel.into()),
-            removed_at: Timestamp("2026-12-21T07:45:00Z".into()),
-            last_message: last.map(preview),
-            folder_notice: folder.map(|name| FolderNotice {
-                client_id: ClientId("client_phone_1".into()),
-                device_name: text("Safari on iPhone"),
-                folder_name: FolderName(name.into()),
-                at: Timestamp("2026-12-20T18:00:00Z".into()),
-            }),
-        }
-    };
-    let gone = |folder| {
+    let gone = |folder_notice| {
         Event::BotRemoved(BotRemoved {
-            bot: removed("Pipa", "ch_pipa", Some(&stopped), folder),
+            bot: removed_bot("Pipa", Some(&stopped), folder_notice),
         })
     };
     let read = |channel: &str, before: Option<&str>| {
@@ -1766,18 +1763,9 @@ fn bot_removed_while_read() -> Sequence {
             removed_bots: by.map(list),
         })
     };
-    let face = {
-        let bot = bot("bot_pipa", "Pipa", BotActivity::Idle);
-        BotFace {
-            bot_id: bot.bot_id,
-            name: bot.name,
-            job: None,
-            look: bot.look,
-        }
-    };
     let state = StateRead {
         requests: list(vec![request.clone()]),
-        removed_bots: Some(list(vec![removed("Gota", "ch_gota", None, None)])),
+        removed_bots: Some(list(vec![removed_bot("Gota", None, None)])),
         older_removed_bots: Some(true),
         ..state_of_bots(
             1000,
@@ -1829,7 +1817,10 @@ fn bot_removed_while_read() -> Sequence {
                 reason: Some(FailureReason::Stopped),
             }),
         ),
-        receive(1003, gone(Some("festa"))),
+        receive(
+            1003,
+            gone(Some(notice("notice_1", "client_phone_1", "festa", 0))),
+        ),
         receive(
             1004,
             Event::ChannelChanged(ChannelChanged {
@@ -1858,7 +1849,7 @@ fn bot_removed_while_read() -> Sequence {
         send("team-1", read("ch_team", None)),
         reply(
             "team-1",
-            page("ch_team", vec![in_team], false, Some(vec![face])),
+            page("ch_team", vec![in_team], false, Some(vec![face("Pipa")])),
         ),
         send(
             "removed-1",
@@ -1870,7 +1861,7 @@ fn bot_removed_while_read() -> Sequence {
             "removed-1",
             Reply::RemovedBotsRead(RemovedBotsRead {
                 position: Uint64(1004),
-                removed_bots: list(vec![removed("Fofa", "ch_fofa", None, None)]),
+                removed_bots: list(vec![removed_bot("Fofa", None, None)]),
                 has_older: false,
             }),
         ),
@@ -1913,6 +1904,7 @@ fn bot_removed_while_read() -> Sequence {
                 ],
             },
         ],
+        "notices": {},
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1928,6 +1920,298 @@ fn bot_removed_while_read() -> Sequence {
     sequence(
         "bot_removed_while_read",
         "Another device removes a bot while this one reads its conversation. The bot leaves the lists, the older page asked before still lands in the conversation, which takes no message, and a second removal finds the bot removed. A bot removed earlier comes with an older page, and a dismissed notice changes nothing else.",
+        steps,
+        Some(expected),
+    )
+}
+
+fn notice(id: &str, by: &str, folder: &str, waiting: u32) -> FolderNotice {
+    FolderNotice {
+        notice_id: FolderNoticeId(id.into()),
+        client_id: ClientId(by.into()),
+        device_name: text(match by {
+            "client_web_1" => "Chrome on Linux",
+            _ => "Safari on iPhone",
+        }),
+        folder_name: FolderName(folder.into()),
+        at: Timestamp("2026-12-20T18:00:00Z".into()),
+        waiting,
+    }
+}
+
+fn removed_bot(
+    name: &str,
+    last: Option<&Message>,
+    folder_notice: Option<FolderNotice>,
+) -> RemovedBot {
+    let low = name.to_lowercase();
+    let bot = bot(&format!("bot_{low}"), name, BotActivity::Idle);
+    RemovedBot {
+        bot_id: bot.bot_id,
+        name: bot.name,
+        job: None,
+        look: bot.look,
+        space_id: lume(),
+        channel_id: ChannelId(format!("ch_{low}")),
+        removed_at: Timestamp("2026-12-21T07:45:00Z".into()),
+        last_message: last.map(preview),
+        folder_notice,
+    }
+}
+
+fn face(name: &str) -> BotFace {
+    let bot = removed_bot(name, None, None);
+    BotFace {
+        bot_id: bot.bot_id,
+        name: bot.name,
+        job: None,
+        look: bot.look,
+    }
+}
+
+fn notice_bots(notices: &[(&str, &str)]) -> Command {
+    let seen = |(bot, notice): &(&str, &str)| SeenNotice {
+        bot_id: BotId((*bot).into()),
+        notice_id: FolderNoticeId((*notice).into()),
+    };
+    Command::NoticeBots(NoticeBots {
+        notices: list(notices.iter().map(seen).collect()),
+    })
+}
+
+/// A phone puts a bot in a folder that exists, and the owner dismisses the notice here as the
+/// connection drops. Before the dismissal arrives, the phone puts the bot in another folder. The
+/// state still shows the first notice, with one waiting. The dismissal goes again and takes the first
+/// away, which brings the second: the owner sees it, though the dismissal came after the bot moved. The
+/// same notice dismissed once more changes nothing. Then this device puts another bot in a folder
+/// that exists. It shows no notice of its own, and cannot dismiss it: the command that names it beside
+/// the one of the phone dismisses neither.
+fn notice_seen_late() -> Sequence {
+    let phone = "client_phone_1";
+    let pipa = |folder_notice| Bot {
+        folder_notice: Some(folder_notice),
+        ..app_bot("bot_pipa", "Pipa", BotActivity::Idle)
+    };
+    let gota = |folder_notice| Bot {
+        folder_notice,
+        ..app_bot("bot_gota", "Gota", BotActivity::Idle)
+    };
+    let first = |waiting| notice("notice_1", phone, "cartazes", waiting);
+    let second = || notice("notice_2", phone, "contas", 0);
+    let state = |position, notice| {
+        Reply::StateRead(StateRead {
+            abilities: Some(list(vec![
+                Ability::MakeBots,
+                Ability::ExistingFolders,
+                Ability::EditBots,
+                Ability::ChangeFolder,
+            ])),
+            ..state_of_bots(
+                position,
+                vec![pipa(notice), gota(None)],
+                vec![
+                    conversation("ch_pipa", None, &["bot_pipa"], None),
+                    conversation("ch_gota", None, &["bot_gota"], None),
+                ],
+            )
+        })
+    };
+    let saw_first = notice_bots(&[("bot_pipa", "notice_1")]);
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", state(1100, first(0))),
+        // It does not arrive.
+        send("notice-1", saw_first.clone()),
+        step("disconnect"),
+        step("connect"),
+        send("hello-2", hello()),
+        reply("hello-2", welcome()),
+        send("state-2", Command::ReadState),
+        reply("state-2", state(1101, first(1))),
+        send("notice-1", saw_first.clone()),
+        receive(
+            1102,
+            Event::BotChanged(BotChanged {
+                bot: pipa(second()),
+            }),
+        ),
+        reply("notice-1", accepted(false)),
+        send("notice-2", saw_first),
+        reply("notice-2", accepted(true)),
+        send(
+            "edit-1",
+            Command::EditBot(EditBot {
+                bot_id: BotId("bot_gota".into()),
+                name: None,
+                job: None,
+                look: None,
+                folder: Some(FolderChoice::Use(UseFolder {
+                    path: FolderPath("Projetos/festa".into()),
+                })),
+                acts: None,
+                publishes: None,
+                strength: None,
+            }),
+        ),
+        receive(
+            1103,
+            Event::BotChanged(BotChanged {
+                bot: gota(Some(notice("notice_3", "client_web_1", "festa", 0))),
+            }),
+        ),
+        reply("edit-1", accepted(false)),
+        send(
+            "notice-3",
+            notice_bots(&[("bot_pipa", "notice_2"), ("bot_gota", "notice_3")]),
+        ),
+        reply("notice-3", rejected(CommandRejection::Invalid)),
+    ];
+    let own = json!({ "unread": 0, "readUpTo": null, "lastMessageId": null, "page": null, "ended": null });
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "1103",
+        "ignored": 0,
+        "stale": [],
+        "bots": { "bot_gota": "idle", "bot_pipa": "idle" },
+        "channels": { "ch_gota": own, "ch_pipa": own },
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "devices": null,
+        "links": {},
+        "removedBots": [],
+        "notices": {
+            "bot_pipa": { "noticeId": "notice_2", "folder": "contas", "waiting": 0 },
+        },
+        "made": {},
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("hello-2").0: "answered",
+            id("state-2").0: "answered",
+            id("notice-1").0: "accepted",
+            id("notice-2").0: "alreadyApplied",
+            id("edit-1").0: "accepted",
+            id("notice-3").0: "rejected invalid",
+        },
+    });
+    sequence(
+        "notice_seen_late",
+        "The owner dismisses the notice of a bot's folder, and before that arrives a phone puts the bot in another. The dismissal takes away the notice the owner saw and brings the next, which stays until it is seen. This device shows no notice of its own, and cannot dismiss it.",
+        steps,
+        Some(expected),
+    )
+}
+
+/// The notices of bots removed so long ago that the state does not hold the bots. The state has the
+/// last of them, and a page the others. Another device dismisses one of each: a notice that waited
+/// takes the place of the first, and the second goes. Neither puts a bot among the removed ones the
+/// client holds, so that the older page brings each once. One bot removed earlier still is told of by
+/// its notice alone. Last, a notice of this device, with another behind it: the client shows it too,
+/// since it has no other sign of the one that waits.
+fn notices_of_removed_bots() -> Sequence {
+    let phone = "client_phone_1";
+    let apart = |name: &str, notice: FolderNotice| RemovedBotNotice {
+        bot: face(name),
+        notice,
+    };
+    let state = StateRead {
+        removed_bots: Some(list(vec![removed_bot("Gota", None, None)])),
+        older_removed_bots: Some(true),
+        removed_bot_notices: Some(list(vec![
+            apart("Mola", notice("notice_6", "client_web_1", "festa", 1)),
+            apart("Vela", notice("notice_7", phone, "contas", 1)),
+        ])),
+        older_removed_bot_notices: Some(true),
+        ..state_of_bots(1200, vec![], vec![])
+    };
+    let next = || notice("notice_8", phone, "fotos", 0);
+    let dismissed = |name, next| {
+        Event::BotRemoved(BotRemoved {
+            bot: removed_bot(name, None, next),
+        })
+    };
+    let steps = vec![
+        step("connect"),
+        send("hello-1", hello()),
+        reply("hello-1", welcome()),
+        send("state-1", Command::ReadState),
+        reply("state-1", Reply::StateRead(state)),
+        send(
+            "notices-1",
+            Command::ReadRemovedBotNotices(ReadRemovedBotNotices {
+                before: Some(BotId("bot_mola".into())),
+            }),
+        ),
+        receive(1201, dismissed("Vela", Some(next()))),
+        reply(
+            "notices-1",
+            Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                position: Uint64(1201),
+                notices: list(vec![
+                    apart("Nina", notice("notice_2", phone, "cartas", 0)),
+                    apart("Lupa", notice("notice_4", phone, "notas", 0)),
+                ]),
+                has_older: false,
+            }),
+        ),
+        receive(1202, dismissed("Lupa", None)),
+        send(
+            "removed-1",
+            Command::ReadRemovedBots(ReadRemovedBots {
+                before: Some(BotId("bot_gota".into())),
+            }),
+        ),
+        reply(
+            "removed-1",
+            Reply::RemovedBotsRead(RemovedBotsRead {
+                position: Uint64(1202),
+                removed_bots: list(vec![
+                    removed_bot("Lupa", None, None),
+                    removed_bot("Vela", None, Some(next())),
+                ]),
+                has_older: true,
+            }),
+        ),
+    ];
+    let expected = json!({
+        "clientId": "client_web_1",
+        "position": "1202",
+        "ignored": 0,
+        "stale": [],
+        "bots": {},
+        "channels": {},
+        "requests": [],
+        "spaceFull": false,
+        "liveness": { "pings": 0, "givenUp": 0 },
+        "away": null,
+        "devices": null,
+        "links": {},
+        "removedBots": [
+            { "botId": "bot_lupa", "channelId": "ch_lupa", "notice": null, "page": null },
+            { "botId": "bot_vela", "channelId": "ch_vela", "notice": "fotos", "page": null },
+            { "botId": "bot_gota", "channelId": "ch_gota", "notice": null, "page": null },
+        ],
+        "notices": {
+            "bot_mola": { "noticeId": "notice_6", "folder": "festa", "waiting": 1 },
+            "bot_nina": { "noticeId": "notice_2", "folder": "cartas", "waiting": 0 },
+            "bot_vela": { "noticeId": "notice_8", "folder": "fotos", "waiting": 0 },
+        },
+        "made": {},
+        "commands": {
+            id("hello-1").0: "answered",
+            id("state-1").0: "answered",
+            id("notices-1").0: "answered",
+            id("removed-1").0: "answered",
+        },
+    });
+    sequence(
+        "notices_of_removed_bots",
+        "The state holds the last notices of bots removed earlier than the ones it lists, and a page brings the others. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
         steps,
         Some(expected),
     )
@@ -2192,6 +2476,9 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut devices = Value::Null;
     let mut links = Map::new();
     let mut removed: Option<Vec<Removed>> = None;
+    // The notice of each bot in `bots`, and of each removed bot told of apart from `removed`.
+    let mut live_notices = Notices::new();
+    let mut notices_apart = Notices::new();
     let mut made = Map::new();
     let mut commands = Map::new();
     // The `before` of each page asked, by command id: the newest page replaces what the client
@@ -2260,6 +2547,17 @@ pub fn replay(steps: &[Value]) -> Value {
                             .bots
                             .iter()
                             .map(|b| (b.bot_id.0.clone(), wire(&b.activity)))
+                            .collect();
+                        live_notices = s
+                            .bots
+                            .iter()
+                            .filter_map(|b| Some((b.bot_id.0.clone(), b.folder_notice.clone()?)))
+                            .collect();
+                        notices_apart = s
+                            .removed_bot_notices
+                            .iter()
+                            .flat_map(|notices| notices.iter())
+                            .map(|n| (n.bot.bot_id.0.clone(), n.notice.clone()))
                             .collect();
                         channels = s
                             .channels
@@ -2364,6 +2662,12 @@ pub fn replay(steps: &[Value]) -> Value {
                         }
                         "answered".into()
                     }
+                    Reply::RemovedBotNoticesRead(p) => {
+                        let page = p.notices.iter();
+                        notices_apart
+                            .extend(page.map(|n| (n.bot.bot_id.0.clone(), n.notice.clone())));
+                        "answered".into()
+                    }
                     Reply::BotMade(bot) => {
                         let ids = format!("{} {}", bot.bot_id.0, bot.channel_id.0);
                         made.insert(id.clone(), json!(ids));
@@ -2418,18 +2722,28 @@ pub fn replay(steps: &[Value]) -> Value {
                     Event::ChannelRemoved(gone) => {
                         channels.remove(&gone.channel_id.0);
                     }
+                    Event::BotChanged(BotChanged { bot }) => {
+                        set_notice(&mut live_notices, &bot.bot_id, bot.folder_notice.as_ref());
+                    }
                     Event::BotRemoved(BotRemoved { bot }) => {
-                        bots.remove(&bot.bot_id.0);
+                        live_notices.remove(&bot.bot_id.0);
+                        if notices_apart.contains_key(&bot.bot_id.0) {
+                            let next = bot.folder_notice.as_ref();
+                            set_notice(&mut notices_apart, &bot.bot_id, next);
+                        }
+                        let was_there = bots.remove(&bot.bot_id.0).is_some();
                         let page = channels
                             .remove(&bot.channel_id.0)
                             .map_or(Value::Null, |held| held["page"].clone());
                         let list = removed.get_or_insert_default();
                         match list.iter_mut().find(|r| r.bot.bot_id == bot.bot_id) {
                             Some(held) => held.bot = bot.clone(),
-                            None => list.push(Removed {
+                            None if was_there => list.push(Removed {
                                 bot: bot.clone(),
                                 page,
                             }),
+                            // Removed before those the client holds: it comes with their page.
+                            None => {}
                         }
                     }
                     _ => {}
@@ -2453,6 +2767,16 @@ pub fn replay(steps: &[Value]) -> Value {
                 .map(|held| held.requests.iter().map(ended_line).collect::<Vec<_>>())
         );
     }
+    let mut notices = notices_apart;
+    notices.extend(live_notices);
+    for bot in removed.iter().flatten().map(|r| &r.bot) {
+        set_notice(&mut notices, &bot.bot_id, bot.folder_notice.as_ref());
+    }
+    notices.retain(|_, n| client_id != n.client_id.0.as_str() || n.waiting > 0);
+    let notices: Map<String, Value> = notices
+        .into_iter()
+        .map(|(bot, n)| (bot, notice_line(&n)))
+        .collect();
     json!({
         "clientId": client_id,
         "position": position.map_or(String::new(), |p| p.to_string()),
@@ -2467,8 +2791,27 @@ pub fn replay(steps: &[Value]) -> Value {
         "devices": devices,
         "links": links,
         "removedBots": removed.map(|bots| bots.iter().map(Removed::line).collect::<Vec<_>>()),
+        "notices": notices,
         "made": made,
         "commands": commands,
+    })
+}
+
+/// Notices by the id of their bot.
+type Notices = std::collections::BTreeMap<String, FolderNotice>;
+
+fn set_notice(notices: &mut Notices, bot: &BotId, notice: Option<&FolderNotice>) {
+    match notice {
+        Some(notice) => notices.insert(bot.0.clone(), notice.clone()),
+        None => notices.remove(&bot.0),
+    };
+}
+
+fn notice_line(notice: &FolderNotice) -> Value {
+    json!({
+        "noticeId": notice.notice_id.0,
+        "folder": notice.folder_name.0,
+        "waiting": notice.waiting,
     })
 }
 
@@ -2816,6 +3159,7 @@ mod tests {
                                     Reply::MessagesRead(p) => Some(p.position.0),
                                     Reply::EndedRequestsRead(p) => Some(p.position.0),
                                     Reply::RemovedBotsRead(p) => Some(p.position.0),
+                                    Reply::RemovedBotNoticesRead(p) => Some(p.position.0),
                                     _ => None,
                                 };
                                 if let Some(p) = position {
