@@ -1989,7 +1989,7 @@
     },
     "evt_update_two_notices": {
       "envelope": "event",
-      "label": "updateChanged update idle",
+      "label": "updateChanged update idle failed networkLost",
       "cases": []
     },
     "evt_update_went_back": {

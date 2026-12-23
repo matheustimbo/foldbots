@@ -335,6 +335,7 @@ pub fn changes_while_away() -> Sequence {
     };
     let looking = Update {
         phase: UpdatePhase::Looking,
+        since: Timestamp("2026-12-28T14:00:40Z".into()),
         ..idle()
     };
     let run = json!({
@@ -408,7 +409,7 @@ pub fn fails_and_nothing_changed() -> Sequence {
     let run = |n: u32, minute: u32| json!({ "runId": run_id(n), "by": this, "at": at(minute) });
     let last = json!({ "run": run(1, 2), "ended": "failed cannotBuild" });
     let was_left = json!({ "run": run(2, 21), "by": this });
-    let mut steps = connection(1, 1400, BotActivity::Idle, offered.clone());
+    let mut steps = connection(1, 1400, BotActivity::Idle, with(vec![], offered.clone()));
     steps.extend([
         send("start-1", start(28)),
         changed(1401, &first(UpdatePhase::Fetching, 2)),
@@ -691,6 +692,10 @@ pub fn two_devices() -> Sequence {
 pub fn offer_gone() -> Sequence {
     let newer = Update {
         since: at(3),
+        look: Some(UpdateLook {
+            at: at(3),
+            failed: false,
+        }),
         offer: Some(offer(29)),
         ..offered()
     };

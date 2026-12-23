@@ -37,11 +37,14 @@ fn fresh() -> Update {
     }
 }
 
-fn looked(failed: bool) -> Option<UpdateLook> {
-    Some(UpdateLook {
-        at: time(28, "14:10"),
-        failed,
-    })
+/// A look ended, and nothing is done since.
+fn looked(failed: bool) -> Update {
+    let at = time(28, "14:10");
+    Update {
+        since: at.clone(),
+        look: Some(UpdateLook { at, failed }),
+        ..fresh()
+    }
 }
 
 fn offer() -> UpdateOffer {
@@ -62,9 +65,8 @@ fn offer() -> UpdateOffer {
 
 fn offered() -> Update {
     Update {
-        look: looked(false),
         offer: Some(offer()),
-        ..fresh()
+        ..looked(false)
     }
 }
 
@@ -252,14 +254,6 @@ fn events() -> Vec<Fixture> {
         phase: UpdatePhase::Looking,
         ..fresh()
     };
-    let not_newer = Update {
-        look: looked(false),
-        ..fresh()
-    };
-    let not_answered = Update {
-        look: looked(true),
-        ..fresh()
-    };
     let nothing_shows = Update {
         offer: Some(UpdateOffer {
             changes: list(vec![]),
@@ -293,6 +287,7 @@ fn events() -> Vec<Fixture> {
     };
     // The one before failed, and says so still.
     let left = |by| Update {
+        since: time(28, "14:55"),
         left: Some(LeftUpdate {
             run: UpdateRun {
                 run_id: UpdateRunId("update_run_2".into()),
@@ -304,10 +299,14 @@ fn events() -> Vec<Fixture> {
         }),
         ..ended(UpdateResult::Failed, Some(NetworkLost))
     };
-    let other = UpdateNotice {
-        notice_id: UpdateNoticeId("update_notice_3".into()),
+    let tablet = UpdateDevice {
         client_id: ClientId("cl_tablet".into()),
         device_name: text("Safari on iPad"),
+    };
+    let other = UpdateNotice {
+        notice_id: UpdateNoticeId("update_notice_3".into()),
+        client_id: tablet.client_id.clone(),
+        device_name: tablet.device_name.clone(),
         at: time(28, "15:00"),
         waiting: 0,
     };
@@ -319,6 +318,18 @@ fn events() -> Vec<Fixture> {
             },
             other,
         ]),
+        since: time(28, "15:05"),
+        last: Some(EndedUpdate {
+            run: UpdateRun {
+                run_id: UpdateRunId("update_run_3".into()),
+                by: Some(tablet),
+                at: time(28, "15:00"),
+            },
+            offer_id: offer_id(),
+            result: UpdateResult::Failed,
+            problem: Some(NetworkLost),
+            at: time(28, "15:05"),
+        }),
         ..offered()
     };
     let runs = Update {
@@ -332,8 +343,8 @@ fn events() -> Vec<Fixture> {
     };
     vec![
         changed("evt_update_looking", &[Case::Absent, Case::Enum], looking),
-        changed("evt_update_nothing_newer", &[Case::Absent], not_newer),
-        changed("evt_update_look_failed", &[], not_answered),
+        changed("evt_update_nothing_newer", &[Case::Absent], looked(false)),
+        changed("evt_update_look_failed", &[], looked(true)),
         changed("evt_update_offered", &[], offered()),
         changed("evt_update_offered_nothing_shows", &[], nothing_shows),
         changed(

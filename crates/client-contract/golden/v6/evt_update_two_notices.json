@@ -9,7 +9,7 @@
         "madeAt": "2026-12-23T18:00:00Z"
       },
       "phase": "idle",
-      "since": "2026-12-28T14:00:00Z",
+      "since": "2026-12-28T15:05:00Z",
       "look": {
         "at": "2026-12-28T14:10:00Z",
         "failed": false
@@ -25,6 +25,20 @@
           "Os anexos mostram o tamanho."
         ],
         "moreChanges": 4
+      },
+      "last": {
+        "run": {
+          "runId": "update_run_3",
+          "by": {
+            "clientId": "cl_tablet",
+            "deviceName": "Safari on iPad"
+          },
+          "at": "2026-12-28T15:00:00Z"
+        },
+        "offerId": "offer_28",
+        "result": "failed",
+        "problem": "networkLost",
+        "at": "2026-12-28T15:05:00Z"
       },
       "notices": [
         {
