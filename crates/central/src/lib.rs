@@ -127,6 +127,11 @@
 //! - `X-Forwarded-Host` beside a name of the loopback: Tailscale passes on the `Host` its caller wrote, so
 //!   another device claimed to be this computer. 403.
 //!
+//! **Both hold only where Tailscale passes HTTP on**: `--https`, which is what it does unasked, and `--http`.
+//! With `--tcp` and `--tls-terminated-tcp` it passes bytes on and sets no header, so what comes from the tailnet,
+//! or through Funnel from the internet, looks like a program of this computer, and the credential alone keeps it
+//! out. The owner is told never to use those two for the service.
+//!
 //! The service never runs a `tailscale` command. The owner's steps are in `docs/install.md`. Another proxy that
 //! passes on a loopback name and does not set `X-Forwarded-Host` would hide where a request came from: the
 //! credential is then all that keeps it out. Put none before the service.
@@ -141,7 +146,7 @@
 //! | Who finds a link later | A link works once and for 5 minutes, and a restart ends it |
 //! | Who has a copy of the store | It holds the SHA-256 of a credential, not the credential. **It does hold the key of the approval tokens and all of the space** |
 //! | Another device of the tailnet | The credential, and the `Host` it calls |
-//! | The internet, through Funnel turned on by mistake | The header Funnel sets |
+//! | The internet, through Funnel turned on by mistake | The header Funnel sets, and in its TCP modes the credential alone |
 //!
 //! **It does not keep out a program that runs as the owner.** Such a one can read the browser's cookies, or ask
 //! the control socket for a link of its own. **Nor does it keep out a program served by this same machine name on
@@ -353,6 +358,13 @@
 //!   `/session` of a phone were answered whose body came 200 ms after the head, and 50 of 50 whose body came a
 //!   second after, against 45 of 50 without the cookie. **A phone that is not in yet can still be cut**, in its
 //!   download or its `/pair`: the page asks again by the same link.
+//! - Of those 128 one device keeps at most 16 (`handshakes_kept_per_device`): the page, its script, its style and
+//!   its 13 fonts are all that a browser can ask of today's build at once. So it takes a stolen cookie of each
+//!   of 8 devices to leave the owner's next phone without. A removed device keeps no place from then on: what it
+//!   had on the way is not cut, and is the first to make way.
+//! - **A page of another computer of the tailnet can keep a phone out until its browser forgets.** It may set
+//!   cookies for the tailnet's whole domain, and a browser sends them here. They open nothing, but past 16 KiB of
+//!   headers the phone's requests get 431. The cure is to clear the cookies of that domain on the phone.
 //! - A request has 5 seconds to arrive by the outside name too (`request_within`). A body that comes 2 seconds late,
 //!   as after one loss on the way, is in time. Past it the proxy answers 502, which the page takes for a
 //!   service it could not reach: it asks again.

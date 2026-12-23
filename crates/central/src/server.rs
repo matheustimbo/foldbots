@@ -302,12 +302,12 @@ impl Door {
         // Over a network the rest of a request may be long on its way, and so may a file. A browser asks for
         // a file with its cookie and no `Origin`, so here the cookie is enough. It opens nothing by that.
         if let Ok(called @ Called::Outside(_)) = called {
-            let is_known = |carried: Vec<_>| self.shared.roll.is_known(&carried);
+            let known = |carried: Vec<_>| self.shared.roll.known(&carried);
             let headers = &head.headers;
-            if is_known(entry::cookies(headers, called))
-                || is_known(entry::carried(headers, called))
+            if let Some(device) = known(entry::cookies(headers, called))
+                .or_else(|| known(entry::carried(headers, called)))
             {
-                place.keep();
+                place.keep(device);
             }
         }
         let answer = match called {
@@ -551,6 +551,7 @@ async fn accept(listener: TcpListener, door: Arc<Door>) {
     let places = Places::new(
         door.shared.limits.handshakes,
         door.shared.limits.handshakes_kept,
+        door.shared.limits.handshakes_kept_per_device,
     );
     let mut came = 0;
     let mut stopped = door.stopped.clone();
@@ -620,7 +621,7 @@ async fn asked(
         biased;
         // First, so that a request that is there already is still answered by one that must go.
         served = &mut serving => Some(served),
-        () = place.asked_to_go() => None,
+        () = place.makes_way(&shared.roll) => None,
         () = too_slow(heard, pace, &shared.timing) => None,
         _ = stopped.wait_for(|stop| *stop) => return None,
     };
@@ -661,7 +662,7 @@ async fn asked(
         let timing = &shared.timing;
         tokio::select! {
             () = let_go(&mut stream, REFUSED_READS) => {}
-            () = place.asked_to_go() => {}
+            () = place.makes_way(&shared.roll) => {}
             () = sleep(if given { timing.close_within } else { timing.close_hurried }) => {}
             _ = stopped.wait_for(|stop| *stop) => {}
         }

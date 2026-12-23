@@ -437,6 +437,24 @@ async fn the_cookie_alone_counts_on_the_outside_name_and_never_on_a_loopback_nam
     assert_eq!(knock_at(addr, &own, "laptop", &caught).await, IN);
 }
 
+/// A cookie says who a page is, and only a page says where it comes from. Without that it is no one's, and no
+/// app is given one.
+#[tokio::test]
+async fn by_the_outside_name_a_cookie_counts_only_beside_the_origin_of_its_page() {
+    let (world, proxy) = outside().await;
+    let phone = Phone::let_in(&world, &proxy, "phone").await;
+    let alone = format!("Cookie: {}\r\n", phone.cookie);
+    let as_app = format!("Authorization: Bearer {}\r\n", phone.token());
+    for to in [proxy.addr, world.addr()] {
+        assert_eq!(knock_at(to, NAME, "phone", &alone).await, NO_ONE);
+        let session = session_at(to, NAME, "phone", &alone).await;
+        assert_eq!((session.status, cookie_in(&session)), (401, None));
+        assert_eq!(knock_at(to, NAME, "phone", &phone.headers()).await, IN);
+        let session = session_at(to, NAME, "phone", &as_app).await;
+        assert_eq!((session.status, cookie_in(&session)), (204, None));
+    }
+}
+
 /// A browser gives the loopback cookie to every program with a page on this computer. Such a program can
 /// call the service by the outside name itself, and must not get by there what it lacks here.
 #[tokio::test]
@@ -457,8 +475,8 @@ async fn a_cookie_caught_on_the_loopback_opens_nothing_by_the_outside_name() {
     }
 }
 
-/// The rule goes with where the token was given last. A device whose answer was lost asks again, and may
-/// do so by the other name.
+/// The rule goes with where the token was given last. A device whose answer was lost asks again, and one that
+/// lost its credential comes back by a new link. Either may do so by the other name.
 #[tokio::test]
 async fn a_token_given_again_by_another_name_counts_as_one_of_that_name() {
     let (world, proxy) = outside().await;
@@ -469,12 +487,18 @@ async fn a_token_given_again_by_another_name_counts_as_one_of_that_name() {
         let more = format!("Authorization: Bearer {token}\r\n");
         knock_at(proxy.addr, NAME, "another-key", &more).await == IN
     };
-    for (name, first, then) in [
-        ("one", (addr, &*own), (proxy.addr, NAME)),
-        ("two", (proxy.addr, NAME), (addr, &*own)),
+    let (here, there) = ((addr, &*own), (proxy.addr, NAME));
+    for (name, new_link, ways) in [
+        ("one", false, [here, there]),
+        ("two", false, [there, here]),
+        ("three", true, [here, there]),
+        ("four", true, [there, here]),
     ] {
-        let (_call, code) = Call::pair(&world.socket()).await;
-        for (to, host) in [first, then] {
+        let (mut _call, mut code) = Call::pair(&world.socket()).await;
+        for (round, (to, host)) in ways.into_iter().enumerate() {
+            if new_link && round > 0 {
+                (_call, code) = Call::pair(&world.socket()).await;
+            }
             let again = paired(&pair_at(to, host, "", &code, name).await, name);
             let by_the_name = host == NAME;
             assert_eq!(counts_alone(&again.token).await, by_the_name, "{name}");
@@ -630,6 +654,46 @@ async fn half_a_session(to: std::net::SocketAddr, host: &str, more: &str) -> (Tc
     (stream, body)
 }
 
+/// Takes every place that can be had, over and over.
+async fn flood(world: &World) {
+    for _ in 0..5 {
+        let _strangers = silent(world, 8).await;
+        // One that came later was answered, so the service took all of those in.
+        assert_eq!(get(world.addr(), "/").await.status, 200);
+    }
+}
+
+/// A file on its way to a client that does not read it yet.
+async fn half_a_file(to: std::net::SocketAddr, cookie: &str) -> TcpStream {
+    let socket = TcpSocket::new_v4().expect("a socket");
+    socket.set_recv_buffer_size(16 << 10).expect("set");
+    let mut file = socket.connect(to).await.expect("connected");
+    // A browser asks for a file with its cookie and no `Origin`.
+    let asked = called(
+        NAME,
+        "GET",
+        "/big.bin",
+        &format!("Cookie: {cookie}\r\n"),
+        "",
+    );
+    file.write_all(asked.as_bytes()).await.expect("sent");
+    assert_eq!(head(&mut file).await.status, 200);
+    file
+}
+
+async fn whole(mut file: TcpStream) -> bool {
+    let mut body = vec![];
+    soon(file.read_to_end(&mut body)).await.is_ok() && body == big()
+}
+
+async fn take_out(world: &World, name: &str) {
+    let devices = list(world).await;
+    let device = devices.iter().find(|d| d.name.as_str() == name);
+    let id = &device.expect("it is in").client_id;
+    let remove = json!({ "order": "remove", "clientId": id.0 });
+    assert_eq!(order(&world.socket(), remove).await["told"], "removed");
+}
+
 async fn rest(mut stream: TcpStream, body: &str) -> Option<u16> {
     stream.write_all(body.as_bytes()).await.ok()?;
     let mut answer = vec![];
@@ -648,32 +712,82 @@ async fn a_phone_that_showed_its_cookie_is_not_pushed_out_by_strangers() {
     let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
     let phone = Phone::let_in(&world, &proxy, "phone").await;
     let laptop = Browser::let_in(&world, "laptop").await;
+    let gone = Phone::let_in(&world, &proxy, "gone").await;
+    take_out(&world, "gone").await;
     let page = format!("Origin: {ADDRESS}\r\n");
     let stranger = half_a_session(world.addr(), NAME, &page).await;
+    let gone = half_a_session(world.addr(), NAME, &gone.headers()).await;
+    // Whoever caught a loopback cookie has half a credential by this name too.
+    let caught = format!("{page}Cookie: __Host-foldbots-443={}\r\n", laptop.token());
+    let caught = half_a_session(world.addr(), NAME, &caught).await;
     // The outside name alone keeps a place: by a loopback name the cookie is half a credential.
     let own = world.addr().to_string();
     let here = half_a_session(world.addr(), &own, &laptop.headers()).await;
     let its = half_a_session(world.addr(), NAME, &phone.headers()).await;
-    // A browser asks for a file with its cookie and no `Origin`.
-    let socket = TcpSocket::new_v4().expect("a socket");
-    socket.set_recv_buffer_size(16 << 10).expect("set");
-    let mut file = socket.connect(world.addr()).await.expect("connected");
-    let cookie = format!("Cookie: {}\r\n", phone.cookie);
-    let asked = called(NAME, "GET", "/big.bin", &cookie, "");
-    file.write_all(asked.as_bytes()).await.expect("sent");
-    assert_eq!(head(&mut file).await.status, 200);
+    let file = half_a_file(world.addr(), &phone.cookie).await;
 
-    for _ in 0..5 {
-        let _strangers = silent(&world, 8).await;
-        // One that came later was answered, so the service took all of those in.
-        assert_eq!(get(world.addr(), "/").await.status, 200);
+    flood(&world).await;
+    for (who, half) in [("stranger", stranger), ("gone", gone), ("caught", caught)] {
+        assert_eq!(rest(half.0, &half.1).await, None, "{who}");
     }
-    assert_eq!(rest(stranger.0, &stranger.1).await, None);
     assert_eq!(rest(here.0, &here.1).await, None);
     assert_eq!(rest(its.0, &its.1).await, Some(204));
-    let mut body = vec![];
-    soon(file.read_to_end(&mut body)).await.expect("it was cut");
-    assert!(body == big(), "{} bytes", body.len());
+    assert!(whole(file).await, "it was cut");
+}
+
+/// A cookie in the wrong hands takes the places of its own device, and leaves the owner's other phone its own.
+#[tokio::test]
+async fn one_device_cannot_keep_the_places_of_another() {
+    let few = Limits {
+        handshakes: 8,
+        handshakes_kept: 4,
+        handshakes_kept_per_device: 2,
+        ..limits()
+    };
+    let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
+    let hostile = Phone::let_in(&world, &proxy, "hostile").await;
+    let phone = Phone::let_in(&world, &proxy, "phone").await;
+    let mut its = vec![];
+    for _ in 0..6 {
+        its.push(half_a_session(world.addr(), NAME, &hostile.headers()).await);
+    }
+    let owners = half_a_session(world.addr(), NAME, &phone.headers()).await;
+    flood(&world).await;
+    assert_eq!(rest(owners.0, &owners.1).await, Some(204));
+    let mut answered = 0;
+    for (stream, body) in its {
+        answered += usize::from(rest(stream, &body).await == Some(204));
+    }
+    assert_eq!(answered, 2);
+}
+
+/// What a device had on its way when it was removed is the first to make way, and its places are another's.
+#[tokio::test]
+async fn a_removed_device_keeps_no_place_for_what_it_had_on_the_way() {
+    let few = Limits {
+        handshakes: 8,
+        handshakes_kept: 4,
+        handshakes_kept_per_device: 4,
+        ..limits()
+    };
+    let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
+    let hostile = Phone::let_in(&world, &proxy, "hostile").await;
+    let phone = Phone::let_in(&world, &proxy, "phone").await;
+    let asks = half_a_session(world.addr(), NAME, &hostile.headers()).await;
+    let mut files = vec![];
+    for _ in 0..3 {
+        files.push(half_a_file(world.addr(), &hostile.cookie).await);
+    }
+    flood(&world).await;
+    take_out(&world, "hostile").await;
+    flood(&world).await;
+    let owners = half_a_file(world.addr(), &phone.cookie).await;
+    flood(&world).await;
+    assert!(whole(owners).await, "it was cut");
+    assert_eq!(rest(asks.0, &asks.1).await, None);
+    for file in files {
+        assert!(!whole(file).await, "a removed device kept its place");
+    }
 }
 
 /// It keeps its place, and not the door: some are always left to make way.

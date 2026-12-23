@@ -121,14 +121,16 @@ impl Roll {
         Err(why)
     }
 
-    /// Whether one of these is the credential of a device that is in, and good without its key.
-    pub fn is_known(&self, carried: &[Carried<'_>]) -> bool {
+    /// The device one of these is the credential of, when it is in and the credential good without its key.
+    pub fn known(&self, carried: &[Carried<'_>]) -> Option<Authorised> {
         let inner = self.lock();
-        let good = |known: &Credential| known.outside && matches!(known.standing, Standing::In(_));
-        let mut known = carried
-            .iter()
-            .filter_map(|one| inner.credentials.get(&one.hash));
-        known.any(good)
+        carried.iter().find_map(|one| {
+            let known = inner.credentials.get(&one.hash)?;
+            match &known.standing {
+                Standing::In(device) if known.outside => Some(device.clone()),
+                _ => None,
+            }
+        })
     }
 
     /// Why a connection opened with this credential is to end, or none while it is good.

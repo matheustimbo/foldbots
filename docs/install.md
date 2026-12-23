@@ -105,44 +105,84 @@ under **HTTPS Certificates**. It asks you to agree to what step 5 says.
 
 ### 7. Point Tailscale at FoldBots
 
-First see whether this computer already shows something through Tailscale:
+First see what this computer already shows through Tailscale:
 
 ```bash
 tailscale serve status
 ```
 
-If it says that there is nothing, give this command. The number is the one in `listen`:
+**If any line says `Funnel on`**, this computer is open to the whole internet. Turn that off before you go on:
 
 ```bash
-tailscale serve --bg 4780
+sudo tailscale funnel --https=443 off
 ```
+
+Put the number the line has after the name in place of `443` when it has one, and write `--tcp=` in place of `--https=`
+when the line starts with `tcp://`. This also takes away what was shown there: if you need it, stop here. Then look
+again, until no line says `Funnel on`.
+
+**If it says `No serve config`**, there is nothing. Give this command. The number is the one in `listen`:
+
+```bash
+sudo tailscale serve --bg 4780
+```
+
+`sudo` asks for your password on this computer. Without it Tailscale answers `Access denied` and `Use 'sudo tailscale
+serve --bg 4780'`. It also offers `--operator`, so that it does not ask again. Leave that alone: any program of yours could
+then open this computer to the internet without asking you.
 
 It prints an address like `https://machine.example-tailnet.ts.net`. It goes on after the computer restarts. What it costs: every
 device on your Tailscale network can now open the page. None gets further than the page without a link of yours.
 
-If there was something already, leave it alone and use another door, `8443`:
+**If it shows something else already**, decide before you go on. Your phone's browser gives what lets it into FoldBots to
+**everything** this computer shows under its name, by whatever door. Whoever runs what is already there could take it, and
+get into FoldBots as your phone.
 
-```bash
-tailscale serve --bg --https=8443 4780
-```
+- You trust all that is there as much as FoldBots itself: leave it as it is and use another door, `8443`. The address then
+  ends in `:8443`, in the next step too.
 
-The address then ends in `:8443`, in the next step too.
+  ```bash
+  sudo tailscale serve --bg --https=8443 4780
+  ```
 
-- **Never use `tailscale funnel` for this.** It shows the computer to the whole internet. FoldBots refuses all that comes
-  that way.
-- **Put no program you do not trust behind this same computer's Tailscale address**, on any other door. A browser gives such
-  a program what lets your phone in.
+- You do not: **stop here.** This version has no safe way for the phone beside it. FoldBots goes on working on this computer.
+
+Three things never to do afterwards:
+
+- **Never use `tailscale funnel` for FoldBots.** It shows the computer to the whole internet.
+- **Never use `--tcp` or `--tls-terminated-tcp` for the number of FoldBots**, with `serve` or with `funnel`. FoldBots refuses
+  what comes from the internet by a mark that Tailscale puts on web pages, and these two put none: only the links you
+  give would keep strangers out.
+- **Show no program you do not trust under this same computer's name**, by any door, for the reason above.
 
 ### 8. Tell FoldBots its address
 
-Add a line to `~/.foldbots/central.json`, with the address step 7 printed, and **nothing after the name**, not even a `/`:
+Open `~/.foldbots/central.json` and add this line **right below the first one, the `{`**, with the address step 7 printed.
+Write nothing after the name, not even a `/`, and keep the comma at the end:
 
 ```json
   "address": "https://machine.example-tailnet.ts.net",
 ```
 
-Stop FoldBots (`Ctrl-C` in its window) and start it again, as in step 3. If it stops with a complaint about `address`,
-compare the line with the one above: `https://`, small letters, no `/` at the end.
+The whole file then looks like this:
+
+```json
+{
+  "address": "https://machine.example-tailnet.ts.net",
+  "store": "/home/ana/.foldbots/store/central.db",
+  "web": "/home/ana/.foldbots/web",
+  "listen": "127.0.0.1:4780",
+  "space": "Home",
+  "machine": "Tower",
+  "bots": []
+}
+```
+
+Stop FoldBots (`Ctrl-C` in its window) and start it again, as in step 3. If it does not start, read what it says:
+
+- `` expected `,` or `}` `` or `trailing characters`: the line is in the wrong place, such as the end of the file. Put it
+  right below the `{`.
+- Something about `address`: compare the line with the one above. `https://`, small letters, no `/` at the end.
 
 ### 9. Let the phone in
 
@@ -167,13 +207,33 @@ If the window on the computer names a device that is not yours, take it out with
 
 FoldBots has no picture of its own yet, so the iPhone makes the icon from the page.
 
+### 11. Check it, once
+
+1. On the computer, `~/.foldbots/foldbots-central devices --config ~/.foldbots/central.json`. The phone's lines say
+   `over the network`.
+2. On the phone, reload the page. Then turn flight mode on, wait a minute, and turn it off. FoldBots comes back by itself,
+   and asks for no link.
+3. On **another computer** of your Tailscale network, if you have one, with your address (and its `:8443`, if it has one):
+
+   ```bash
+   curl -i -H 'Host: 127.0.0.1:4780' https://machine.example-tailnet.ts.net/
+   ```
+
+   The first line has `403`, and the last says `this host is this computer's own, and a proxy passed it on`. If you get a page
+   instead, your Tailscale does not mark what it passes on, and FoldBots takes other devices for this computer. Close
+   the way, as the table below says, and tell whoever looks after FoldBots.
+4. On this computer, `tailscale funnel status`. **No line says `Funnel on`.** FoldBots' own line is there, and ends in
+   `(tailnet only)`.
+5. Take the phone out, with the command in the table below. Its page says at once **Este aparelho foi removido** ("This device was
+   removed"). Then let it in again, by step 9.
+
 ## Afterwards
 
 | You want to | Do this |
 |---|---|
 | See which devices are in | `~/.foldbots/foldbots-central devices --config ~/.foldbots/central.json` |
 | Take one out, such as a lost phone | `~/.foldbots/foldbots-central remove <id> --config ~/.foldbots/central.json`, with the `id` from the list. It loses access at once, and no other does |
-| Close the way through Tailscale | `tailscale serve --https=443 off` (or `8443`), take the `address` line out, and start FoldBots again |
+| Close the way through Tailscale | `sudo tailscale serve --https=443 off` (or `8443`), take the `address` line out, and start FoldBots again |
 
 | The phone says | Look at |
 |---|---|
