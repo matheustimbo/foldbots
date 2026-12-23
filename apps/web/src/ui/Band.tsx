@@ -50,7 +50,7 @@ function Back({ state, memory }: { state: ClientState; memory: Memory }) {
     // The service gives the page: without a connection what is here would go for nothing.
     if (client.getState().status === "live") loadNewPage();
   };
-  // What the owner has in their hand is not lost. A bot being made is more than its texts.
+  // What the owner has in their hand is not lost. A bot or a channel being made is more than its texts.
   const { asking, disarm, button } = useArming("page", reload, { asks: () => text() !== copied || client.losesDraft() });
   const copy = () => {
     const now = text();

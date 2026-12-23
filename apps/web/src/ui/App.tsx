@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import type { ClientId } from "@foldbots/client-contract";
 import { canMakeBots } from "../core/bots.ts";
+import { canMakeChannels, editable } from "../core/channels.ts";
 import { newcomers, offers, type ClientState } from "../core/model.ts";
 import { noticeQueue, type HeldNotice } from "../core/notices.ts";
 import { canUpdate, isChanging, updateView } from "../core/update.ts";
@@ -12,6 +13,8 @@ import { AddDevice } from "./AddDevice.tsx";
 import { Band, type BandKind } from "./Band.tsx";
 import { BotFace } from "./BotFace.tsx";
 import { BotFolder } from "./BotFolder.tsx";
+import { useChannelPages } from "./channel-page.ts";
+import { ChannelPage } from "./ChannelPage.tsx";
 import { useClient, useClientPart, useClientState } from "./client-context.ts";
 import { Confirm } from "./Confirm.tsx";
 import { Conversation } from "./Conversation.tsx";
@@ -23,6 +26,7 @@ import { NoBotYet } from "./FirstBot.tsx";
 import { groupsOf } from "./groups.ts";
 import { Home, freshHome } from "./Home.tsx";
 import { MemoryContext, hasUnsent, newMemory, type Memory } from "./memory.ts";
+import { Look } from "./Look.tsx";
 import { useNewPage } from "./new-page.ts";
 import { NewBot } from "./NewBot.tsx";
 import { Notices, NoticesAloud, type FolderNotices } from "./Notices.tsx";
@@ -31,7 +35,7 @@ import { Panel } from "./Panel.tsx";
 import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
 import { reloadPage } from "./reload.ts";
-import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NOT_MINE, SETTINGS, UPDATE, goTo, goUp, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
+import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NEW_CHANNEL, LOOK, NOT_MINE, SETTINGS, UPDATE, goTo, goUp, isChannelPage, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
 import { Settings } from "./Settings.tsx";
 import { displayName, forDisplay, isolate } from "./text.tsx";
 import { TOAST_MS, ToastContext, useToast, type Say } from "./toast.ts";
@@ -131,12 +135,14 @@ function Screen() {
 /** Where the page can be with what this service has: an address may ask for what an older one does not. */
 function allowed(state: ClientState, asked: Route, notices: FolderNotices | undefined): Route {
   if (asked.at === "update") return canUpdate(state) ? asked : SETTINGS;
-  if (isSettings(asked) && state.devices === null) return SETTINGS;
+  if ((asked.at === "devices" || asked.at === "addDevice") && state.devices === null) return SETTINGS;
   if (isMaking(asked) && !canMakeBots(state)) return HOME;
   // A bot that is being made stays as it was asked for.
   if (isMaking(asked) && state.making?.status === "sending") return NEW_BOT;
   if (asked.at === "botFolder" && !offers(state, "existingFolders")) return NEW_BOT;
   if (asked.at === "notMine" && notices === undefined) return HOME;
+  if (asked.at === "newChannel" && !canMakeChannels(state)) return HOME;
+  if (asked.at === "editChannel" && editable(state, asked.channelId) === undefined) return HOME;
   return asked;
 }
 
@@ -237,15 +243,20 @@ function Space() {
   /** The plus button, while its menu is open. */
   const [menuOf, setMenuOf] = useState<HTMLElement | null>(null);
   useMakingPage(state, isMaking(route), memory);
+  useChannelPages(state, route, memory);
   const { running } = useVersionDates(state);
   useUpdateNews(state, route.at === "update", running);
   const waitsForText = useNewPage(raw, memory);
   const changing = isChanging(state);
   // On the page of updates the card says how the change goes. That the owner's text holds the new page back it does not.
   const band: BandKind | null = waitsForText ? "back" : !changing || route.at === "update" ? null : state.update.late ? "late" : "changing";
-  /** Where the page was before. The settings give the focus back to the row of the devices, whatever led back. */
+  /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[at, before], setAt] = useState<readonly [Route["at"], Route["at"] | null]>([route.at, null]);
   if (at !== route.at) setAt([route.at, at]);
+  // The page of a channel that was removed goes, and the focus with it.
+  useEffect(() => {
+    if (at === "home" && (before === "editChannel" || before === "newChannel") && document.activeElement === document.body) document.querySelector<HTMLElement>(".home h1[tabindex], .home [type=search]")?.focus({ preventScroll: true });
+  }, [at, before]);
   useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client)), [client, memory]);
   useEffect(
     () =>
@@ -292,8 +303,10 @@ function Space() {
   };
   const strip = <Notices state={state} onUnknown={toDevices} onNotMine={() => go(NOT_MINE)} onUpdate={() => go(UPDATE)} />;
   const makes = canMakeBots(state);
+  const makesChannels = canMakeChannels(state);
+  const hasMenu = makes || makesChannels;
   const noBotYet = makes && state.bots.length + state.channels.length === 0;
-  const plus = makes ? <CreateButton menu={!noBotYet} onOpen={(from) => (noBotYet ? go(NEW_BOT) : setMenuOf(from))} /> : <NewRequest />;
+  const plus = hasMenu ? <CreateButton menu={!noBotYet} onOpen={(from) => (noBotYet ? go(NEW_BOT) : setMenuOf(from))} /> : <NewRequest />;
   const firstCard = noBotYet && (
     <NoBotYet
       state={state}
@@ -363,6 +376,18 @@ function Space() {
         onTalk={(channelId) => go({ at: "talk", channelId })}
         notice={!beside && banner}
       />
+    ) : route.at === "look" ? (
+      <Look key="look" onBack={beside ? null : goUp} notice={!beside && banner} />
+    ) : route.at === "newChannel" || route.at === "editChannel" ? (
+      <ChannelPage
+        key={route.at === "editChannel" ? `edit ${route.channelId}` : "newChannel"}
+        state={state}
+        channelId={route.at === "editChannel" ? route.channelId : null}
+        side={side}
+        onBack={goUp}
+        onNewBot={makes ? () => goTo(NEW_BOT, true) : null}
+        notice={!beside && banner}
+      />
     ) : null;
 
   /** Escape goes back, as far as it goes: beside the list, from a conversation first to the open row. What is open in a page closes before it. */
@@ -371,11 +396,11 @@ function Space() {
     if (inSettings) {
       // The place stays on screen when the settings go, and what has the focus in them does not.
       if (route.at === "settings" || beside) e.currentTarget.querySelector<HTMLElement>(".place[aria-current]")?.focus({ preventScroll: true });
-      if ((route.at === "devices" || route.at === "update") && beside) go(HOME);
+      if ((route.at === "devices" || route.at === "update" || route.at === "look") && beside) go(HOME);
       else goUp();
       return;
     }
-    if (isMaking(route) || route.at === "notMine") {
+    if (isMaking(route) || isChannelPage(route) || route.at === "notMine") {
       goUp();
       return;
     }
@@ -398,17 +423,18 @@ function Space() {
                 devices={state.devices?.length ?? null}
                 plus={side && plus}
                 update={updateRow(state, running)}
-                open={route.at === "settings" ? null : route.at === "update" ? "update" : "devices"}
-                back={before === "devices" || before === "update" ? before : null}
+                open={route.at === "look" || route.at === "update" ? route.at : route.at === "settings" ? null : "devices"}
+                back={before === "devices" || before === "update" || before === "look" ? before : null}
                 onDevices={() => toDevices(null)}
                 onUpdate={() => go(UPDATE)}
+                onLook={() => go(LOOK)}
                 notice={banner}
               />
             ) : (
               <Home
                 state={state}
                 plus={side && plus}
-                openChannel={beside && channel ? channel.channelId : null}
+                openChannel={beside && (route.at === "talk" || route.at === "editChannel") ? route.channelId : null}
                 memory={home}
                 onMemory={setHome}
                 onOpen={(channelId) => go({ at: "talk", channelId })}
@@ -438,16 +464,28 @@ function Space() {
           </main>
         )}
         {three && channel !== undefined && <Panel key="panel" state={state} channel={channel} onOpen={(channelId) => go({ at: "talk", channelId })} />}
-        {menuOf !== null && makes && (
+        {menuOf !== null && hasMenu && (
           <CreateMenu
             from={menuOf}
             beside={beside}
             up={!side}
             onClose={() => setMenuOf(null)}
-            onBot={() => {
-              setMenuOf(null);
-              go(NEW_BOT);
-            }}
+            onBot={
+              makes
+                ? () => {
+                    setMenuOf(null);
+                    go(NEW_BOT);
+                  }
+                : null
+            }
+            onChannel={
+              makesChannels
+                ? () => {
+                    setMenuOf(null);
+                    go(NEW_CHANNEL);
+                  }
+                : null
+            }
           />
         )}
       </div>

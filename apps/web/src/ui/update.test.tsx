@@ -895,6 +895,7 @@ describe("the service back on another version", () => {
       { called: "the first bot's name", how: { at: "#/novo-bot", day: "empty" }, find: async () => { await press("Continuar"); return document.querySelector("#bot-name") as HTMLElement; } },
       { called: "the first bot's job", how: { at: "#/novo-bot", day: "empty" }, find: async () => { await press("Continuar"); type(document.querySelector("#bot-name") as HTMLElement, "Revisora"); await press("Continuar"); return document.querySelector("#bot-job") as HTMLElement; } },
     ],
+    "ChannelPage.tsx": [{ called: "a channel's name", how: { at: "#/novo-canal", service: { abilities: ["makeBots", "existingFolders", "updates", "channels"] } }, find: () => document.querySelector("#channel-name") as HTMLElement }],
     "BotFolder.tsx": [
       { called: "the path of a folder", how: { at: "#/novo-bot/pasta" }, find: folderPath },
       { called: "the name of a new folder", how: { at: "#/novo-bot/pasta" }, find: async () => { await press(/^Projetos/); await press("Criar uma pasta aqui"); return box("Nome da pasta nova")(); } },

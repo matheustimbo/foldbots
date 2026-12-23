@@ -2,8 +2,11 @@
 // it with more room.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { t } from "../i18n/index.ts";
-import { DARKS, chooseDark, darkChoice, isLight, subscribeDark } from "../theme/theme.ts";
+import { subscribeTheme, themeChoice } from "../theme/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
+
+/** What a row opens. */
+type Setting = "devices" | "update" | "look";
 
 export interface SettingsProps {
   /** How many devices may open the app. Null: the service does not say. */
@@ -13,25 +16,22 @@ export interface SettingsProps {
   /** What the row of updates says under its name, and whether a newer version is known. Null: the service does not update from here. */
   update: { readonly says: string; readonly fresh: boolean } | null;
   /** What is open beside the list. */
-  open: "devices" | "update" | null;
-  /** The row whose page the owner comes back from. */
-  back: "devices" | "update" | null;
+  open: Setting | null;
+  /** What the owner comes back from. */
+  back: Setting | null;
   onDevices: () => void;
   onUpdate: () => void;
+  onLook: () => void;
   notice: ReactNode;
 }
 
-export function Settings({ devices, update, plus, open, back, onDevices, onUpdate, notice }: SettingsProps) {
-  const devicesRow = useRef<HTMLButtonElement>(null);
-  const updateRow = useRef<HTMLButtonElement>(null);
-  const [look, setLook] = useState(false);
-  const dark = useSyncExternalStore(subscribeDark, darkChoice);
-  const light = useSyncExternalStore(subscribeDark, isLight);
+export function Settings({ devices, update, plus, open, back, onDevices, onUpdate, onLook, notice }: SettingsProps) {
+  const row = useRef<HTMLButtonElement>(null);
+  const theme = useSyncExternalStore(subscribeTheme, themeChoice);
   const [arrivedBack] = useState(back);
   useEffect(() => {
     // It was in what went away, and not on the place that was pressed.
-    if (arrivedBack === null || document.activeElement !== document.body) return;
-    (arrivedBack === "devices" ? devicesRow : updateRow).current?.focus({ preventScroll: true });
+    if (arrivedBack !== null && document.activeElement === document.body) row.current?.focus({ preventScroll: true });
   }, [arrivedBack]);
   return (
     <>
@@ -44,23 +44,22 @@ export function Settings({ devices, update, plus, open, back, onDevices, onUpdat
         <ul className="rows">
           {devices !== null && (
             <li>
-              <button type="button" ref={devicesRow} className="row setting" data-bot="channel" aria-current={open === "devices" ? "true" : undefined} onClick={onDevices}>
+              <button type="button" ref={arrivedBack === "devices" ? row : undefined} className="row setting" data-bot="channel" aria-current={open === "devices" ? "true" : undefined} onClick={onDevices}>
                 <Inside icon="phone" name={t.settings.devices} says={t.settings.canOpen(devices)} />
               </button>
             </li>
           )}
           {update !== null && (
             <li>
-              <button type="button" ref={updateRow} className="row setting" data-bot="channel" aria-current={open === "update" ? "true" : undefined} onClick={onUpdate}>
+              <button type="button" ref={arrivedBack === "update" ? row : undefined} className="row setting" data-bot="channel" aria-current={open === "update" ? "true" : undefined} onClick={onUpdate}>
                 <Inside icon="update" name={t.update.title} says={update.says} aside={update.fresh && t.update.row.fresh} />
               </button>
             </li>
           )}
           <li>
-            <button type="button" className="row setting" aria-expanded={look} onClick={() => setLook(!look)}>
-              <Inside icon="theme" name={t.settings.look} says={light ? t.settings.light : t.theme[dark]} arrow={look ? "chevronDown" : "chevronRight"} />
+            <button type="button" ref={arrivedBack === "look" ? row : undefined} className="row setting" data-bot="channel" aria-current={open === "look" ? "true" : undefined} onClick={onLook}>
+              <Inside icon="theme" name={t.settings.look} says={theme === "device" ? t.theme.asDevice : t.theme[theme]} />
             </button>
-            {look && <ThemeChoice />}
           </li>
         </ul>
       </div>
@@ -68,7 +67,7 @@ export function Settings({ devices, update, plus, open, back, onDevices, onUpdat
   );
 }
 
-const Inside = ({ icon, name, says, aside, arrow = "chevronRight" }: { icon: IconName; name: string; says: string; aside?: ReactNode; arrow?: IconName }) => (
+const Inside = ({ icon, name, says, aside }: { icon: IconName; name: string; says: string; aside?: ReactNode }) => (
   <>
     <span className="row-face">
       <Plate icon={icon} />
@@ -78,7 +77,7 @@ const Inside = ({ icon, name, says, aside, arrow = "chevronRight" }: { icon: Ico
       <span className="row-hint fb-text-hint wraps">{says}</span>
     </span>
     {aside !== undefined && aside !== false && <span className="setting-aside fb-text-hint-strong">{aside}</span>}
-    <Icon name={arrow} size={18} stroke={2.2} className="setting-arrow" />
+    <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow" />
   </>
 );
 
@@ -88,24 +87,3 @@ export const Plate = ({ icon }: { icon: IconName }) => (
     <Icon name={icon} size={21} stroke={1.8} />
   </span>
 );
-
-/** Which dark the page uses when the device is dark. */
-function ThemeChoice() {
-  const dark = useSyncExternalStore(subscribeDark, darkChoice);
-  return (
-    <fieldset className="theme-choice" aria-describedby="theme-hint">
-      <legend className="fb-text-group">{t.theme.label}</legend>
-      <div className="theme-options">
-        {DARKS.map((choice) => (
-          <label key={choice} className="theme-option fb-text-group">
-            <input type="radio" name="theme" checked={dark === choice} onChange={() => chooseDark(choice)} />
-            {t.theme[choice]}
-          </label>
-        ))}
-      </div>
-      <p id="theme-hint" className="fb-text-situation">
-        {t.theme.follows}
-      </p>
-    </fieldset>
-  );
-}

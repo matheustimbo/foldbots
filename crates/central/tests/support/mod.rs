@@ -543,20 +543,24 @@ pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     }
 }
 
-/// A recorded command of each kind that `version` added to the one before it.
-pub fn commands_added_by(version: u32) -> Vec<Command> {
+/// Every recorded command of each of the `count` kinds that `version` added to the one before it, in the
+/// order of the files' names: a kind has more than one recording, and the order a folder is listed in is
+/// not the same everywhere.
+pub fn commands_added_by(version: u32, count: usize) -> Vec<Command> {
     let kinds = |version: u32| {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../client-contract/golden")
             .join(format!("v{version}"));
         let files = std::fs::read_dir(folder).expect("the fixtures");
-        let mut found = std::collections::BTreeMap::new();
-        for file in files {
-            let path = file.expect("a fixture").path();
+        let mut paths: Vec<_> = files.map(|file| file.expect("a fixture").path()).collect();
+        paths.sort();
+        let mut found = std::collections::BTreeMap::<String, Vec<Command>>::new();
+        for path in paths {
             let text = std::fs::read_to_string(path).expect("the fixture");
             if let Ok(envelope) = CommandEnvelope::from_text(&text) {
                 let written = serde_json::to_value(&envelope.command).expect("json");
-                found.insert(written["type"].to_string(), envelope.command);
+                let kind = written["type"].to_string();
+                found.entry(kind).or_default().push(envelope.command);
             }
         }
         found
@@ -564,7 +568,8 @@ pub fn commands_added_by(version: u32) -> Vec<Command> {
     let before = kinds(version - 1);
     let mut new = kinds(version);
     new.retain(|kind, _| !before.contains_key(kind));
-    new.into_values().collect()
+    assert_eq!(new.len(), count, "{:?}", new.keys());
+    new.into_values().flatten().collect()
 }
 
 pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {

@@ -6,6 +6,8 @@ import "./theme/tokens.css";
 import "./theme/app.css";
 import "./theme/new-bot.css";
 import "./theme/update.css";
+import "./theme/look.css";
+import "./theme/channel.css";
 import { UpdateRunId } from "@foldbots/client-contract";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -66,25 +68,26 @@ const removed = {
   },
 };
 
-const NEW_BOT = "foldbots.newBot";
-/** The bot being made. A browser that keeps nothing forgets it with the page. */
-const newBot = {
+/** What is being made. A browser that keeps nothing forgets it with the page. */
+const keptAs = (key: string) => ({
   read: (): string | null => {
     try {
-      return localStorage.getItem(NEW_BOT);
+      return localStorage.getItem(key);
     } catch {
       return null;
     }
   },
   write: (kept: string | null) => {
     try {
-      if (kept === null) localStorage.removeItem(NEW_BOT);
-      else localStorage.setItem(NEW_BOT, kept);
+      if (kept === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, kept);
     } catch {
       // Kept for this visit only.
     }
   },
-};
+});
+const newBot = keptAs("foldbots.newBot");
+const newChannel = keptAs("foldbots.newChannel");
 
 const UPDATES_SEEN = "foldbots.seenUpdates";
 /** The updates whose end the owner saw, so each is told once. A browser that keeps nothing tells it on each visit. */
@@ -110,7 +113,7 @@ const update = {
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
 async function newClient(link: Link | null): Promise<FoldClient | null> {
   const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
-  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, update, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, newChannel, update, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
 }
 
 // Before anything else: the code is not to stay in the address, nor in the history.

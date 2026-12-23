@@ -98,6 +98,8 @@ export const designed = [
 
   { name: "barra", query: "scenario=busy", beside: "empty-side" },
   { name: "ajustes", query: "scenario=busy", hash: "#/ajustes" },
+  { name: "tema-auto", query: "scenario=busy", hash: "#/ajustes/aparencia" },
+  { name: "tema", query: "scenario=busy", hash: "#/ajustes/aparencia", ready: (page) => page.evaluate(() => document.querySelector(`.theme-card [value="${document.documentElement.dataset.theme}"]`).click()) },
 
   list("quatro", "four"),
   list("um", "one", devices, { query: "devices=one&this=pc" }),

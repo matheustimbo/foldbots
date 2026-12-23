@@ -4,6 +4,7 @@ import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type BotRequestId, type Message, type MessageId, type RequestSummary, type Timestamp } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { canMakeBots } from "../core/bots.ts";
+import { canMakeChannels } from "../core/channels.ts";
 import { retryable } from "../core/client.ts";
 import { spokenWords } from "./marks.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
@@ -13,6 +14,7 @@ import { Avatar, sameFace } from "./Avatar.tsx";
 import { MessageText, shownText } from "./BotText.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
+import { ChannelArrived } from "./ChannelPage.tsx";
 import { channelName, directBot } from "./channels.ts";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
@@ -237,6 +239,8 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
                     field.current?.focus();
                   }}
                 />
+              ) : bot === undefined && channel.name !== null && channel.botIds.length > 0 && canMakeChannels(state) ? (
+                <ChannelArrived state={state} channel={channel} />
               ) : (
                 <p className="log-note fb-text-hint">{t.conversation.empty}</p>
               ))}

@@ -18,7 +18,7 @@ export function CreateButton({ menu, onOpen }: { menu: boolean; onOpen: (from: H
 const GAP = 8;
 const EDGE = 12;
 
-export function CreateMenu({ from, beside, up, onClose, onBot }: { /** What opened it takes the focus back. */ from: HTMLElement; beside: boolean; /** The button is at the foot. */ up: boolean; onClose: () => void; onBot: () => void }) {
+export function CreateMenu({ from, beside, up, onClose, onBot, onChannel }: { /** What opened it takes the focus back. */ from: HTMLElement; beside: boolean; /** The button is at the foot. */ up: boolean; onClose: () => void; /** Null: the service makes none. */ onBot: (() => void) | null; onChannel: (() => void) | null }) {
   const missing = useMissing();
   const sheet = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -87,7 +87,7 @@ export function CreateMenu({ from, beside, up, onClose, onBot }: { /** What open
       <div ref={sheet} className="menu" role="dialog" aria-modal="true" aria-label={t.create.label} tabIndex={-1} style={place ?? undefined} data-beside={beside ? "" : undefined}>
         {row("letter", t.create.request, null)}
         {row("bot", t.create.bot, onBot)}
-        {row("talk", t.create.channel, null)}
+        {row("talk", t.create.channel, onChannel)}
       </div>
     </div>
   );

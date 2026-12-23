@@ -32,6 +32,8 @@ export interface LineProps {
   label?: string;
   labelledBy?: string;
   placeholder?: string;
+  /** What stands before what is written, and is no part of it. A name after it starts small, and is the last field. */
+  prefix?: string;
   value: string;
   max: number;
   /** From this many letters on, how many there are is said. */
@@ -46,7 +48,7 @@ export interface LineProps {
 }
 
 /** One line of the owner's, with how much of it there is room for. */
-export function Line({ id, label, labelledBy, placeholder, value, max, near, wrong, hint, fixed, ref, onChange, onEnter }: LineProps) {
+export function Line({ id, label, labelledBy, placeholder, prefix, value, max, near, wrong, hint, fixed, ref, onChange, onEnter }: LineProps) {
   const written = codePoints(value);
   const count = <span className="field-count fb-text-situation">{written >= near ? t.newBot.counted(written, max) : ""}</span>;
   const onKeyDown = (e: KeyboardEvent) => {
@@ -55,6 +57,24 @@ export function Line({ id, label, labelledBy, placeholder, value, max, near, wro
     e.preventDefault();
     onEnter();
   };
+  const input = (
+    <input
+      ref={ref}
+      id={id}
+      className="text-line fb-text-body"
+      aria-labelledby={labelledBy}
+      aria-invalid={wrong === null ? undefined : true}
+      aria-describedby={wrong === null ? undefined : `${id}-wrong`}
+      placeholder={placeholder}
+      value={value}
+      readOnly={fixed}
+      autoComplete="off"
+      autoCapitalize={prefix === undefined ? "sentences" : "none"}
+      enterKeyHint={prefix === undefined ? "next" : "done"}
+      onChange={(e) => onChange(Array.from(e.target.value).slice(0, max).join(""))}
+      onKeyDown={onKeyDown}
+    />
+  );
   return (
     <div className="field">
       {label !== undefined && (
@@ -63,22 +83,14 @@ export function Line({ id, label, labelledBy, placeholder, value, max, near, wro
           {count}
         </label>
       )}
-      <input
-        ref={ref}
-        id={id}
-        className="text-line fb-text-body"
-        aria-labelledby={labelledBy}
-        aria-invalid={wrong === null ? undefined : true}
-        aria-describedby={wrong === null ? undefined : `${id}-wrong`}
-        placeholder={placeholder}
-        value={value}
-        readOnly={fixed}
-        autoComplete="off"
-        autoCapitalize="sentences"
-        enterKeyHint="next"
-        onChange={(e) => onChange(Array.from(e.target.value).slice(0, max).join(""))}
-        onKeyDown={onKeyDown}
-      />
+      {prefix === undefined ? (
+        input
+      ) : (
+        <div className="prefixed fb-text-body">
+          <span aria-hidden="true">{prefix}</span>
+          {input}
+        </div>
+      )}
       {wrong !== null && <Wrong id={`${id}-wrong`}>{wrong}</Wrong>}
       {label === undefined && (
         <p className="field-under fb-text-situation">
