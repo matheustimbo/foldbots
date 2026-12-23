@@ -453,7 +453,7 @@ go_back() {
     # Its page's service may have listened, so what is in it is kept until the next update.
     set_current "$old" ||
       fail "$1 The version from before could not take its place again. Nothing runs now. Both are whole, with their conversations. When there is room: $ME start"
-    lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $folder/v/$new until the next update."
+    lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $(folder_of "$new") until the next update."
   elif [ "$command" = update ]; then
     rm -rf --one-file-system -- "${folder:?}/v/${new:?}"
   fi

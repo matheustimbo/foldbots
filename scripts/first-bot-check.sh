@@ -2139,7 +2139,7 @@ start_of_one_version_by_another_looks_first() {
 
 # A test from before there were versions that was updated, and a `back` that stays where that version has just
 # got its name again, and its page's service has not started.
-held_at_the_version_from_before() {
+from_before_versions() {
   talked
   run stop
   is 0
@@ -2150,6 +2150,9 @@ held_at_the_version_from_before() {
   own_git -C "$at/checkout" pull -q
   run update --yes
   is 0
+}
+held_at_the_version_from_before() {
+  from_before_versions
   hold=renamed
   (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
   held=$!
@@ -2186,6 +2189,24 @@ back_killed_once_the_version_from_before_has_its_name() {
   run start
   is 0
   it_is_back
+  run stop
+  is 0
+}
+
+# The page's service of that version starts once more to take the devices out, and not to stay.
+back_to_the_version_from_before_that_fails_says_where_its_words_are() {
+  from_before_versions
+  mv "$test/bin/foldbots-server" "$test/bin/the-server"
+  # shellcheck disable=SC2016 # It is the other script's.
+  printf '#!/bin/bash\n[[ "$2" != */central.json ]] || exit 1\nexec %q "$@"\n' "$test/bin/the-server" >"$test/bin/foldbots-server"
+  chmod 755 "$test/bin/foldbots-server"
+  run back --yes
+  is 1
+  says "So the version from before runs again"
+  says "if anything, is in $test until the next update"
+  [ -e "$test/central/said" ] || die "what was said there is not there"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
 }
