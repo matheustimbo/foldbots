@@ -4,13 +4,12 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { t } from "../i18n/index.ts";
 import { DARKS, chooseDark, darkChoice, isLight, subscribeDark } from "../theme/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
-import { NewRequest } from "./Places.tsx";
 
 export interface SettingsProps {
   /** How many devices may open the app. Null: the service does not say. */
   devices: number | null;
-  /** The new request is at the top, not at the foot. */
-  side: boolean;
+  /** The plus button, when it is at the top. */
+  plus: ReactNode;
   /** The devices are open beside the list. */
   open: boolean;
   /** The owner comes back from the devices. */
@@ -19,7 +18,7 @@ export interface SettingsProps {
   notice: ReactNode;
 }
 
-export function Settings({ devices, side, open, back, onDevices, notice }: SettingsProps) {
+export function Settings({ devices, plus, open, back, onDevices, notice }: SettingsProps) {
   const row = useRef<HTMLButtonElement>(null);
   const [look, setLook] = useState(false);
   const dark = useSyncExternalStore(subscribeDark, darkChoice);
@@ -33,7 +32,7 @@ export function Settings({ devices, side, open, back, onDevices, notice }: Setti
     <>
       <header className="top">
         <h1 className="top-name fb-text-space ellipsis">{t.settings.title}</h1>
-        {side && <NewRequest />}
+        {plus}
       </header>
       <div className="list settings">
         {notice}

@@ -4,6 +4,7 @@ import "@fontsource/figtree/600.css";
 import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";
+import "./theme/new-bot.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
@@ -62,10 +63,30 @@ const removed = {
   },
 };
 
+const NEW_BOT = "foldbots.newBot";
+/** The bot being made. A browser that keeps nothing forgets it with the page. */
+const newBot = {
+  read: (): string | null => {
+    try {
+      return localStorage.getItem(NEW_BOT);
+    } catch {
+      return null;
+    }
+  },
+  write: (kept: string | null) => {
+    try {
+      if (kept === null) localStorage.removeItem(NEW_BOT);
+      else localStorage.setItem(NEW_BOT, kept);
+    } catch {
+      // Kept for this visit only.
+    }
+  },
+};
+
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
 async function newClient(link: Link | null): Promise<FoldClient | null> {
   const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
-  return service && new FoldClient(service.transport, { origin: service.origin, removed, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
 }
 
 // Before anything else: the code is not to stay in the address, nor in the history.
