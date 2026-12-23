@@ -464,6 +464,31 @@ describe("removing a channel", () => {
   });
 });
 
+describe("a service that makes channels and no bots", () => {
+  const service: MockOptions = { abilities: ["channels"] };
+
+  it("has them in the menu of the plus button, where a bot is still missing", async () => {
+    const { user } = await open({ service });
+    await user.click(button("Novo pedido, bot ou canal"));
+    await user.click(button(/^Novo bot/));
+    await toast("Novo bot: ainda não existe nesta versão.");
+    await at("#/");
+    await user.click(button("Novo pedido, bot ou canal"));
+    await user.click(button(/^Novo canal/));
+    await at(NEW);
+    expect(title()).toBe("Novo canal");
+  });
+
+  it("does not send the owner to make a bot when a channel needs one more", async () => {
+    const { user } = await open({ at: NEW, seed: only(IRIS), service });
+    await sees("Por enquanto só Íris está aqui.");
+    seesNot("Crie outro bot e volte.");
+    noButton("Novo bot");
+    await user.click(button("Ver o início"));
+    await at("#/");
+  });
+});
+
 describe("a service that makes no channels", () => {
   it.each([
     ["version 4", { version: 4 }],

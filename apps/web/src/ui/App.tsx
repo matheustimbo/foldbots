@@ -275,8 +275,10 @@ function Space() {
   };
   const strip = <Notices state={state} onUnknown={toDevices} onNotMine={() => go(NOT_MINE)} />;
   const makes = canMakeBots(state);
+  const makesChannels = canMakeChannels(state);
+  const hasMenu = makes || makesChannels;
   const noBotYet = makes && state.bots.length + state.channels.length === 0;
-  const plus = makes ? <CreateButton menu={!noBotYet} onOpen={(from) => (noBotYet ? go(NEW_BOT) : setMenuOf(from))} /> : <NewRequest />;
+  const plus = hasMenu ? <CreateButton menu={!noBotYet} onOpen={(from) => (noBotYet ? go(NEW_BOT) : setMenuOf(from))} /> : <NewRequest />;
   const firstCard = noBotYet && (
     <NoBotYet
       state={state}
@@ -353,7 +355,7 @@ function Space() {
         channelId={route.at === "editChannel" ? route.channelId : null}
         side={side}
         onBack={goUp}
-        onNewBot={() => goTo(NEW_BOT, true)}
+        onNewBot={makes ? () => goTo(NEW_BOT, true) : null}
         notice={!beside && banner}
       />
     ) : null;
@@ -428,18 +430,22 @@ function Space() {
           </main>
         )}
         {three && channel !== undefined && <Panel key="panel" state={state} channel={channel} onOpen={(channelId) => go({ at: "talk", channelId })} />}
-        {menuOf !== null && makes && (
+        {menuOf !== null && hasMenu && (
           <CreateMenu
             from={menuOf}
             beside={beside}
             up={!side}
             onClose={() => setMenuOf(null)}
-            onBot={() => {
-              setMenuOf(null);
-              go(NEW_BOT);
-            }}
+            onBot={
+              makes
+                ? () => {
+                    setMenuOf(null);
+                    go(NEW_BOT);
+                  }
+                : null
+            }
             onChannel={
-              canMakeChannels(state)
+              makesChannels
                 ? () => {
                     setMenuOf(null);
                     go(NEW_CHANNEL);

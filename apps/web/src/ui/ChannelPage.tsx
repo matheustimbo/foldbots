@@ -33,7 +33,8 @@ export interface ChannelPageProps {
   /** Its buttons are at the top, not at the foot. */
   side: boolean;
   onBack: () => void;
-  onNewBot: () => void;
+  /** Null: the service makes none. */
+  onNewBot: (() => void) | null;
   notice: ReactNode;
 }
 
@@ -53,10 +54,15 @@ export function ChannelPage(props: ChannelPageProps) {
     }
     const here = botsFor(state, null);
     if (here.length < CHANNEL_BOTS_MIN) {
-      const { head, says, what } = words.few;
+      const { head, says, what, make } = words.few;
+      const found = what(here[0] === undefined ? null : isolate(here[0].name));
       return (
         <Page {...page}>
-          <OneCard icon="talk" head={head} says={says} what={what(here[0] === undefined ? null : isolate(here[0].name))} go={t.newBot.title} onGo={onNewBot} />
+          {onNewBot === null ? (
+            <OneCard icon="talk" head={head} says={says} what={found} go={words.limit.go} onGo={onBack} />
+          ) : (
+            <OneCard icon="talk" head={head} says={says} what={`${found} ${make(here.length)}`} go={t.newBot.title} onGo={onNewBot} />
+          )}
         </Page>
       );
     }

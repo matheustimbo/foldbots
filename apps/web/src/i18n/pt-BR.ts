@@ -886,7 +886,8 @@ export const ptBR = {
     few: {
       head: "Canal",
       says: "Um canal junta dois bots ou mais.",
-      what: (only: string | null) => (only === null ? "Por enquanto nenhum bot está aqui. Crie dois e volte." : `Por enquanto só ${only} está aqui. Crie outro bot e volte.`),
+      what: (only: string | null) => (only === null ? "Por enquanto nenhum bot está aqui." : `Por enquanto só ${only} está aqui.`),
+      make: (n: number) => (n === 1 ? "Crie outro bot e volte." : "Crie dois e volte."),
     },
     limit: {
       head: "Sem lugar",
