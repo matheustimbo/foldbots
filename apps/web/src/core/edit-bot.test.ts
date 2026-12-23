@@ -288,6 +288,22 @@ describe("a bot that was removed", () => {
     expect(wrongs(state())).toEqual([]);
   });
 
+  it("stops what it was doing, and leaves its channels", async () => {
+    const { client, clock, state, service } = await setup();
+    const DM = channelOf(VEGA);
+    client.show(DM);
+    await clock.settle();
+    const inChannels = () => state().channels.filter((c) => c.name !== null && c.botIds.includes(VEGA)).length;
+    expect(state().requests.filter((r) => r.botId === VEGA)).toHaveLength(1);
+    expect(inChannels()).toBeGreaterThan(0);
+    service.write(DM, VEGA, "Uma frase que fica pela metade");
+    service.removeBot(VEGA);
+    await clock.settle();
+    expect(state().requests.filter((r) => r.botId === VEGA)).toEqual([]);
+    expect(inChannels()).toBe(0);
+    expect(state().histories.get(DM)?.messages.at(-1)).toMatchObject({ state: "failed", failure: "stopped", text: "" });
+  });
+
   it("is read again after its conversation was opened anew", async () => {
     const { client, clock, state, service } = await setup();
     service.removeBot(IRIS);

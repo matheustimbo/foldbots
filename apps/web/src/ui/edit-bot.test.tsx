@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf } from "../../mock/devices.ts";
 import { withPlaced } from "../../mock/making.ts";
-import { DUNA, IRIS, KIKO, channelOf, scenario } from "../../mock/scenario.ts";
+import { DUNA, IRIS, KIKO, VEGA, channelOf, scenario } from "../../mock/scenario.ts";
 import { BOT_ABILITIES, MockService, OWNER, WAITING_MAX, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
 import { App } from "./App.tsx";
@@ -200,6 +200,8 @@ describe("what the service does not do", () => {
     await settled();
     const shown = plain(document.querySelector(".side")?.textContent);
     expect(["Função", "Pasta no computador", "Modelo", "Remover", "Pausar"].filter((part) => shown.includes(part))).toEqual(has);
+    // No heading stands over nothing.
+    expect(shown.includes("Este bot")).toBe(has.includes("Remover"));
   });
 
   it("does not edit a bot written in a file, which is still talked to and paused", async () => {
@@ -461,6 +463,15 @@ describe("a bot that is removed", () => {
     expect(client.getState().bots.some((b) => b.botId === IRIS)).toBe(false);
   });
 
+  it("says beside the conversation of no request that waits, and of no channel", async () => {
+    const { service } = await open({ at: talk(VEGA), px: 1440 });
+    const panel = () => plain(document.querySelector(".panel")?.textContent);
+    await vi.waitFor(() => expect(panel()).toMatch(/Este pedido.*Nos canais/));
+    act(() => service.removeBot(VEGA));
+    await sees("Vega saiu do app hoje.");
+    expect(panel()).toBe("");
+  });
+
   it.each([
     ["{Escape}", (user: ReturnType<typeof userEvent.setup>) => user.keyboard("{Escape}")],
     ["Cancelar", (user: ReturnType<typeof userEvent.setup>) => user.click(button("Cancelar"))],
@@ -563,6 +574,19 @@ describe("a bot whose folder is gone", () => {
     act(() => service.loseFolder(IRIS, false));
     await user.click(button("Voltar"));
     await vi.waitFor(() => sees_not("está sem pasta"));
+  });
+
+  it("says that what the owner writes waits for the folder", async () => {
+    const { user, service } = await open({ at: talk(IRIS) });
+    await user.type(field(/^Mensagem/), "Antes disso{Enter}");
+    await sees("Antes disso");
+    sees_not("Sua mensagem espera a pasta.");
+    act(() => service.loseFolder(IRIS));
+    await sees("Íris está sem pasta.");
+    await user.type(field(/^Mensagem/), "Revise o convite{Enter}");
+    await sees("Sua mensagem espera a pasta.");
+    await sees("Revise o convite");
+    expect(field(/^Mensagem/).value).toBe("");
   });
 
   it("offers no other folder where none can be chosen", async () => {

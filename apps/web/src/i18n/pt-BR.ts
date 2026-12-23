@@ -928,6 +928,8 @@ export const ptBR = {
     gone: "foi apagada, movida ou mudou de nome no computador.",
     then: (name: string) => `Se você a colocar de volta no mesmo lugar, o trabalho continua. Em outra pasta, ${name} esquece o que vocês conversaram.`,
     choose: "Escolher outra pasta",
+    /** Said when the owner writes to it. */
+    waits: "Sua mensagem espera a pasta.",
   },
   /** A bot that gave no sign since the owner wrote. */
   silent: {

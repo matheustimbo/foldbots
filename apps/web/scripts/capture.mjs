@@ -132,8 +132,9 @@ const cuts = () => {
     if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);
   }
-  // Each control in view is what a finger there would press, but for those out of reach behind an open menu.
-  for (const el of document.querySelectorAll(":is(button, input):not([inert] *)")) {
+  // Each control in view is what a finger there would press, but for those out of reach behind an open menu. What
+  // closes the menu lies under it, and is pressed around it.
+  for (const el of document.querySelectorAll(":is(button, input):not([inert] *, .menu-veil)")) {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
     const within = [...function* up(p) { for (; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") yield p.getBoundingClientRect(); }(el.parentElement)];

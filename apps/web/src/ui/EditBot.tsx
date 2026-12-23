@@ -354,29 +354,31 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
               )}
             </section>
           )}
-          <section className="edit-part">
-            <h2 className="fb-text-group">{words.thisBot}</h2>
-            <ul className="rows">
-              {mayPause(state) && (
-                <li>
-                  <button type="button" className="row fold" aria-disabled={pausing !== undefined || undefined} onClick={() => setPaused(!paused)}>
-                    <span className="row-face">
-                      <Plate icon={paused ? "play" : "pause"} />
-                    </span>
-                    <span className="row-text">
-                      <span className="fb-text-strong wraps">{(paused ? words.resume : words.pause).name}</span>
-                      <span className="row-hint fb-text-hint wraps">{paused ? words.resume.says : working ? words.pause.atWork : words.pause.says}</span>
-                    </span>
-                  </button>
-                </li>
-              )}
-              {mayRemove(state, bot) && (
-                <Fold part="remove" icon="bin" name={words.remove.name} says={words.remove.says} open={open === "remove"} onToggle={() => show(open === "remove" ? null : "remove")}>
-                  <Removal state={state} bot={bot} working={working} onAsk={stop} />
-                </Fold>
-              )}
-            </ul>
-          </section>
+          {(mayPause(state) || mayRemove(state, bot)) && (
+            <section className="edit-part">
+              <h2 className="fb-text-group">{words.thisBot}</h2>
+              <ul className="rows">
+                {mayPause(state) && (
+                  <li>
+                    <button type="button" className="row fold" aria-disabled={pausing !== undefined || undefined} onClick={() => setPaused(!paused)}>
+                      <span className="row-face">
+                        <Plate icon={paused ? "play" : "pause"} />
+                      </span>
+                      <span className="row-text">
+                        <span className="fb-text-strong wraps">{(paused ? words.resume : words.pause).name}</span>
+                        <span className="row-hint fb-text-hint wraps">{paused ? words.resume.says : working ? words.pause.atWork : words.pause.says}</span>
+                      </span>
+                    </button>
+                  </li>
+                )}
+                {mayRemove(state, bot) && (
+                  <Fold part="remove" icon="bin" name={words.remove.name} says={words.remove.says} open={open === "remove"} onToggle={() => show(open === "remove" ? null : "remove")}>
+                    <Removal state={state} bot={bot} working={working} onAsk={stop} />
+                  </Fold>
+                )}
+              </ul>
+            </section>
+          )}
         </div>
       </div>
     </Page>

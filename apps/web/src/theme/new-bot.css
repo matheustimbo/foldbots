@@ -1293,6 +1293,14 @@ li:has(> .fold) {
   }
 }
 
+/* A phone at 200% zoom: beside the pencil the name keeps its room, and the face gives up its own. */
+@media (width < 260px) {
+  .conversation-header:has(.edit-this) .conversation-face,
+  .group-inside {
+    display: none;
+  }
+}
+
 /* ---- Under the pointer */
 
 @media (hover: hover) {

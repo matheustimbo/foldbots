@@ -339,18 +339,22 @@ export class MockService {
     const { messageId } = message;
     const pieces = text.match(/\S+\s*/gu) ?? [];
     let offset = 0;
+    // Nothing more comes of a message that was stopped.
+    const goesOn = (step: () => void) => () => {
+      if (this.#messages.some((m) => m.messageId === messageId && m.state === "writing")) step();
+    };
     pieces.forEach((piece, i) => {
       const at = offset;
       offset += codePoints(piece);
-      this.#schedule(() => this.emit({ type: "messageAppended", messageId, channelId, offset: at, text: piece }), this.#streamStepMs * (i + 1));
+      this.#schedule(goesOn(() => this.emit({ type: "messageAppended", messageId, channelId, offset: at, text: piece })), this.#streamStepMs * (i + 1));
     });
     const length = offset;
-    this.#schedule(() => {
+    this.#schedule(goesOn(() => {
       if (fails === null) this.emit({ type: "messageFinished", messageId, channelId, length });
       else this.fail(channelId, messageId, length, fails);
       this.#activity(botId, fails === null ? "done" : "error");
       this.#settled({ ...message, text });
-    }, this.#streamStepMs * (pieces.length + 1));
+    }), this.#streamStepMs * (pieces.length + 1));
   }
 
   /** The message being written stops. */
@@ -382,14 +386,24 @@ export class MockService {
     const { name, job, look } = bot;
     this.#computer.leave(botId);
     this.#removedBots = [...this.#removedBots, { botId, name, look, ...(job === undefined ? {} : { job }), spaceId: SPACE, channelId: channel.channelId, removedAt: this.#at(), lastMessage: channel.lastMessage }];
+    this.#stop(botId);
+    const left = this.#channels.filter((c) => c.name !== null && c.botIds.includes(botId));
     this.emit({ type: "botRemoved", bot: this.#removed(botId) });
+    for (const c of left) this.emit({ type: "channelChanged", channel: { ...c, botIds: c.botIds.filter((id) => id !== botId) } });
+  }
+
+  /** What the bot was doing ends: what it asked, and what it was writing. */
+  #stop(botId: BotId): void {
+    for (const { requestId } of this.#requests.filter((r) => r.botId === botId)) this.resolve(requestId, { by: "taskCancelled" });
+    const writing = this.#messages.filter((m) => m.state === "writing" && m.author.kind === "bot" && m.author.botId === botId);
+    for (const { channelId, messageId, text } of writing) this.fail(channelId, messageId, codePoints(text), "stopped");
   }
 
   /** The owner paused the bot, or resumed it, on this device or another. */
   setPaused(botId: BotId, paused: boolean): void {
     const bot = this.#bots.find((b) => b.botId === botId);
     if (bot === undefined) return;
-    if (paused) for (const { requestId } of this.#requests.filter((r) => r.botId === botId)) this.resolve(requestId, { by: "taskCancelled" });
+    if (paused) this.#stop(botId);
     this.emit({ type: "botChanged", bot: this.#told({ ...bot, paused, activity: paused ? "paused" : "idle" }) });
     this.#deliver(botId);
   }

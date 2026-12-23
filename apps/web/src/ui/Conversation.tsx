@@ -177,7 +177,9 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
     }
     // The owner's own message brings them to the end.
     toEnd();
-    return { parts: client.postMessage(channelId, text).length };
+    const parts = client.postMessage(channelId, text).length;
+    if (noFolder && parts > 0) say(t.noFolder.waits);
+    return { parts };
   };
 
   /** Beside the list, what the owner types with the conversation in focus goes to its field. */
