@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The checks of scripts/first-bot.sh itself, with stand-ins for the engine and the two services
 # (scripts/first-bot-stand-in.mjs): what it refuses, what it keeps, what it prints and what it leaves.
-# No bot runs and nothing is built, so it takes half a minute, most of it one case that waits as long
+# No bot runs and nothing is built, so it takes one to two minutes, most of it the cases that wait as long
 # as `stop` does. The whole path with the real programs is scripts/first-bot-rehearsal.sh. Each case
 # has a folder and ports of its own, and all run at once.
 # shellcheck disable=SC2329 # The cases are called by name.
@@ -23,6 +23,8 @@ guard first-bot-check
 lab() {
   at="$LAB/$2"
   test="$at/test"
+  # What the case types, the programs that are built already, and the step at which an update is to stay.
+  script="$root/scripts/first-bot.sh" built="$at/built" hold=
   mkdir -m 700 "$at" "$at/home" "$at/home/.claude" "$at/orders" "$at/path"
   mkdir -p "$at/built/bin" "$at/built/engine-program" "$at/built/web"
   printf 'MADE-UP-LOGIN-%s\n' "$1" >"$at/home/.claude/.credentials.json"
@@ -46,7 +48,7 @@ lab() {
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
-# Finds a hundred ports for this run, and keeps them from another run of this check for as long as this
+# Finds two hundred ports for this run, and keeps them from another run of this check for as long as this
 # one goes on: it holds the last of them. They are below those that the kernel gives to whoever asks
 # for any port, so no other program gets one by chance.
 hold_ports() {
@@ -57,12 +59,12 @@ hold_ports() {
       const server = net.createServer().on("error", () => yes(null)).listen(port, "127.0.0.1", () => yes(server));
     });
     (async () => {
-      const first = Math.floor(Math.random() * 200);
-      for (let tried = 0; tried < 200; tried++) {
-        const from = 12000 + 100 * ((first + tried) % 200);
-        const held = await free(from + 99);
+      const first = Math.floor(Math.random() * 100);
+      for (let tried = 0; tried < 100; tried++) {
+        const from = 12000 + 200 * ((first + tried) % 100);
+        const held = await free(from + 199);
         if (!held) continue;
-        const others = await Promise.all(Array.from({ length: 99 }, (_, at) => free(from + at)));
+        const others = await Promise.all(Array.from({ length: 199 }, (_, at) => free(from + at)));
         await Promise.all(others.map((server) => server && new Promise((done) => server.close(done))));
         if (others.every(Boolean)) {
           setInterval(() => process.ppid === parent || process.exit(), 500);
@@ -104,14 +106,15 @@ stand_in() {
 # Signals are as a terminal leaves them: under `nohup` this check is deaf to HUP, and so would the script be.
 as_owner() {
   exec env -i --default-signal HOME="$at/home" PATH="$at/path:$at/path/system:/usr/bin:/bin" LANG=C.UTF-8 \
-    ANTHROPIC_BASE_URL=http://127.0.0.1:9 OWNERS_OWN=MADE-UP-word FOLDBOTS_TEST="$test" FOLDBOTS_TEST_BUILT="$at/built" \
-    FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" "$@"
+    ANTHROPIC_BASE_URL=http://127.0.0.1:9 OWNERS_OWN=MADE-UP-word FOLDBOTS_TEST="$test" FOLDBOTS_TEST_BUILT="$built" \
+    FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$at/published" \
+    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} "$@"
 }
 
 # The script as a person runs it, with no terminal. What it says goes to $said, how it ended to $code.
 run() {
   code=0
-  said="$(as_owner "$root/scripts/first-bot.sh" "$@" 2>&1 </dev/null)" || code=$?
+  said="$(as_owner "$script" "$@" 2>&1 </dev/null)" || code=$?
   printf '$ %s (%s)\n%s\n' "$*" "$code" "$said"
 }
 
@@ -153,27 +156,27 @@ setup_writes_a_private_folder_and_never_the_login() {
   [ "$(mode "$test")" = 700 ] || die "the folder is open"
   local file
   for file in node.json policy.json central.json; do
-    [ "$(mode "$test/$file")" = 600 ] || die "$file is open"
-    "$node" -e 'JSON.parse(require("fs").readFileSync(process.argv[1]))' "$test/$file" || die "$file is not JSON"
+    [ "$(mode "$test/v/1/$file")" = 600 ] || die "$file is open"
+    "$node" -e 'JSON.parse(require("fs").readFileSync(process.argv[1]))' "$test/v/1/$file" || die "$file is not JSON"
   done
   # All that the bot is given, whole: one thing more or less in either file is another bot.
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e '
-    const [test, home, engine] = process.argv.slice(1), at = `${test}/bots/lia`;
-    const same = (name, wanted) => require("assert").deepStrictEqual(JSON.parse(require("fs").readFileSync(`${test}/${name}`)), wanted);
+    const [test, home, engine] = process.argv.slice(1), at = `${test}/bots/lia`, one = `${test}/v/1`;
+    const same = (name, wanted) => require("assert").deepStrictEqual(JSON.parse(require("fs").readFileSync(`${one}/${name}`)), wanted);
     same("policy.json", { format: 1, revision: 1, bots: { lia: { launch_budget: 0, projects: {} } } });
     same("node.json", {
-      format: 1, run: `${test}/run`, launcher: `${test}/bin/foldbots-launch`, policy: `${test}/policy.json`,
+      format: 1, run: `${test}/run`, launcher: `${one}/bin/foldbots-launch`, policy: `${one}/policy.json`,
       upstream: { origin: "https://api.anthropic.com" },
       bots: [{
         id: "lia", provider: "claude-code", model_credential: "claude-login-in-jail", claude_config_dir: `${home}/.claude`, socket_dir: `${at}/exit`,
         launch: {
           project: `${at}/project`, private: `${at}/private`, state: `${at}/state`, home, read_only: [`${test}/claude`],
           env: [["HOME", `${at}/state`], ["LANG", "C.UTF-8"]], provider: `${test}/claude/claude`, protect: [".claude", ".mcp.json"], label: test,
-          tools: { bwrap: "/usr/bin/bwrap", gitfilter: `${test}/bin/foldbots-gitfilter`, entry: `${test}/bin/jail-entry`, git: "/usr/bin/git" },
+          tools: { bwrap: "/usr/bin/bwrap", gitfilter: `${one}/bin/foldbots-gitfilter`, entry: `${one}/bin/jail-entry`, git: "/usr/bin/git" },
         },
       }],
-      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${test}/bin/t3`, base_dir: `${test}/engine`, model: "claude-opus-5-6" },
+      engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
     })' "$test" "$at/home" "$engine" || die "the bot is given something else"
   ! grep -rqF MADE-UP-LOGIN "$test" || die "the login was copied"
   hides MADE-UP-LOGIN
@@ -204,7 +207,7 @@ setup_works_on_a_copy_of_the_project() {
   [ "$before" = "$(cd "$mine" && find . -type f -exec sha1sum {} + | sort)" ] || die "the original changed"
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e '
-    const read = (name) => JSON.parse(require("fs").readFileSync(`${process.argv[1]}/${name}`));
+    const read = (name) => JSON.parse(require("fs").readFileSync(`${process.argv[1]}/v/1/${name}`));
     if (read("central.json").bots[0].name !== `Zé "do" Teste` || read("node.json").engine.model !== "claude-sonnet-5-6") process.exit(1)' "$test" ||
     die "the answers are not in the files"
 }
@@ -333,7 +336,7 @@ setup_makes_a_copy_that_stands_alone() {
 set_up_from_a_build() {
   local repo="$at/repo" name
   mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
-  cp scripts/first-bot.sh "$repo/scripts/"
+  cp scripts/first-bot.sh scripts/first-bot-update.sh "$repo/scripts/"
   cp -R "$at/built/web" "$repo/apps/web/dist"
   printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
   for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
@@ -358,7 +361,7 @@ setup_takes_the_programs_of_todays_build() {
   set_up_from_a_build none
   is 0
   for name in $(cd "$at/built/bin" && ls); do
-    [ "$(cat "$test/bin/$name")" = new ] || die "$name is of an older build"
+    [ "$(cat "$test/v/1/bin/$name")" = new ] || die "$name is of an older build"
   done
 }
 
@@ -366,7 +369,7 @@ setup_refuses_a_program_its_build_did_not_make() {
   set_up_from_a_build foldbots-server
   is 1
   says "The build made no foldbots-server"
-  [ ! -e "$test/bin/foldbots-server" ] || die "it took the one of an older build"
+  [ ! -e "$test/v/1/bin/foldbots-server" ] || die "it took the one of an older build"
 }
 
 
@@ -469,7 +472,7 @@ setup_twice_keeps_what_the_bot_did() {
   says "Kept"
   says "Nina"
   [ "$(cat "$test/bots/lia/project/hello.txt")" = mine ] || die "the project was made again"
-  grep -q '"name": "Nina"' "$test/central.json" || die "the name was lost"
+  grep -q '"name": "Nina"' "$test/v/$(cat "$test/current")/central.json" || die "the name was lost"
   run setup --project "$at/path"
   is 1
   says "clean"
@@ -545,14 +548,14 @@ a_folder_of_someone_else_is_left_alone() {
   test="$at/copy"
   run clean --yes
   is 1
-  [ -e "$at/copy/node.json" ] || die "it deleted a copy"
+  [ -e "$at/copy/v/1/node.json" ] || die "it deleted a copy"
   # Nor is a mark that is a link to one that says the right thing.
   test="$at/first"
   mv "$test/made-by-first-bot" "$at/mark"
   ln -s "$at/mark" "$test/made-by-first-bot"
   run clean --yes
   is 1
-  [ -e "$test/node.json" ] || die "it took a link for its mark"
+  [ -e "$test/v/1/node.json" ] || die "it took a link for its mark"
 }
 
 a_port_in_use_is_said_before_anything_starts() {
@@ -682,13 +685,13 @@ stop_and_clean_finish_when_the_connection_drops() {
       is 0
       rm -f "$at/orders/ended"
       if [ "$how" = terminal ]; then
-        (as_owner script -qec "$root/scripts/first-bot.sh $command" /dev/null) </dev/null >/dev/null 2>&1 &
+        (as_owner script -qec "$script $command" /dev/null) </dev/null >/dev/null 2>&1 &
         one=$!
         until_true test -e "$at/orders/ended"
         kill -KILL "$one"
       else
         # shellcheck disable=SC2086 # The command and its flag.
-        (as_owner "$root/scripts/first-bot.sh" $command) </dev/null 2>&1 | true &
+        (as_owner "$script" $command) </dev/null 2>&1 | true &
         one=$!
       fi
       wait "$one" 2>/dev/null || true
@@ -755,9 +758,9 @@ start_gives_the_engine_nothing_of_the_owner() {
   is 0
   # The server, and the two commands that make the sessions.
   local wanted tool
-  wanted="$(printf '{"PATH":"%s","HOME":"%s","SHELL":"%s"}' "$test/engine-tools/bin" "$test/engine-home" "$test/engine-tools/shell")"
+  wanted="$(printf '{"PATH":"%s","HOME":"%s","SHELL":"%s"}' "$test/v/1/engine-tools/bin" "$test/engine-home" "$test/v/1/engine-tools/shell")"
   [ "$(cat "$at/orders/engine-ran-with")" = "$wanted"$'\n'"$wanted"$'\n'"$wanted" ] || die "it ran with something else: $(cat "$at/orders/engine-ran-with")"
-  for tool in claude codex node npx; do [ ! -e "$test/engine-tools/bin/$tool" ] || die "$tool is within its reach"; done
+  for tool in claude codex node npx; do [ ! -e "$test/v/1/engine-tools/bin/$tool" ] || die "$tool is within its reach"; done
   # What each of the two services may do there, the node's first.
   [ "$(cat "$at/orders/rights")" = "orchestration:read orchestration:operate settings:write providers:manage"$'\n'"orchestration:read orchestration:operate" ] ||
     die "a service has other rights: $(cat "$at/orders/rights")"
@@ -774,7 +777,7 @@ start_gives_the_engine_nothing_of_the_owner() {
     ! grep -qaF -e OWNERS_OWN -e ANTHROPIC_BASE_URL "/proc/$(pid "$piece")/environ" || die "$piece has the owner's environment"
   done
   # It lists itself below its home, and a command looks for it there. Neither may be the owner's.
-  [ "$(sort -u "$at/orders/server-home")" = "pair $test/central"$'\n'"serve $test/central" ] ||
+  [ "$(sort -u "$at/orders/server-home")" = "pair $test/v/1/central"$'\n'"serve $test/v/1/central" ] ||
     die "the page's service has another home: $(cat "$at/orders/server-home")"
   run stop
   is 0
@@ -806,21 +809,21 @@ start_cut_short_leaves_nothing() {
     case "$how" in
       "the terminal went away")
         # An SSH connection that drops: the terminal is gone, and every word to it fails.
-        (as_owner script -qec "$root/scripts/first-bot.sh start" /dev/null) </dev/null >/dev/null 2>&1 &
+        (as_owner script -qec "$script start" /dev/null) </dev/null >/dev/null 2>&1 &
         one=$!
         until_true test -e "$at/orders/node-began"
         [ -n "$(pieces)" ] || die "nothing runs yet"
         kill -KILL "$one"
         ;;
       TERM | HUP)
-        (as_owner "$root/scripts/first-bot.sh" start) </dev/null >"$at/said" 2>&1 &
+        (as_owner "$script" start) </dev/null >"$at/said" 2>&1 &
         one=$!
         until_true test -e "$at/orders/node-began"
         kill "-$how" "$one"
         ;;
       "nobody reads on")
         rm "$at/orders/node-is-slow"
-        (as_owner "$root/scripts/first-bot.sh" start) </dev/null 2>&1 | head -n 1 &
+        (as_owner "$script" start) </dev/null 2>&1 | head -n 1 &
         one=$!
         ;;
     esac
@@ -927,7 +930,7 @@ start_link_restart_stop() {
   run stop
   is 0
   says "no process and no mount"
-  for one in "$of_engine" "$of_node" "$(pgrep -f "$test/central.json" || echo 0)"; do
+  for one in "$of_engine" "$of_node" "$(pgrep -f "$test/v/1/central.json" || echo 0)"; do
     [ "$one" = 0 ] || ! runs "$one" || die "a piece still runs"
   done
   runs "$mine" || die "it ended a program that is not the test's"
@@ -944,10 +947,10 @@ a_piece_that_does_not_start_is_named_and_the_rest_stopped() {
   says "$(cat "$at/orders/node-refuses")"
   says "It ended by itself"
   hides MADE-UP-
-  [ -z "$(naming "$test/engine")" ] || die "the engine still runs"
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
   # The same when what it says of it reaches nobody.
-  (as_owner "$root/scripts/first-bot.sh" start) </dev/null >/dev/null 2>/dev/full || true
-  [ -z "$(naming "$test/engine")" ] || die "the engine still runs, since the words had nowhere to go"
+  (as_owner "$script" start) </dev/null >/dev/null 2>/dev/full || true
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs, since the words had nowhere to go"
 }
 
 a_piece_that_dies_once_it_is_ready_is_named() {
@@ -992,7 +995,7 @@ an_engine_that_finds_a_program_of_the_owner_is_stopped() {
   is 1
   says "outside the bot's walls"
   says "does not prevent"
-  [ -z "$(naming "$test/engine")" ] || die "the engine still runs"
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
 }
 
 clean_asks_and_deletes_only_its_own() {
@@ -1003,7 +1006,7 @@ clean_asks_and_deletes_only_its_own() {
   run clean
   is 1
   says "--yes"
-  [ -e "$test/node.json" ] || die "it deleted without a yes"
+  [ -e "$test/v/1/node.json" ] || die "it deleted without a yes"
   mkdir "$at/outside"
   echo mine >"$at/outside/file"
   ln -s "$at/outside" "$test/bots/lia/project/way-out"
@@ -1016,21 +1019,527 @@ clean_asks_and_deletes_only_its_own() {
   is 1
 }
 
+# --- Versions: update -------------------------------------------------------------------------------
+
+# A made-up repository where every commit is a version, and a checkout of its first one, which the case
+# types in. The script of each says which it is of, and so does each program and the page. `mise` is made
+# up too: it "builds" what the commit says.
+versions() {
+  local tree="$at/tree"
+  mkdir -p "$tree/scripts" "$tree/apps/web"
+  own_git -C "$tree" init -q
+  printf '%s\n' dist target .cache >"$tree/.gitignore"
+  cp scripts/first-bot-update.sh "$tree/scripts/"
+  # shellcheck disable=SC2016 # It is the other script's.
+  printf '#!/bin/bash\ncd "$(dirname "$0")/.."\nmkdir -p .cache/engine\nprintf "#!/bin/bash\\nexec %%q %%q engine@%%s %%q \\"\\$@\\"\\n" %q %q "$(cat tag)" %q >.cache/engine/t3\nchmod 755 .cache/engine/t3\necho "$PWD/.cache/engine/t3"\n' \
+    "$node" "$root/scripts/first-bot-stand-in.mjs" "$at/orders" >"$tree/scripts/fetch-t3.sh"
+  chmod 755 "$tree/scripts/fetch-t3.sh"
+  cat >"$at/path/mise" <<MISE
+#!/bin/bash
+node=$(printf %q "$node") stand_in=$(printf %q "$root/scripts/first-bot-stand-in.mjs") orders=$(printf %q "$at/orders")
+MISE
+  cat >>"$at/path/mise" <<'MISE'
+[ "$*" = "run first-bot-build" ] || exit 1
+# What each process of an update's build has in its environment, from this one up.
+at=$$
+while grep -qaz '^FOLDBOTS_UPDATE=' "/proc/$at/environ"; do
+  tr '\0' '\n' <"/proc/$at/environ" >>"$orders/build-environment"
+  at="$(sed -n 's/^PPid:\t//p' "/proc/$at/status")"
+done
+touch "$orders/build-began"
+while [ -e "$orders/build-waits" ]; do sleep 0.05; done
+[ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile"; exit 1; }
+out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
+mkdir -p "$out" apps/web/dist
+echo "the page of $tag" >apps/web/dist/index.html
+for name in foldbots-launch foldbots-gitfilter jail-entry; do cp /usr/bin/true "$out/$name"; done
+for role in node server; do
+  printf '#!/bin/bash\nexec %q %q %q %q "$@"\n' "$node" "$stand_in" "$role@$tag" "$orders" >"$out/foldbots-$role"
+  chmod 755 "$out/foldbots-$role"
+done
+MISE
+  chmod 755 "$at/path/mise"
+  publish 1
+  own_git clone -q "$at/published" "$at/checkout"
+  script="$at/checkout/scripts/first-bot.sh" built=
+}
+
+# Commits version $1 and publishes it.
+publish() {
+  local tree="$at/tree"
+  echo "$1" >"$tree/tag"
+  sed "3i echo 'by the script of $1' >&2" "$root/scripts/first-bot.sh" >"$tree/scripts/first-bot.sh"
+  chmod 755 "$tree/scripts/first-bot.sh"
+  own_git -C "$tree" add -A
+  own_git -C "$tree" commit -q -m "version $1"
+  [ -e "$at/published" ] || own_git init -q --bare "$at/published"
+  own_git -C "$tree" push -q -f "$at/published" HEAD:main
+}
+
+# A test of version 1 that runs, with a conversation and two devices in it.
+talked() {
+  versions
+  run setup
+  is 0
+  run start
+  is 0
+  echo "a message of the owner" >"$test/v/1/central/said"
+  printf 'laptop\nphone\n' >"$test/v/1/central/devices"
+  echo "a thread" >"$test/v/1/engine/thread"
+  echo mine >"$test/bots/lia/project/hello.txt"
+}
+
+# What the page's service answers: its version, what was said and which devices are in.
+page_says() { [ "$(curl -s -m 5 --noproxy '*' "http://127.0.0.1:$page/")" = "$1" ] || die "the page says: $(curl -s -m 5 --noproxy '*' "http://127.0.0.1:$page/"), and not $1"; }
+all_of_it='"said":["a message of the owner"],"devices":["laptop","phone"]}'
+# Every file of folder $1, with its bytes and its times, and every folder. A socket is of what runs now,
+# and `closed` is the last word of a service that ends.
+whole() { (cd "$1" && find . -type d -printf '%p %m\n' -o ! -type s ! -name closed -printf '%p %y %m %s %T@\n' | sort && find . -type f ! -name closed -exec sha256sum {} + | sort); }
+number() { cat "$test/current"; }
+pids() { cat "$test"/pids/{engine,node,server}; }
+all_run() { local one; for one in $(pids); do runs "$one" || die "a piece does not run"; done; }
+# The end of the power: every process of the case, at once.
+all_gone() {
+  local left
+  while left="$(pieces; naming "FOLDBOTS_TEST=$test")"; [ -n "$left" ]; do
+    # shellcheck disable=SC2086 # PIDs, one per word.
+    kill -KILL $left 2>/dev/null || true
+    sleep 0.05
+  done
+}
+
+update_changes_the_version_and_keeps_the_conversation() {
+  talked
+  local before after
+  before="$(whole "$test/v/1")"
+  run update --yes
+  is 0
+  says "You have the newest version"
+  publish 2
+  run update
+  is 1
+  says "--yes"
+  [ "$(number)" = 1 ] || die "it changed the version without a yes"
+  page_says "{\"version\":\"1\",$all_of_it"
+  run update --yes
+  is 0
+  says "Updated: version 2"
+  hides MADE-UP-
+  [ "$(number)" = 2 ] || die "the version is $(number)"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ "$(cat "$test/v/2/web/index.html")" = "the page of 2" ] || die "the page is not the new one"
+  [ "$(cat "$test/v/2/engine/thread")" = "a thread" ] || die "the engine's data did not come"
+  [ "$(cat "$test/v/2/central/closed")" = 1 ] || die "the data were copied before the old service had ended"
+  [ "$(cat "$test/bots/lia/project/hello.txt")" = mine ] || die "the bot's work is not there"
+  # The new programs opened their own data and never the old: the old is as it was, to the byte and the time.
+  [ "$(sort -u "$test/v/2/central/opened" | tr '\n' ' ')" = "1 2 " ] || die "the new store was not opened by the new program"
+  after="$(whole "$test/v/1")"
+  [ "$before" = "$after" ] || die "the old version changed: $(diff <(echo "$before") <(echo "$after"))"
+  hides "The bot is at work"
+  # The third brings the first to an end: two versions are kept. A bot that works now stops, and it says so.
+  publish 3
+  (exec setsid env -i HOME="$test/bots/lia/state" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
+  local bot=$!
+  until_true grep -qx session "$at/orders/session"
+  run update --yes
+  is 0
+  says "The bot is at work"
+  ! runs "$bot" || die "the bot of the old version still works"
+  [ "$(cd "$test/v" && echo *)" = "2 3" ] || die "these versions are there: $(ls "$test/v")"
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+# A test as the script made it before there were versions: all of version 1 in the test folder itself.
+as_before_versions() {
+  local part
+  rm "$test/v/1/version" "$test"/v/1/first-bot*.sh
+  for part in "$test"/v/1/*; do
+    rm -rf "${test:?}/${part##*/}"
+    mv "$part" "$test/"
+  done
+  sed -i "s#$test/v/1/#$test/#g" "$test"/{node,central}.json "$test/bin/t3"
+  rm -r "$test/v" "$test/update" "$test/current" "$test/lock"
+}
+
+update_takes_a_test_from_before_there_were_versions() {
+  talked
+  run stop
+  is 0
+  as_before_versions
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
+  run status
+  says "from before there were versions"
+  local before
+  before="$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")"
+  # The owner's first step: the checkout has the new script.
+  publish 2
+  own_git -C "$at/checkout" pull -q
+  # One that does not start leaves that test as it was, too.
+  touch "$at/orders/node-refuses-2"
+  run update --yes
+  is 1
+  page_says "{\"version\":\"1\",$all_of_it"
+  [ ! -e "$test/current" ] || die "it says that version $(number) runs"
+  rm "$at/orders/node-refuses-2"
+  before="$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")"
+  run update --yes
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ "$before" = "$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")" ] || die "the old version changed"
+  publish 3
+  run update --yes
+  is 0
+  [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ] || die "the version from before the last is still there"
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+update_that_fails_leaves_the_old_version_as_it_was() {
+  talked
+  publish 2
+  local before running
+  before="$(whole "$test/v/1")" running="$(pids)"
+  still() {
+    is 1
+    says "$1"
+    [ "$(number)" = 1 ] || die "$1: the version is $(number)"
+    [ "$before" = "$(whole "$test/v/1")" ] || die "$1: the version that runs changed: $(diff <(echo "$before") <(whole "$test/v/1"))"
+    [ "$(cd "$test/v" && echo *)" = 1 ] || die "$1: a part of the new version is there"
+    all_run
+    page_says "{\"version\":\"1\",$all_of_it"
+  }
+  untouched() { still "$1"; says "Nothing changed"; [ "$running" = "$(pids)" ] || die "$1: something was started again"; }
+  mv "$at/published" "$at/away"
+  run update --yes
+  untouched "could not be fetched"
+  mv "$at/away" "$at/published"
+  touch "$at/orders/build-fails"
+  run update --yes
+  untouched "could not be built"
+  says "it does not compile"
+  rm "$at/orders/build-fails"
+  printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n10\\n"\n' >"$at/path/df"
+  chmod 755 "$at/path/df"
+  run update --yes
+  untouched "not enough room"
+  rm "$at/path/df"
+  # This one stops the old version, and starts it again. Its programs write in their own data, as at any
+  # start: the stand-ins one line each, and everything else is as it was.
+  touch "$at/orders/node-refuses-2"
+  whole_but_opened() { whole "$1" | grep -v -e /opened -e /engine/caches/; }
+  before="$(whole_but_opened "$test/v/1")"
+  run update --yes
+  is 1
+  says "The new version did not start. So the version from before runs again, and no conversation was lost."
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  [ "$before" = "$(whole_but_opened "$test/v/1")" ] || die "the version from before changed: $(diff <(echo "$before") <(whole_but_opened "$test/v/1"))"
+  [ "$(sort -u "$test/v/1/central/opened" "$test/v/1/engine/opened")" = 1 ] || die "a new program opened the old data"
+  [ "$(cd "$test/v" && echo *)" = 1 ] || die "a part of the new version is there"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+update_goes_only_forward() {
+  talked
+  local before first
+  first="$(own_git -C "$at/tree" rev-parse HEAD)"
+  publish 2
+  run update --yes
+  is 0
+  before="$(whole "$test/v/2")"
+  refused() {
+    run update --yes
+    is 1
+    says "does not come after the one that runs"
+    says "Nothing changed"
+    [ "$(number)" = 2 ] && [ "$before" = "$(whole "$test/v/2")" ] || die "$1: something was installed"
+    [ "$(cd "$test/v" && echo *)" = "1 2" ] || die "$1: these versions are there: $(ls "$test/v")"
+    page_says "{\"version\":\"2\",$all_of_it"
+  }
+  # The history goes back to an older version, and then it is written again.
+  own_git -C "$at/tree" push -q -f "$at/published" "$first:main"
+  refused "an older one"
+  own_git -C "$at/tree" reset -q --hard "$first"
+  publish other
+  refused "another line"
+  run stop
+  is 0
+}
+
+# What `start` finds after the power went at the step that the case names, and what one more update does.
+killed_at() {
+  local step="$1" version="$2"
+  talked
+  publish 2
+  hold="$step"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  all_gone
+  wait "$!" 2>/dev/null || true
+  hold=
+  rm "$test/update/held"
+  run start
+  is 0
+  [[ "$(tail -n 1 <<<"$said")" = "ready: http://127.0.0.1:$page/pair#"* ]] || die "$step: no link"
+  all_run
+  page_says "{\"version\":\"$version\",$all_of_it"
+  [ "$(cat "$test/v/$version/engine/thread")" = "a thread" ] || die "$step: the engine's data are not whole"
+  [ "$(sort -u "$test/v/1/central/opened" "$test/v/1/engine/opened")" = 1 ] || die "$step: a new program opened the old data"
+  run update --yes
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+update_killed_once_it_fetched() { killed_at fetched 1; }
+update_killed_once_it_checked() { killed_at checked 1; }
+update_killed_once_it_built() { killed_at built 1; }
+update_killed_once_the_version_is_made() { killed_at made 1; }
+update_killed_once_everything_stopped() { killed_at stopped 1; }
+update_killed_once_the_data_are_copied() { killed_at copied 1; }
+update_killed_once_the_engine_and_the_node_started() { killed_at started 1; }
+update_killed_once_the_version_changed_its_name() { killed_at renamed 2; }
+update_killed_once_the_page_listens() { killed_at listening 2; }
+update_killed_at_its_end() { killed_at changed 2; }
+
+# The power went when the new version had the name and had never listened, and it does not start.
+start_goes_back_from_a_version_that_never_ran() {
+  talked
+  publish 2
+  hold=renamed
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  all_gone
+  hold=
+  [ "$(number)" = 2 ] || die "the case is another one"
+  touch "$at/orders/node-refuses-2"
+  run start
+  is 0
+  says "Going back to the version from before"
+  says "ready: http"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+  # One that ran is not left by itself: something may have been written in it.
+  rm "$at/orders/node-refuses-2"
+  run update --yes
+  is 0
+  run stop
+  is 0
+  touch "$at/orders/node-refuses-2"
+  run start
+  is 1
+  [ "$(number)" = 3 ] || [ "$(number)" = 2 ] || die "it went back from a version that had run"
+  page_says ""
+}
+
+update_gives_the_build_nothing_of_the_owner() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  grep -q '^FOLDBOTS_UPDATE=' "$at/orders/build-environment" || die "the case saw no process of the build"
+  ! grep -qF -e MADE-UP-word -e OWNERS_OWN -e ANTHROPIC "$at/orders/build-environment" || die "the owner's environment is in the build"
+  grep -qxF "HOME=$test/update/home" "$at/orders/build-environment" || die "the build has the owner's home"
+  # The trust is given to that folder alone, and for that run alone.
+  grep -qxF "MISE_TRUSTED_CONFIG_PATHS=$test/update/source" "$at/orders/build-environment" || die "mise is told to trust something else"
+  [ -z "$(find "$at/home" -mindepth 1 -newer "$at/orders/session" ! -path "$at/home/.claude*")" ] || die "something was written in the owner's home"
+  run stop
+  is 0
+}
+
+# While it prepares, `stop` ends it, and nothing changed. While it changes, `stop` waits for its end.
+stop_ends_an_update_or_waits_for_it() {
+  talked
+  publish 2
+  touch "$at/orders/build-waits"
+  rm "$at/orders/build-began"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  local one=$!
+  until_true test -e "$at/orders/build-began"
+  run status
+  says "An update is at work"
+  run start
+  is 1
+  says "Another command is at work"
+  run stop
+  is 0
+  wait "$one" 2>/dev/null && die "an update that was ended says that it is well"
+  grep -q "ended before it changed anything" "$at/said" || die "it does not say what it did: $(cat "$at/said")"
+  [ -z "$(pieces; naming "FOLDBOTS_UPDATE=$test")" ] || die "something still runs"
+  [ "$(number) $(cd "$test/v" && echo *)" = "1 1" ] || die "a part of the new version is there"
+  rm "$at/orders/build-waits"
+  run start
+  is 0
+  touch "$at/orders/node-waits-2"
+  rm -f "$at/orders/node-began"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  one=$!
+  until_true test -e "$at/orders/node-began"
+  (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+  local two=$!
+  until_true grep -q "Waiting for \`update\` to end" "$at/stopped"
+  # A key on the terminal does not end it here either.
+  kill -INT "$one"
+  sleep 1
+  { runs "$one" && runs "$two"; } || die "one of them did not wait"
+  rm "$at/orders/node-waits-2"
+  wait "$one" || die "the update did not go on to its end: $(cat "$at/said")"
+  wait "$two" || die "stop failed: $(cat "$at/stopped")"
+  [ "$(number)" = 2 ] && [ -z "$(pieces)" ] || die "it did not change the version and then stop"
+}
+
+# Only the script is killed, and the new version's own goes on. A `start` waits for that, and takes nothing
+# from under it.
+start_waits_for_what_a_killed_update_began() {
+  talked
+  publish 2
+  touch "$at/orders/node-waits-2"
+  rm -f "$at/orders/node-began"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  local one=$!
+  until_true test -e "$at/orders/node-began"
+  kill -KILL "$one"
+  wait "$one" 2>/dev/null || true
+  (as_owner "$script" start) </dev/null >"$at/started" 2>&1 &
+  one=$!
+  sleep 6
+  runs "$one" || die "start did not wait: $(cat "$at/started")"
+  rm "$at/orders/node-waits-2"
+  code=0
+  wait "$one" || code=$?
+  said="$(cat "$at/started")"
+  is 1
+  says "The test is running already"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+update_goes_on_when_the_connection_drops() {
+  talked
+  publish 2
+  touch "$at/orders/build-waits"
+  rm "$at/orders/build-began"
+  (as_owner script -qec "$script update --yes" /dev/null) </dev/null >/dev/null 2>&1 &
+  local one=$!
+  until_true test -e "$at/orders/build-began"
+  kill -KILL "$one"
+  wait "$one" 2>/dev/null || true
+  rm "$at/orders/build-waits"
+  until_true no_script
+  [ "$(number)" = 2 ] || die "it did not go on"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+an_old_checkout_acts_on_the_version_that_runs() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  local command
+  [ "$(cat "$at/checkout/tag")" = 1 ] || die "the checkout moved"
+  for command in status link restart-server stop start; do
+    run "$command"
+    is 0
+    says "by the script of 2"
+    [ "$command" = stop ] || page_says "{\"version\":\"2\",$all_of_it"
+    [ "$command" != stop ] || [ -z "$(pieces)" ] || die "a piece still runs"
+  done
+  [ "$(sort -u "$test/v/1/central/opened")" = 1 ] || die "the old data were opened"
+  run clean --yes
+  is 0
+  says "by the script of 2"
+  [ ! -e "$test" ] || die "the folder is still there"
+}
+
+# A setup that fails in the middle used to leave a mix of old and new programs.
+setup_again_changes_nothing_until_it_is_whole() {
+  talked
+  run stop
+  is 0
+  local before
+  before="$(whole "$test/v/1")"
+  touch "$at/orders/build-fails"
+  run setup --name Nina
+  is 1
+  [ "$before" = "$(whole "$test/v/1")" ] && [ "$(number)" = 1 ] || die "a setup that failed changed what runs"
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+  rm "$at/orders/build-fails"
+  run setup --name Nina
+  is 0
+  [ "$(number)" = 2 ] || die "the version is $(number)"
+  grep -q '"name": "Nina"' "$test/v/2/central.json" || die "the new name is not there"
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The address comes from the checkout, by https, and with no password that is in it.
+setup_writes_down_where_newer_versions_come_from() {
+  versions
+  local has wanted
+  while IFS='|' read -r has wanted; do
+    own_git -C "$at/checkout" remote set-url origin "$has"
+    rm -rf "$test"
+    code=0
+    said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+    is 0
+    [ "$(sed -n 's/^address=//p' "$test/update/from")" = "$wanted" ] || die "$has gives: $(cat "$test/update/from")"
+    [ "$(sed -n 's/^branch=//p' "$test/update/from")" = main ] || die "it follows another branch"
+    hides MadeUpPassword
+  done <<END
+https://git.example/a/b.git|https://git.example/a/b.git
+https://me:MadeUpPassword@git.example/a/b.git|https://git.example/a/b.git
+git@git.example:a/b.git|https://git.example/a/b.git
+ssh://git@git.example/a/b.git|https://git.example/a/b.git
+http://git.example/a/b.git|
+END
+  run start
+  is 0
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" update --yes 2>&1 </dev/null)" || code=$?
+  is 1
+  says "There is no address"
+  run stop
+  is 0
+}
+
 # --- All of them, at once --------------------------------------------------------------------------
 
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean)_' | grep -vxE 'stop_tests|clean_lab' || true)"
-wanted="${1:-}"
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update)_' | grep -vxE 'stop_tests|clean_lab' || true)"
+# All the cases, or those that are named.
+wanted="$*"
 hold_ports "$LAB/ports" &
 holder=$!
 until [ -s "$LAB/ports" ]; do
-  kill -0 "$holder" 2>/dev/null || { echo "this computer has no hundred free ports" >&2; exit 1; }
+  kill -0 "$holder" 2>/dev/null || { echo "this computer has no two hundred free ports" >&2; exit 1; }
   sleep 0.05
 done
 ports="$(cat "$LAB/ports")"
 made_up_claude "$LAB/claude"
 declare -A running=()
 for case in $cases; do
-  [ -z "$wanted" ] || [ "$case" = "$wanted" ] || continue
+  [ -z "$wanted" ] || [[ " $wanted " = *" $case "* ]] || continue
   (
     trap - EXIT INT TERM
     lab "$case" "${#running[@]}"

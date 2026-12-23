@@ -72,7 +72,7 @@ run start
 first_link="$link"
 [ -n "$first_link" ] || fail "start printed no link"
 # The page's service lists itself below its home: the test's own, and not that of whoever runs this.
-listed="$LAB/test/central/.local/state/foldbots/running"
+listed="$LAB/test/v/1/central/.local/state/foldbots/running"
 [ "$(find "$listed" -type l | wc -l)" = 1 ] || fail "the page's service is not in the test's own list"
 env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$root/scripts/first-bot.sh" "$chromium" \
   <<<"$first_link" 2>&1 | tee "$LAB/said/page.txt" ||

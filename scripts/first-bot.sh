@@ -2,7 +2,8 @@
 # The first bot, on its owner's own computer: puts together a separate T3 Code, the node service and
 # the central service in one test folder, starts and stops them, and deletes them.
 # docs/first-bot.md is the page the owner follows. scripts/first-bot-check.sh tests this script with
-# stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path.
+# stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path. scripts/first-bot-update.sh is the
+# rest of it: `update`. Each version has a copy of both files.
 #
 # What it holds to:
 # - Everything it writes is in the test folder, mode 0700, and in this repository's build folders.
@@ -22,7 +23,8 @@ set -euo pipefail
 umask 077
 export LC_ALL=C.UTF-8
 
-root="$(cd "$(dirname "$0")/.." && pwd -P)"
+self="$(realpath -- "${BASH_SOURCE[0]}")"
+root="$(dirname -- "$(dirname -- "$self")")"
 ME="scripts/first-bot.sh"
 
 usage() {
@@ -33,6 +35,7 @@ usage: scripts/first-bot.sh COMMAND
   start            start everything, and print a link that lets one device in
   link             print another link
   restart-server   restart the service the page talks to, and nothing else
+  update           get a newer version, prepare it while everything runs, and change to it
   status           what runs, and the last lines of each log
   stop             stop everything, and look that nothing is left
   clean            stop, show what is in the test folder, ask, and delete it
@@ -43,14 +46,16 @@ Each answer of setup may come as a flag or a variable, and then it is not asked:
   --model MODEL      FOLDBOTS_TEST_MODEL     claude-opus-5-6 or claude-sonnet-5-6
   --login FOLDER     FOLDBOTS_TEST_LOGIN     where Claude Code keeps its login (~/.claude)
   --claude FILE      FOLDBOTS_TEST_CLAUDE    the Claude Code program (the one on PATH)
-  --yes              setup: take every default. clean: do not ask
+  --yes              setup: take every default. update and clean: do not ask
 
   FOLDBOTS_TEST               the test folder (~/foldbots-test)
   FOLDBOTS_TEST_PAGE_PORT     the page's port (5180)
   FOLDBOTS_TEST_ENGINE_PORT   T3 Code's port (4773)
 
 For the rehearsal and the tests alone: FOLDBOTS_TEST_HOME (the owner's home), FOLDBOTS_TEST_UPSTREAM
-(a model server on this computer), FOLDBOTS_TEST_BUILT (programs that are built already).
+(a model server on this computer), FOLDBOTS_TEST_BUILT (programs that are built already),
+FOLDBOTS_TEST_SOURCE (a repository on this computer, where update looks), FOLDBOTS_TEST_HOLD (a step of
+update that waits to be killed).
 END
 }
 
@@ -64,6 +69,10 @@ fail() {
 
 command="${1:-}"
 [ "$#" -eq 0 ] || shift
+typed=("$@")
+# The two commands of one version's script for another's: see first-bot-update.sh.
+asked=
+case "$command" in version-make | version-start) asked="${1:-}"; set -- ;; esac
 project="${FOLDBOTS_TEST_PROJECT-}"
 name="${FOLDBOTS_TEST_NAME-}"
 name_given="${FOLDBOTS_TEST_NAME+yes}"
@@ -132,10 +141,159 @@ shown() {
 }
 
 need_set_up() {
+  local now
   need_folder
-  [ -f "$folder/central.json" ] || fail "The setup of $folder did not end. Run it again: $ME setup"
-  page_port="$(remembered page_port)"
-  engine_port="$(remembered engine_port)"
+  now="$(current)" || exit 1
+  is_whole "$now" || fail "The setup of $folder did not end. Run it again: $ME setup"
+  use_version "$now"
+}
+
+# --- Versions ---------------------------------------------------------------------------------------
+
+# A version is a folder, v/<number>, whole: its programs, its page, its files, this script, and data of its
+# own (`central` and `engine`). `version` is written last, so a folder without it is a half one. The file
+# `current` names the version that runs, and to change version is to rename that one file into place. Shared
+# by all of them: the bot's folder, the copy of Claude Code, keys, logs and what runs now.
+#
+# Version 0 is a test that was set up before there were versions. It is the test folder itself, and there is
+# no `current`.
+version='' here=''
+
+current() {
+  local now
+  [ -e "$folder/current" ] || { say 0; return; }
+  now="$(cat -- "$folder/current")"
+  { [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; } ||
+    fail "$folder/current does not name a version that is there. Nothing was done. The versions are in $folder/v, and each keeps its own conversations."
+  say "$now"
+}
+
+folder_of() { if [ "$1" = 0 ]; then say "$folder"; else say "$folder/v/$1"; fi; }
+is_whole() { if [ "$1" = 0 ]; then [ -f "$folder/central.json" ]; else [ -f "$folder/v/$1/version" ]; fi; }
+script_of() { if [ "$1" = 0 ]; then say "$self"; else say "$folder/v/$1/first-bot.sh"; fi; }
+
+# What was written down of the version in use: before, commit, date, changed, page_port, engine_port.
+fact() { if [ "$version" = 0 ]; then remembered "$1"; else sed -n "s/^$1=//p" "$here/version"; fi; }
+
+use_version() {
+  version="$1"
+  here="$(folder_of "$1")"
+  page_port="$(fact page_port)"
+  engine_port="$(fact engine_port)"
+}
+
+# Makes version $1 the one that runs. It is on the disk before this returns, and so is all it names.
+set_current() {
+  [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
+  if [ "$1" = 0 ]; then
+    rm -f -- "$folder/current"
+  else
+    say "$1" >"$folder/current.new"
+    sync -- "$folder/current.new"
+    mv -fT -- "$folder/current.new" "$folder/current"
+  fi
+  sync -- "$folder"
+}
+
+flush() { find "$1" \( -type f -o -type d \) -exec sync -- {} +; }
+
+# The number of the next version. A number that is in use is never given again.
+next_version() {
+  local at last=0
+  for at in "$folder"/v/*; do
+    at="${at##*/}"
+    if [[ "$at" =~ ^[1-9][0-9]*$ ]] && [ "$at" -gt "$last" ]; then last="$at"; fi
+  done
+  # The path of a socket has room for three digits.
+  [ "$last" -lt 999 ] || fail "This test had 999 versions, and there is no number for another."
+  say "$((last + 1))"
+}
+
+# Gives version $2 a copy of the data of version $1, whose programs have ended. The original is only read.
+copy_data() {
+  local part from to
+  from="$(folder_of "$1")" to="$(folder_of "$2")"
+  for part in central engine; do
+    rm -rf -- "${to:?}/${part:?}.new"
+    cp -a --reflink=auto -- "$from/$part" "$to/$part.new" || return 1
+    # Where the page's service says that it runs, which is of the one that ran.
+    [ "$part" != central ] || rm -rf -- "${to:?}/${part:?}.new/.local" "${to:?}/${part:?}.new/control.sock"
+    flush "$to/$part.new" || return 1
+    rm -rf -- "${to:?}/${part:?}"
+    mv -T -- "$to/$part.new" "$to/$part" || return 1
+  done
+  sync -- "$to"
+}
+
+# Deletes every version but those named, half ones too.
+prune() {
+  local at part
+  for at in "$folder"/v/*; do
+    case " $* " in *" ${at##*/} "*) ;; *) rm -rf --one-file-system -- "${at:?}" ;; esac
+  done
+  case " $* " in *" 0 "*) return ;; esac
+  # First what says that version 0 is there.
+  for part in central.json node.json policy.json bin web engine-program engine-tools central engine; do
+    rm -rf --one-file-system -- "${folder:?}/${part:?}"
+  done
+}
+
+# Gives the command to the script of the version that runs, unless this is it: a checkout can be older or
+# newer than what runs, and would start, stop or show something else.
+hand_over() {
+  local now script
+  is_ours || return 0
+  now="$(current)" || exit 1
+  script="$(script_of "$now")"
+  [ "$script" != "$self" ] || return 0
+  exec 9>&-
+  exec "$BASH" "$script" "$command" ${typed[@]+"${typed[@]}"}
+}
+
+# --- One at a time ----------------------------------------------------------------------------------
+
+# The lock holds who has it: the command and its process. It is let go when the last process that has it
+# open ends, so nothing that outlives the command may have it: see `apart`.
+holds_lock() { [[ "$1" =~ ^[0-9]+$ ]] && [ "/proc/$1/fd/9" -ef "$folder/lock" ]; }
+
+take_lock() {
+  local what='' who='' patience
+  while :; do
+    need_folder
+    exec 9>>"$folder/lock"
+    if ! flock -n 9; then
+      read -r what who <"$folder/lock" || true
+      case "$command" in
+        stop | clean)
+          # A `start` ends when it is told to, and so does an update that only prepares. One that changes
+          # the version goes on to its end, some minutes at most.
+          say "Waiting for \`${what:-another command}\` to end..."
+          case "$what" in start | update) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
+          flock -w 1800 9 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
+          ;;
+        *)
+          # What a killed command had begun ends by itself.
+          if holds_lock "$who"; then patience=5; else patience=300; fi
+          flock -w "$patience" 9 ||
+            fail "Another command is at work in this test: \`${what:-unknown}\`. Nothing was done. See: $ME status. To end it: $ME stop"
+          ;;
+      esac
+    fi
+    # `clean` may have deleted the folder meanwhile, and the lock with it.
+    ! [ "$folder/lock" -ef "/proc/$$/fd/9" ] || break
+    exec 9>&-
+  done
+  say "$command $$" >"$folder/lock"
+  # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
+  end_builds
+}
+
+# For a command that acts on the version that runs, and by itself. That can change while it waits.
+in_turn() {
+  hand_over
+  need_folder
+  take_lock
+  hand_over
 }
 
 # The first folder above the test folder that someone else could change, and why.
@@ -188,7 +346,7 @@ plain() { printf '%b' "$1"; }
 
 # Runs a command with nothing of the caller's environment. It leads a session of its own, so it stays
 # when the terminal or the SSH connection that started it ends.
-apart() { exec setsid env -i "$MARK" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"; }
+apart() { exec setsid env -i "$MARK" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@" 9>&-; }
 
 # Waits $1 seconds at most, until the rest is true.
 within() {
@@ -574,7 +732,7 @@ place_folder() {
 }
 
 build() {
-  local from="$root/target/release" name engine web="$root/apps/web/dist"
+  local from="${CARGO_TARGET_DIR:-$root/target}/release" name engine web="$root/apps/web/dist"
   local programs=(foldbots-node foldbots-server foldbots-launch foldbots-gitfilter jail-entry)
   if [ -n "$built" ]; then
     from="$built/bin" engine="$built/engine-program" web="$built/web"
@@ -594,11 +752,12 @@ build() {
     engine="$("$root/scripts/fetch-t3.sh")" || fail "T3 Code could not be downloaded or is not the right one. The reason is above."
     engine="$(dirname -- "$engine")"
   fi
+  step built
   for name in "${programs[@]}"; do
-    place "$from/$name" "$folder/bin/$name"
+    place "$from/$name" "$here/bin/$name"
   done
-  place_folder "$web" "$folder/web"
-  place_folder "$engine" "$folder/engine-program"
+  place_folder "$web" "$here/web"
+  place_folder "$engine" "$here/engine-program"
 }
 
 # T3 Code as this test runs it, for its server and for each of its commands: a home of its own, and a
@@ -614,7 +773,7 @@ build() {
 # - Later, for a tool server's variables, it asks $SHELL alone. That one answers with this path, for
 #   which it needs printenv.
 wrap_engine() {
-  local tool tools="$folder/engine-tools"
+  local tool tools="$here/engine-tools"
   rm -rf -- "$tools"
   mkdir -p "$tools/bin" "$folder/engine-home" "$folder/engine-tmp"
   for tool in sh bash env git mktemp setsid fusermount3 sleep head cat rm rmdir mkdir ls uname ps pgrep kill \
@@ -626,11 +785,11 @@ wrap_engine() {
   {
     printf '#!/bin/bash\nexec env -i'
     printf ' %q' "$MARK" HOME="$folder/engine-home" TMPDIR="$folder/engine-tmp" PATH="$tools/bin" \
-      SHELL="$tools/shell" LANG=C.UTF-8 T3CODE_HOME="$folder/engine" T3CODE_NO_BROWSER=1 DO_NOT_TRACK=1 \
-      GIT_CONFIG_NOSYSTEM=1 "$folder/engine-program/t3"
+      SHELL="$tools/shell" LANG=C.UTF-8 T3CODE_HOME="$here/engine" T3CODE_NO_BROWSER=1 DO_NOT_TRACK=1 \
+      GIT_CONFIG_NOSYSTEM=1 "$here/engine-program/t3"
     printf ' "$@"\n'
-  } >"$folder/bin/t3"
-  chmod 700 "$tools/shell" "$folder/bin/t3"
+  } >"$here/bin/t3"
+  chmod 700 "$tools/shell" "$here/bin/t3"
 }
 
 # Writes standard input to $1, whole or not at all.
@@ -639,12 +798,12 @@ write() { cat >"$1.new" && mv -fT -- "$1.new" "$1"; }
 write_files() {
   local at="$folder/bots/$BOT"
   # Without `credential` and `kind`, upstream has no key: the one bot pays with the login.
-  write "$folder/node.json" <<END
+  write "$here/node.json" <<END
 {
   "format": 1,
   "run": $(json "$folder/run"),
-  "launcher": $(json "$folder/bin/foldbots-launch"),
-  "policy": $(json "$folder/policy.json"),
+  "launcher": $(json "$here/bin/foldbots-launch"),
+  "policy": $(json "$here/policy.json"),
   "upstream": { "origin": $(json "$upstream") },
   "bots": [{
     "id": "$BOT",
@@ -664,8 +823,8 @@ write_files() {
       "label": $(json "$folder"),
       "tools": {
         "bwrap": "/usr/bin/bwrap",
-        "gitfilter": $(json "$folder/bin/foldbots-gitfilter"),
-        "entry": $(json "$folder/bin/jail-entry"),
+        "gitfilter": $(json "$here/bin/foldbots-gitfilter"),
+        "entry": $(json "$here/bin/jail-entry"),
         "git": "/usr/bin/git"
       }
     }
@@ -673,22 +832,21 @@ write_files() {
   "engine": {
     "endpoint": "http://127.0.0.1:$engine_port",
     "session": $(json "$folder/keys/engine-node"),
-    "cli": $(json "$folder/bin/t3"),
-    "base_dir": $(json "$folder/engine"),
+    "cli": $(json "$here/bin/t3"),
+    "base_dir": $(json "$here/engine"),
     "model": $(json "$model")
   }
 }
 END
   # The bot reaches no other thread and starts none.
-  write "$folder/policy.json" <<END
+  write "$here/policy.json" <<END
 { "format": 1, "revision": 1, "bots": { "$BOT": { "launch_budget": 0, "projects": {} } } }
 END
-  # Last: `start` takes a folder that has it as set up.
-  write "$folder/central.json" <<END
+  write "$here/central.json" <<END
 {
-  "store": $(json "$folder/central/space.db"),
+  "store": $(json "$here/central/space.db"),
   "listen": "127.0.0.1:$page_port",
-  "web": $(json "$folder/web"),
+  "web": $(json "$here/web"),
   "space": "My space",
   "machine": "Desktop",
   "bots": [{
@@ -699,17 +857,60 @@ END
     "look": { "shape": "cat", "color": "mint", "eyes": "round", "mouth": "smile", "cheek": "freckles", "temperament": "curious" }
   }],
   "engine": {
-    "node": $(json "$folder/node.json"),
+    "node": $(json "$here/node.json"),
     "session": $(json "$folder/keys/engine-central")
   }
 }
 END
 }
 
+# Makes version $1, which comes after version $2, out of this script's own repository and by the answers in
+# hand. It is whole, and on the disk, before the file that says so is.
+make_version() {
+  local before="$2" commit='' date='' changed=''
+  version="$1" here="$(folder_of "$1")"
+  rm -rf -- "${here:?}"
+  mkdir -p "$here"/{bin,central,engine}
+  if [ -e "$root/.git" ] && commit="$(plain_git -C "$root" rev-parse -q --verify HEAD)"; then
+    date="$(plain_git -C "$root" show -s --format=%cs HEAD)"
+    [ -z "$(plain_git -C "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
+  fi
+  build
+  wrap_engine
+  write_files
+  place "$self" "$here/first-bot.sh"
+  place "$(dirname -- "$self")/first-bot-update.sh" "$here/first-bot-update.sh"
+  flush "$here"
+  write "$here/version" <<END
+number=$version
+before=$before
+commit=$commit
+date=$date
+changed=$changed
+page_port=$page_port
+engine_port=$engine_port
+END
+  sync -- "$here/version" "$here" "$folder/v"
+}
+
+write_answers() {
+  write "$marker" <<END
+$ME made this folder, and its \`clean\` deletes it.
+folder=$folder
+project=$project
+name=$name
+model=$model
+login=$login
+page_port=$page_port
+engine_port=$engine_port
+END
+}
+
 setup() {
-  local again='' open found why
+  local again='' open found why before='' next
   if is_ours; then
     again=yes
+    take_lock
     [ -z "$(marked)" ] || fail "The test is running. Stop it before you set it up again: $ME stop"
   elif [ -e "$folder" ] && [ -n "$(ls -A -- "$folder" 2>&1)" ]; then
     fail "$folder is there already, and this script did not make it. Nothing in it was touched. Name another folder: FOLDBOTS_TEST=/a/whole/path $ME setup"
@@ -725,6 +926,8 @@ setup() {
     if [ -n "$project" ] && [ -d "$folder/bots/$BOT/project" ]; then
       fail "This test already has a project, with the bot's work in it. To begin with another one, delete the test first: $ME clean"
     fi
+    before="$(current)" || exit 1
+    is_whole "$before" || before=
     project="${project:-$(remembered project)}"
     [ -n "$name_given" ] || name="$(remembered name)" name_given=yes
     model="${model:-$(remembered model)}"
@@ -765,26 +968,26 @@ setup() {
 
   mkdir -p -- "$folder"
   chmod 700 "$folder"
-  write "$marker" <<END
-$ME made this folder, and its \`clean\` deletes it.
-folder=$folder
-project=$project
-name=$name
-model=$model
-login=$login
-page_port=$page_port
-engine_port=$engine_port
-END
-  mkdir -p "$folder"/{bin,claude,keys,run,central,logs,pids,engine,engine-home} \
+  # Those of a test that is there change with its version, at the end.
+  [ -n "$again" ] || { write_answers; take_lock; }
+  mkdir -p "$folder"/{claude,keys,run,logs,pids,engine-home,v} \
     "$folder/bots/$BOT"/{private,state,exit}
   [ -z "$again" ] || say "Kept the answers of the last setup, but for what you named now."
   say "The bot is called $name and runs $model."
   place_claude "$found"
-  build
-  wrap_engine
+  # What a setup that did not end left.
+  for next in "$folder"/v/*; do is_whole "${next##*/}" || rm -rf --one-file-system -- "${next:?}"; done
+  next="$(next_version)" || exit 1
+  make_version "$next" "$before"
   say "The bot will use the Claude login in $login. This script did not open it."
   make_project
-  write_files
+  [ -z "$before" ] || copy_data "$before" "$next"
+  note_source
+  write_answers
+  rm -f -- "$updates/trial"
+  set_current "$next"
+  # shellcheck disable=SC2086 # None, or a number.
+  prune "$next" $before
   say ""
   say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
   say "Next: $ME start"
@@ -835,7 +1038,7 @@ began() {
 }
 
 start_engine() {
-  local words="$folder/pids/engine.words" log="$folder/logs/engine.log" seen="$folder/engine/caches" told
+  local words="$folder/pids/engine.words" log="$folder/logs/engine.log" seen="$here/engine/caches" told
   # What a desktop app tells it when it starts it. `shellEnvironmentPrepared` is what matters here: it
   # asks no login shell for a search path. It does not start if it cannot read this. The empty token
   # opens nothing, and the flags below say the rest.
@@ -844,8 +1047,8 @@ start_engine() {
   rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json"
   mkfifo "$words"
   (engine_words) <"$words" >"$log" 2>/dev/null &
-  (cd "$folder/engine-home" && exec setsid "$folder/bin/t3" serve --host 127.0.0.1 --port "$engine_port" \
-    --no-browser --base-dir "$folder/engine" --mode web --bootstrap-fd 3) </dev/null >"$words" 2>&1 3<<<"$told" &
+  (cd "$folder/engine-home" && exec setsid "$here/bin/t3" serve --host 127.0.0.1 --port "$engine_port" \
+    --no-browser --base-dir "$here/engine" --mode web --bootstrap-fd 3) </dev/null >"$words" 2>&1 3<<<"$told" 9>&- &
   echo "$!" >"$folder/pids/engine"
   within 90 engine_answers_or_ended || did_not_start engine "It did not answer for a minute and a half."
   rm -f -- "$words"
@@ -867,7 +1070,7 @@ session() {
   local file="$folder/keys/$1" right rights=()
   shift
   for right in "$@"; do rights+=(--scope "$right"); done
-  "$folder/bin/t3" auth session issue --token-only --ttl 30d "${rights[@]}" --base-dir "$folder/engine" \
+  "$here/bin/t3" auth session issue --token-only --ttl 30d "${rights[@]}" --base-dir "$here/engine" \
     2>"$folder/logs/session.log" </dev/null | sed -n 1p >"$file.new" && [ -s "$file.new" ] ||
     did_not_start engine "It gave no session to the other two. Why is in $folder/logs/session.log"
   mv -fT -- "$file.new" "$file"
@@ -876,7 +1079,7 @@ session() {
 # The page's service lists itself below its home while it runs, and `pair` looks there. So both have one
 # in the test folder: nothing is written in the owner's, and no service of theirs is found.
 start_server() {
-  launch server HOME="$folder/central" "$folder/bin/foldbots-server" --config "$folder/central.json"
+  launch server HOME="$here/central" "$here/bin/foldbots-server" --config "$here/central.json"
   began server '^listening on '
 }
 
@@ -887,7 +1090,7 @@ make_link() {
   local words="$folder/pids/link.words" line=
   rm -f -- "$words"
   mkfifo "$words"
-  (apart HOME="$folder/central" "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
+  (apart HOME="$here/central" "$here/bin/foldbots-server" pair --config "$here/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
   exec 3<"$words"
   rm -f -- "$words"
   IFS= read -r -t 30 line <&3 || true
@@ -908,28 +1111,49 @@ print_link() {
   say "ready: $link"
 }
 
-start() {
-  local own="$folder/engine-home/.local/bin" piece
-  need_set_up
-  if [ -n "$(marked)" ]; then
-    need_all
-    fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
-  fi
+# What is looked at before anything starts.
+may_start() {
+  local own="$folder/engine-home/.local/bin"
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
     fail "There are programs in $own, and T3 Code would run them outside the bot's walls. Nothing was started. This script puts none there. Look at what they are, and delete that folder."
-  # An SSH connection that drops is one of these too.
-  trap 'cut_short 130' INT TERM HUP PIPE
-  trap 'cut_short "$?"' EXIT
+}
+
+# Starts the three pieces of the version in use. No device can reach the first two, so until the page's
+# service listens nobody can write anything, and until just before that `current` can name another version.
+start_pieces() {
+  local piece
   say "Starting T3 Code..."
   start_engine
   session engine-node orchestration:read orchestration:operate settings:write providers:manage
   session engine-central orchestration:read orchestration:operate
   say "Starting the node service..."
-  launch node "$folder/bin/foldbots-node" "$folder/node.json"
+  launch node "$here/bin/foldbots-node" "$here/node.json"
   began node '^foldbots-node: ready$'
+  for piece in engine node; do
+    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
+  done
+  step started
+  set_current "$version"
+  step renamed
   say "Starting the page's service..."
   start_server
+  step listening
+}
+
+start() {
+  local piece
+  need_set_up
+  if [ -n "$(marked)" ]; then
+    need_all
+    fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
+  fi
+  may_start
+  ! on_trial || start_on_trial
+  # An SSH connection that drops is one of these too.
+  trap 'cut_short 130' INT TERM HUP PIPE
+  trap 'cut_short "$?"' EXIT
+  start_pieces
   make_link || did_not_start server "It runs, and made no link."
   for piece in $PIECES; do
     ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
@@ -973,6 +1197,7 @@ finish_alone() {
 status() {
   local piece pid
   need_set_up
+  show_version
   for piece in $PIECES; do
     if pid="$(piece_pid "$piece")"; then
       say "$(title "$piece"): running, for $(ps -o etime= -p "$pid" | tr -d ' ')"
@@ -1015,14 +1240,24 @@ clean() {
   say "Deleted $folder. Your own Claude Code, its login and your projects were not touched."
 }
 
+# shellcheck source=scripts/first-bot-update.sh
+source "$(dirname -- "$self")/first-bot-update.sh"
+
+case "$command" in
+  link | status) hand_over ;;
+  start | stop | restart-server | update | clean) in_turn ;;
+esac
 case "$command" in
   setup) setup ;;
   start) start ;;
   link) need_server && make_link && print_link ;;
   restart-server) restart_server ;;
+  update) update ;;
   status) status ;;
   stop) stop ;;
   clean) clean ;;
+  version-make) version_make "$asked" ;;
+  version-start) version_start "$asked" ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

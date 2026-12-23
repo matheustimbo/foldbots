@@ -50,7 +50,7 @@ mise run client-contract-check  # client contract checks in TypeScript and Dart
 mise run central    # the central service end to end: recorded sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
 mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
-mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in half a minute
+mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in one to two minutes
 mise run first-bot        # the rehearsal of docs/first-bot.md with your installed Claude Code and a made-up model (local only)
 ```
 
