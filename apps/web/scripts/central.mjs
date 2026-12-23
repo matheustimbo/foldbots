@@ -22,6 +22,7 @@ import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
+import { TAILNET, layTailnet } from "./tailnet.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
@@ -160,14 +161,17 @@ class Service {
     return said;
   }
 
-  /** The code of a new link. `used` ends when a device got in with it. */
+  /** The code of a new link, and the link for another device when there is one. `used` ends when a device got in with it. */
   async link() {
     const child = this.#command("pair");
     const used = once(child, "exit").then(([code]) => assert.equal(code, 0, "pair"));
     used.catch(() => {}); // a link that no one uses is no failure
-    const [line] = await within(once(createInterface({ input: child.stdout }), "line"), "pair never said its link");
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const next = async () => (await within(lines.next(), "pair never said its link")).value;
+    const line = await next();
     const [, code] = /^On this computer: +http:\/\/127\.0\.0\.1:\d+\/pair#([\w-]{22})$/.exec(line) ?? assert.fail("pair said something else than a link");
-    return { code, used };
+    const there = /^On another device: +(\S+)$/.exec(await next())?.[1];
+    return { code, there, used };
   }
 
   /** Each device that is authorised, but for the second client's: its name and its id. */
@@ -1278,6 +1282,77 @@ const flows = {
     assert.equal((await service.devices()).length, 1);
   },
 
+  async "a phone gets in by the outside name, stays in when it loses what the page keeps, and leaves when it is removed"({ client, newPage, newPhone, letIn, service }) {
+    const name = await onTheTailnet(service, client, "machine");
+    const { there, code, used } = await service.link();
+    assert.ok(there === `https://${name}/pair#${code}`, "the link is another");
+    const page = refusable(await newPhone());
+    await page.addInitScript(() => {
+      globalThis.refused = [];
+      document.addEventListener("securitypolicyviolation", (e) => globalThis.refused.push(`${e.effectiveDirective} ${e.blockedURI}`));
+    });
+    await page.goto(there);
+    await page.getByText("Pronto. Este aparelho foi autorizado como Safari no iPhone.").waitFor();
+    await used;
+    await page.locator(".app").waitFor();
+    assert.equal(page.url(), `https://${name}/`);
+    const cookies = await page.context().cookies();
+    assert.deepEqual(
+      cookies.map((c) => [c.name, c.domain, c.path, c.secure, c.httpOnly, c.sameSite]),
+      [["__Host-foldbots-443", name, "/", true, true, "Strict"]],
+    );
+    const answer = await page.goto(`https://${name}/#/c/ch_nino`).then(() => page.reload());
+    assert.ok(answer.headers()["content-security-policy"].includes(`connect-src 'self' wss://${name};`));
+    await say(page, "do telefone");
+    await page.getByRole("log").getByText(answerTo("do telefone")).waitFor();
+    assert.deepEqual(await page.evaluate(() => globalThis.refused), []);
+
+    // What Safari does to a page that was not used for a week.
+    await page.evaluate(async () => {
+      localStorage.clear();
+      for (const db of await indexedDB.databases()) await new Promise((resolve) => (indexedDB.deleteDatabase(db.name).onsuccess = resolve));
+    });
+    await page.reload();
+    await page.getByRole("log").getByText(answerTo("do telefone")).waitFor();
+    const clients = await welcomes(page);
+    assert.ok(clients.length >= 3);
+    assert.equal(new Set(clients).size, 1, "it is another client");
+    const [{ id }, ...others] = await service.devices();
+    assert.deepEqual(others, []);
+    assert.match(await service.command("devices"), /^Safari no iPhone\n.*\n {2}added \S+ over the network,/m);
+
+    // This computer goes on as before, by its own name.
+    const here = await newPage();
+    await letIn(here, `http://127.0.0.1:${service.port}`);
+    await here.goto(`http://127.0.0.1:${service.port}/#/c/ch_nino`);
+    await here.getByRole("log").getByText(answerTo("do telefone")).waitFor();
+
+    await service.command("remove", id);
+    await page.getByText(/^Este aparelho foi removido\./).waitFor();
+    assert.equal((await shown(here)).banner, null);
+  },
+
+  async "a page of another computer of the tailnet has the phone's cookie, and is kept out"({ client, newPhone, service, tailnet, wire }) {
+    wire.mayFail = true; // the browser writes the refused upgrade down, for its developer
+    const name = await onTheTailnet(service, client, "tower");
+    const other = `other.${TAILNET}`;
+    const { there } = await service.link();
+    const own = refusable(await newPhone());
+    await own.goto(there);
+    await own.locator(".app").waitFor();
+    const [key] = await keysOf(own);
+    const page = await newPhone(own.context());
+    tailnet.leads.set(other, await serveApp(`wss://${name}/service`));
+    await page.goto(`https://${other}/`);
+    await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
+    assert.deepEqual([await opensBy(own, `wss://${name}/service`, key), await opensBy(page, `wss://${name}/service`, key)], [true, false]);
+    // The two are one site to the browser, so `SameSite` does not stop it: the exact `Origin` does.
+    assert.ok(tailnet.asked.some(({ host, path, origin, cookie }) => host === name && path === "/service" && origin === `https://${other}` && cookie));
+    const { sent, received } = await framesOf(page);
+    assert.deepEqual([sent, received], [[], []], "it was let in");
+    assert.equal((await service.devices()).length, 1);
+  },
+
   async "a key that an older build kept goes on, and is the one the device is let in with"({ newPage, letIn, origin }) {
     const page = await newPage();
     const old = "k".repeat(32);
@@ -1291,6 +1366,29 @@ const flows = {
     assert.deepEqual(await keysOf(page), [old]);
   },
 };
+
+/** Starts the service again as the computer `machine` of the tailnet, and gives its whole name there. */
+async function onTheTailnet(service, client, machine) {
+  const name = `${machine}.${TAILNET}`;
+  client.leave();
+  await service.end("SIGTERM");
+  service.configure({ address: `https://${name}` });
+  await service.start();
+  tailnet.leads.set(name, service.port);
+  return name;
+}
+
+/** Whether a page can open the socket by hand with this key. The browser puts its cookie on it, whoever asks. */
+const opensBy = (page, url, key) =>
+  page.evaluate(
+    ([url, ...protocols]) =>
+      new Promise((resolve) => {
+        const socket = new WebSocket(url, protocols);
+        socket.onopen = () => (socket.close(), resolve(true));
+        socket.onerror = () => resolve(false);
+      }),
+    [url, SUBPROTOCOL, `${CLIENT_KEY_PREFIX}${key}`],
+  );
 
 /**
  * Goes through the door with the link that `page` was opened by, as the owner does: under the name it suggests, by a
@@ -1470,6 +1568,12 @@ async function run(browser, name, flow, folder) {
     });
     return page;
   };
+  /** A page in a browser with the size and the name of a phone's, which takes the tailnet's certificate. */
+  const newPhone = async (sameBrowserAs) => {
+    const userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1";
+    const phone = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, userAgent, ignoreHTTPSErrors: true };
+    return newPage(sameBrowserAs ?? (await browser.newContext({ ...phone, locale: "pt-BR", timezoneId: "America/Sao_Paulo" })));
+  };
   const origin = `http://127.0.0.1:${wire.port}`;
   /** Authorises the browser of `page`, as the owner does: the computer's command, and its link in another tab. */
   const letIn = async (page, at = origin) => {
@@ -1491,7 +1595,7 @@ async function run(browser, name, flow, folder) {
   try {
     await service.start();
     wire.to = service.port;
-    await flow({ service, wire, appPort, origin, newPage, letIn, open, client: await Client.connect(service) });
+    await flow({ service, wire, appPort, tailnet, origin, newPage, newPhone, letIn, open, client: await Client.connect(service) });
     if (errors.length > 0) throw new Error("the page had an error of its own");
     console.log(`ok   ${name}`);
     return true;
@@ -1505,7 +1609,9 @@ async function run(browser, name, flow, folder) {
   }
 }
 
-const browser = await chromium.launch({ executablePath, headless: true, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
+const tailnet = await layTailnet(lab);
+stops.push(tailnet.stop);
+const browser = await chromium.launch({ executablePath, headless: true, args: tailnet.browserArgs, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
 stops.push(() => browser.close());
 let passed;
 try {

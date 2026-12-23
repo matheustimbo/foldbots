@@ -2,6 +2,7 @@
 //! anything else.
 
 use crate::bots::{Bots, Named};
+use crate::origin::Address;
 use crate::private::{self, NotPrivate};
 use client_contract::Text;
 use client_contract::bounds::{NAME_MAX, SPACE_NAME_MAX};
@@ -29,6 +30,11 @@ pub struct Config {
     /// no other page may connect. Without it only clients that are no page are served. Keep it out of
     /// every folder a bot can write to: a bot could else change the page that shows its own requests.
     pub web: Option<PathBuf>,
+    /// The address other devices call this computer by, over Tailscale: `https://`, its whole name in small
+    /// letters, a port only when it is not 443, and nothing after. Without it the service answers to this
+    /// computer's own names alone.
+    #[serde(default, deserialize_with = "written")]
+    pub address: Option<Address>,
     /// How many bytes the store may hold, in place of the default
     /// ([`Limits::stored_bytes`](crate::Limits::stored_bytes)).
     pub stored_bytes: Option<u64>,
@@ -180,6 +186,7 @@ mod tests {
         let config = read(GOOD, 0o600).expect("a good file");
         assert_eq!(config.store, Path::new("/srv/central.db"));
         assert_eq!(config.stored_bytes, None);
+        assert_eq!(config.address, None);
         assert_eq!(config.bots, None);
         assert!(config.engine.into_value().is_null());
     }
@@ -334,6 +341,34 @@ mod tests {
         ] {
             let said = read_with(wrong).expect_err(wrong).to_string();
             assert!(!said.contains("SECRET"), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_read_and_a_wrong_one_refuses_the_file_and_is_not_quoted() {
+        let good = "https://machine.example-tailnet.ts.net";
+        let config = read_with(&format!("\"address\":\"{good}\"")).expect("a good file");
+        assert_eq!(config.address.expect("an address").as_str(), good);
+        for (wrong, why) in [
+            ("\"http://secret.example-tailnet.ts.net\"", "write https://"),
+            (
+                "\"https://secret.example-tailnet.ts.net/\"",
+                "nothing after",
+            ),
+            ("\"https://Secret.example-tailnet.ts.net\"", "small letters"),
+            ("\"https://secret.example-tailnet.ts.net:443\"", "not 443"),
+            ("\"https://secret\"", "whole name"),
+            ("\"\"", "`address`"),
+            ("null", "expected a string"),
+            (
+                "[\"https://secret.example-tailnet.ts.net\"]",
+                "expected a string",
+            ),
+        ] {
+            let refused = read_with(&format!("\"address\":{wrong}")).expect_err(wrong);
+            let said = refused.to_string();
+            assert!(said.contains(why) && said.contains(" at line "), "{said}");
+            assert!(!said.to_lowercase().contains("secret"), "{said}");
         }
     }
 

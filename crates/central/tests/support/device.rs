@@ -3,7 +3,7 @@
 
 use super::client::{Client, open_with, protocols};
 use super::http::{Answered, request, say, upgrade_with};
-use super::{World, soon};
+use super::soon;
 use client_contract::{ClientId, EntryRefusal, EntryRefused, PairAnswer};
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -65,9 +65,8 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub async fn let_in(world: &World, name: &str) -> Self {
-        let addr = world.addr();
-        let (_call, code) = Call::pair(&world.socket()).await;
+    pub async fn let_in(addr: SocketAddr, socket: &Path, name: &str) -> Self {
+        let (_call, code) = Call::pair(socket).await;
         let page = format!("Origin: http://{addr}\r\n");
         let answer = post(addr, "/pair", &page, &pair_body(&code, name)).await;
         assert_eq!(answer.status, 200, "{}", shown(&answer));

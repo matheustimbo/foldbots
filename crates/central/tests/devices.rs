@@ -1162,7 +1162,7 @@ async fn a_session_that_waited_behind_a_pairing_sets_no_old_cookie() {
     };
     let world = World::with_web(limits, timing).await;
     let addr = world.addr();
-    let browser = Browser::let_in(&world, "browser").await;
+    let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
     let (_call, code) = Call::pair(&world.socket()).await;
     listed(&world).await;
 

@@ -211,6 +211,7 @@ pub(crate) mod tests {
             timing,
             waiting: Total::new(1, &Timing::default()),
             welcomed: AtomicUsize::new(0),
+            address: None,
             roll: Arc::default(),
             served: BTreeMap::from([(
                 bot(),

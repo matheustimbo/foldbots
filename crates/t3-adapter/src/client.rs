@@ -17,7 +17,7 @@ use url::Url;
 
 use crate::error::{Result, T3Error, decode_detail};
 use crate::ids::AttachmentId;
-use crate::model::{Attachment, AttachmentKind, EnvironmentDescriptor};
+use crate::model::{Attachment, AttachmentKind, EnvironmentDescriptor, ListedProject};
 use crate::rpc::{AssetResource, CreateAssetUrl, CreateUploadUrl, Disposition, Rpc, StreamRpc};
 use crate::secret::{SessionToken, SignedPath, WsTicket};
 use crate::transport::{CallError, Stream, Transport};
@@ -26,6 +26,9 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The most the adapter reads of a small JSON answer, such as a ticket or the environment.
 const SMALL_ANSWER_LIMIT: usize = 64 * 1024;
+
+/// The most the adapter reads of a list of all projects.
+const LIST_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Where a T3 Code server listens, such as `http://127.0.0.1:41234`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,10 +154,18 @@ fn decode_body<T: DeserializeOwned>(tag: &'static str, body: &[u8]) -> Result<T>
 }
 
 /// Reads a small JSON answer, and fails once it grows past `SMALL_ANSWER_LIMIT`.
-async fn read_small(context: &'static str, mut response: reqwest::Response) -> Result<Vec<u8>> {
+async fn read_small(context: &'static str, response: reqwest::Response) -> Result<Vec<u8>> {
+    read_within(context, response, SMALL_ANSWER_LIMIT).await
+}
+
+async fn read_within(
+    context: &'static str,
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>> {
     let too_large = || T3Error::Decode {
         tag: context,
-        detail: format!("the answer is larger than {SMALL_ANSWER_LIMIT} bytes"),
+        detail: format!("the answer is larger than {limit} bytes"),
     };
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -162,7 +173,7 @@ async fn read_small(context: &'static str, mut response: reqwest::Response) -> R
         .await
         .map_err(|error| http_error(context, error))?
     {
-        if body.len() + chunk.len() > SMALL_ANSWER_LIMIT {
+        if body.len() + chunk.len() > limit {
             return Err(too_large());
         }
         body.extend_from_slice(&chunk);
@@ -181,6 +192,56 @@ pub async fn environment(endpoint: &Endpoint) -> Result<EnvironmentDescriptor> {
         .map_err(|error| http_error(CONTEXT, error))?;
     expect_success(CONTEXT, response.status())?;
     decode_body(CONTEXT, &read_small(CONTEXT, response).await?)
+}
+
+/// What the session behind `token` may do, by T3 Code's names for its scopes. A token T3 Code does
+/// not know has none.
+pub async fn session_scopes(endpoint: &Endpoint, token: &SessionToken) -> Result<Vec<String>> {
+    #[derive(Deserialize)]
+    struct State {
+        #[serde(default)]
+        scopes: Vec<String>,
+    }
+    const CONTEXT: &str = "session";
+    let state: State = ask(
+        endpoint,
+        token,
+        CONTEXT,
+        "/api/auth/session",
+        SMALL_ANSWER_LIMIT,
+    )
+    .await?;
+    Ok(state.scopes)
+}
+
+/// Every project of the server, those deleted too.
+pub async fn projects(endpoint: &Endpoint, token: &SessionToken) -> Result<Vec<ListedProject>> {
+    #[derive(Deserialize)]
+    struct Snapshot {
+        projects: Vec<ListedProject>,
+    }
+    const CONTEXT: &str = "projects";
+    let listed: Snapshot = ask(endpoint, token, CONTEXT, "/api/projects", LIST_LIMIT).await?;
+    Ok(listed.projects)
+}
+
+/// A JSON answer to a request that carries the session token.
+async fn ask<T: DeserializeOwned>(
+    endpoint: &Endpoint,
+    token: &SessionToken,
+    context: &'static str,
+    path: &'static str,
+    limit: usize,
+) -> Result<T> {
+    let response = http_client()?
+        .get(endpoint.api(path))
+        .bearer_auth(token.expose())
+        .timeout(DEFAULT_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| http_error(context, error))?;
+    expect_session_accepted(context, response.status())?;
+    decode_body(context, &read_within(context, response, limit).await?)
 }
 
 /// A connection to one T3 Code server. Cloning shares the connection.
@@ -243,6 +304,11 @@ impl T3Client {
             transport: Transport::spawn(socket),
             timeout,
         })
+    }
+
+    /// Whether the socket is still open. One that is not never opens again: connect anew.
+    pub fn is_open(&self) -> bool {
+        self.transport.is_open()
     }
 
     /// The environment descriptor of this client's server, read now.

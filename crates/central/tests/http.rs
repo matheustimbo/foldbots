@@ -244,7 +244,9 @@ async fn a_page_the_service_served_may_connect_and_no_other_of_the_machine() {
     let world = web().await;
     let port = world.addr().port();
     let other = port ^ 1;
-    let cookie = Browser::let_in(&world, "browser").await.cookie;
+    let cookie = Browser::let_in(world.addr(), &world.socket(), "browser")
+        .await
+        .cookie;
     let own = format!("Sec-WebSocket-Protocol: {}\r\n", protocols("browser"));
     let ask = async |host: &str, origin: &str| {
         let more = format!(

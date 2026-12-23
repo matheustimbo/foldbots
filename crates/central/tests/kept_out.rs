@@ -23,7 +23,7 @@ async fn owners() -> (World, Browser) {
         ..Limits::default()
     };
     let world = World::with_web(limits, Timing::default()).await;
-    let browser = Browser::let_in(&world, "browser").await;
+    let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
     (world, browser)
 }
 
@@ -177,13 +177,13 @@ async fn someone_with_a_stolen_copy_of_the_store() {
     assert_eq!(knock(world.addr(), "phone", &own).await.0, 101);
 }
 
-/// Funnel turned on by mistake. The slice with the outside name refuses its header as such; without a
-/// credential no one gets in today either.
+/// Funnel turned on by mistake. Its header is refused as such, whatever comes with it: `outside.rs` tries
+/// the rest.
 #[tokio::test]
 async fn the_public_internet() {
     let (world, _) = owners().await;
     let funnel = "Tailscale-Funnel-Request: ?1\r\n";
-    assert_eq!(knock(world.addr(), "theirs", funnel).await, no_one());
+    assert_eq!(knock(world.addr(), "theirs", funnel).await, (403, None));
 }
 
 // ---------- what the credential is ----------

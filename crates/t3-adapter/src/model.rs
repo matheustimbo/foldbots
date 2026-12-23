@@ -143,6 +143,16 @@ pub struct Project {
     pub id: ProjectId,
 }
 
+/// A project as `GET /api/projects` lists it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedProject {
+    pub id: ProjectId,
+    /// Its folder, as it resolves.
+    pub workspace_root: PathBuf,
+    pub deleted_at: Option<String>,
+}
+
 /// T3 Code's answer to an accepted command. The same command id always gets the same sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct CommandReceipt {
@@ -162,14 +172,37 @@ pub struct ThreadOnly {
     pub thread: ThreadSummary,
 }
 
+/// The provider instance a thread's own selection names.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSelection {
+    pub instance_id: ProviderInstanceId,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// What its next turns may do without asking: [`RuntimeMode::as_str`] has the names.
+    ///
+    /// [`RuntimeMode::as_str`]: crate::command::RuntimeMode::as_str
+    pub runtime_mode: String,
+    pub model_selection: ThreadSelection,
+    /// The folder its turns work in, when it is not the project's own.
+    #[serde(default)]
+    pub worktree_path: Option<PathBuf>,
+    /// Whether the title stays as it is: see
+    /// [`ThreadCreate::title_renamed`](crate::command::ThreadCreate::title_renamed).
+    #[serde(default)]
+    pub title_renamed: bool,
+    /// Another one each time something of the thread changed.
+    pub updated_at: String,
     pub archived_at: Option<String>,
     pub settled_at: Option<String>,
+    #[serde(default)]
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

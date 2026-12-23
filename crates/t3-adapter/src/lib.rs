@@ -15,6 +15,7 @@
 //! `tokio_tungstenite` at `debug` or quieter. reqwest logs only the host at `debug`, since the
 //! adapter leaves its verbose connection logging off.
 
+pub mod central;
 pub mod cli;
 pub mod client;
 pub mod command;
