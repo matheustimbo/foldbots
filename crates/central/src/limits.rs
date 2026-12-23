@@ -180,6 +180,8 @@ pub struct Timing {
     pub asks_within: Duration,
     /// How long a request may take to arrive, from its first byte on.
     pub request_within: Duration,
+    /// How long one that came whole may wait for its answer, when the service has much to do.
+    pub answered_within: Duration,
     /// How long no byte moves to or from a client before the service sends a WebSocket ping.
     pub ping_after: Duration,
     /// How long it then waits for a byte to move before it closes the connection as `silent`.
@@ -209,6 +211,7 @@ impl Default for Timing {
             tick: Duration::from_secs(10),
             asks_within: Duration::from_secs(15),
             request_within: Duration::from_secs(5),
+            answered_within: Duration::from_secs(60),
             ping_after: Duration::from_millis(SERVICE_PING_AFTER_MS.into()),
             give_up_after: Duration::from_millis(SERVICE_GIVE_UP_AFTER_MS.into()),
             takes_within: Duration::from_secs(30),

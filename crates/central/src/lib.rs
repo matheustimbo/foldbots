@@ -401,7 +401,8 @@
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
 //! closed after 15 seconds (`asks_within`). A request has 5 seconds to arrive, from its first byte on
-//! (`request_within`), however steadily its bytes come. An upgrade leaves its place at once.
+//! (`request_within`), however steadily its bytes come. One that came whole then waits for its answer for as
+//! long as the service needs, 60 seconds at most (`answered_within`). An upgrade leaves its place at once.
 //!
 //! When all 256 are taken, the connection that has been there longest is reset, and the next takes its
 //! place, whatever the one was doing. A client that asks at once spends less than a millisecond there. So

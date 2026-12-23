@@ -282,11 +282,13 @@ enum Pass {
 }
 
 impl Door {
-    /// Answers the one request of a connection. One that opens the WebSocket leaves its pass in `pass`.
+    /// Answers the one request of a connection. One that opens the WebSocket leaves its pass in `pass`. One
+    /// that waits for the core says in `stage` first that it came whole.
     async fn answer(
         self: &Arc<Self>,
         request: Request<Incoming>,
         pass: &Mutex<Option<Pass>>,
+        stage: &watch::Sender<Stage>,
     ) -> Response<Answer> {
         let (head, body) = request.into_parts();
         let host = http::loopback_host(&head.headers);
@@ -298,8 +300,8 @@ impl Door {
                     let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
                     self.upgrade(&Request::from_parts(head.clone(), ()), host, &mut pass)
                 }
-                Route::Pair => self.pair(&head.headers, host, body).await,
-                Route::Session => self.session(&head.headers, host, body).await,
+                Route::Pair => self.pair(&head.headers, host, body, stage).await,
+                Route::Session => self.session(&head.headers, host, body, stage).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
@@ -315,10 +317,12 @@ impl Door {
         headers: &HeaderMap,
         host: &str,
         body: Incoming,
+        stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, host)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
+        stage.send_replace(Stage::Arrived);
         let asked = PairRequest::from_text(&text).ok();
         let Some(asked) = asked.filter(|asked| !is_blank(&asked.name)) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
@@ -356,10 +360,12 @@ impl Door {
         headers: &HeaderMap,
         host: &str,
         body: Incoming,
+        stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, host)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
+        stage.send_replace(Stage::Arrived);
         let Ok(SessionRequest { key }) = SessionRequest::from_text(&text) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
         };
@@ -574,7 +580,7 @@ async fn asked(
     );
     let pass = Mutex::new(None);
     let answer = service_fn(async |request: Request<Incoming>| {
-        let answer = door.answer(request, &pass).await;
+        let answer = door.answer(request, &pass, &stage).await;
         let is_refusal = answer.status().is_client_error() || answer.status().is_server_error();
         stage.send_replace(if is_refusal {
             Stage::Refused
@@ -650,14 +656,19 @@ async fn asked(
     None
 }
 
-/// Resolves when a connection took too long over its request, or its client over the answer.
+/// Resolves when a connection took too long over its request, the service over the answer, or its client
+/// over taking that.
 async fn too_slow(mut heard: watch::Receiver<Stage>, pace: &Pace, timing: &Timing) {
     let asks = heard.wait_for(|stage| *stage != Stage::Silent);
     if timeout(timing.asks_within, asks).await.is_err() {
         return;
     }
-    let arrives = heard.wait_for(|stage| stage.is_answered());
+    let arrives = heard.wait_for(|stage| stage.has_arrived());
     if timeout(timing.request_within, arrives).await.is_err() {
+        return;
+    }
+    let answered = heard.wait_for(|stage| stage.is_answered());
+    if timeout(timing.answered_within, answered).await.is_err() {
         return;
     }
     stalled(pace, timing.takes_within).await;

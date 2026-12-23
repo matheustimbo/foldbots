@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 use support::client::{ACCEPTED, ALREADY, Client, open_with, post as message, protocols, rejected};
 use support::device::*;
-use support::http::{Answered, request, say};
+use support::http::{Answered, request, say, try_say};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -623,6 +623,52 @@ async fn a_body_that_does_not_come_whole_is_given_up() {
     })
     .await;
     assert!(sent < 900, "it waited for the whole body");
+}
+
+/// The time to send a request is its client's. A service that is busy takes none of it: the device would be in
+/// the list, and never hear its credential.
+#[tokio::test]
+async fn a_request_that_came_whole_waits_for_a_busy_service() {
+    let request_within = Duration::from_millis(300);
+    let timing = Timing {
+        tick: HOUR,
+        request_within,
+        ..Timing::default()
+    };
+    let world = World::alone(seed(), Limits::default(), timing).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let (_call, code) = Call::pair(&world.socket()).await;
+    listed(&world).await;
+
+    world.gate.freeze();
+    let asks = tokio::spawn(async move { laptop.refused(addr).await });
+    until_waiting(&world, 0).await;
+    let pairs = tokio::spawn(async move { pair(addr, &code, "phone").await });
+    until_waiting(&world, 1).await;
+    tokio::time::sleep(4 * request_within).await;
+    world.gate.thaw();
+    assert_eq!(asks.await.expect("answered"), None);
+    let phone = paired(&pairs.await.expect("answered"), "phone");
+    phone.client(addr).await;
+}
+
+/// It waits for so long and no longer.
+#[tokio::test]
+async fn a_request_the_service_does_not_come_to_is_given_up() {
+    let timing = Timing {
+        tick: HOUR,
+        answered_within: Duration::from_millis(300),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    let name = GUESTS[0];
+    world.gate.freeze();
+    let more = format!("Authorization: Bearer {}\r\n", token_of(name));
+    let body = json!({ "key": key_of(name) }).to_string();
+    let asked = posted(world.addr(), "/session", &more, &body);
+    assert!(try_say(world.addr(), asked.as_bytes()).await.is_none());
+    world.gate.thaw();
 }
 
 #[tokio::test]
