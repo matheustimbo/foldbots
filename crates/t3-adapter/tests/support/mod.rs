@@ -1201,6 +1201,7 @@ pub async fn new_thread(client: &T3Client, project: &ProjectId) -> ThreadId {
             thread_id: thread_id.clone(),
             project_id: project.clone(),
             title: "Lab thread".into(),
+            title_renamed: false,
             model_selection: model(),
             runtime_mode: RuntimeMode::FullAccess,
             interaction_mode: InteractionMode::Default,
@@ -1276,6 +1277,7 @@ pub async fn scripted_thread_in(client: &T3Client, project: &ProjectId) -> Threa
             thread_id: thread_id.clone(),
             project_id: project.clone(),
             title: "Scripted thread".into(),
+            title_renamed: false,
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::new(SCRIPTED_INSTANCE),
                 model: "lab".into(),

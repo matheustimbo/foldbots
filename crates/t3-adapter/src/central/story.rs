@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 use client_contract::BotActivity;
 
-use crate::ids::{MessageId, RunId};
+use super::sight::{Kind, Record, Sight, Unread};
+use crate::ids::{MessageId, RunId, RuntimeRequestId};
 use crate::model::{Message, Role};
-use crate::requests::FreeText;
-use crate::turn::{Failure, FailureClass, Run, RunStatus, TurnChange};
+use crate::turn::{FailureClass, Run, RunStatus, TurnChange};
 
 /// How a message of the bot stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,23 +20,15 @@ pub(super) enum Fate {
     Cut,
 }
 
-/// Why a turn failed, for the terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Why {
-    pub class: FailureClass,
-    pub message: FreeText,
-    /// What the owner wrote to begin the turn, which the terminal must not show.
-    pub asked: Option<String>,
-}
-
 /// Something of the thread that the app has no place for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Note {
-    Failed(Why),
+    /// A turn failed. T3 Code's own words on it can quote the owner, so only their kind is here.
+    Failed(FailureClass),
     /// A message that waited when T3 Code stopped is held until the owner's next one.
     Held,
-    /// T3 Code took an answer and could not confirm that the bot got it.
-    AnswerUnconfirmed,
+    /// Something of a turn that is over could not be read, so the app does not have it.
+    Missed,
 }
 
 #[derive(Debug)]
@@ -52,6 +44,10 @@ impl Turn {
     fn works(&self) -> bool {
         !self.run.status.ended() && !self.run.held
     }
+
+    fn under_way(&self) -> bool {
+        self.works() && self.run.status != RunStatus::Queued
+    }
 }
 
 #[derive(Debug)]
@@ -61,12 +57,19 @@ pub(super) struct Story {
     at: HashMap<RunId, usize>,
     /// What the bot does while no turn is under way.
     rests: BotActivity,
-    failures: HashMap<RunId, Failure>,
+    failures: HashMap<RunId, FailureClass>,
     /// The turns whose failure and whose hold were noted.
     noted: HashSet<RunId>,
-    /// What the owner wrote to begin the turns that did not end.
-    asked: HashMap<MessageId, String>,
+    /// The requests whose answer may not have reached the bot, and their turns.
+    unconfirmed: Vec<(RuntimeRequestId, Option<RunId>)>,
+    unread: HashMap<Record, Unread>,
+    /// The unread requests whose turn was stopped for them.
+    settled: HashSet<String>,
+    /// The unread records whose loss was noted.
+    missed: HashSet<Record>,
     notes: Vec<Note>,
+    /// The thread was deleted.
+    gone: bool,
     /// Until the first snapshot was read whole, what it tells is old.
     begun: bool,
 }
@@ -79,9 +82,21 @@ impl Story {
             rests: BotActivity::Idle,
             failures: HashMap::new(),
             noted: HashSet::new(),
-            asked: HashMap::new(),
+            unconfirmed: Vec::new(),
+            unread: HashMap::new(),
+            settled: HashSet::new(),
+            missed: HashSet::new(),
             notes: Vec::new(),
+            gone: false,
             begun: false,
+        }
+    }
+
+    /// The story of a thread that is not there: all that was open in it is cut.
+    pub fn over() -> Self {
+        Self {
+            gone: true,
+            ..Self::new()
         }
     }
 
@@ -89,33 +104,29 @@ impl Story {
     pub fn take(&mut self, change: TurnChange) -> Option<Message> {
         match change {
             TurnChange::Run(run) => self.turn(run),
-            TurnChange::Message(message) => match message.role {
-                Role::Assistant => {
-                    let turn = message.run_id.as_ref().and_then(|run| self.at.get(run));
-                    if let Some(turn) = turn.map(|at| &mut self.turns[*at]) {
-                        if !turn.said.contains(&message.id) {
-                            turn.said.push(message.id.clone());
-                        }
-                        if turn.said.last() == Some(&message.id) {
-                            turn.streaming = message.streaming;
-                        }
+            TurnChange::Message(message) if message.role == Role::Assistant => {
+                let turn = message.run_id.as_ref().and_then(|run| self.at.get(run));
+                if let Some(turn) = turn.map(|at| &mut self.turns[*at]) {
+                    if !turn.said.contains(&message.id) {
+                        turn.said.push(message.id.clone());
                     }
-                    return Some(message);
+                    if turn.said.last() == Some(&message.id) {
+                        turn.streaming = message.streaming;
+                    }
                 }
-                Role::User => {
-                    self.asked.insert(message.id, message.text);
-                }
-                _ => {}
-            },
+                return Some(message);
+            }
             TurnChange::Failure(failure) => {
                 if let Some(run) = failure.run_id.clone() {
-                    self.failures.insert(run, failure);
+                    self.failures.insert(run, failure.class);
                 }
             }
-            TurnChange::AnswerUnconfirmed(_) if self.begun => {
-                self.notes.push(Note::AnswerUnconfirmed);
+            TurnChange::AnswerUnconfirmed { request, run_id } => {
+                if !self.unconfirmed.iter().any(|(known, _)| *known == request) {
+                    self.unconfirmed.push((request, run_id));
+                }
             }
-            TurnChange::AnswerUnconfirmed(_) | TurnChange::Tool(_) | TurnChange::Request(_) => {}
+            TurnChange::Message(_) | TurnChange::Tool(_) | TurnChange::Request(_) => {}
         }
         None
     }
@@ -157,24 +168,102 @@ impl Story {
             let old = !self.begun && Some(at) != latest;
             if old {
                 self.noted.insert(run.id.clone());
-            } else if let Some(failure) = self.failures.remove(&run.id) {
+            } else if let Some(class) = self.failures.remove(&run.id) {
                 self.noted.insert(run.id.clone());
-                self.notes.push(Note::Failed(Why {
-                    class: failure.class,
-                    message: failure.message,
-                    asked: self.asked.get(&run.message_id).cloned(),
-                }));
+                self.notes.push(Note::Failed(class));
             }
         }
-        self.begun = true;
-        let over = |message: &MessageId| {
-            let mut turns = self.turns.iter();
-            turns.any(|t| t.run.message_id == *message && t.run.status.ended())
-        };
-        let done: Vec<_> = self.asked.keys().filter(|m| over(m)).cloned().collect();
-        for message in done {
-            self.asked.remove(&message);
+        let over: Vec<_> = self
+            .unread
+            .values()
+            .filter(|unread| !self.blinds(unread) && !self.missed.contains(&unread.record))
+            .map(|unread| unread.record.clone())
+            .collect();
+        for record in over {
+            // What was over before the first snapshot is no news.
+            if self.begun {
+                self.notes.push(Note::Missed);
+            }
+            self.missed.insert(record);
         }
+        self.begun = true;
+    }
+
+    /// Takes what an item of the stream could not be read for. A record that was read since is no
+    /// longer among them.
+    pub fn sees(&mut self, sight: &Sight) {
+        if sight.snapshot {
+            self.unread.clear();
+        }
+        if let Some(record) = &sight.read {
+            self.unread.remove(record);
+        }
+        for unread in &sight.unread {
+            if unread.over {
+                self.unread.remove(&unread.record);
+            } else {
+                self.unread.insert(unread.record.clone(), unread.clone());
+            }
+        }
+    }
+
+    /// Whether something that could not be read may be of what the bot does now, or will do.
+    pub fn is_blind(&self) -> bool {
+        self.unread.values().any(|unread| self.blinds(unread))
+    }
+
+    fn blinds(&self, unread: &Unread) -> bool {
+        let of = unread.run.as_ref().map(|run| {
+            let known = self.at.get(&RunId::new(run.as_str()));
+            known.is_some_and(|at| self.turns[*at].run.status.ended())
+        });
+        match unread.record.kind {
+            Kind::Thread | Kind::Run => true,
+            Kind::Request => {
+                let settled = |id: &String| self.settled.contains(id);
+                of != Some(true) && !unread.record.id.as_ref().is_some_and(settled)
+            }
+            // T3 Code names the turn of all the bot says and does in one.
+            Kind::Message | Kind::Item => of == Some(false),
+        }
+    }
+
+    /// The requests that wait and cannot be read, by T3 Code's ids. They cannot be refused either.
+    pub fn unread_requests(&self) -> Vec<String> {
+        let unread = self.unread.values().filter(|unread| self.blinds(unread));
+        let requests = unread.filter(|unread| unread.record.kind == Kind::Request);
+        requests.filter_map(|r| r.record.id.clone()).collect()
+    }
+
+    /// The turn of this request was stopped, so nothing waits for it any longer.
+    pub fn settle(&mut self, request: &str) {
+        self.settled.insert(request.to_owned());
+    }
+
+    /// The requests whose answer may not have reached the bot while its turn goes on. It may wait
+    /// for one for ever.
+    pub fn unconfirmed(&self) -> Vec<RuntimeRequestId> {
+        let goes_on = |run: &Option<RunId>| match run {
+            Some(run) => self
+                .at
+                .get(run)
+                .is_some_and(|at| self.turns[*at].under_way()),
+            None => self.is_at_work(),
+        };
+        let unconfirmed = self.unconfirmed.iter();
+        let waiting = unconfirmed.filter(|(_, run)| goes_on(run));
+        waiting.map(|(request, _)| request.clone()).collect()
+    }
+
+    /// The turns that did not end, with whether each began.
+    pub fn open_turns(&self) -> impl Iterator<Item = (&Run, bool)> {
+        let open = self.turns.iter().filter(|t| !t.run.status.ended());
+        open.map(|turn| (&turn.run, turn.run.status != RunStatus::Queued))
+    }
+
+    /// The thread is gone: what was not whole in it never will be.
+    pub fn end(&mut self) {
+        self.gone = true;
     }
 
     pub fn notes(&mut self) -> Vec<Note> {
@@ -201,8 +290,7 @@ impl Story {
 
     /// Whether a turn is under way.
     pub fn is_at_work(&self) -> bool {
-        let under_way = |turn: &Turn| turn.works() && turn.run.status != RunStatus::Queued;
-        self.turns.iter().any(under_way)
+        !self.gone && self.turns.iter().any(Turn::under_way)
     }
 
     /// How the message stands. T3 Code says that a text no longer comes also when it was cut, so
@@ -213,7 +301,9 @@ impl Story {
             .and_then(|run| self.at.get(run))
             .map(|at| &self.turns[*at])
         else {
-            return if streaming {
+            return if self.gone {
+                Fate::Cut
+            } else if streaming {
                 Fate::Growing
             } else {
                 Fate::Whole
@@ -223,7 +313,7 @@ impl Story {
         match &turn.run.status {
             _ if followed && !streaming => Fate::Whole,
             RunStatus::Completed => Fate::Whole,
-            status if status.ended() => Fate::Cut,
+            status if status.ended() || self.gone => Fate::Cut,
             _ => Fate::Growing,
         }
     }
@@ -263,14 +353,6 @@ mod tests {
             "id": id, "threadId": "t", "runId": run, "role": "assistant", "text": text,
             "createdBy": "agent", "creationSource": "provider", "attachments": [],
             "streaming": streaming
-        })
-    }
-
-    fn asks(run: &str, text: &str) -> Value {
-        json!({
-            "id": format!("asks-{run}"), "threadId": "t", "runId": run, "role": "user",
-            "text": text, "createdBy": "user", "creationSource": "web", "attachments": [],
-            "streaming": false
         })
     }
 
@@ -376,16 +458,14 @@ mod tests {
     /// says something of the bot.
     #[test]
     fn what_ended_before_the_first_snapshot_is_old() {
-        let why = [failure("r1", "first"), failure("r2", "second")];
+        let mut why = [failure("r1", "first"), failure("r2", "second")];
+        why[1]["failure"]["class"] = json!("usage_limit");
         let mut story = Story::new();
         let runs = [run("r1", "failed"), run("r2", "failed")];
         snapshot(&mut story, &runs, &[], &why);
         assert_eq!(story.activity(), BotActivity::Error);
         let notes = story.notes();
-        let [Note::Failed(why)] = &notes[..] else {
-            panic!("{} notes", notes.len());
-        };
-        assert_eq!(why.message.as_str(), "second");
+        assert_eq!(notes, [Note::Failed(FailureClass::UsageLimit)]);
 
         let mut story = Story::new();
         let runs = [run("r1", "failed"), run("r2", "completed")];
@@ -396,11 +476,10 @@ mod tests {
 
     /// The failure comes before or after the turn's end, and again with every snapshot.
     #[test]
-    fn a_failure_is_noted_once_with_what_the_owner_had_asked() {
+    fn a_failure_is_noted_once_and_without_a_word_of_t3_codes() {
         for why_first in [true, false] {
             let mut story = Story::new();
-            let messages = [asks("r", "my words")];
-            snapshot(&mut story, &[run("r", "running")], &messages, &[]);
+            snapshot(&mut story, &[run("r", "running")], &[], &[]);
             let mut steps = [
                 ("turn-item.updated", failure("r", "it broke")),
                 ("run.updated", run("r", "failed")),
@@ -412,13 +491,8 @@ mod tests {
                 event(&mut story, kind, payload);
             }
             let runs = [run("r", "failed")];
-            snapshot(&mut story, &runs, &messages, &[failure("r", "it broke")]);
-            let notes = story.notes();
-            let [Note::Failed(why)] = &notes[..] else {
-                panic!("{} notes", notes.len());
-            };
-            assert_eq!(why.message.as_str(), "it broke");
-            assert_eq!(why.asked.is_some(), why_first);
+            snapshot(&mut story, &runs, &[], &[failure("r", "it broke")]);
+            assert_eq!(story.notes(), [Note::Failed(FailureClass::ProviderError)]);
             assert_eq!(story.activity(), BotActivity::Error);
         }
     }
@@ -443,6 +517,75 @@ mod tests {
             assert_eq!(fate(&story, "m2", "r", false), last, "{status}");
             assert_eq!(fate(&story, "m1", "r", false), Fate::Whole, "{status}");
         }
+    }
+
+    #[test]
+    fn what_was_not_whole_in_a_deleted_thread_is_cut() {
+        let mut story = Story::new();
+        snapshot(&mut story, &[run("r", "running")], &[], &[]);
+        event(&mut story, "message.updated", said("m1", "r", "a", false));
+        event(&mut story, "message.updated", said("m2", "r", "b", true));
+        story.end();
+        assert!(!story.is_at_work());
+        assert_eq!(fate(&story, "m1", "r", false), Fate::Whole);
+        assert_eq!(fate(&story, "m2", "r", true), Fate::Cut);
+        assert_eq!(fate(&Story::over(), "m2", "r", true), Fate::Cut);
+    }
+
+    /// The mark stays in the thread for ever, and says something only of a turn that goes on.
+    #[test]
+    fn an_answer_that_may_not_have_arrived_counts_while_its_turn_goes_on() {
+        let mut lost = failure("r1", "");
+        lost["id"] = json!("turn-item:runtime-request-delivery-failure:q");
+        let mut story = Story::new();
+        let runs = [run("r1", "running")];
+        snapshot(&mut story, &runs, &[], std::slice::from_ref(&lost));
+        assert_eq!(story.unconfirmed(), [RuntimeRequestId::new("q")]);
+        let runs = [run("r1", "completed"), run("r2", "running")];
+        snapshot(&mut story, &runs, &[], &[lost]);
+        assert_eq!(story.unconfirmed(), []);
+    }
+
+    /// A record that cannot be read hides what the bot does unless it is of a turn that is over.
+    #[test]
+    fn what_cannot_be_read_blinds_while_it_can_matter() {
+        let sees = |story: &mut Story, value: Value| {
+            let sight: Sight = serde_json::from_value(value).expect("a sight never fails");
+            story.sees(&sight);
+            let mut watch = TurnWatch::new(ThreadId::new("t"));
+            let turns = sight.turns.as_ref().map(|item| watch.apply(item));
+            for change in turns.into_iter().flat_map(|t| t.expect("of the thread")) {
+                story.take(change);
+            }
+            story.read();
+        };
+        let event = |kind: &str, payload: Value| json!({ "kind": "event", "event": { "threadId": "t", "type": kind, "payload": payload } });
+        let mut story = Story::new();
+        snapshot(&mut story, &[run("r", "running")], &[], &[]);
+        let broken = json!({ "id": "m", "runId": "r" });
+        sees(&mut story, event("message.updated", broken));
+        assert!(story.is_blind());
+        sees(&mut story, event("run.updated", run("r", "completed")));
+        assert!(!story.is_blind());
+        assert_eq!(story.notes(), [Note::Missed]);
+
+        let asks = |status: &str| json!({ "id": "q", "status": status });
+        sees(
+            &mut story,
+            event("runtime-request.updated", asks("pending")),
+        );
+        assert!(story.is_blind());
+        assert_eq!(story.unread_requests(), ["q"]);
+        sees(
+            &mut story,
+            event("runtime-request.updated", asks("cancelled")),
+        );
+        assert!(!story.is_blind());
+
+        sees(&mut story, event("run.updated", json!({ "id": "r2" })));
+        assert!(story.is_blind());
+        sees(&mut story, event("run.updated", run("r2", "running")));
+        assert!(!story.is_blind());
     }
 
     /// A turn T3 Code goes on with after its own restart: the one that was cut is over, and the

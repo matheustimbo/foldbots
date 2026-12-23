@@ -172,6 +172,13 @@ pub struct ThreadOnly {
     pub thread: ThreadSummary,
 }
 
+/// The provider instance a thread's own selection names.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSelection {
+    pub instance_id: ProviderInstanceId,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
@@ -182,6 +189,16 @@ pub struct ThreadSummary {
     ///
     /// [`RuntimeMode::as_str`]: crate::command::RuntimeMode::as_str
     pub runtime_mode: String,
+    pub model_selection: ThreadSelection,
+    /// The folder its turns work in, when it is not the project's own.
+    #[serde(default)]
+    pub worktree_path: Option<PathBuf>,
+    /// Whether the title stays as it is: see
+    /// [`ThreadCreate::title_renamed`](crate::command::ThreadCreate::title_renamed).
+    #[serde(default)]
+    pub title_renamed: bool,
+    /// Another one each time something of the thread changed.
+    pub updated_at: String,
     pub archived_at: Option<String>,
     pub settled_at: Option<String>,
     #[serde(default)]

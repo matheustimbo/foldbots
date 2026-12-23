@@ -8,7 +8,8 @@
 //! | A question the bot does not wait on | put aside |
 //! | Anything that takes none of these, such as a question that takes only its options | the turn is stopped |
 //!
-//! No option of a question is ever picked, and nothing is ever accepted.
+//! No option of a question is ever picked, not even none of them where several may be, and nothing is
+//! ever accepted.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -124,11 +125,11 @@ async fn refuse_one(
             Some(RequestRefusal::NeedsAnswer) => break,
             Some(RequestRefusal::FeedbackNotTaken) => tried.plain = true,
             Some(RequestRefusal::RefusedBefore) => {}
-            None => return Err(Trouble::of("the refusal of a request", &error, "")),
+            None => return Err(Trouble::of("the refusal of a request", &error)),
         }
         tried.n += 1;
     }
-    link.stop(client, place, of).await?;
+    link.stop(client, place, request.thread_id(), of).await?;
     tried.over = true;
     place.say(&format!(
         "it asked its owner something ({what}) that takes no refusal, so its turn was stopped"
@@ -159,21 +160,15 @@ fn way(request: &PendingRequest, plain: bool) -> Way {
             if let Ok(dismiss) = request.dismiss() {
                 return Way::PutAside(dismiss);
             }
+            // Any answer without the note would be the owner's word on what they never saw.
+            if !questions.iter().all(Question::allow_custom_answer) {
+                return Way::Stop;
+            }
             let answers: BTreeMap<QuestionId, Answer> = questions
                 .iter()
-                .filter_map(|question| Some((question.id().clone(), no(question)?)))
+                .map(|question| (question.id().clone(), Answer::Text(NOTE.to_owned())))
                 .collect();
-            // One that needs an answer and takes none of these fails here.
             request.answer(answers).map_or(Way::Stop, Way::Respond)
         }
-    }
-}
-
-/// The answer to a question that says no and picks nothing.
-fn no(question: &Question) -> Option<Answer> {
-    if question.allow_custom_answer() {
-        Some(Answer::Text(NOTE.to_owned()))
-    } else {
-        (question.required() && question.takes_none()).then(|| Answer::Choices(Vec::new()))
     }
 }

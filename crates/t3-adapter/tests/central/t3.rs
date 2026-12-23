@@ -39,10 +39,15 @@ pub struct State {
     pub threads: BTreeMap<String, Thread>,
     /// Every command that changed something, in order.
     pub done: Vec<Value>,
+    /// Every command that was refused under an id T3 Code did not know.
+    pub refused: Vec<Value>,
     /// What each command id got: its outcome is the same for ever.
     receipts: HashMap<String, Result<(), String>>,
     /// The next commands of this type to refuse, and T3 Code's words for it.
     pub refuse: HashMap<String, Vec<String>>,
+    /// The next commands of this type to take without doing them, as when someone undoes them at
+    /// once.
+    pub undo: HashMap<String, u32>,
     hold: Option<Hold>,
     pub holds: bool,
     at: u64,
@@ -60,8 +65,27 @@ pub struct Thread {
     pub about: Value,
     pub runs: Vec<Value>,
     pub messages: Vec<Value>,
+    /// A command or an agent of the bot runs in the background.
+    pub background: bool,
     requests: Vec<Value>,
     items: Vec<Value>,
+    deleted: bool,
+}
+
+impl Thread {
+    /// Why T3 Code does not change the mode or the provider of the thread now.
+    fn busy(&self) -> Option<&'static str> {
+        let mut runs = self.runs.iter().map(|run| &run["status"]);
+        if runs.any(|status| status == "running" || status == "starting") {
+            return Some(
+                "Thread t has an active turn. Stop the current turn to change the runtime mode.",
+            );
+        }
+        self.background.then_some(
+            "The current session is still running background agents or commands, and this change \
+             would end them. Wait for them to finish, or press Stop, then try again.",
+        )
+    }
 }
 
 impl T3 {
@@ -139,11 +163,41 @@ impl T3 {
         thread
     }
 
+    /// The thread the bot is in now, when others before it were deleted.
+    pub fn last_thread(&self) -> String {
+        let made = self.done("thread.create");
+        let thread = made.last().expect("a thread")["threadId"].as_str();
+        thread.expect("an id").to_owned()
+    }
+
     /// Someone set a field of the one thread in T3 Code itself.
     pub fn set(&self, field: &str, value: Value) {
         let thread = self.thread();
+        self.shared
+            .set(&mut self.state(), &thread, |about| about[field] = value);
+    }
+
+    /// Someone deleted the thread in T3 Code itself.
+    pub fn delete(&self, thread: &str) {
         let mut state = self.state();
-        state.threads.get_mut(&thread).expect("it").about[field] = value;
+        state.threads.get_mut(thread).expect("a thread").deleted = true;
+        let deleted = |about: &mut Value| about["deletedAt"] = json!("2026-12-22T00:00:00.000Z");
+        self.shared.set(&mut state, thread, deleted);
+    }
+
+    /// The commands of `kind` that were refused.
+    pub fn refused(&self, kind: &str) -> usize {
+        let state = self.state();
+        state.refused.iter().filter(|c| c["type"] == kind).count()
+    }
+
+    /// The turn `n` that someone else began, or that T3 Code did, on this instance.
+    pub fn foreign(&self, n: usize, status: &str, instance: &str) {
+        let run = json!({
+            "id": format!("run-{n}"), "threadId": self.thread(), "status": status,
+            "userMessageId": format!("foreign-{n}"), "providerInstanceId": instance
+        });
+        self.tell("run.updated", run);
     }
 
     /// Something of the one thread changed.
@@ -223,9 +277,27 @@ impl Shared {
         }
     }
 
-    fn tell(&self, state: &mut State, thread: &str, kind: &str, record: Value) {
+    /// Changes the thread itself, which every one that follows it hears.
+    fn set(&self, state: &mut State, thread: &str, change: impl FnOnce(&mut Value)) {
+        let at = state.at + 1;
+        let held = state.threads.get_mut(thread).expect("a thread");
+        change(&mut held.about);
+        held.about["updatedAt"] = json!(format!("2026-12-22T00:00:00.{at:03}Z"));
+        let about = held.about.clone();
+        self.publish(state, thread, "thread.metadata-updated", about);
+    }
+
+    fn publish(&self, state: &mut State, thread: &str, kind: &str, payload: Value) {
         state.at += 1;
         let at = state.at;
+        let item = json!({ "kind": "event", "sequence": at, "event": {
+            "id": format!("e{at}"), "threadId": thread, "type": kind, "payload": payload
+        }});
+        let thread = thread.to_owned();
+        self.news.send(News { at, thread, item }).ok();
+    }
+
+    fn tell(&self, state: &mut State, thread: &str, kind: &str, record: Value) {
         let held = state.threads.get_mut(thread).expect("a thread");
         let records = match kind {
             "run.updated" => &mut held.runs,
@@ -238,11 +310,7 @@ impl Shared {
             Some(known) => *known = record.clone(),
             None => records.push(record.clone()),
         }
-        let item = json!({ "kind": "event", "sequence": at, "event": {
-            "id": format!("e{at}"), "threadId": thread, "type": kind, "payload": record
-        }});
-        let thread = thread.to_owned();
-        self.news.send(News { at, thread, item }).ok();
+        self.publish(state, thread, kind, record);
     }
 
     /// The answer to a call, or `None` for one that never gets any.
@@ -254,11 +322,17 @@ impl Shared {
             "orchestration.getThreadProjection" => {
                 let thread = payload["threadId"].as_str().expect("a thread");
                 Some(match state.threads.get(thread) {
-                    Some(thread) => Ok(json!({ "thread": thread.about })),
-                    None => Err(json!({
-                        "_tag": "OrchestrationV2GetThreadProjectionError",
-                        "cause": { "cause": { "name": "ProjectionStoreThreadNotFoundError" } }
-                    })),
+                    Some(thread) if !thread.deleted => Ok(json!({ "thread": thread.about })),
+                    held => {
+                        let why = json!({ "name": "ProjectionStoreThreadNotFoundError" });
+                        // The real one tells the two apart so.
+                        let cause = match held {
+                            Some(_) => why,
+                            None => json!({ "cause": why }),
+                        };
+                        let tag = "OrchestrationV2GetThreadProjectionError";
+                        Err(json!({ "_tag": tag, "cause": cause }))
+                    }
                 })
             }
             "projects.mutate" | "orchestration.dispatchCommand" => {
@@ -297,12 +371,31 @@ impl Shared {
         }
         let refusals = state.refuse.get_mut(&kind);
         if let Some(why) = refusals.and_then(|why| (!why.is_empty()).then(|| why.remove(0))) {
+            state.refused.push(command.clone());
             state.receipts.insert(id, Err(why.clone()));
             return Err(why);
         }
+        let thread = text("threadId");
+        let held = state.threads.get(&thread);
+        let own = held.map(|held| held.about["modelSelection"]["instanceId"].clone());
+        let moves = match kind.as_str() {
+            "thread.runtime-mode.set" => true,
+            "thread.model-selection.set" => {
+                own.as_ref() != Some(&command["modelSelection"]["instanceId"])
+            }
+            _ => false,
+        };
+        if let Some(why) = held.and_then(Thread::busy).filter(|_| moves) {
+            state.refused.push(command.clone());
+            state.receipts.insert(id, Err(why.into()));
+            return Err(why.into());
+        }
         state.receipts.insert(id, Ok(()));
         state.done.push(command.clone());
-        let thread = text("threadId");
+        if let Some(left @ 1..) = state.undo.get_mut(&kind) {
+            *left -= 1;
+            return Ok(answer);
+        }
         match kind.as_str() {
             "project.create" => state.projects.push(json!({
                 "id": command["projectId"], "workspaceRoot": command["workspaceRoot"],
@@ -311,6 +404,8 @@ impl Shared {
             "thread.create" => {
                 let about = json!({
                     "id": thread, "projectId": command["projectId"], "title": command["title"],
+                    "titleRenamed": command["titleRenamed"], "worktreePath": null,
+                    "modelSelection": command["modelSelection"], "updatedAt": "2026",
                     "runtimeMode": command["runtimeMode"], "archivedAt": null, "settledAt": null
                 });
                 let made = Thread {
@@ -321,14 +416,33 @@ impl Shared {
                 assert!(was.is_none(), "a thread was made twice");
             }
             "thread.runtime-mode.set" => {
-                let held = state.threads.get_mut(&thread).expect("a thread");
-                held.about["runtimeMode"] = command["runtimeMode"].clone();
+                let mode = command["runtimeMode"].clone();
+                self.set(state, &thread, |about| about["runtimeMode"] = mode);
+            }
+            "thread.model-selection.set" => {
+                let selection = command["modelSelection"].clone();
+                self.set(state, &thread, |about| about["modelSelection"] = selection);
+            }
+            "thread.metadata.update" => {
+                let title = command["title"].clone();
+                self.set(state, &thread, |about| {
+                    about["title"] = title;
+                    about["titleRenamed"] = json!(true);
+                });
+            }
+            "queued-run.cancel" => {
+                let runs = &state.threads[&thread].runs;
+                let run = runs.iter().find(|run| run["id"] == command["runId"]);
+                let mut run = run.expect("a run").clone();
+                run["status"] = json!("cancelled");
+                self.tell(state, &thread, "run.updated", run);
             }
             "message.dispatch" => {
                 let n = state.threads[&thread].runs.len() + 1;
                 let run = json!({
                     "id": format!("run-{n}"), "threadId": thread, "status": "queued",
-                    "userMessageId": command["messageId"]
+                    "userMessageId": command["messageId"],
+                    "providerInstanceId": command["modelSelection"]["instanceId"]
                 });
                 self.tell(state, &thread, "run.updated", run);
                 let message = json!({

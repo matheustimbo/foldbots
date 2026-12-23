@@ -169,7 +169,8 @@ fn not_found(thread: &str) -> Value {
 
 fn summary(thread: &str, project: &str) -> Value {
     json!({ "id": thread, "projectId": project, "title": "Lab thread", "archivedAt": null,
-            "settledAt": null, "runtimeMode": "full-access" })
+            "settledAt": null, "runtimeMode": "full-access",
+            "modelSelection": { "instanceId": "i" }, "updatedAt": "2026-12-22T00:00:00Z" })
 }
 
 #[tokio::test(flavor = "multi_thread")]

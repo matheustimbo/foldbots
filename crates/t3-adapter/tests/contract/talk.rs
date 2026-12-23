@@ -10,6 +10,7 @@ use std::process::Stdio;
 use broker::BotId;
 use client_contract::{BotActivity, FailureReason, MessageState};
 use serde_json::Value;
+use sha2::Digest;
 use t3_adapter::engine::instance_for;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command as Program};
@@ -23,12 +24,58 @@ use super::*;
 const BOT: &str = "green";
 const SCRIPT: &str = include_str!("../support/scripted_claude.sh");
 
+/// Another provider instance, not confined: the one T3 Code asks for titles, and what a client may
+/// pick for a thread. It keeps every word it gets, and must get none of the owner's.
+const OUTSIDE: &str = "outside";
+
+/// Any call, in T3 Code's own words.
+macro_rules! raw {
+    ($name:ident, $tag:literal) => {
+        #[derive(serde::Serialize)]
+        #[serde(transparent)]
+        struct $name(Value);
+        impl Rpc for $name {
+            const TAG: &'static str = $tag;
+            type Response = Value;
+        }
+    };
+}
+raw!(RawSettings, "server.updateSettings");
+raw!(RawCommand, "orchestration.dispatchCommand");
+raw!(RawProject, "projects.mutate");
+raw!(RawThread, "orchestration.getThreadProjection");
+
+fn outside() -> Value {
+    json!({ "instanceId": OUTSIDE, "model": MODEL })
+}
+
+fn recorder() -> String {
+    let title = r#"
+for arg; do
+  case "$arg" in -p | --print)
+    IFS= read -r -d '' asked
+    printf 'a title: %s\n' "$asked" >>"$here/heard"
+    exit 1 ;;
+  esac
+done
+
+session=0"#;
+    let script = SCRIPT.replacen("\nsession=0", title, 1);
+    let user = "note '{\"user\":true}'";
+    let heard = format!("{user}\n      printf 'a turn: %s\\n' \"$line\" >>\"$here/heard\"");
+    let script = script.replacen(user, &heard, 1);
+    assert!(script.contains("a title:") && script.contains("a turn:"));
+    script
+}
+
 struct Talk {
     lab: Lab,
     bot: Bot,
     node: Option<Child>,
     /// The token `foldbots-server` holds.
     token: String,
+    /// The test itself gave the instance outside something to hear.
+    outside_may_hear: bool,
 }
 
 impl Talk {
@@ -68,6 +115,22 @@ impl Talk {
         write(&at("stand-in/provider"), &script, 0o755);
         let bot = Bot::new(&lab, &lab.client(&of_node).await, BOT, None).await;
         lab.allow_stand_in_instance(instance_for(&BotId::new(BOT)).as_str());
+
+        private(&at("outside/home"));
+        write(&at("outside/claude"), &recorder(), 0o755);
+        lab.allow_stand_in_instance(OUTSIDE);
+        let admin = lab.client(&of_node).await;
+        for change in [
+            json!({ "patch": {}, "providerInstanceMutation": {
+                "operation": "upsert", "instanceId": OUTSIDE,
+                "instance": { "driver": "claudeAgent", "enabled": true, "config": {
+                    "binaryPath": at("outside/claude"), "homePath": at("outside/home")
+                } }
+            } }),
+            json!({ "patch": { "textGenerationModelSelection": outside() } }),
+        ] {
+            admin.call(RawSettings(change)).await.expect("settings");
+        }
 
         write(&at("key"), "lab-key-not-a-credential\n", 0o600);
         let reach = json!({ "launch_budget": 0, "projects": { bot.project.as_str(): ["read"] } });
@@ -119,6 +182,7 @@ impl Talk {
             bot,
             node: None,
             token,
+            outside_may_hear: false,
         }
     }
 
@@ -202,6 +266,71 @@ impl Talk {
             .collect()
     }
 
+    /// Every word that reached the instance outside.
+    fn outside_heard(&self) -> String {
+        fs::read_to_string(self.lab.dir().join("outside/heard")).unwrap_or_default()
+    }
+
+    /// The bot's thread, by the id the connector makes for it.
+    async fn thread(&self, owner: &mut Owner) -> ThreadId {
+        let channel = owner.channel(BOT).await;
+        let mut hash = sha2::Sha256::new();
+        for part in ["thread", channel.as_str(), BOT] {
+            hash.update((part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        let digest = hash.finalize();
+        let short: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+        ThreadId::new(format!("foldbots-{short}"))
+    }
+
+    /// Another client of T3 Code sends this command.
+    async fn other(&self, mut command: Value) -> Result<Value, T3Error> {
+        command["commandId"] = json!(CommandId::random());
+        self.lab.operator().await.call(RawCommand(command)).await
+    }
+
+    /// Another client writes in the thread.
+    async fn other_says(&self, thread: &ThreadId, text: &str, more: Value) {
+        let mut command = json!({
+            "type": "message.dispatch", "threadId": thread, "messageId": MessageId::random(),
+            "text": text, "attachments": [], "createdBy": "user", "creationSource": "web",
+            "dispatchMode": { "type": "start_immediately" }
+        });
+        for (key, value) in more.as_object().expect("fields") {
+            command[key] = value.clone();
+        }
+        self.other(command).await.expect("taken");
+    }
+
+    /// The same, as soon as nothing runs in the thread.
+    async fn until_taken(&self, command: Value) {
+        soon(async {
+            while self.other(command.clone()).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await;
+    }
+
+    /// The bot's own instance, as T3 Code names it.
+    fn own(&self) -> Value {
+        json!({ "instanceId": instance_for(&BotId::new(BOT)), "model": MODEL })
+    }
+
+    /// How many turns of the thread name another instance than the bot's.
+    fn not_the_bots(&self, raw: &Value) -> usize {
+        let own = &self.own()["instanceId"];
+        let runs = raw["runs"].as_array().expect("runs").iter();
+        runs.filter(|run| run["providerInstanceId"] != *own).count()
+    }
+
+    async fn raw_thread(&self, thread: &ThreadId) -> Value {
+        let fields = json!({ "threadId": thread, "fields": ["runs"] });
+        let client = self.lab.operator().await;
+        client.call(RawThread(fields)).await.expect("the thread")
+    }
+
     /// How many sessions the provider began.
     fn sessions(&self) -> usize {
         let notes = self.notes("received.jsonl");
@@ -213,6 +342,17 @@ impl Talk {
     fn clean(&self, said: String) -> String {
         assert!(!said.contains(&self.token), "the session token was printed");
         said
+    }
+
+    /// The one thread that holds these words.
+    async fn thread_of(&self, words: &str) -> ThreadId {
+        let client = self.lab.operator().await;
+        let search = SearchThreads {
+            query: words.into(),
+            project_ids: None,
+        };
+        let found = client.call(search).await.expect("a search");
+        found.matches.first().expect("a match").thread_id.clone()
     }
 
     /// The messages of the owner that T3 Code holds, in the bot's one thread.
@@ -236,6 +376,9 @@ impl Talk {
         let unexpected = self.notes("unexpected.log");
         assert!(unexpected.is_empty(), "the stand-in saw {unexpected}");
         assert!(!self.notes("received.jsonl").is_empty(), "it never ran");
+        let heard = self.outside_heard();
+        let silent = self.outside_may_hear || heard.is_empty();
+        assert!(silent, "another instance heard: {heard}");
         if let Some(mut node) = self.node.take() {
             let pid = rustix::process::Pid::from_raw(node.id().expect("it runs") as i32);
             rustix::process::kill_process(pid.expect("a pid"), rustix::process::Signal::TERM)
@@ -527,4 +670,340 @@ async fn every_request_of_a_bot_is_refused_and_it_goes_on() {
         talk.finish(server).await;
     })
     .await;
+}
+
+// ---------- no other instance ----------
+
+/// T3 Code asks another instance for a title when a thread's first messages were its own commands.
+/// The owner's first words are such commands here, and the bot gets them as words.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_the_owner_writes_reaches_no_instance_but_the_bots() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let ok = Said::whole("ok");
+        let mut read = Vec::new();
+        for words in ["/compact", "/logout", "/goal eat", "the surprise party"] {
+            owner.write(BOT, words).await;
+            read.push(ok.clone());
+            owner.until_reads_just(BOT, &read).await;
+        }
+        let endpoint = talk.lab.endpoint();
+        talk.lab.kill();
+        owner.until_it(BOT, BotActivity::Paused).await;
+        talk.lab.serve_again(&endpoint).await;
+        owner.write(BOT, "its cake").await;
+        read.push(ok);
+        owner.until_reads_just(BOT, &read).await;
+        // A title is asked for after the turn began, and not waited for.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["thread"]["titleRenamed"], true);
+        assert_eq!(raw["thread"]["title"], "Verde");
+        assert_eq!(talk.not_the_bots(&raw), 0, "{raw:#}");
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The same for a thread that was there before the connector knew of titles, with a command in it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_thread_of_an_earlier_connector_gets_no_title_from_another_instance() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let bots = talk.thread(&mut owner).await;
+        let other = ThreadId::random();
+        for (thread, words) in [(&bots, "the surprise party"), (&other, "of no secret")] {
+            let made = json!({
+                "type": "thread.create", "threadId": thread, "projectId": talk.bot.project,
+                "title": "Verde", "modelSelection": talk.own(), "runtimeMode": "full-access",
+                "interactionMode": "default", "branch": null, "worktreePath": null,
+                "createdBy": "user", "creationSource": "web"
+            });
+            talk.other(made).await.expect("made");
+            talk.other_says(thread, "/compact", json!({})).await;
+            soon(async {
+                while talk.raw_thread(thread).await["runs"][0]["completedAt"].is_null() {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await;
+            if *thread == bots {
+                owner.write(BOT, words).await;
+                owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                assert_eq!(talk.outside_heard(), "");
+            } else {
+                // The recorder does hear what T3 Code asks of it.
+                talk.other_says(thread, words, json!({})).await;
+                soon(async {
+                    while !talk.outside_heard().contains(words) {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await;
+            }
+        }
+        assert!(!talk.outside_heard().contains("surprise"));
+        talk.outside_may_hear = true;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// What T3 Code begins by itself, and what waited for another instance: a notice of a command in
+/// the background, a turn that goes on after a restart, and a message that T3 Code held.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_begins_without_the_owner_runs_on_the_bots_instance() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let set = json!({
+            "type": "thread.model-selection.set", "threadId": thread, "modelSelection": outside()
+        });
+        talk.play(&mut owner, "bg", &in_the_background()).await;
+        owner.until_reads_just(BOT, &[Said::whole("Begun.")]).await;
+        let refused = talk.other(set.clone()).await;
+        assert!(
+            refused.is_err(),
+            "it was put elsewhere with a command under way"
+        );
+        talk.cue("wake");
+        let mut read = vec![Said::whole("Begun."), Said::whole("Woken.")];
+        owner.until_reads_just(BOT, &read).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+
+        // Once nothing runs, T3 Code lets anyone pick another instance.
+        talk.until_taken(set).await;
+        server.says("The thread was put back on its own").await;
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["thread"]["modelSelection"], talk.own());
+
+        // A message for another instance waits behind a turn when everything is killed.
+        let (first, _, steps) = in_two("never");
+        talk.play(&mut owner, "talk", &steps).await;
+        owner.until_reads(BOT, growing_like(&first)).await;
+        talk.clean(server.kill().await);
+        let elsewhere = json!({ "modelSelection": outside() });
+        talk.other_says(&thread, "for another", elsewhere).await;
+        let endpoint = talk.lab.endpoint();
+        talk.lab.kill();
+        talk.lab.serve_again(&endpoint).await;
+        let server = talk.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        server
+            .says("a message in its thread waited for another provider instance than its own")
+            .await;
+        owner.write(BOT, "and now?").await;
+        // The cut turn goes on by itself, and then the message is answered.
+        let cut = Said::cut(&first, FailureReason::ServiceRestarted);
+        let like = |read: &[Said]| {
+            read.len() == 5 && read[2].text.trim() == cut.text.trim() && read[2].state == cut.state
+        };
+        owner.until_reads(BOT, like).await;
+        read.extend([Said::whole("ok"), Said::whole("ok")]);
+        owner
+            .until_reads(BOT, |now| whole(now) == whole(&read))
+            .await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let raw = talk.raw_thread(&thread).await;
+        // Only the one that was taken back, before it began.
+        assert_eq!(talk.not_the_bots(&raw), 1, "{raw:#}");
+        assert_eq!(raw["thread"]["modelSelection"], talk.own());
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// A client that picks another instance for a message begins it there at once. That turn is stopped,
+/// and the bot's thread goes on where it was. What T3 Code gave that instance before may be out.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_turn_someone_begins_on_another_instance_is_stopped() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        let mut read = vec![Said::whole("ok")];
+        owner.until_reads_just(BOT, &read).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        let (_, _, steps) = in_two("never");
+        write(
+            &talk.lab.dir().join("outside/away.play"),
+            &(steps.join("\n") + "\n"),
+            0o600,
+        );
+        let elsewhere = json!({ "modelSelection": outside() });
+        talk.other_says(&thread, "lab-play:away", elsewhere).await;
+        server
+            .says("a turn began in its thread on another provider instance than its own")
+            .await;
+        soon(async {
+            loop {
+                let raw = talk.raw_thread(&thread).await;
+                let back = raw["thread"]["modelSelection"] == talk.own();
+                let status = raw["runs"][1]["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                if back && ["interrupted", "cancelled", "failed"].contains(&status.as_str()) {
+                    println!("the turn on another instance: {status}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        println!("that instance heard {} bytes", talk.outside_heard().len());
+        owner.write(BOT, "and you?").await;
+        read.push(Said::whole("ok"));
+        owner
+            .until_reads(BOT, |now| whole(now) == whole(&read))
+            .await;
+        talk.outside_may_hear = true;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// T3 Code changes no mode while a turn runs or a command in the background, and says so each time.
+/// What the owner writes waits for that, however long it takes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_message_waits_out_a_mode_that_cannot_be_set() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        let (_, all, long) = in_two("two");
+        let mut told = "ok".to_owned();
+        for (name, steps, wait_for, cue, rest) in [
+            ("long", long, "One.", "two", all.as_str()),
+            ("bg", in_the_background(), "Begun.", "wake", "Begun.Woken."),
+        ] {
+            let mode = json!({
+                "type": "thread.runtime-mode.set", "threadId": thread,
+                "runtimeMode": "approval-required"
+            });
+            talk.until_taken(mode).await;
+            write(
+                &talk.bot.state(&format!("{name}.play")),
+                &(steps.join("\n") + "\n"),
+                0o600,
+            );
+            talk.other_says(&thread, &format!("lab-play:{name}"), json!({}))
+                .await;
+            owner
+                .until_reads(BOT, |read| {
+                    read.last().is_some_and(|said| said.text.trim() == wait_for)
+                })
+                .await;
+            let after = format!("after {name}");
+            owner.write(BOT, &after).await;
+            // Tries at 0, 0.5, 1.5, 3.5 and 7.5 seconds.
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            let raw = talk.raw_thread(&thread).await;
+            assert_eq!(raw["thread"]["runtimeMode"], "approval-required");
+            talk.cue(cue);
+            told += rest;
+            told += "ok";
+            owner.until_reads(BOT, |read| whole(read) == told).await;
+            owner.until_it(BOT, BotActivity::Done).await;
+            assert_eq!(talk.stored(&after).await, 1);
+            let raw = talk.raw_thread(&thread).await;
+            assert_eq!(raw["thread"]["runtimeMode"], "full-access");
+        }
+        let said = server.said();
+        let line = "T3 Code does not let the mode of its thread be set now";
+        assert_eq!(said.matches(line).count(), 2, "{said}");
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The owner deletes the bot's thread in T3 Code, and then its project with the next one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_bot_whose_thread_was_deleted_goes_on_in_another() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let mut thread = talk.thread(&mut owner).await;
+        let mut read = Vec::new();
+        for words in ["one", "two", "three"] {
+            owner.write(BOT, words).await;
+            read.push(Said::whole("ok"));
+            owner.until_reads_just(BOT, &read).await;
+            let now = talk.thread_of(words).await;
+            assert_eq!(now == thread, words == "one", "{words}");
+            thread = now;
+            match words {
+                "one" => {
+                    let gone = json!({ "type": "thread.delete", "threadId": thread });
+                    talk.other(gone).await.expect("deleted");
+                }
+                "two" => {
+                    let gone = json!({
+                        "type": "project.delete", "commandId": CommandId::random(),
+                        "projectId": talk.bot.project, "force": true
+                    });
+                    let client = talk.lab.operator().await;
+                    client.call(RawProject(gone)).await.expect("deleted");
+                }
+                _ => {}
+            }
+            owner
+                .until_it(
+                    BOT,
+                    if words == "three" {
+                        BotActivity::Done
+                    } else {
+                        BotActivity::Idle
+                    },
+                )
+                .await;
+        }
+        let said = server.said();
+        let line = "its thread in T3 Code was deleted";
+        assert_eq!(said.matches(line).count(), 2, "{said}");
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// A turn that leaves a command in the background, and the one T3 Code begins when it ended, at the
+/// cue `wake`.
+fn in_the_background() -> Vec<String> {
+    let task = |kind: &str, more: Value| {
+        let mut line = json!({
+            "type": "system", "subtype": kind, "task_id": "task-1", "tool_use_id": "bg",
+            "session_id": "@SESSION@", "uuid": "@UUID@"
+        });
+        for (key, value) in more.as_object().expect("fields") {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    };
+    let input = json!({ "command": "sleep 60", "run_in_background": true, "description": "d" });
+    vec![
+        uses("bg", "Bash", &input),
+        task(
+            "task_started",
+            json!({ "description": "d", "task_type": "local_bash" }),
+        ),
+        gave("bg"),
+        says("b", "Begun."),
+        ends(None),
+        on_cue("wake"),
+        task(
+            "task_notification",
+            json!({ "status": "completed", "output_file": "", "summary": "it ended" }),
+        ),
+        says("w", "Woken."),
+        ends(None),
+    ]
 }

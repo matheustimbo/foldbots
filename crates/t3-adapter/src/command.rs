@@ -1,6 +1,6 @@
 //! Commands for `orchestration.dispatchCommand`, tagged by `type` the way T3 Code reads them.
 
-use crate::ids::{MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, Attachment, CreationSource};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -24,6 +24,21 @@ pub enum Command {
         thread_id: ThreadId,
         runtime_mode: RuntimeMode,
     },
+    /// The provider instance and model of the thread itself. A turn T3 Code begins on its own, as
+    /// for the notice of a background task, runs there. T3 Code refuses another instance while a
+    /// turn runs.
+    #[serde(rename = "thread.model-selection.set", rename_all = "camelCase")]
+    ThreadModelSelectionSet {
+        thread_id: ThreadId,
+        model_selection: ModelSelection,
+    },
+    /// Names the thread. T3 Code then writes no title of its own from its messages: see
+    /// [`ThreadCreate::title_renamed`].
+    #[serde(rename = "thread.metadata.update", rename_all = "camelCase")]
+    ThreadRename { thread_id: ThreadId, title: String },
+    /// Takes a message back that waits its turn.
+    #[serde(rename = "queued-run.cancel", rename_all = "camelCase")]
+    QueuedRunCancel { thread_id: ThreadId, run_id: RunId },
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]
@@ -74,6 +89,10 @@ pub struct ThreadCreate {
     pub thread_id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// Whether the title is the owner's and stays. Without it T3 Code can write one from the
+    /// thread's first messages, and sends them for that to the instance its settings name for
+    /// titles, whichever instance the thread runs on.
+    pub title_renamed: bool,
     pub model_selection: ModelSelection,
     pub runtime_mode: RuntimeMode,
     pub interaction_mode: InteractionMode,

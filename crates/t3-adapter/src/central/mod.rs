@@ -17,25 +17,30 @@
 //!
 //! - **One thread for each bot**, made when the owner first writes to it, in the project of the
 //!   bot's folder. Only the bot's confined instance answers there: see `link.rs`.
+//! - **T3 Code begins turns by itself** too, and other clients can write in the thread. One on an
+//!   instance that is not the bot's is ended and told, whatever began it: see `follow.rs`.
 //! - **Every id is made** from one the store keeps: see `ids.rs`.
 //! - **A bot does not ask before it acts.** Its thread runs in `full-access`, and its confinement
 //!   is the only wall. What it asks all the same is refused: see `refuse.rs`.
 //! - **T3 Code may come and go**, and so may this program. The bot is `paused` while T3 Code cannot
 //!   be reached or the bot is not registered, and what the owner writes waits in the store.
-//! - **What the app has no place for** goes to the terminal: why a turn failed, a message T3 Code
-//!   holds back, a request that was refused.
+//! - **What the app has no place for** goes to the terminal: of what kind a failed turn is, a message
+//!   T3 Code holds back, a request that was refused. No word T3 Code says goes there, since it can
+//!   quote the owner.
 
 mod follow;
 mod ids;
 mod link;
 mod refuse;
 mod say;
+mod sight;
 mod story;
 mod teller;
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use central::engine::{Body, Delivery, Engine, EngineError};
@@ -174,7 +179,8 @@ fn place(bot: &BotId, channels: &[ChannelId], planned: Planned) -> Option<Place>
     let [channel] = channels else {
         say(&format!(
             "bot {}: it is in {} channels, and this program takes a bot with one alone. It gets \
-             nothing, and what you write to it waits",
+             nothing, and what you write to it waits. No program takes a bot out of a channel yet: \
+             declare another bot in the files of both services, and write to that one",
             bot.0,
             channels.len()
         ));
@@ -229,11 +235,13 @@ impl Connector {
         match self.link.send(place, &message, &text).await {
             Ok(()) => {
                 place.delivering.well();
+                place.halted.store(false, Ordering::SeqCst);
                 Ok(())
             }
             Err(trouble) => {
                 self.link.after(&trouble).await;
                 place.delivering.once(place.line(&trouble.to_string()));
+                place.halted.store(true, Ordering::SeqCst);
                 Err(EngineError)
             }
         }

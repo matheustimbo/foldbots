@@ -94,6 +94,7 @@ impl Stage {
             thread_id: thread.clone(),
             project_id: self.project.clone(),
             title: "Lab thread".into(),
+            title_renamed: false,
             model_selection: selection(),
             runtime_mode: mode,
             interaction_mode: InteractionMode::Default,

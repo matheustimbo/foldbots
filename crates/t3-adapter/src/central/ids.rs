@@ -3,12 +3,13 @@
 //!
 //! | Id at T3 Code | Made from |
 //! |---|---|
-//! | Thread | the channel and the bot |
+//! | Thread | the channel and the bot, and a number once the ones before it were deleted |
 //! | Project, when the bot's folder has none | the thread |
 //! | The commands that make both | the thread |
 //! | Message, and the command that sends it | the message's id |
-//! | The command that sets the thread's mode | the message that needs it |
+//! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
 //! | The answer to a request, and the stop when none is taken | T3 Code's id of the request |
+//! | The end of a turn on an instance that is not the bot's | T3 Code's id of the turn |
 //! | The stop when the space is full | the key of the text that found it full |
 //!
 //! In the other direction a [`Key`] is made from T3 Code's id of the message, which can be longer
@@ -32,15 +33,23 @@ fn short(parts: &[&str]) -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub(super) fn thread(channel: &ChannelId, bot: &BotId) -> ThreadId {
-    ThreadId::new(format!(
-        "foldbots-{}",
-        short(&["thread", &channel.0, &bot.0])
-    ))
+/// The bot's `n`th thread, from 1. T3 Code never makes a thread again under the id of one that was
+/// deleted, so the bot goes on in the next.
+pub(super) fn thread(channel: &ChannelId, bot: &BotId, n: u32) -> ThreadId {
+    let id = match n {
+        1 => short(&["thread", &channel.0, &bot.0]),
+        n => short(&["thread", &channel.0, &bot.0, &n.to_string()]),
+    };
+    ThreadId::new(format!("foldbots-{id}"))
 }
 
-pub(super) fn project(thread: &ThreadId) -> ProjectId {
-    ProjectId::new(format!("foldbots-{}", short(&["project", thread.as_str()])))
+/// The `n`th project for a thread, from 1: the ones before it were deleted.
+pub(super) fn project(thread: &ThreadId, n: u32) -> ProjectId {
+    let id = match n {
+        1 => short(&["project", thread.as_str()]),
+        n => short(&["project", thread.as_str(), &n.to_string()]),
+    };
+    ProjectId::new(format!("foldbots-{id}"))
 }
 
 pub(super) fn message(id: &OwnerMessage) -> MessageId {
@@ -53,7 +62,10 @@ pub(super) enum Does {
     MakeProject,
     MakeThread,
     Send,
+    SetSelection,
     SetMode,
+    KeepTitle,
+    TakeBack,
     Refuse,
     Stop,
 }
@@ -95,7 +107,7 @@ mod tests {
     use super::*;
 
     fn of(channel: &str, bot: &str) -> ThreadId {
-        thread(&ChannelId(channel.into()), &BotId(bot.into()))
+        thread(&ChannelId(channel.into()), &BotId(bot.into()), 1)
     }
 
     #[test]
@@ -104,12 +116,19 @@ mod tests {
         for other in [of("c", "b2"), of("c2", "b"), of("cb", ""), of("", "cb")] {
             assert_ne!(of("c", "b"), other);
         }
+        let next = |n| thread(&ChannelId("c".into()), &BotId("b".into()), n);
+        assert_ne!(next(1), next(2));
+        assert_ne!(next(2), next(3));
+        assert_ne!(project(&next(1), 1), project(&next(1), 2));
         let of = "m";
         let ids = [
             Does::MakeProject,
             Does::MakeThread,
             Does::Send,
+            Does::SetSelection,
             Does::SetMode,
+            Does::KeepTitle,
+            Does::TakeBack,
             Does::Refuse,
             Does::Stop,
         ]
@@ -124,7 +143,7 @@ mod tests {
         let thread = of("c", "b");
         assert_eq!(thread.as_str(), "foldbots-8c914da15cba1bc10278e7e8edf71c36");
         assert_eq!(
-            project(&thread).as_str(),
+            project(&thread, 1).as_str(),
             "foldbots-bcf6160825bba2144a01b6428cef34f4"
         );
         let sent = message(&OwnerMessage("m".into()));

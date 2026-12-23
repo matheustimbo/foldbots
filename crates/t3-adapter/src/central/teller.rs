@@ -392,7 +392,7 @@ mod tests {
         );
         let mut teller = Teller::new(reports, &place);
         let message = json!({
-            "id": "m", "threadId": place.thread, "role": "assistant",
+            "id": "m", "threadId": place.thread(), "role": "assistant",
             "text": "Wait", "streaming": true,
             "createdBy": "agent", "creationSource": "provider", "attachments": []
         });
