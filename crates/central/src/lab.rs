@@ -335,9 +335,9 @@ pub fn run(path: &Path, kill_at: Option<u64>) -> ExitCode {
         });
         let pace = Duration::from_millis(if kill_at.is_some() { 0 } else { 40 });
         let lab = |reports| Lab::new(reports, pace);
-        let central = program::start(config, seed, on_step, lab).await?;
+        let (central, folder) = program::start(config, seed, on_step, lab).await?;
         Lab::wake(&central.reports()).await;
-        program::until_told(central, told, path).await
+        program::until_told(central, told, path, &folder).await
     })
 }
 

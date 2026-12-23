@@ -254,13 +254,18 @@
 //! works once, for 5 minutes. `foldbots-central devices` lists who is in, and `remove <id>` and
 //! `remove --all` take them out. Every program that calls [`run`] has these commands under its own name.
 //!
-//! They find the service by themselves. One that runs keeps a link to its configuration in
-//! `~/.local/state/foldbots/running`, whichever program started it, and takes it away when it stops. One that
-//! was killed leaves its link, and is not taken for one that runs: the command asks at its socket. When none
-//! runs, or more than one, the command says what to type. `--config` names one, and nothing is looked for.
-//! That folder is its user's alone, and no one else may be able to change a folder on the way to it: they could
-//! lead the owner to another service. A service that cannot have it so says why, and runs all the same. A
-//! service without a home folder (`HOME`) is not listed.
+//! They find the service by themselves, and say on the standard error which configuration it runs with. One
+//! that runs keeps a link to its configuration in `~/.local/state/foldbots/running`, whichever program started
+//! it, and takes it away when it stops. The link says where the service listens too, so one whose
+//! configuration changed since it started is found all the same. One that was killed leaves its link, and is
+//! not taken for one that runs, whatever became of its files: the command asks at its socket. When none runs,
+//! or more than one, or one in the list cannot be asked, the command does nothing and says what to type.
+//! `--config` names one, and nothing is looked for.
+//!
+//! The list is there whatever `XDG_STATE_HOME` says: the service and the terminal may have different ones. That
+//! folder is its user's alone, and no one else may be able to change a folder on the way to it: they could lead
+//! the owner to another service. A service that cannot have it so, or has no home folder (`HOME`), says why when
+//! it starts, and runs all the same. The commands do not see it: when another is in the list, they ask that one.
 //!
 //! They reach the service by a Unix socket, `control.sock` in the
 //! store's folder, which is its owner's alone. It takes 4 callers at

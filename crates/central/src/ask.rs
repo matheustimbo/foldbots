@@ -4,10 +4,10 @@
 use crate::config::{Config, ConfigError};
 use crate::control::{Order, SOCKET_NAME, Told, quoted};
 use crate::private::{self, NotPrivate};
-use crate::running::{self, Unfit};
+use crate::running::{self, Running, Unfit};
 use client_contract::{ClientId, Device, DeviceWay};
 use qrcodegen::{QrCode, QrCodeEcc};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,9 @@ pub enum AskError {
     /// Each line is the command to run.
     #[error("more than one service runs. Say which:{0}")]
     ManyRun(String),
+    /// The same, and below a command why its service could not be asked.
+    #[error("not every service that may run could be asked. Say which you mean:{0}")]
+    Unsure(String),
     #[error("the control socket: {0}")]
     Socket(io::Error),
     #[error("the service closed the call: it is stopping, or has too many callers")]
@@ -129,7 +132,16 @@ impl Asked {
     pub fn run(&self, out: &mut dyn Write) -> Result<(), AskError> {
         let (config, mut stream) = match &self.config {
             Some(config) => (config.clone(), self.call(config)?),
-            None => self.find()?,
+            None => {
+                let (config, stream) = self.find()?;
+                // Another may run that is not in the list. The owner sees which one this is.
+                eprintln!(
+                    "{}: asking the service of {}",
+                    self.program,
+                    quoted(&config)
+                );
+                (config, stream)
+            }
         };
         let config = &config;
         let mut order = serde_json::to_vec(&self.order).map_err(|e| AskError::Socket(e.into()))?;
@@ -171,53 +183,43 @@ impl Asked {
     fn call(&self, config: &Path) -> Result<UnixStream, AskError> {
         let store = Config::read(config)?.store;
         let folder = store.parent().unwrap_or(&store);
-        let socket = match private::within(folder, OsStr::new(SOCKET_NAME)) {
-            Err(NotPrivate::Io(_, e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(self.not_running(folder.join(SOCKET_NAME), config));
-            }
-            found => found?,
-        };
-        UnixStream::connect(&socket).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
-                self.not_running(socket, config)
-            }
-            _ => AskError::Socket(e),
-        })
-    }
-
-    /// Calls the one service of this user that runs.
-    fn find(&self) -> Result<(PathBuf, UnixStream), AskError> {
-        let (mut found, mut failed) = (vec![], None);
-        for config in running::configs()? {
-            match self.call(&config) {
-                Ok(stream) => found.push((config, stream)),
-                Err(AskError::NotRunning { .. }) => {}
-                // One that was killed, and its files are gone.
-                Err(_) if !config.exists() => {}
-                Err(e) => failed = Some(e),
-            }
-        }
-        let order = self.order.typed();
-        if found.len() > 1 {
-            let line = |(config, _): &(PathBuf, _)| {
-                format!("\n  {} {order} --config {}", self.program, quoted(config))
-            };
-            return Err(AskError::ManyRun(found.iter().map(line).collect()));
-        }
-        found.pop().ok_or_else(|| {
-            failed.unwrap_or_else(|| AskError::NoneRuns {
-                program: self.program.clone(),
-                order,
-            })
-        })
-    }
-
-    fn not_running(&self, socket: PathBuf, config: &Path) -> AskError {
-        AskError::NotRunning {
-            socket,
+        call(folder)?.ok_or_else(|| AskError::NotRunning {
+            socket: folder.join(SOCKET_NAME),
             program: self.program.clone(),
             config: config.to_owned(),
+        })
+    }
+
+    /// Calls the one service of this user that runs, and says with which configuration it does. One that
+    /// could not be asked may be the one the owner means, so then none is.
+    fn find(&self) -> Result<(PathBuf, UnixStream), AskError> {
+        let order = self.order.typed();
+        let (mut found, mut lines, mut is_sure) = (vec![], String::new(), true);
+        for Running { config, folder } in running::listed()? {
+            let called = call(&folder);
+            if matches!(called, Ok(None)) {
+                continue;
+            }
+            let config_word = quoted(&config);
+            lines += &format!("\n  {} {order} --config {config_word}", self.program);
+            match called {
+                Ok(stream) => found.extend(stream.map(|stream| (config, stream))),
+                Err(e) => {
+                    is_sure = false;
+                    lines += &format!("\n    {e}");
+                }
+            }
         }
+        if !is_sure {
+            return Err(AskError::Unsure(lines));
+        }
+        if found.len() > 1 {
+            return Err(AskError::ManyRun(lines));
+        }
+        found.pop().ok_or_else(|| AskError::NoneRuns {
+            program: self.program.clone(),
+            order,
+        })
     }
 
     fn finish(&self, told: Told, config: &Path, out: &mut dyn Write) -> Result<(), AskError> {
@@ -250,6 +252,26 @@ impl Asked {
         out.write_all(said.as_bytes())
             .and_then(|()| out.flush())
             .map_err(AskError::Output)
+    }
+}
+
+/// Calls the service whose store is in `folder`. None when no one is there.
+fn call(folder: &Path) -> Result<Option<UnixStream>, AskError> {
+    use io::ErrorKind::{ConnectionRefused, NotADirectory, NotFound};
+    let is_gone = |e: &io::Error| matches!(e.kind(), NotFound | ConnectionRefused | NotADirectory);
+    // An address holds a short path alone, and the one with no link in it is what the service has.
+    let folder = match std::fs::canonicalize(folder) {
+        Err(e) if is_gone(&e) => return Ok(None),
+        found => found.map_err(|e| NotPrivate::Io(folder.to_owned(), e))?,
+    };
+    match UnixStream::connect(folder.join(SOCKET_NAME)) {
+        // Judged before it is asked anything, and only now: of a service that is gone it does not matter.
+        Ok(stream) => {
+            private::folder(&folder)?;
+            Ok(Some(stream))
+        }
+        Err(e) if is_gone(&e) => Ok(None),
+        Err(e) => Err(AskError::Socket(e)),
     }
 }
 

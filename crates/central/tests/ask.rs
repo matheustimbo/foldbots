@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use support::device::*;
-use support::process::{Install, Process, typed};
+use support::process::{Install, Process, command, typed, typing};
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -42,8 +42,11 @@ struct Pairing {
 
 impl Pairing {
     async fn start(install: &Install) -> Self {
-        let mut child = install
-            .command(&["pair"])
+        Self::by(install.command(&["pair"])).await
+    }
+
+    async fn by(mut command: tokio::process::Command) -> Self {
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -148,6 +151,55 @@ fn running(home: &Path) -> PathBuf {
     home.join(".local/state/foldbots/running")
 }
 
+/// The configurations in the list, as its links lead to them.
+fn listed(home: &Path) -> Vec<PathBuf> {
+    let links = std::fs::read_dir(running(home)).expect("a list");
+    let lead = |entry: std::io::Result<std::fs::DirEntry>| {
+        std::fs::read_link(entry.expect("an entry").path()).expect("a link")
+    };
+    links.map(lead).collect()
+}
+
+fn mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).expect("chmod");
+}
+
+/// The path with no link in it.
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).expect("it is there")
+}
+
+/// The one line that says which service a command found.
+fn asks(config: &Path) -> String {
+    format!(
+        "foldbots-central: asking the service of '{}'\n",
+        real(config).display()
+    )
+}
+
+/// Runs `command` until it listens and then stops it: what it said on the standard error.
+async fn said_by_a_service(mut command: tokio::process::Command) -> String {
+    let mut service = Process::listening({
+        command.stderr(Stdio::piped());
+        command
+    })
+    .await;
+    service.addr();
+    let mut stderr = service.child.stderr.take().expect("piped");
+    end(service, Signal::TERM).await;
+    let mut told = String::new();
+    soon(stderr.read_to_string(&mut told)).await.expect("read");
+    told
+}
+
+fn nobody_runs(output: &Output) {
+    assert_eq!(output.status.code(), Some(1));
+    complaint_is(
+        output,
+        "no running service was found. Start it first: foldbots-central --config",
+    );
+}
+
 async fn end(mut service: Process, signal: Signal) {
     service.signal(signal);
     soon(service.child.wait()).await.expect("ended");
@@ -157,11 +209,7 @@ async fn end(mut service: Process, signal: Signal) {
 async fn a_command_finds_the_running_service_by_itself() {
     let (install, home) = (Install::new(), a_home());
     let home = home.path();
-    let nobody = |output: &Output| {
-        assert_eq!(output.status.code(), Some(1));
-        complaint_is(output, "no running service was found. Start it first")
-    };
-    nobody(&typed(home, &["pair"]).await);
+    nobody_runs(&typed(home, &["pair"]).await);
 
     let service = start_at(home, &install).await;
     let found = typed(home, &["devices"]).await;
@@ -174,12 +222,12 @@ async fn a_command_finds_the_running_service_by_itself() {
 
     // One that stops leaves nothing. One that was killed does, and is not taken for one that runs.
     end(service, Signal::TERM).await;
-    let left = || std::fs::read_dir(running(home)).expect("a list").count();
+    let left = || listed(home).len();
     assert_eq!(left(), 0);
-    nobody(&typed(home, &["pair"]).await);
+    nobody_runs(&typed(home, &["pair"]).await);
     end(start_at(home, &install).await, Signal::KILL).await;
     assert_eq!(left(), 1);
-    nobody(&typed(home, &["pair"]).await);
+    nobody_runs(&typed(home, &["pair"]).await);
     let _service = start_at(home, &install).await;
     assert_eq!(left(), 1);
     assert!(typed(home, &["devices"]).await.status.success());
@@ -209,34 +257,208 @@ async fn a_command_with_two_services_to_choose_from_asks_which() {
     assert!(typed(home, &["devices"]).await.status.success());
 }
 
+/// The list says which service it led to, on the standard error: what reads the output reads the answer alone.
+#[tokio::test]
+async fn a_command_that_found_its_service_says_which() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    // Given by a link that may lead elsewhere later. The list keeps where it led.
+    let config = install.config();
+    let link = home.join("current");
+    let folder = config.parent().expect("a folder");
+    std::os::unix::fs::symlink(folder, &link).expect("a link");
+    let mut started = command(&link.join("central.json"), &[]);
+    started.env("HOME", home);
+    let service = Process::listening(started).await;
+    let addr = service.addr();
+    assert_eq!(listed(home), [real(&config)]);
+
+    let pairing = Pairing::by(typing(home, &["pair"])).await;
+    let body = pair_body(&pairing.code(), "phone");
+    assert_eq!(post(addr, "/pair", "", &body).await.status, 200);
+    let (ok, _, told) = pairing.ended().await;
+    assert!(ok);
+    assert_eq!(told, asks(&config));
+    let devices = typed(home, &["devices"]).await;
+    assert_eq!(complaint(&devices), asks(&config));
+    assert!(said(&devices).starts_with("phone\n"));
+    let removed = typed(home, &["remove", "--all"]).await;
+    assert_eq!(complaint(&removed), asks(&config));
+    assert_eq!(said(&removed), "Removed: phone\n");
+    // Named by the owner, there is nothing to say.
+    assert_eq!(complaint(&run(&install, &["devices"]).await), "");
+}
+
+/// A service goes on with the configuration it started with, whatever became of the file since. A lost phone
+/// would else stay in, and the owner be told that the devices are gone.
+#[tokio::test]
+async fn a_service_whose_configuration_changed_since_is_still_one_of_two() {
+    let (main, test, home) = (Install::new(), Install::new(), a_home());
+    let home = home.path();
+    let service = start_at(home, &main).await;
+    let phone = main.let_in(&service, "phone").await;
+    let other = start_at(home, &test).await;
+    let laptop = test.let_in(&other, "laptop").await;
+    let good = std::fs::read_to_string(main.config()).expect("the file");
+    let elsewhere = config_of(&main.store().with_file_name("next/central.db"));
+    let changes: [(&str, &dyn Fn()); 4] = [
+        ("open to others", &|| mode(&main.config(), 0o644)),
+        ("half written", &|| {
+            main.write_config(&good[..good.len() / 2], 0o600)
+        }),
+        ("another store", &|| main.write_config(&elsewhere, 0o600)),
+        ("gone", &|| {
+            std::fs::remove_file(main.config()).expect("removed")
+        }),
+    ];
+    for (changed, change) in changes {
+        change();
+        let which = typed(home, &["remove", "--all"]).await;
+        assert_eq!(which.status.code(), Some(1), "{changed}");
+        for config in [main.config(), test.config()] {
+            let folder = real(config.parent().expect("a folder"));
+            let config = folder.join("central.json");
+            let line = format!(
+                "\n  foldbots-central remove --all --config '{}'",
+                config.display()
+            );
+            complaint_is(&which, &line);
+        }
+        assert_eq!(phone.refused(service.addr()).await, None, "{changed}");
+        assert_eq!(laptop.refused(other.addr()).await, None, "{changed}");
+    }
+    // Alone, it is found all the same.
+    end(other, Signal::KILL).await;
+    let removed = typed(home, &["remove", "--all"]).await;
+    assert_eq!(said(&removed), "Removed: phone\n");
+}
+
+/// One that cannot be asked may be the one the owner means.
+#[tokio::test]
+async fn a_service_that_cannot_be_asked_is_named_beside_the_one_that_answers() {
+    let (main, test, home) = (Install::new(), Install::new(), a_home());
+    let home = home.path();
+    let _main = start_at(home, &main).await;
+    let other = start_at(home, &test).await;
+    let laptop = test.let_in(&other, "laptop").await;
+    let folder = main.store().parent().expect("a folder").to_owned();
+    mode(&folder, 0o755);
+    let of = |install: &Install| {
+        let config = real(&install.config());
+        format!(
+            "\n  foldbots-central remove --all --config '{}'",
+            config.display()
+        )
+    };
+    let why = format!("\n    {} is open to other users", real(&folder).display());
+    let which = typed(home, &["remove", "--all"]).await;
+    assert_eq!(which.status.code(), Some(1));
+    complaint_is(&which, &(of(&main) + &why));
+    complaint_is(&which, &of(&test));
+    assert_eq!(laptop.refused(other.addr()).await, None);
+    // The only one, it is no reason to say that none runs.
+    end(other, Signal::KILL).await;
+    let which = typed(home, &["remove", "--all"]).await;
+    assert_eq!(which.status.code(), Some(1));
+    complaint_is(&which, &(of(&main) + &why));
+    mode(&folder, 0o700);
+    assert!(typed(home, &["remove", "--all"]).await.status.success());
+}
+
+/// A store has one service at a time, so the list has one place for it.
+#[tokio::test]
+async fn a_service_takes_the_place_of_the_killed_one_whose_store_it_has() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    end(start_at(home, &install).await, Signal::KILL).await;
+    let new = install.config().with_file_name("new.json");
+    std::fs::copy(install.config(), &new).expect("copied");
+    let mut started = command(&new, &[]);
+    started.env("HOME", home).stderr(Stdio::piped());
+    let mut service = Process::listening(started).await;
+    assert_eq!(listed(home), [real(&new)]);
+    let found = typed(home, &["devices"]).await;
+    assert!(found.status.success());
+    assert_eq!(complaint(&found), asks(&new));
+    let mut stderr = service.child.stderr.take().expect("piped");
+    end(service, Signal::KILL).await;
+    let mut told = String::new();
+    soon(stderr.read_to_string(&mut told)).await.expect("read");
+    assert_eq!(told, "", "it could not take the place");
+}
+
+/// Nothing that became of its files makes it one that may run, and the owner hears what to do.
+#[tokio::test]
+async fn a_killed_service_is_no_error_whatever_became_of_its_files() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    end(start_at(home, &install).await, Signal::KILL).await;
+    install.write_config("{", 0o600);
+    nobody_runs(&typed(home, &["devices"]).await);
+    std::fs::remove_file(install.config()).expect("removed");
+    nobody_runs(&typed(home, &["devices"]).await);
+    let folder = install.store().parent().expect("a folder").to_owned();
+    mode(&folder, 0o755);
+    nobody_runs(&typed(home, &["devices"]).await);
+    std::fs::remove_dir_all(&folder).expect("removed");
+    nobody_runs(&typed(home, &["devices"]).await);
+    std::fs::write(&folder, "a file now").expect("written");
+    nobody_runs(&typed(home, &["devices"]).await);
+    assert_eq!(listed(home).len(), 1);
+}
+
+/// From another folder it would be another list.
+#[tokio::test]
+async fn a_home_that_is_no_absolute_path_is_not_followed_and_the_service_says_so() {
+    let (install, real_home) = (Install::new(), a_home());
+    let at = real_home.path();
+    for home in [None, Some("home")] {
+        let mut started = install.command(&[]);
+        started.current_dir(at);
+        if let Some(home) = home {
+            started.env("HOME", home);
+        }
+        let told = said_by_a_service(started).await;
+        assert!(told.contains("give them `--config`: `HOME`"), "{told}");
+        assert_eq!(told.lines().count(), 1, "{told}");
+        assert_eq!(std::fs::read_dir(at).expect("a folder").count(), 0);
+    }
+    // One that is there, by the path from here.
+    let _service = start_at(&at.join("home"), &install).await;
+    let mut asked = typing(Path::new("home"), &["devices"]);
+    asked.current_dir(at);
+    nobody_runs(&soon(asked.output()).await.expect("it runs"));
+}
+
 /// Someone who can change the folder, or the way to it, could lead the owner to a service of theirs. The
 /// service itself needs none of it, so it starts all the same, and says why it is not found.
 #[tokio::test]
 async fn a_list_that_others_could_change_is_neither_written_nor_read() {
-    let mode = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set");
-    };
     for (open, bits) in [("", 0o755), ("..", 0o775)] {
         let (install, home) = (Install::new(), a_home());
         let home = home.path();
         std::fs::create_dir_all(running(home)).expect("made");
         mode(&running(home), 0o700);
         mode(&running(home).join(open), bits);
-        let mut command = install.command(&[]);
-        command.env("HOME", home).stderr(Stdio::piped());
-        let mut service = Process::listening(command).await;
-        service.addr();
-        let mut stderr = service.child.stderr.take().expect("piped");
-        end(service, Signal::TERM).await;
-        let mut told = String::new();
-        soon(stderr.read_to_string(&mut told)).await.expect("read");
+        let mut started = install.command(&[]);
+        started.env("HOME", home);
+        let told = said_by_a_service(started).await;
         assert!(told.contains("give them `--config`"), "{told}");
         assert!(told.contains("chmod g"), "{told}");
+        assert!(!told.contains("socket"), "it is no socket: {told}");
 
         let refused = typed(home, &["pair"]).await;
         assert_eq!(refused.status.code(), Some(1));
         complaint_is(&refused, "chmod g");
     }
+    // Nothing is made on a way that is refused.
+    let (install, home) = (Install::new(), a_home());
+    mode(home.path(), 0o777);
+    let mut started = install.command(&[]);
+    started.env("HOME", home.path());
+    let told = said_by_a_service(started).await;
+    assert!(told.contains("chmod g-w,o-w"), "{told}");
+    assert_eq!(std::fs::read_dir(home.path()).expect("a home").count(), 0);
 }
 
 fn complaint_is(output: &Output, part: &str) -> bool {
@@ -437,9 +659,17 @@ async fn a_store_at_too_long_a_path_is_refused_with_what_to_do() {
     let says = |part: &str| complaint.contains(part);
     assert!(!ok && says("107 bytes"), "{complaint}");
     assert!(says("shorter path") && says("`store`"), "{complaint}");
-    // At the bound it starts.
-    install.write_config(&config_of(&store(room)), 0o600);
-    assert!(install.start(&[]).await.addr.is_some());
+    // At the bound it starts, and is found, also when the configuration names it by a longer way.
+    let longer = folder.join("l".repeat(200));
+    std::os::unix::fs::symlink(&folder, &longer).expect("a link");
+    let store = longer.join("s".repeat(room)).join("central.db");
+    install.write_config(&config_of(&store), 0o600);
+    let home = a_home();
+    let service = start_at(home.path(), &install).await;
+    service.addr();
+    let named = run(&install, &["devices"]).await;
+    let found = typed(home.path(), &["devices"]).await;
+    assert!(named.status.success() && found.status.success());
 }
 
 fn config_of(store: &Path) -> String {

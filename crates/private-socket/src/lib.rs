@@ -31,8 +31,7 @@ pub const MAX_SOCKET_PATH: usize = 107;
 pub const MAX_SOCKET_PATH: usize = 103;
 
 /// The reason in [`SocketError::UnsafeDir`] of a directory whose mode lets others write.
-pub const OPEN_TO_OTHERS: &str =
-    "an ancestor of the socket directory can be written by group or others and is not sticky";
+pub const OPEN_TO_OTHERS: &str = "it can be written by group or others and is not sticky";
 
 /// Why there is no socket.
 #[derive(Debug, thiserror::Error)]
@@ -217,17 +216,12 @@ pub fn check_ancestors(parent: &Path) -> Result<(), SocketError> {
             path: ancestor.to_owned(),
             reason,
         };
-        let found = rustix::fs::lstat(ancestor)
-            .map_err(io_error("stat an ancestor of the socket directory"))?;
+        let found = rustix::fs::lstat(ancestor).map_err(io_error("stat a directory on the way"))?;
         if FileType::from_raw_mode(found.st_mode) != FileType::Directory {
-            return Err(unsafe_ancestor(
-                "an ancestor of the socket directory is a symlink or not a directory",
-            ));
+            return Err(unsafe_ancestor("it is a symlink or not a directory"));
         }
         if found.st_uid != me && found.st_uid != 0 {
-            return Err(unsafe_ancestor(
-                "an ancestor of the socket directory belongs to another user",
-            ));
+            return Err(unsafe_ancestor("it belongs to another user"));
         }
         let mode = Mode::from_raw_mode(found.st_mode);
         if mode.intersects(Mode::WGRP | Mode::WOTH) && !mode.contains(Mode::SVTX) {
