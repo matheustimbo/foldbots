@@ -194,7 +194,8 @@ of all is made one question at a time. From the second on one page has every fie
 - **What the service does not offer** shows as locked, with why. Without the ability to use a folder that exists, only a new one is offered.
 - **A bot in a folder of the owner's is told on every other device**, one bot at a time or all those of one device together, until
   the owner dismisses it on a device that did not put it there. "Não fui eu" opens what to do. A bot that was put in more
-  than one folder offers to show the others. These notices and those of devices that came in are one queue, the oldest first.
+  than one folder offers to show the others. These notices and those of devices that came in are one queue:
+  the devices first, then the folders, and last what this device cannot dismiss.
 - **A service older than version 5** makes no bot: the plus button stays as it was, the addresses of these pages lead home, and an empty space reads as it did.
 
 ## The service's address

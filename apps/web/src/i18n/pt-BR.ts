@@ -333,6 +333,8 @@ export const ptBR = {
       goOn: "Continuar",
       again: "Começar de novo",
     },
+    /** The home with no bot yet, while one is being made. */
+    onItsWay: { head: "Criando o bot", says: (name: string | null) => `${name ?? "O bot"} está sendo criado.`, what: "Isso pode levar um momento. Quando terminar, o bot aparece aqui.", follow: "Acompanhar" },
     /** The home of an owner who had a bot, and has none now. */
     emptySpace: { head: "Novo bot", says: "Este espaço está vazio.", what: "Um nome e uma função bastam.", start: "Criar um bot" },
     /** Each question of the first bot, and what stands under it. */
@@ -410,6 +412,8 @@ export const ptBR = {
       noRoom: "Não há lugar para mais um bot.",
       notOffered: "Este serviço não cria mais um bot assim.",
       noSpace: "O espaço deste bot não existe mais.",
+      /** Where no other folder can be chosen: the new one has the name of what the bot does. */
+      onlyFolder: "Um bot não pode começar nesta pasta agora. Com outra função, a pasta é outra.",
       kept: { first: "O bot não foi criado, e suas respostas continuam aqui.", quick: "O bot não foi criado. O que você preencheu continua aqui." },
       keptToo: "O bot não foi criado, e o que você preencheu continua aqui.",
       isItOn: { first: "Veja se o computador está ligado.", quick: "Veja se o computador está ligado e tente de novo." },
@@ -536,7 +540,7 @@ export const ptBR = {
       takenByBot: "Um bot já trabalha nesta pasta. Escolha outra.",
       notAllowed: "Um bot não pode trabalhar nesta pasta. Escolha outra.",
       othersCanWrite: "Outras pessoas deste computador podem mudar esta pasta. Escolha outra.",
-      cannotWork: "O bot não conseguiu começar nesta pasta. Escolha outra.",
+      cannotWork: "Um bot não pode começar nesta pasta agora. Escolha outra.",
     } satisfies Record<Known<FolderProblem>, string>,
     takenBy: (bot: string) => `${bot} já trabalha nesta pasta. Escolha outra.`,
   },
@@ -575,6 +579,8 @@ export const ptBR = {
       stolen: "Se o aparelho foi roubado, saia da sua conta do Claude em todos os lugares e entre de novo.",
       solved: "Já resolvi, tirar o aviso",
       dismissed: "Aviso dispensado em todos os aparelhos.",
+      refused: "O serviço não dispensou o aviso. Ele continua aqui.",
+      noContact: "Sem conexão com o FoldBots. O aviso continua aqui.",
     },
   },
   home: {

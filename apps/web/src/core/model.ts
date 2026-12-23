@@ -27,6 +27,7 @@ import {
   type EndedRequestsRead,
   type Event,
   type FolderEntry,
+  type FolderNoticeId,
   type FolderPath,
   type FolderProblem,
   type FoldersRead,
@@ -49,7 +50,7 @@ import {
   type Timestamp,
 } from "@foldbots/client-contract";
 import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
-import { reopen, workOf, type BotDraft } from "./bots.ts";
+import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
 
@@ -164,7 +165,7 @@ export type DeviceLink =
 /** The bot the owner asked for last. While it is `sending`, whether it was made is not known. */
 export type Making = { readonly commandId: CommandId; readonly command: MakeBot } & (
   | { readonly status: "sending" }
-  | { readonly status: "made"; readonly botId: BotId; readonly channelId: ChannelId; readonly folder: FolderPath }
+  | { readonly status: "made"; readonly botId: BotId; readonly channelId: ChannelId; /** Null when the service did not say it. */ readonly folder: FolderPath | null }
   | ({ readonly status: "failed" } & Refused)
 );
 
@@ -228,6 +229,8 @@ export interface ClientState {
   readonly noticesBefore: BotId | null;
   /** Every notice of a bot, where the owner looked at them. */
   readonly folderNotices: ReadonlyMap<BotId, NoticesRead>;
+  /** Those that the service did not dismiss when it was last asked to. */
+  readonly noticesRefused: ReadonlySet<FolderNoticeId>;
   readonly making: Making | null;
   readonly folders: ReadonlyMap<FolderKey, FolderList>;
   /** The bot the owner is filling in. */
@@ -291,6 +294,7 @@ export const initialState: ClientState = {
   removedNotices: [],
   noticesBefore: null,
   folderNotices: new Map(),
+  noticesRefused: new Set(),
   making: null,
   folders: new Map(),
   draft: null,
@@ -345,6 +349,10 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     }
     case "answerBotRequest":
       return { ...next, answers: withEntry(state.answers, command.requestId, { commandId, reply: command.reply, status: "sending" }) };
+    case "noticeBots": {
+      const again = new Set(command.notices.map((n) => n.noticeId));
+      return { ...next, noticesRefused: new Set([...state.noticesRefused].filter((id) => !again.has(id))) };
+    }
     case "readMessages":
       return { ...next, pageRefusals: without(state.pageRefusals, command.channelId) };
     case "readRequest":
@@ -361,7 +369,6 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "readFolders":
     case "readBotSettings":
     case "editBot":
-    case "noticeBots":
     case "pauseBot":
     case "resumeBot":
     case "removeBot":
@@ -452,6 +459,8 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       // The service cannot tie the approval to a read: the request must be read, and shown, again.
       return refusal === "notShown" ? fadeDetail(failed, requestId) : failed;
     }
+    case "noticeBots":
+      return { ...next, noticesRefused: new Set([...state.noticesRefused, ...command.notices.map((n) => n.noticeId)]) };
     case "readMessages":
       return { ...next, pageRefusals: withEntry(state.pageRefusals, command.channelId, refusal) };
     case "readRequest":
@@ -472,7 +481,6 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "answerAuthorization":
     case "noticeDevice":
     case "editBot":
-    case "noticeBots":
     case "pauseBot":
     case "resumeBot":
     case "removeBot":
@@ -488,13 +496,15 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return next;
     case "makeBot": {
       if (state.making?.commandId !== commandId) return next;
+      const made = madeBy(state, command);
+      if (made !== null) return withMade(next, commandId, command, { ...made, folder: null });
       // The guided page goes to the question that the refusal is about.
       const about = refusal === "nameTaken" ? "name" : refusal === "folderRefused" ? "folder" : null;
       const draft = about !== null && state.draft?.page === "guided" ? reopen(state.draft, about) : state.draft;
       return { ...next, draft, making: { commandId, command, status: "failed", refusal, ...why } };
     }
     case "readFolders":
-      return onFolder(next, command.path, (list) => ({ ...list, refused: { refusal, ...why } }));
+      return isForgotten(state, command) ? next : onFolder(next, command.path, (list) => ({ ...list, refused: { refusal, ...why } }));
     case "readBotSettings":
       return { ...next, draft: following(state, command.botId, {}) };
     case "readRemovedBotNotices": // no more of them is asked for until the next state read
@@ -659,11 +669,11 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "botMade": {
       if (command.type !== "makeBot") return applied(state, commandId, command);
       const { botId, channelId, folder } = reply;
-      const hadBots = state.hadBots === null ? null : true;
-      return { ...answered(), hadBots, draft: null, making: { commandId, command, status: "made", botId, channelId, folder } };
+      return withMade(answered(), commandId, command, { botId, channelId, folder });
     }
     case "foldersRead":
-      return command.type === "readFolders" ? withFolders(answered(), command.path, reply, command.after !== undefined) : applied(state, commandId, command);
+      if (command.type !== "readFolders") return applied(state, commandId, command);
+      return isForgotten(state, command) ? answered() : withFolders(answered(), command.path, reply, command.after !== undefined);
     case "botSettingsRead":
       if (command.type !== "readBotSettings") return applied(state, commandId, command);
       return reply.botId === command.botId ? { ...answered(), draft: following(state, reply.botId, workOf(reply.settings)) } : refused(state, commandId, "unknownReply");
@@ -695,10 +705,20 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
 /** The draft, once it is known how the bot it starts from works, or that the service does not say. */
 const following = ({ draft }: ClientState, botId: BotId, work: Partial<BotDraft>): BotDraft | null => (draft?.follows === botId ? { ...draft, ...work, follows: null } : draft);
 
+const withMade = (state: ClientState, commandId: CommandId, command: MakeBot, made: Pick<Extract<Making, { status: "made" }>, "botId" | "channelId" | "folder">): ClientState => ({
+  ...state,
+  hadBots: state.hadBots === null ? null : true,
+  draft: null,
+  making: { commandId, command, status: "made", ...made },
+});
+
 const onFolder = (state: ClientState, path: FolderPath | undefined, change: (list: FolderList) => FolderList): ClientState => {
   const key = path ?? "";
   return { ...state, folders: withEntry(state.folders, key, change(state.folders.get(key) ?? { folders: [], more: true, refused: null })) };
 };
+
+/** A page after another, of a list that was forgotten, or begun again, while the page was on its way. */
+const isForgotten = ({ folders }: ClientState, { path, after }: Extract<Command, { type: "readFolders" }>): boolean => after !== undefined && folders.get(path ?? "")?.folders.at(-1)?.name !== after;
 
 /** The first page replaces what is held, and one after it goes behind it. */
 const withFolders = (state: ClientState, path: FolderPath | undefined, { folders, more }: FoldersRead, after: boolean): ClientState =>

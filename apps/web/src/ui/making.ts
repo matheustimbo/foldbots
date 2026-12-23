@@ -2,7 +2,7 @@
 import type { FolderProblem } from "@foldbots/client-contract";
 import { nameHolder, sameName, type BotDraft, type MakePage, type Wrong } from "../core/bots.ts";
 import { namesIn } from "../core/folders.ts";
-import type { ClientState, FolderKey, Making } from "../core/model.ts";
+import { offers, type ClientState, type FolderKey, type Making } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { displayName, isolate } from "./text.tsx";
 import { refusalText } from "./words.ts";
@@ -49,7 +49,7 @@ export function failedText(state: ClientState, making: Extract<Making, { status:
       return { field: "name", says: taken(known?.by ?? null, known?.name ?? "") };
     }
     case "folderRefused":
-      return { field: "folder", says: folderText(folderProblem, holder) };
+      return { field: "folder", says: offers(state, "existingFolders") ? folderText(folderProblem, holder) : failed.onlyFolder };
     case "computerUnreachable":
       return { field: null, says: failed.noContact[words], what: `${failed.kept[words]} ${failed.isItOn[words]}` };
     case "computerFull":

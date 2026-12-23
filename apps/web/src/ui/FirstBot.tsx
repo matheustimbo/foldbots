@@ -40,6 +40,17 @@ function NoBotCard({ state, onMake, onAgain }: NoBotYetProps) {
       {says}
     </button>
   );
+  if (state.making?.status === "sending") {
+    const { head, says, what, follow } = t.newBot.onItsWay;
+    const spoken = state.draft === null ? null : spokenInDraft(state.draft);
+    return (
+      <Card icon="bot" head={head} says={says(spoken === null ? null : isolate(displayName(spoken)))} className="no-bot">
+        <Waiting draft={state.draft} size={72} />
+        <p className="fb-text-body">{what}</p>
+        {start(follow)}
+      </Card>
+    );
+  }
   if (state.hadBots !== false) {
     const { head, says, what, start: make } = t.newBot.emptySpace;
     return (

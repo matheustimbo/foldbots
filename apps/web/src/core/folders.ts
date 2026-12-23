@@ -1,7 +1,7 @@
 // The folders of the computer the bots run on, as the owner goes through them. A path goes from their home, with `/`
 // between its names. Pure: the lists that were read in, and what the page shows and still has to read out.
 import { FolderPath, decodeFolderChoice, type BotId, type FolderState } from "@foldbots/client-contract";
-import type { ClientState, FolderKey, FolderList, Refused } from "./model.ts";
+import type { ClientState, FolderKey, FolderList, Refusal, Refused } from "./model.ts";
 
 export const HOME_FOLDER: FolderKey = "";
 
@@ -45,7 +45,9 @@ export type FolderTrouble =
   /** `make`: the path a new folder of that name would have, when what holds it is there. */
   | { readonly why: "missing"; readonly name: string; readonly make: FolderPath | null }
   | { readonly why: "takenByBot"; readonly botId: BotId | null }
-  | { readonly why: "notAllowed" | "othersCanWrite" | "unknown" };
+  | { readonly why: "notAllowed" | "othersCanWrite" | "cannotWork" }
+  /** The service said no in words this build does not know, or for no reason of the folder's. */
+  | { readonly why: "unknown"; readonly refusal: Refusal };
 
 /** What the page shows for a path the owner asked for. */
 export interface Place {
@@ -72,7 +74,7 @@ const noContact = ({ refusal }: Refused): boolean => refusal === "computerUnreac
  */
 export function placeOf({ folders }: Pick<ClientState, "folders">, written: Written, named: readonly FolderPath[]): Place {
   const asked = written.is === "path" ? written.path : written.upTo;
-  const own = written.is === "path" ? null : ({ why: written.is === "hidden" ? "notAllowed" : "unknown" } as const);
+  const own = written.is === "path" ? null : ({ why: "notAllowed" } as const);
   const reads: FolderKey[] = [];
   let trouble: FolderTrouble | null = own;
   let at = asked;
@@ -101,7 +103,9 @@ export function placeOf({ folders }: Pick<ClientState, "folders">, written: Writ
       }
       return { open: at, list, state: entry.state, git: entry.git, trouble, noContact: list?.refused != null, reads };
     }
-    trouble ??= entry === undefined ? { why: "missing", name: lastName(at), make: at === asked && holder?.refused == null && parent !== "" ? at : null } : entry.state === "takenByBot" ? { why: "takenByBot", botId: entry.botId ?? null } : { why: "unknown" };
+    if (entry !== undefined) trouble ??= entry.state === "takenByBot" ? { why: "takenByBot", botId: entry.botId ?? null } : { why: "unknown", refusal: "folderRefused" };
+    else if (holder?.refused == null || holder.refused.folderProblem === "missing") trouble ??= { why: "missing", name: lastName(at), make: at === asked && holder?.refused == null && parent !== "" ? at : null };
+    else trouble ??= troubleOf(holder.refused, parent); // whether it is there is not known
     at = parent;
   }
 }
@@ -109,7 +113,7 @@ export function placeOf({ folders }: Pick<ClientState, "folders">, written: Writ
 /** Every folder of the list is held, or it cannot be read. */
 const isRead = (list: FolderList | undefined): boolean => list !== undefined && (!list.more || list.refused !== null);
 
-function troubleOf({ folderProblem, botId }: Refused, path: FolderKey): FolderTrouble {
+function troubleOf({ refusal, folderProblem, botId }: Refused, path: FolderKey): FolderTrouble {
   switch (folderProblem) {
     case "missing":
       return { why: "missing", name: lastName(path), make: null };
@@ -117,9 +121,10 @@ function troubleOf({ folderProblem, botId }: Refused, path: FolderKey): FolderTr
       return { why: "takenByBot", botId: botId ?? null };
     case "notAllowed":
     case "othersCanWrite":
+    case "cannotWork":
       return { why: folderProblem };
     default:
-      return { why: "unknown" };
+      return { why: "unknown", refusal };
   }
 }
 

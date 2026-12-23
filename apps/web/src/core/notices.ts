@@ -61,7 +61,11 @@ export type Notice =
       readonly own: boolean;
     };
 
-/** One queue, from the oldest to the newest. Those of folders that one device left are one, at the place of its oldest. */
+/**
+ * One queue. A device that came in goes first: it can be the owner's only alarm, and nothing may hold it back. Then the
+ * folders, those that one device left as one, at the place of its oldest. What this device cannot dismiss goes last, or
+ * it would hold back the rest until another device does. In each of the three, from the oldest to the newest.
+ */
 export function noticeQueue(state: ClientState, newcomers: readonly Device[]): readonly Notice[] {
   const sent = new Set<FolderNoticeId>([...state.pending.values()].flatMap((c) => (c.type === "noticeBots" ? c.notices.map((n) => n.noticeId) : [])));
   const byDevice = new Map<string, [HeldNotice, ...HeldNotice[]]>();
@@ -71,12 +75,9 @@ export function noticeQueue(state: ClientState, newcomers: readonly Device[]): r
     if (group === undefined) byDevice.set(held.notice.clientId, [held]);
     else group.push(held);
   }
-  type Timed = { readonly at: number; readonly notice: Notice };
-  const timed = [
-    ...newcomers.map((device): Timed => ({ at: Date.parse(device.addedAt), notice: { kind: "device", device } })),
-    ...[...byDevice].map(([clientId, held]): Timed => ({ at: Date.parse(held[0].notice.at), notice: { kind: "folder", held, own: clientId === state.clientId } })),
-  ];
-  return timed.sort((a, b) => a.at - b.at).map((t) => t.notice);
+  const folders = [...byDevice].map(([clientId, held]) => ({ kind: "folder" as const, held, own: clientId === state.clientId }));
+  const devices = newcomers.toSorted((a, b) => Date.parse(a.addedAt) - Date.parse(b.addedAt)).map((device) => ({ kind: "device" as const, device }));
+  return [...devices, ...folders.filter((f) => !f.own), ...folders.filter((f) => f.own)];
 }
 
 /** The first notice of each of these bots that this device did not leave, as far as it was read. */

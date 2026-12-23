@@ -10,6 +10,7 @@ import {
   isBlank,
   type Acts,
   type BotId,
+  type ChannelId,
   type BotSettings,
   type Look,
   type MakeBot,
@@ -105,13 +106,6 @@ export const workOf = ({ strength, acts, publishes }: BotSettings): Work => ({ s
 /** Whether the owner can make a bot here at all. */
 export const canMakeBots = (state: ClientState): boolean => offers(state, "makeBots") && state.spaces.length > 0;
 
-/** Whether the service takes a bot like this one now. It may have come to offer less since the owner asked for it. */
-export const takes = (state: ClientState, { folder, acts, publishes }: MakeBot): boolean =>
-  canMakeBots(state) &&
-  (folder.kind !== "use" || offers(state, "existingFolders")) &&
-  (acts !== "asksFirst" || offers(state, "asksFirst")) &&
-  (publishes !== "onItsOwn" || offers(state, "publishOnItsOwn"));
-
 /** Which bound leaves no room for one more bot. The service refuses without saying which. */
 export function fullOf({ bots, channels }: ClientState): "bots" | "conversations" | null {
   if (bots.length >= BOTS_MAX) return "bots";
@@ -134,7 +128,28 @@ export const isGiven = (text: string): boolean => !isBlank(tidy(text));
 
 /** Two names an owner would take for the same: the case, the accents and the spaces do not tell them apart. */
 export const sameName = (a: string, b: string): boolean => plain(a) === plain(b);
-const plain = (text: string): string => tidy(text).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+/** The service's own rule, in `crates/central/src/names.rs`. The marks of other scripts are vowels and tones, and stay. */
+const plain = (text: string): string =>
+  text
+    .toWellFormed()
+    .normalize("NFD")
+    .toLowerCase()
+    .normalize("NFD") // the small letter of `İ` brings an accent of its own
+    .replace(/[\u0300-\u036f]/g, "")
+    .split(/\p{White_Space}+/u)
+    .filter((word) => word !== "")
+    .join(" ");
+
+/**
+ * The bot that a command made, for when the service does not say so: it came to offer less, or it no longer knows the
+ * command and finds the name taken. No two bots share a name, and one that also does and looks the same is that one.
+ */
+export function madeBy({ bots, channels }: ClientState, { name, job, look }: MakeBot): { readonly botId: BotId; readonly channelId: ChannelId } | null {
+  const bot = bots.find((b) => b.name === name && b.job === job && sameLook(b.look, look));
+  const channel = bot === undefined ? undefined : channels.find((c) => c.name === null && c.botIds.includes(bot.botId));
+  return bot === undefined || channel === undefined ? null : { botId: bot.botId, channelId: channel.channelId };
+}
+const sameLook = (a: Look, b: Look): boolean => a.shape === b.shape && a.color === b.color && a.eyes === b.eyes && a.mouth === b.mouth && a.cheek === b.cheek && a.temperament === b.temperament;
 
 /** The bot's name in the app's sentences, or null for one that is missing or too long for them. */
 export const spokenInDraft = ({ name }: BotDraft): string | null => (!isGiven(name) || codePoints(tidy(name)) > SPOKEN_MAX ? null : tidy(name));

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import type { ClientId } from "@foldbots/client-contract";
 import { canMakeBots } from "../core/bots.ts";
 import { newcomers, offers, type ClientState } from "../core/model.ts";
-import { noticeQueue } from "../core/notices.ts";
+import { noticeQueue, type HeldNotice } from "../core/notices.ts";
 import { t } from "../i18n/index.ts";
 import { AddDevice } from "./AddDevice.tsx";
 import { BotFace } from "./BotFace.tsx";
@@ -125,13 +125,13 @@ function Screen() {
 }
 
 /** Where the page can be with what this service has: an address may ask for what an older one does not. */
-function allowed(state: ClientState, asked: Route, folderNotices: FolderNotices | undefined): Route {
+function allowed(state: ClientState, asked: Route, notices: FolderNotices | undefined): Route {
   if (isSettings(asked) && state.devices === null) return SETTINGS;
   if (isMaking(asked) && !canMakeBots(state)) return HOME;
   // A bot that is being made stays as it was asked for.
   if (isMaking(asked) && state.making?.status === "sending") return NEW_BOT;
   if (asked.at === "botFolder" && !offers(state, "existingFolders")) return NEW_BOT;
-  if (asked.at === "notMine" && folderNotices === undefined) return HOME;
+  if (asked.at === "notMine" && notices === undefined) return HOME;
   return asked;
 }
 
@@ -158,13 +158,46 @@ function useMakingPage(state: ClientState, on: boolean, memory: Memory) {
   const isThere = making?.status === "made" && state.channels.some((c) => c.channelId === making.channelId);
   useEffect(() => {
     if (making?.status !== "made" || (on && !isThere)) return;
-    memory.arrived.set(making.botId, making.folder);
+    if (making.folder !== null) memory.arrived.set(making.botId, making.folder);
     if (isMaking(routeNow())) {
       if (making.command.folder.kind === "use" && (client.getState().devices?.length ?? 0) > 1) say(t.newBot.othersAreTold);
       goTo({ at: "talk", channelId: making.channelId }, true); // back goes to the list, and not to a page for one more
     }
     client.leaveMade();
   }, [client, on, making, isThere, memory, say]);
+}
+
+/**
+ * The page of what to do about a bot that the owner did not put in a folder, and how it ends: the notices leave every
+ * device, which only the service can say. Until it does, the page stays on them, and it stays when they do.
+ */
+function useNotMine(state: ClientState, first: FolderNotices | undefined) {
+  const client = useClient();
+  const say = useToast();
+  const words = t.folderNotice.page;
+  /** What the service was last asked to dismiss, and whether the owner still has to hear what came of it. */
+  const [asked, setAsked] = useState<FolderNotices | null>(null);
+  const isToTell = useRef(false);
+  const ids = new Set(asked?.held.map((h) => h.notice.noticeId));
+  const solving = [...state.pending.values()].some((c) => c.type === "noticeBots" && c.notices.some((n) => ids.has(n.noticeId)));
+  const isRefused = [...ids].some((id) => state.noticesRefused.has(id));
+  useEffect(() => {
+    if (asked === null || solving || !isToTell.current) return;
+    isToTell.current = false;
+    say(isRefused ? words.refused : words.dismissed);
+    if (!isRefused && routeNow().at === "notMine") goUp();
+  }, [asked, solving, isRefused, say, words]);
+  const solve = (held: readonly HeldNotice[]) => {
+    if (solving || first === undefined) return;
+    if (client.getState().status !== "live") {
+      say(words.noContact);
+      return;
+    }
+    client.noticeBots(held);
+    isToTell.current = true;
+    setAsked(first);
+  };
+  return { notices: solving && asked !== null ? asked : first, solving, solve };
 }
 
 /** The space, and all that the page remembers of it: that goes with this when the device is shut out. */
@@ -178,8 +211,9 @@ function Space() {
   const side = useMedia(SIDE);
   const three = useMedia(THREE);
   const asked = useRoute();
-  const folderNotices = useMemo(() => noticeQueue(state, newcomers(state)).find((n) => n.kind === "folder"), [state]);
-  const route = allowed(state, asked, folderNotices);
+  const firstNotice = useMemo(() => noticeQueue(state, newcomers(state)).find((n) => n.kind === "folder"), [state]);
+  const notMine = useNotMine(state, firstNotice);
+  const route = allowed(state, asked, notMine.notices);
   const [home, setHome] = useState(freshHome);
   const [memory] = useState(newMemory);
   const [openDevice, setOpenDevice] = useState<ClientId | null>(null);
@@ -241,8 +275,7 @@ function Space() {
       state={state}
       onMake={() => go(NEW_BOT)}
       onAgain={() => {
-        client.dropDraft();
-        say(t.newBot.dropped);
+        if (client.dropDraft()) say(t.newBot.dropped);
       }}
     />
   );
@@ -292,11 +325,13 @@ function Space() {
       <BotFace key="botFace" draft={state.draft} side={side} onBack={goUp} notice={!beside && banner} />
     ) : route.at === "botFolder" && state.draft !== null ? (
       <BotFolder key="botFolder" state={state} draft={state.draft} side={side} onBack={goUp} notice={!beside && banner} />
-    ) : route.at === "notMine" && folderNotices !== undefined ? (
+    ) : route.at === "notMine" && notMine.notices !== undefined ? (
       <NotMine
         key="notMine"
         state={state}
-        notices={folderNotices}
+        notices={notMine.notices}
+        solving={notMine.solving}
+        onSolved={notMine.solve}
         onBack={goUp}
         onDevice={toDevices}
         onTalk={(channelId) => go({ at: "talk", channelId })}

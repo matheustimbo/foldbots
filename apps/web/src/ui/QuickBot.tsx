@@ -67,6 +67,7 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
     client.makeBot(ideaOf(draft.job)?.does ?? null);
   };
 
+  const folderWrong = wrongOf("folder");
   const empty = emptyFields(draft);
   const missing = empty.length === 0 ? "" : t.newBot.missing(t.newBot.list(empty.map((field) => t.newBot.things[field])), empty.length);
   const button = (
@@ -195,16 +196,19 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
                   pick={draft.folder}
                   fresh={isGiven(draft.job) ? <FolderTrail path={fresh} /> : words.folder.notNamed}
                   labelledBy="folder-name folder-chosen"
-                  wrong={wrongOf("folder")}
+                  wrong={folderWrong}
                   onChoose={() => !sending && onFolder()}
                 />
               ) : (
-                <div className="folder-button">
-                  <Plate icon="folder" />
-                  <span>{isGiven(draft.job) ? <FolderTrail path={fresh} /> : words.folder.notNamed}</span>
-                </div>
+                <>
+                  <div className="folder-button">
+                    <Plate icon="folder" />
+                    <span id="folder-chosen">{isGiven(draft.job) ? <FolderTrail path={fresh} /> : words.folder.notNamed}</span>
+                  </div>
+                  {folderWrong !== null && <WrongLine>{folderWrong}</WrongLine>}
+                </>
               )}
-              {wrongOf("folder") === null && <Touches folder={draft.folder} />}
+              {folderWrong === null && <Touches folder={draft.folder} />}
               {draft.folder?.kind !== "fresh" && (
                 <div className="small-buttons">
                   <button

@@ -28,9 +28,9 @@ import {
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, takes, type BotDraft } from "./bots.ts";
+import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
+import { ABILITIES_SINCE, TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
@@ -493,9 +493,11 @@ export class FoldClient {
     return draft.touched;
   }
 
-  /** The owner begins again. */
-  dropDraft(): void {
-    if (this.#state.making?.status !== "sending") this.#set({ ...this.#state, draft: null, making: null });
+  /** The owner begins again. Returns whether they do: a bot that is being made comes all the same. */
+  dropDraft(): boolean {
+    if (this.#state.making?.status === "sending") return false;
+    this.#set({ ...this.#state, draft: null, making: null });
+    return true;
   }
 
   /**
@@ -1008,8 +1010,9 @@ export class FoldClient {
       }
       this.#connectionTimer ??= this.#timer(() => (this.#stable = true), STABLE_MS);
       const { making } = this.#state;
-      if (making?.status === "sending" && !takes(this.#state, making.command)) {
-        // An older service would close the connection over a command it cannot read.
+      if (making?.status === "sending" && (this.#state.serviceVersion ?? 0) < ABILITIES_SINCE) {
+        // It would close the connection over a command it cannot read. One of version 5 that offers less is asked
+        // again: it can have made the bot before, and then gives the answer it kept.
         this.#set(refused(this.#state, making.commandId, "notOffered"));
         this.#forget(making.commandId);
       }

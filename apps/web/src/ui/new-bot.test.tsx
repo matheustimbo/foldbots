@@ -1,13 +1,13 @@
 // Making a bot, as the owner does it: the page of the first one, the page of the next, the face, the folder, what
 // stops it, what the other devices show, and what is there against a service that cannot make one.
-import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, Timestamp, type Ability } from "@foldbots/client-contract";
+import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, Timestamp, type Ability, type FolderProblem } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf } from "../../mock/devices.ts";
 import { PIPA, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService, THIS_CLIENT, type MockOptions, type MockSeed, type SeedNotice } from "../../mock/service.ts";
-import { FoldClient } from "../core/client.ts";
+import { ANSWER_GUARD_MS, FoldClient } from "../core/client.ts";
 import { App } from "./App.tsx";
 import { READ_AFTER_MS } from "./BotFolder.tsx";
 import { ClientContext } from "./client-context.ts";
@@ -44,9 +44,11 @@ interface Opened {
   at?: string;
   px?: number;
   service?: MockOptions;
+  /** How long a button has to be on screen before a press counts, in ms. */
+  guard?: number;
 }
 
-async function open({ seed = {}, at = "#/", px = 390, service: served }: Opened = {}) {
+async function open({ seed = {}, at = "#/", px = 390, service: served, guard = 0 }: Opened = {}) {
   width = px;
   window.history.replaceState(null, "", at);
   const service = new MockService({ ...scenario("busy"), folders: FOLDERS, devices: devicesOf("four", "cel"), ...seed }, { schedule: () => {}, ...served });
@@ -60,7 +62,7 @@ async function open({ seed = {}, at = "#/", px = 390, service: served }: Opened 
     render(
       <ClientContext value={client}>
         <BotReactionsContext value={botReactions()}>
-          <GuardContext value={0}>
+          <GuardContext value={guard}>
             <App />
           </GuardContext>
         </BotReactionsContext>
@@ -330,6 +332,88 @@ describe("the next bot", () => {
   });
 });
 
+describe("a bot that is being made", () => {
+  it.each<[string, Partial<MockSeed>, string]>([
+    ["the first one of all", EMPTY, "Nuno está sendo criado."],
+    ["one in a space with none left", { ...EMPTY, hadBots: true }, "Nuno está sendo criado."],
+  ])("%s: the home says so and offers no other beginning, and leads back to it", async (_, seed, says) => {
+    const { user, service, client } = await open({ seed });
+    act(() => {
+      client.openDraft();
+      client.changeDraft((d) => ({ ...d, name: "Nuno", job: "Textos", answered: ["look", "name", "job", "folder"], at: "rest" }));
+    });
+    service.hold("makeBot");
+    act(() => void client.makeBot(null));
+    await sees(says);
+    expect(screen.queryByRole("button", { name: "Começar de novo" })).toBeNull();
+    sees_not("O que você respondeu está guardado.");
+    await user.click(button("Acompanhar"));
+    expect(window.location.hash).toBe(NEW_BOT);
+    expect(button("Criando")).toBeDefined();
+    await user.click(button("Voltar"));
+    await user.click(button("Novo bot"));
+    expect(button("Criando")).toBeDefined();
+    await user.click(button("Voltar"));
+    act(() => service.letGo());
+    await vi.waitFor(() => expect(client.getState().bots.map((b) => b.name)).toEqual(["Nuno"]));
+    sees_not("está sendo criado");
+    expect(service.received("makeBot")).toHaveLength(1);
+  });
+
+  it("is not forgotten by a beginning again that comes too late", async () => {
+    const { client, service } = await open({ seed: EMPTY });
+    service.hold("makeBot");
+    act(() => {
+      client.openDraft();
+      client.changeDraft((d) => ({ ...d, name: "Nuno", job: "Textos" }));
+      client.makeBot(null);
+    });
+    expect(client.dropDraft()).toBe(false);
+    expect(client.getState()).toMatchObject({ draft: { name: "Nuno" }, making: { status: "sending" } });
+  });
+
+  it("is gone from the way back once it is there: back leads to the list, and not to the form", async () => {
+    const { user } = await open();
+    await user.click(button("Novo pedido, bot ou canal"));
+    await user.click(button(/^Novo bot/));
+    await user.type(field("Nome"), "Nuno");
+    await user.type(field(/^Função/), "Textos");
+    await user.click(button("Criar bot"));
+    await vi.waitFor(() => expect(window.location.hash).toContain("#/c/"));
+    act(() => window.history.back());
+    await vi.waitFor(() => expect(window.location.hash).not.toContain("#/c/"));
+    expect(window.location.hash).toBe("#/");
+  });
+
+  it("is not asked for by the Enter with which a keyboard ends a word", async () => {
+    const { user, service } = await open({ at: NEW_BOT });
+    await user.type(field("Nome"), "Nuno");
+    await user.type(field(/^Função/), "Textos");
+    fireEvent.keyDown(field(/^Função/), { key: "Enter", isComposing: true });
+    await settled();
+    expect(service.received("makeBot")).toEqual([]);
+    fireEvent.keyDown(field(/^Função/), { key: "Enter" });
+    await vi.waitFor(() => expect(service.received("makeBot")).toHaveLength(1));
+  });
+});
+
+describe("a refusal of the folder", () => {
+  it.each<[string, MockOptions, string]>([
+    ["with a service that lets the owner choose one", {}, "Um bot não pode começar nesta pasta agora. Escolha outra."],
+    // The folder has the name of what the bot does, and there is no other to choose.
+    ["with one that only makes new ones", { abilities: ["makeBots"] }, "Um bot não pode começar nesta pasta agora. Com outra função, a pasta é outra."],
+  ])("is read aloud and stands by the folder, %s", async (_, options, says) => {
+    const { user, service } = await open({ at: NEW_BOT, service: options });
+    await user.type(field("Nome"), "Nuno");
+    await user.type(field(/^Função/), "Textos");
+    service.refuseNext("folderRefused", "makeBot", { folderProblem: "cannotWork" });
+    await user.click(button("Criar bot"));
+    const alert = await screen.findByRole("alert");
+    expect(plain(alert.textContent)).toBe(says);
+    expect(document.querySelector("#folder-chosen")?.closest(".field")?.contains(alert)).toBe(true);
+  });
+});
+
 describe("the face", () => {
   it("changes in sight, by part, and stays when the owner goes back", async () => {
     const { user, client } = await open({ at: NEW_BOT });
@@ -378,6 +462,19 @@ describe("the folder", () => {
     await user.click(await screen.findByRole("button", { name: /^Exposição de inverno/ }));
     await sees("Um bot já trabalha aqui dentro. Escolha outra pasta.");
     expect(screen.queryByRole("button", { name: /^Usar/ })).toBeNull();
+  });
+
+  it.each<[FolderProblem, string]>([
+    [{ raw: "x-later" }, "Essa pasta não serve para um bot. Escolha outra."],
+    ["cannotWork", "Um bot não pode começar nesta pasta agora. Escolha outra."],
+    ["notAllowed", "Um bot não pode trabalhar nesta pasta. Escolha outra."],
+  ])("that the service does not open says no more than it did: %j", async (folderProblem, says) => {
+    const { user, service } = await toFolder();
+    await user.click(button(/^Projetos/));
+    const row = await screen.findByRole("button", { name: /^loja-da-mostra/ });
+    service.refuseNext("folderRefused", "readFolders", { folderProblem });
+    await user.click(row);
+    expect(plain((await screen.findByRole("alert")).textContent)).toBe(says);
   });
 
   it("that is written and does not exist can be made", async () => {
@@ -455,6 +552,58 @@ describe("the notice of a folder", () => {
     await toast("Aviso dispensado em todos os aparelhos.");
     await vi.waitFor(() => expect(service.received("noticeBots")).toHaveLength(1));
     expect(service.received("noticeBots")[0]).toEqual({ type: "noticeBots", notices: [{ botId: PIPA, noticeId: "n1" }, { botId: JADE, noticeId: "n2" }] });
+  });
+
+  it("goes only by a press on what the owner saw", async () => {
+    const { user, service } = await open({ at: "#/pasta-sua", seed: { notices: { [PIPA]: [notice("n1", "convites", 5)] } }, guard: ANSWER_GUARD_MS });
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await toast("A tela acabou de mudar. Os botões voltam em um segundo.");
+    expect(service.received("noticeBots")).toEqual([]);
+    expect(window.location.hash).toBe("#/pasta-sua");
+    await act(() => new Promise((resolve) => setTimeout(resolve, ANSWER_GUARD_MS + 60)));
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await toast("Aviso dispensado em todos os aparelhos.");
+    expect(service.received("noticeBots")).toHaveLength(1);
+  });
+
+  it("is said to be dismissed only once the service answers, and the page waits for that", async () => {
+    const { user, service } = await open({ seed: { notices: { [PIPA]: [notice("n1", "convites", 5)] } } });
+    await user.click(await screen.findByRole("button", { name: "Não fui eu" }));
+    service.hold("noticeBots");
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await settled();
+    sees_not("Aviso dispensado em todos os aparelhos.");
+    expect(window.location.hash).toBe("#/pasta-sua");
+    await sees("Pipa trabalha direto na sua pasta convites.");
+    await user.click(button("Já resolvi, tirar o aviso"));
+    act(() => service.letGo());
+    await toast("Aviso dispensado em todos os aparelhos.");
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/"));
+    expect(service.received("noticeBots")).toHaveLength(1);
+  });
+
+  it("stays when the service does not dismiss it, and the page says so", async () => {
+    const { user, service } = await open({ seed: { notices: { [PIPA]: [notice("n1", "convites", 5)] } } });
+    await user.click(await screen.findByRole("button", { name: "Não fui eu" }));
+    service.refuseNext("invalid", "noticeBots");
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await toast("O serviço não dispensou o aviso. Ele continua aqui.");
+    expect(window.location.hash).toBe("#/pasta-sua");
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await toast("Aviso dispensado em todos os aparelhos.");
+  });
+
+  it("stays without a connection, and nothing waits to be sent later", async () => {
+    const { user, service, client } = await open({ seed: { notices: { [PIPA]: [notice("n1", "convites", 5)] } } });
+    await user.click(await screen.findByRole("button", { name: "Não fui eu" }));
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    await user.click(button("Já resolvi, tirar o aviso"));
+    await toast("Sem conexão com o FoldBots. O aviso continua aqui.");
+    expect(window.location.hash).toBe("#/pasta-sua");
+    expect([...client.getState().pending.values()].some((c) => c.type === "noticeBots")).toBe(false);
   });
 
   it("that this device left cannot be dismissed here, and shows what another device did after it", async () => {

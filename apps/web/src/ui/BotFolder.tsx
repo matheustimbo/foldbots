@@ -16,6 +16,7 @@ import { Page } from "./Page.tsx";
 import { Plate } from "./Settings.tsx";
 import { displayName, isolate } from "./text.tsx";
 import { useToast } from "./toast.ts";
+import { refusalText } from "./words.ts";
 
 /** How long the owner stops writing before the path is looked for, in ms. */
 export const READ_AFTER_MS = 450;
@@ -235,7 +236,7 @@ function NameFolder({ onName }: { onName: (name: string) => void }) {
 
 const troubleText = (state: ClientState, trouble: FolderTrouble): string => {
   if (trouble.why === "takenByBot") return folderText("takenByBot", botCalled(state, trouble.botId));
-  return trouble.why === "unknown" ? t.folders.wrong.notAllowed : t.folders.wrong[trouble.why];
+  return trouble.why === "unknown" ? refusalText(trouble.refusal) : t.folders.wrong[trouble.why];
 };
 
 /** What to do next, while the open folder cannot be used. */

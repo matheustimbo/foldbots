@@ -160,7 +160,7 @@ export class MockService {
   readonly #pastLinks = new Set<DeviceLinkId>();
   /** When each link was made, in ms. */
   #linksMade: readonly number[] = [];
-  readonly #abilities: readonly Ability[];
+  #abilities: readonly Ability[];
   readonly #spaces: readonly Space[];
   readonly #computer: MockComputer;
   /** What each command that made a bot was answered with. */
@@ -251,6 +251,11 @@ export class MockService {
   /** Rejects the next command of a kind, or the next message or answer. Calls add up. */
   refuseNext(reason: CommandRejection, type?: Command["type"], why: Why = {}): void {
     this.#refusals.push({ reason, type, why });
+  }
+
+  /** It does other things from the next state read on, as one that started again with another way to run bots. */
+  offer(abilities: readonly Ability[]): void {
+    this.#abilities = abilities;
   }
 
   /** The commands of a kind wait from now on, as while the computer works. */

@@ -1,7 +1,7 @@
 // The rules of the page that makes a bot, and of the folder it works in.
 import { FolderPath, SpaceId, type Bot, type FolderEntry } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { FIRST_LOOK, canMakeBots, decodeKept, drawnLook, emptyFields, encodeKept, expectedFolderName, freshFolderName, fullOf, goOn, makeCommand, newDraft, pageFor, reopen, spokenInDraft, stepsLeft, takenBy, wrongWith, type BotDraft } from "./bots.ts";
+import { FIRST_LOOK, canMakeBots, decodeKept, drawnLook, emptyFields, encodeKept, expectedFolderName, freshFolderName, fullOf, goOn, makeCommand, newDraft, pageFor, reopen, sameName, spokenInDraft, stepsLeft, takenBy, wrongWith, type BotDraft } from "./bots.ts";
 import { nameFolder, placeOf, readWritten } from "./folders.ts";
 import { initialState, type ClientState, type FolderKey, type FolderList, type KnownAbility } from "./model.ts";
 
@@ -101,6 +101,25 @@ describe("the command", () => {
   });
 });
 
+// The same cases as the service's own, in `crates/central/src/names.rs`: a name that one takes, the other takes.
+describe("two names", () => {
+  it.each([
+    ["Pipa", "PIPA"],
+    ["José", "jose"],
+    ["José", "Jose\u0301"],
+    ["  Bia   Luz ", "bia luz"],
+    ["Bia\u00a0Luz", "Bia Luz"],
+    ["ÇÃO", "cao"],
+    ["İnci", "inci"],
+  ])("%j and %j are the same: capitals, accents and extra spaces make no other", (one, other) => expect(sameName(one, other)).toBe(true));
+
+  it.each([
+    ["Pipa", "Pipo"],
+    ["Bia Luz", "BiaLuz"],
+    ["कु", "कू"],
+  ])("%j and %j are two: the marks of other scripts are vowels and tones", (one, other) => expect(sameName(one, other)).toBe(false));
+});
+
 describe("the folder made for a bot", () => {
   it.each([
     ["Textos", "textos"],
@@ -151,11 +170,21 @@ describe("a path the owner wrote", () => {
     expect(at("Projetos/contas")).toMatchObject({ open: "Projetos", trouble: { why: "takenByBot" } });
     expect(at("Projetos/novo")).toMatchObject({ open: "Projetos", trouble: { why: "missing", name: "novo", make: "Projetos/novo" } });
     expect(at("Projetos/later")).toMatchObject({ open: "Projetos", trouble: { why: "unknown" } });
+    expect(at(`Projetos/${"b".repeat(1024)}`)).toMatchObject({ trouble: { why: "notAllowed" } });
     expect(at("Projetos/.git")).toMatchObject({ open: "Projetos", trouble: { why: "notAllowed" } });
     // The home takes no new folder.
     expect(at("novo")).toMatchObject({ open: "", trouble: { why: "missing", make: null } });
     const deep = read(...tree.folders, ["Projetos/nada", list([], { refused: { refusal: "folderRefused", folderProblem: "missing" } })]);
     expect(at("Projetos/nada/fundo", deep)).toMatchObject({ open: "Projetos", trouble: { why: "missing", name: "fundo", make: null } });
+  });
+
+  it("keeps what the service said of one it does not open, also for a folder inside it", () => {
+    const refused = (why: object) => read(...tree.folders, ["Projetos/cartazes", list([], { more: true, refused: { refusal: "folderRefused", ...why } })]);
+    for (const path of ["Projetos/cartazes", "Projetos/cartazes/fundo"]) {
+      expect(at(path, refused({ folderProblem: "cannotWork" }))).toMatchObject({ open: "Projetos", trouble: { why: "cannotWork" } });
+      expect(at(path, refused({ folderProblem: { raw: "later" } }))).toMatchObject({ open: "Projetos", trouble: { why: "unknown", refusal: "folderRefused" } });
+      expect(at(path, refused({ folderProblem: "notAllowed" }))).toMatchObject({ open: "Projetos", trouble: { why: "notAllowed" } });
+    }
   });
 
   it("waits for a list, and for the rest of it before it says that a folder is not there", () => {

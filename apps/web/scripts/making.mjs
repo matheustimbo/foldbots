@@ -259,7 +259,7 @@ export const making = [
   quick("x-cannot-start", chosen("Cartazes", "cartazes", async (page) => {
     await refuse(page, "folderRefused", { folderProblem: "cannotWork" });
     await make(page);
-    await says(page, /^O bot não conseguiu começar nesta pasta/);
+    await says(page, /^Um bot não pode começar nesta pasta agora/);
   })),
   quick("x-making", async (page) => {
     await fill(page, "Nuno", "Cartazes");
@@ -268,6 +268,25 @@ export const making = [
     await page.getByRole("button", { name: "Criando" }).waitFor();
   }),
   quick("x-new-folder-only", (page) => fill(page, "Nuno", "Cartazes"), "scenario=busy&abilities=makeBots"),
+  quick("x-new-folder-refused", async (page) => {
+    await fill(page, "Nuno", "Cartazes");
+    await refuse(page, "folderRefused", { folderProblem: "cannotWork" });
+    await make(page);
+    await says(page, /^Um bot não pode começar nesta pasta agora/);
+  }, "scenario=busy&abilities=makeBots"),
+  guided("x-home-while-made", "rest", async (page) => {
+    await service(page, () => globalThis.mock.service.hold("makeBot"));
+    await press(page, named("^Criar ", "Nuno"));
+    await page.getByRole("button", { name: "Criando" }).waitFor();
+    await press(page, "Voltar");
+    await page.getByRole("button", { name: "Acompanhar" }).waitFor();
+  }),
+  notice("x-not-dismissed", "devices=blue&placed=1", async (page) => {
+    await notMine(page);
+    await service(page, () => globalThis.mock.service.refuseNext("invalid", "noticeBots"));
+    await pressSeen(page, "Já resolvi, tirar o aviso");
+    await says(page, "O serviço não dispensou o aviso. Ele continua aqui.");
+  }),
   notice("x-waiting", "devices=blue&placed=1&moved=2", async (page) => {
     await strip(page);
     await press(page, "Mais 2 pastas");

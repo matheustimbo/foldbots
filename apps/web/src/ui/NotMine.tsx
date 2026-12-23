@@ -2,11 +2,10 @@
 import type { ChannelId, ClientId } from "@foldbots/client-contract";
 import type { ReactNode } from "react";
 import type { ClientState } from "../core/model.ts";
-import { ofAnother } from "../core/notices.ts";
+import { ofAnother, type HeldNotice } from "../core/notices.ts";
 import { t } from "../i18n/index.ts";
-import { Card } from "./Card.tsx";
+import { Card, Dots } from "./Card.tsx";
 import { channelOfBot } from "./channels.ts";
-import { useClient } from "./client-context.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { WaitingBehind, useBehind, type FolderNotices } from "./Notices.tsx";
 import { Page } from "./Page.tsx";
@@ -14,20 +13,20 @@ import { Plate } from "./Settings.tsx";
 import { useStill } from "./still.ts";
 import { displayName, isolate } from "./text.tsx";
 import { onDayAt, useNow } from "./time.ts";
-import { useToast } from "./toast.ts";
 
 export interface NotMineProps {
   state: ClientState;
   notices: FolderNotices;
+  /** The service was asked to dismiss them, and did not answer yet. */
+  solving: boolean;
+  onSolved: (held: readonly HeldNotice[]) => void;
   onBack: () => void;
   onDevice: (clientId: ClientId) => void;
   onTalk: (channelId: ChannelId) => void;
   notice: ReactNode;
 }
 
-export function NotMine({ state, notices: { held: all, own }, onBack, onDevice, onTalk, notice }: NotMineProps) {
-  const client = useClient();
-  const say = useToast();
+export function NotMine({ state, notices: { held: all, own }, solving, onSolved, onBack, onDevice, onTalk, notice }: NotMineProps) {
   const now = useNow();
   // What this device did itself is no news: the page is about what another did after that, once it is read.
   const others = ofAnother(all, state.clientId);
@@ -72,13 +71,10 @@ export function NotMine({ state, notices: { held: all, own }, onBack, onDevice, 
             ref={ref}
             type="button"
             className="main-button fb-text-strong"
-            onClick={(e) => {
-              if (!saw(e)) return;
-              client.noticeBots(held);
-              say(words.dismissed);
-              onBack();
-            }}
+            aria-disabled={solving || undefined}
+            onClick={(e) => !solving && saw(e) && onSolved(held)}
           >
+            {solving && <Dots />}
             {words.solved}
           </button>
         )

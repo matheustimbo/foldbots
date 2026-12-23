@@ -1,5 +1,5 @@
 // Making a bot, choosing its folder, and the notices of folders, as the client does them with the mock service.
-import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, FolderPath, Timestamp, type Ability, type Bot, type FolderProblem } from "@foldbots/client-contract";
+import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, FolderPath, Timestamp, type Ability, type Bot, type Channel, type FolderProblem } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { BENTO, scenario } from "../../mock/scenario.ts";
@@ -153,6 +153,45 @@ describe("a bot the owner makes", () => {
   });
 });
 
+describe("a bot that is there is never told as not made", () => {
+  /** The bot of the draft, as the state names it. */
+  const madeOf = ({ name, job, look }: { name: string; job: string; look: Bot["look"] }): Bot => ({ ...(scenario("away").bots[0] as Bot), botId: BotId("bot-nuno"), name, job, look });
+  const asked = async () => {
+    const kept = memory();
+    const first = await setup({ kept });
+    fill(first.client);
+    first.service.hold("makeBot");
+    first.client.makeBot(null);
+    await first.clock.settle();
+    first.client.stop();
+    const draft = first.state().draft;
+    if (draft === null) throw new Error("no draft");
+    const seed = { bots: [madeOf(draft)], channels: [{ ...(scenario("away").channels.find((c) => c.botIds.length === 1) as Channel), channelId: ChannelId("channel-nuno"), botIds: [BotId("bot-nuno")] }], messages: [], requests: [], away: null };
+    return { kept, seed };
+  };
+
+  it("by a service that went back to version 4, which cannot be asked", async () => {
+    const { kept, seed } = await asked();
+    const { service, state } = await setup({ kept, seed, options: { version: 4 } });
+    expect(service.received("makeBot")).toEqual([]);
+    expect(state()).toMatchObject({ draft: null, making: { status: "made", botId: "bot-nuno", channelId: "channel-nuno", folder: null } });
+    expect(kept.read()).toBeNull();
+  });
+
+  it("by one that forgot the command, and finds the name taken by that very bot", async () => {
+    const { kept, seed } = await asked();
+    const { service, state } = await setup({ kept, seed });
+    expect(service.received("makeBot")).toHaveLength(1);
+    expect(state().making).toMatchObject({ status: "made", botId: "bot-nuno" });
+  });
+
+  it("but another bot of that name is not it", async () => {
+    const { kept, seed } = await asked();
+    const { state } = await setup({ kept, seed: { ...seed, bots: seed.bots.map((b) => ({ ...b, job: "Contas" })) } });
+    expect(state().making).toMatchObject({ status: "failed", refusal: "nameTaken" });
+  });
+});
+
 describe("a service that offers less", () => {
   const V5 = ["readFolders", "makeBot", "readBotSettings", "noticeBots", "readFolderNotices", "readRemovedBotNotices", "readRemovedBots"];
   const use = async (options: MockOptions) => {
@@ -192,6 +231,32 @@ describe("a service that offers less", () => {
     expect(state().status).toBe("live");
   });
 
+  it("came to offer less while the answer was lost, and gives the kept answer: the bot was made", async () => {
+    const { client, clock, service, state } = await setup();
+    fill(client);
+    service.loseNextReply("makeBot");
+    client.makeBot(null);
+    await clock.settle();
+    service.offer([]);
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(state().bots.filter((b) => b.name === "Nuno")).toHaveLength(1);
+    expect(state().making).toMatchObject({ status: "made" });
+    const asked = service.commands.filter((c) => c.command.type === "makeBot");
+    expect(asked).toHaveLength(2);
+    expect(new Set(asked.map((c) => c.commandId)).size).toBe(1);
+  });
+
+  it("came to offer less before it was asked: it is the service that says no", async () => {
+    const { client, clock, service, state } = await setup();
+    fill(client);
+    service.dropConnections();
+    client.makeBot(null);
+    service.offer([]);
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(service.received("makeBot")).toHaveLength(1);
+    expect(state().making).toMatchObject({ status: "failed", refusal: "notOffered" });
+  });
+
   it("knows an ability of a later version for none of its own", async () => {
     const { state } = await setup({ options: { abilities: ["makeBots", { raw: "x-later" }] as Ability[] } });
     expect([...state().abilities]).toEqual(["makeBots"]);
@@ -213,6 +278,32 @@ describe("the folders", () => {
     client.showFolder("");
     await clock.settle();
     expect(state().folders.get("")?.folders.map((f) => f.name).slice(0, 2)).toEqual(["FoldBots", "Documentos"]);
+  });
+
+  it("of a list that was forgotten are not taken for the list, when a page of it comes late", async () => {
+    const { client, clock, service, state } = await setup({ seed: { moreFolders: Array.from({ length: 200 }, (_, i) => `Projetos/obra ${String(i).padStart(3, "0")}`) } });
+    const Projetos = FolderPath("Projetos");
+    client.showFolder(Projetos);
+    // The first page is there, and the second one on its way.
+    for (let i = 0; i < 50 && state().folders.get(Projetos) === undefined; i++) await Promise.resolve();
+    expect(state().folders.get(Projetos)).toMatchObject({ more: true });
+    client.forgetFolders();
+    await clock.settle();
+    const list = state().folders.get(Projetos);
+    expect(list).toMatchObject({ more: false, refused: null });
+    expect(new Set(list?.folders.map((f) => f.name)).size).toBe(209);
+    expect(service.received("readFolders").filter((c) => c.after === undefined)).toHaveLength(2);
+  });
+
+  it("of a list that was forgotten say nothing of the new one, when a page of it is refused late", async () => {
+    const { client, clock, service, state } = await setup({ seed: { moreFolders: Array.from({ length: 200 }, (_, i) => `Projetos/obra ${String(i).padStart(3, "0")}`) } });
+    const Projetos = FolderPath("Projetos");
+    client.showFolder(Projetos);
+    for (let i = 0; i < 50 && state().folders.get(Projetos) === undefined; i++) await Promise.resolve();
+    service.refuseNext("computerUnreachable", "readFolders");
+    client.forgetFolders();
+    await clock.settle();
+    expect(state().folders.get(Projetos)).toMatchObject({ more: false, refused: null });
   });
 
   it("say why one was not read, once, until they are asked for again", async () => {
@@ -296,11 +387,20 @@ describe("the notices of folders", () => {
     expect(ofAnother(folderNotices(state()), state().clientId).map((h) => h.notice.noticeId)).toEqual(["n3"]);
   });
 
-  it("stand in one line with the devices that came in, by when they happened", async () => {
+  it("never hold back a device that came in, which can be the owner's only alarm", async () => {
     const { service, clock, state } = await setup({ seed: { notices: { [BENTO]: [notice("n1", "festa", "2020-01-01T10:00:00Z")] } } });
     service.letIn("Celular novo", null);
     await clock.settle();
-    expect(noticeQueue(state(), newcomers(state())).map((n) => n.kind)).toEqual(["folder", "device"]);
+    expect(noticeQueue(state(), newcomers(state())).map((n) => n.kind)).toEqual(["device", "folder"]);
+  });
+
+  it("this device cannot dismiss stand behind all that it can", async () => {
+    const { service, clock, state } = await setup({
+      seed: { notices: { [BENTO]: [notice("n1", "festa", "2020-01-01T10:00:00Z", THIS_CLIENT), notice("n2", "fotos", "2020-01-02T10:00:00Z")], "bot-coral": [notice("n3", "contas", "2020-01-03T10:00:00Z")] } },
+    });
+    service.letIn("Celular novo", null);
+    await clock.settle();
+    expect(noticeQueue(state(), newcomers(state())).map((n) => (n.kind === "folder" ? n.held.map((h) => h.notice.noticeId) : n.kind))).toEqual(["device", ["n3"], ["n1"]]);
   });
 
   it("of removed bots come too, page after page, for bots removed long ago", async () => {

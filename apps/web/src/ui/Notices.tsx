@@ -1,5 +1,5 @@
 // What another device did, until the owner says that they know it: a device that came in, or bots put in folders of
-// theirs. One at a time, the oldest first, in a strip over the list, and over the conversation when that has the whole
+// theirs. One at a time, in the order of `noticeQueue`, in a strip over the list, and over the conversation when that has the whole
 // screen. That it was answered leaves every device, and cannot be taken back.
 import type { BotId, ClientId } from "@foldbots/client-contract";
 import { useEffect, useId, useMemo, useState } from "react";

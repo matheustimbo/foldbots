@@ -20,7 +20,7 @@ import { BotReactionsContext } from "./reactions.ts";
 import { ClosedLetter, EndedLetter, Letter, StoppedLetter, answerTo, onlyQuestion, readOf, type WordsField } from "./Letter.tsx";
 import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
 import { MemoryContext } from "./memory.ts";
-import { scrollTo, scrolledPerhapsByOwner } from "./scroll.ts";
+import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
 import { activityText, endedText, failedText, refusalText } from "./words.ts";
@@ -428,6 +428,8 @@ function useLog(
   const atEnd = useRef(true);
   /** How far the owner had scrolled when it was last asked. */
   const scrolledBefore = useRef(0);
+  /** The same, with only what is theirs for sure. */
+  const surelyBefore = useRef(0);
   /** They scrolled, and the browser did not say so yet. */
   const toHear = useRef(false);
   const place = useRef(NOWHERE);
@@ -471,9 +473,11 @@ function useLog(
   const isAtEnd = (log: HTMLElement) => log.scrollHeight - log.scrollTop - log.clientHeight <= END_SLACK;
   /** Whether the owner scrolled since it was last asked. Only that takes them from the end: text that grows does not. */
   const heedScroll = (log: HTMLElement) => {
-    const now = scrolledPerhapsByOwner(log);
-    const by = now - scrolledBefore.current;
-    scrolledBefore.current = now;
+    const [perhaps, surely] = [scrolledPerhapsByOwner(log), scrolledByOwner(log)];
+    // A font that comes while the letters are read takes back some of the text, and with it some of the scroll.
+    const by = place.current.answerable ? perhaps - scrolledBefore.current : surely - surelyBefore.current;
+    scrolledBefore.current = perhaps;
+    surelyBefore.current = surely;
     if (by === 0) return false;
     opening.current = null;
     if (isAtEnd(log)) atEnd.current = true;
@@ -565,6 +569,7 @@ function useLog(
       yields.current = true; // the sign goes, and the log has its room
       scrollTo(log, log.scrollHeight);
       scrolledBefore.current = scrolledPerhapsByOwner(log);
+      surelyBefore.current = scrolledByOwner(log);
       remember(log);
       sayNews();
       // The sign they pressed is gone.
