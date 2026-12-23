@@ -1,7 +1,7 @@
 // The app's words for what the contract leaves open: a value this build does not know has its own
 // sentence, and never borrows another's.
 import type { AwayNotice, BotActivity, ClientId, CloseReason, Message, RequestReply, RequestSummary } from "@foldbots/client-contract";
-import type { EndedRequest, Refusal } from "../core/model.ts";
+import type { EndedRequest, Entry, Refusal } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { inFull } from "./text.tsx";
 
@@ -11,6 +11,22 @@ export const refusalText = (refusal: Refusal): string => (typeof refusal === "st
 
 /** Why the service keeps closing the connection, when the owner can do something about it. */
 export const closedText = (reason: CloseReason | null): string | null => (reason === "tooManyConnections" ? t.app[reason] : null);
+
+/** What the page says of this device. A reason this build does not know leaves it as one that was never authorised. */
+export function entryText(entry: Entry): string {
+  switch (entry.step) {
+    case "pairing":
+    case "alreadyIn":
+      return t.entry[entry.step];
+    case "paired":
+      return t.entry.paired(entry.name);
+    case "refused": {
+      const { why, lostText } = entry;
+      const text = t.entry.refused[typeof why === "string" ? why : "notPaired"];
+      return lostText ? `${text} ${t.entry.lostText}` : text;
+    }
+  }
+}
 
 /** What a message that stopped before its end says under it. */
 export const failedText = ({ failure }: Message): string => (typeof failure === "string" ? `${t.conversation.failed} ${t.conversation.failedWhy[failure]}` : t.conversation.failed);

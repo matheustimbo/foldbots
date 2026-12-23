@@ -19,15 +19,32 @@ import {
   type CloseReason,
   type Command,
   type CommandEnvelope,
+  type EntryRefusal,
   type MessageId,
   type QuestionReply,
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, initialState, offeredAnswers, received, refused, sent, type Approving, type ClientState, type Outgoing, type Refusing } from "./model.ts";
+import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentMessage, initialState, offeredAnswers, received, refused, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
+import { judgePair, judgeSession, pairBody, sessionBody, type Door, type DoorAnswer, type Link, type Verdict } from "./entry.ts";
 import type { Connection, Transport } from "./transport.ts";
 
+/** What the client gets this device in with. */
+export interface EntryOptions {
+  readonly door: Door;
+  /** The key it offers on every connection. */
+  readonly key: string;
+  /** What this device calls itself. */
+  readonly name: string;
+  /** The link the page was opened by. The client forgets its code as soon as it is of no more use. */
+  readonly link: Link | null;
+  /** Runs one at a time what several tabs of this browser may do at once. */
+  readonly inTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+}
+
 export interface ClientOptions {
+  /** Without it the client opens the socket and asks nothing before. */
+  readonly entry?: EntryOptions;
   /** Makes the id of each new command: random, 22 characters or more. */
   readonly newCommandId?: () => CommandId;
   /** Runs `run` after `ms` and returns a cancel function. */
@@ -70,6 +87,8 @@ export const REQUEST_READS = 4;
  * shorter than it takes to read what the next request asks.
  */
 export const ANSWER_GUARD_MS = 1_000;
+/** How long the page says that this device got in before it shows the space. */
+export const ENTRY_SAID_MS = 3_000;
 /** Events that arrive together reach the screen together, at most this often. */
 const PUBLISH_MS = 50;
 
@@ -95,7 +114,15 @@ export class FoldClient {
   // The connection. `#generation` grows with each one and each loss, so a stale one's callbacks do nothing.
   #generation = 0;
   #connection: Connection | null = null;
-  /** Gives up a connection still being made. */
+  readonly #entry: EntryOptions | null;
+  /** The link that opened the page, while it may still be of use. `sent`: a request with it went out. */
+  #link: (Link & { readonly sent: boolean }) | null;
+  /** The service is asked about this device before the next connection: at the start, and after one that never opened. */
+  #asks = true;
+  /** Runs while the page says that this device got in. */
+  #saying: Cancel | null = null;
+  readonly #unsent = new Set<() => boolean>();
+  /** Gives up a connection still being made, or a question to the door. */
   #connecting: AbortController | null = null;
   #welcomed = false;
   #attempt = 0;
@@ -142,6 +169,8 @@ export class FoldClient {
     this.#newCommandId = options.newCommandId ?? (() => CommandId(crypto.randomUUID()));
     this.#setTimer = options.setTimer ?? defaultTimer;
     this.#random = options.random ?? Math.random;
+    this.#entry = options.entry ?? null;
+    this.#link = options.entry?.link ? { ...options.entry.link, sent: false } : null;
   }
 
   readonly getState = (): ClientState => this.#state;
@@ -154,6 +183,7 @@ export class FoldClient {
   start(): void {
     if (this.#running) return;
     this.#running = true;
+    this.#asks = true;
     this.#connect();
   }
 
@@ -164,8 +194,16 @@ export class FoldClient {
     this.#refill = null;
     this.#publishing?.();
     this.#publishing = null;
+    this.#saying?.();
+    this.#saying = null;
     this.#justAnswered?.cancel();
     this.#justAnswered = null;
+  }
+
+  /** `check` says whether the page holds something the owner wrote and did not send. Returns the release. */
+  holdsUnsent(check: () => boolean): () => void {
+    this.#unsent.add(check);
+    return () => this.#unsent.delete(check);
   }
 
   // What the screen shows
@@ -434,9 +472,93 @@ export class FoldClient {
   // The connection
 
   #connect(): void {
-    const generation = ++this.#generation;
-    const current = () => this.#running && generation === this.#generation;
+    this.#generation++;
     this.#set({ ...this.#state, status: "connecting" });
+    if (this.#entry !== null && this.#asks) void this.#enter(this.#entry);
+    else this.#open();
+  }
+
+  /** Asks the service about this device, and opens the socket unless it says that the device is not authorised. */
+  async #enter(entry: EntryOptions): Promise<void> {
+    const generation = this.#generation;
+    const current = () => this.#running && generation === this.#generation;
+    const knock = async () => (current() ? this.#knock(entry, current) : null);
+    const { inTurn } = entry;
+    const next = await (this.#link === null || inTurn === undefined ? knock() : inTurn(knock));
+    if (next === null || !current()) return;
+    if (next === "open") this.#open();
+    else if (next === "again") this.#lost();
+    else this.#shutOut(next.why);
+  }
+
+  /** What comes next: the socket, the same questions after a wait, or nothing more. Null once the connection is not `current`. */
+  async #knock({ door, key, name }: EntryOptions, current: () => boolean): Promise<"open" | "again" | Extract<Verdict, { is: "refused" }> | null> {
+    const session = judgeSession(await this.#ask(door, "/session", sessionBody(key)));
+    if (!current()) return null;
+    const link = this.#link;
+    if (link === null) return session.is === "refused" ? session : "open"; // what is not known here, the socket finds out
+    // Used now, it could be spent on a device that is in already.
+    if (session.is === "unknown") return "again";
+    if (session.is !== "refused") {
+      this.#link = null;
+      if (session.is === "in") this.#say(link.sent ? { step: "paired", name } : { step: "alreadyIn" });
+      return "open";
+    }
+    const body = pairBody(link, key, name);
+    if (body === null) {
+      this.#link = null;
+      return { is: "refused", why: "linkUnknown" };
+    }
+    this.#link = { ...link, sent: true };
+    this.#set({ ...this.#state, entry: { step: "pairing" } });
+    const paired = judgePair(await this.#ask(door, "/pair", body));
+    if (!current()) return null;
+    if (paired.is === "refused" || paired.is === "in") this.#link = null;
+    if (paired.is === "refused") return paired;
+    if (paired.is === "in") {
+      this.#say({ step: "paired", name });
+      return "open";
+    }
+    this.#set({ ...this.#state, entry: null });
+    return "again";
+  }
+
+  /** What the door answers. Null when nothing came in time. */
+  async #ask(door: Door, path: "/session" | "/pair", body: string): Promise<DoorAnswer | null> {
+    const asking = new AbortController();
+    this.#connecting = asking;
+    const cancel = this.#timer(() => asking.abort(), CONNECT_TIMEOUT_MS);
+    try {
+      return await door.post(path, body, asking.signal);
+    } catch {
+      return null;
+    } finally {
+      cancel();
+    }
+  }
+
+  /** Says for a moment that this device got in, while the space comes. */
+  #say(entry: Entry): void {
+    this.#set({ ...this.#state, entry });
+    this.#saying = this.#setTimer(() => {
+      this.#saying = null;
+      this.#set({ ...this.#state, entry: null });
+    }, ENTRY_SAID_MS);
+  }
+
+  /** This device is not authorised, or no longer: drops all this client holds of the space, and stops. */
+  #shutOut(why: EntryRefusal): void {
+    const lostText = hasUnsentMessage(this.#state) || [...this.#unsent].some((check) => check());
+    this.stop();
+    this.#link = null;
+    for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#marked, this.#toMark]) held.clear();
+    this.#state = shutOut(why, lostText); // `#set` would take a request that is gone for one that was answered
+    this.#publish();
+  }
+
+  #open(): void {
+    const generation = this.#generation;
+    const current = () => this.#running && generation === this.#generation;
     this.#connectionTimer = this.#timer(() => this.#lost(), CONNECT_TIMEOUT_MS);
     this.#connecting = new AbortController();
     this.#transport
@@ -461,6 +583,7 @@ export class FoldClient {
           this.#connectionTimer = null;
           this.#connecting = null;
           this.#connection = connection;
+          this.#asks = false;
           this.#heard();
           this.#make({ type: "hello", contractVersion: CONTRACT_VERSION });
         },
@@ -596,6 +719,11 @@ export class FoldClient {
 
   #lost(said = "", unheard = false): void {
     const reason = closeReason(said);
+    if (reason === "deviceRemoved") {
+      this.#shutOut(reason);
+      return;
+    }
+    if (this.#connection === null) this.#asks = true;
     const silent = unheard || reason === "silent";
     // A connection cut for silence was not good because it lasted: the same slow frame would cut
     // the next one too, as soon and for ever. It was if a ping was answered on it in time.

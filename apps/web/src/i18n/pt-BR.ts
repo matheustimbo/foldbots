@@ -1,7 +1,13 @@
-import type { AwayKind, BotActivity, CommandRejection, FailureReason, RequestAnswer, RequestKind } from "@foldbots/client-contract";
+import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReason, RequestAnswer, RequestKind } from "@foldbots/client-contract";
 
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, other)}`;
+
+/**
+ * How the owner makes a link on the computer. The service runs as one of several programs, so no name is said:
+ * each takes its own command with one more word. It is a way and not the only one.
+ */
+const makeLink = "Para gerar um link no computador do FoldBots, repita o comando que inicia o serviço com a palavra pair no fim.";
 
 /** The values of an open enum that this build knows. A new one does not compile until it has its words. */
 type Known<T> = Extract<T, string>;
@@ -15,7 +21,7 @@ export const ptBR = {
   locale: "pt-BR",
   app: {
     connecting: "Conectando ao FoldBots…",
-    unreachable: "Não foi possível falar com o serviço. Tentando de novo…",
+    unreachable: "Não foi possível falar com o serviço. Tentando de novo… Veja se o computador do FoldBots está ligado e, se você está em outro aparelho, se o Tailscale está ativo nele.",
     reconnecting: "Sem conexão. Tentando de novo…",
     tooManyConnections: "O serviço já tem todas as conexões que aceita. Feche outra aba do FoldBots. Tentando de novo…",
     /** Before the owner tries: what stopped, what to do, and that it takes no message. */
@@ -24,6 +30,31 @@ export const ptBR = {
     outdated: "Esta versão do FoldBots ficou antiga para o serviço. Recarregue a página para usar a nova.",
     reload: "Recarregar",
     noAddress: "Esta instalação não diz onde está o serviço do FoldBots.",
+  },
+  /** What the page says of this device instead of the space. */
+  entry: {
+    pairing: "Autorizando este aparelho…",
+    paired: (name: string) => `Pronto. Este aparelho foi autorizado como ${name}.`,
+    alreadyIn: "Este aparelho já estava autorizado. O link não foi gasto.",
+    refused: {
+      notPaired: `Este aparelho ainda não foi autorizado. Abra aqui um link de autorização. ${makeLink}`,
+      linkUnknown: "Este link não vale. Copie o link inteiro, ou gere outro e abra aqui.",
+      linkUsed:
+        "Este link já foi usado. Se não foi você, outro aparelho entrou com ele. No computador do FoldBots, repita o comando que inicia o serviço com a palavra devices no fim para ver os aparelhos, e com remove e o id para remover o que você não reconhecer. Para autorizar este aparelho, gere outro link.",
+      linkExpired: "Este link não vale mais. Ele venceu ou deu lugar a um mais novo. Gere outro e abra aqui.",
+      tooManyDevices: "Já há 32 aparelhos autorizados. Remova um e abra o link de novo.",
+      tooManyAttempts: "Muitas tentativas. Espere um minuto e abra o link de novo.",
+      invalid: `O serviço não entendeu o pedido deste aparelho, que segue sem autorização. Recarregue a página e abra um link novo. ${makeLink}`,
+      deviceRemoved: `Este aparelho foi removido. Para voltar, abra aqui um link novo. ${makeLink}`,
+      deviceExpired: `Este aparelho ficou 90 dias sem uso e precisa ser autorizado de novo. Abra aqui um link novo. ${makeLink}`,
+    } satisfies Record<Known<EntryRefusal>, string>,
+    /** After one of these, when the page held something. */
+    lostText: "O que você escreveu e não enviou se perdeu.",
+  },
+  /** What this device calls itself in the list of devices, at most 40 characters. */
+  device: {
+    named: (browser: string, system: string) => `${browser} no ${system}`,
+    browser: "Navegador",
   },
   time: {
     now: "agora",

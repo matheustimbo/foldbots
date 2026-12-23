@@ -1,10 +1,10 @@
 // The shell. A phone shows the home or one conversation. From 600 px the list and the conversation
 // stand side by side, from 840 the places go to the side, and from 1200 a third column says who the
 // owner talks to. The open conversation lives in the URL hash (#/c/<channel id>).
-import { useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ChannelId } from "@foldbots/client-contract";
 import { t } from "../i18n/index.ts";
-import { useClientState } from "./client-context.ts";
+import { useClient, useClientPart, useClientState } from "./client-context.ts";
 import { Confirm } from "./Confirm.tsx";
 import { Conversation } from "./Conversation.tsx";
 import { EmptySide } from "./EmptySide.tsx";
@@ -13,7 +13,7 @@ import { MemoryContext, hasUnsent, newMemory } from "./memory.ts";
 import { Panel } from "./Panel.tsx";
 import { useStateReactions } from "./reactions.ts";
 import { forDisplay } from "./text.tsx";
-import { closedText } from "./words.ts";
+import { closedText, entryText } from "./words.ts";
 
 /** The least width of each layout after the phone's, as in app.css. */
 const HALVES = "(min-width: 600px)";
@@ -97,6 +97,26 @@ const reloadPage = () => window.location.reload();
 export const NoAddress = () => <Splash text={t.app.noAddress} />;
 
 export function App() {
+  const entry = useClientPart((s) => s.entry);
+  const status = useClientPart((s) => s.status);
+  const closed = useClientPart((s) => s.closed);
+  const hasSpace = useClientPart((s) => s.space !== null);
+  const isOut = entry?.step === "refused";
+  useEffect(() => {
+    // The address names a conversation of the space.
+    if (isOut && window.location.hash !== "") window.history.replaceState(null, "", address(null));
+  }, [isOut]);
+  if (entry !== null) return <Splash text={entryText(entry)} />;
+  if (!hasSpace) {
+    if (status === "outdated") return <Splash text={t.app.outdated} reload />;
+    return <Splash text={closedText(closed) ?? (status === "offline" ? t.app.unreachable : t.app.connecting)} />;
+  }
+  return <Space />;
+}
+
+/** The space, and all that the page remembers of it: that goes with this when the device is shut out. */
+function Space() {
+  const client = useClient();
   const raw = useClientState();
   const state = useMemo(() => forDisplay(raw, t.bot.unnamed), [raw]);
   useStateReactions(raw);
@@ -106,13 +126,17 @@ export function App() {
   const route = useRoute();
   const [home, setHome] = useState(freshHome);
   const [memory] = useState(newMemory);
+  useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client.getState())), [client, memory]);
+  useEffect(
+    () =>
+      client.subscribe(() => {
+        // React holds the last field in focus until the focus leaves it, and through it all that was on screen.
+        if (client.getState().space === null && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      }),
+    [client],
+  );
 
   const closed = closedText(state.closed);
-  if (state.space === null) {
-    if (state.status === "outdated") return <Splash text={t.app.outdated} reload />;
-    return <Splash text={closed ?? (state.status === "offline" ? t.app.unreachable : t.app.connecting)} />;
-  }
-
   const channel = route === null ? undefined : state.channels.find((c) => c.channelId === route);
   const banner = state.status !== "live" && (
     <div className="notice connection-banner fb-text-hint">

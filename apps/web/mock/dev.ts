@@ -2,14 +2,83 @@
 // the return after time away. `?refuse=<reason>` makes the service reject the owner's first
 // message or answer with that reason. `?full` starts with the space full. `?offline` loses the connection
 // a moment after the page has the space. `?brief` makes the notice of what happened as short as it gets.
+// `?entry=<name>` is how this device stands at the door, one of `ENTRIES` below. Those of a link go with the
+// address of one, `/pair?entry=<name>#CCCCCCCCCCCCCCCCCCCCCC`: 22 times the letter C.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
 import { decodeCommandRejection } from "@foldbots/client-contract";
+import type { Door } from "../src/core/entry.ts";
 import type { Transport } from "../src/core/transport.ts";
+import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
 import { MockService } from "./service.ts";
 
-export function mockTransport(params: URLSearchParams): Transport {
+/** How each one readies the door, and the browser when it is not one that is in. */
+const ENTRIES: Readonly<Record<string, (door: MockDoor, key: string, service: MockService) => MockBrowser | undefined>> = {
+  notPaired: (door) => door.browser(),
+  deviceExpired: (door, key) => left(door, key, "deviceExpired"),
+  deviceRemoved: (door, key) => left(door, key, "deviceRemoved"),
+  /** A moment after the page has the space. */
+  removedLater: (door, _, service) => {
+    setTimeout(() => {
+      door.leave("deviceRemoved");
+      service.dropConnections("deviceRemoved");
+    }, 1500);
+    return undefined;
+  },
+  link: (door) => {
+    door.link();
+    return door.browser();
+  },
+  /** The service never answers it. */
+  linkPending: (door) => {
+    door.link();
+    door.holdNext("/pair");
+    return door.browser();
+  },
+  alreadyIn: (door) => {
+    door.link();
+    return undefined;
+  },
+  linkUnknown: (door) => door.browser(),
+  linkExpired: (door) => {
+    door.link();
+    door.endLinks();
+    return door.browser();
+  },
+  linkUsed: (door) => {
+    door.link();
+    void door.browser().post("/pair", JSON.stringify({ code: MOCK_CODE, name: "Outro aparelho", key: "o".repeat(22) }), new AbortController().signal);
+    return door.browser();
+  },
+  tooManyDevices: (door) => {
+    door.link();
+    door.full = true;
+    return door.browser();
+  },
+  tooManyAttempts: (door) => {
+    door.guessed = true;
+    return door.browser();
+  },
+  /** A service with no door, as one before version 4. */
+  older: (door) => {
+    door.answersOnly({ status: 404, body: "" });
+    return undefined;
+  },
+  unreachable: (door, _, service) => {
+    service.refuseConnections(true);
+    door.answersOnly(null);
+    return undefined;
+  },
+};
+
+function left(door: MockDoor, key: string, why: "deviceRemoved" | "deviceExpired"): MockBrowser {
+  const browser = door.browser(key);
+  door.leave(why);
+  return browser;
+}
+
+export function mockService(params: URLSearchParams, key: string): { transport: Transport; door: Door } {
   const seed = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const service = new MockService({ ...seed, away });
@@ -23,6 +92,8 @@ export function mockTransport(params: URLSearchParams): Transport {
       service.dropConnections();
     }, 400);
   }
-  Object.assign(window, { mock: { service, request } });
-  return service.transport;
+  const door = new MockDoor();
+  const browser = ENTRIES[params.get("entry") ?? ""]?.(door, key, service) ?? door.browser(key);
+  Object.assign(window, { mock: { service, door, request } });
+  return { transport: service.transport, door: browser };
 }

@@ -12,18 +12,21 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it shows neither the devices nor their links yet. It works with a service on version 3, which is what there is, and also with a service on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it does not show the devices yet, nor make a link. It also works with a service on version 3, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
-| `mock/` | The in-memory service and its scenarios, behind the same seam and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
+| `mock/` | The in-memory service, its door (`door.ts`) and its scenarios, behind the same seams and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
 
 On the mock, `?scenario=ordinary` shows the ordinary return, `?scenario=requests` one request of
 each kind and a channel with two bots, `?scenario=busy` many conversations of every kind and channels of two
 to six bots, `?scenario=pair` two requests of one bot, `?scenario=hostile`
 bots that choose hostile text (an unbroken run, a very long request, a bidi override, invisible
 characters in names), `?full` a full space, `?offline` a lost connection, and `?refuse=<reason>` makes the service refuse the owner's first message or
-answer (`busy`, `invalid`, ...). The page has the service at `window.mock.service`, and `window.mock.request`
+answer (`busy`, `invalid`, ...). `?entry=<name>` is how the device stands at the door: `notPaired`,
+`deviceRemoved`, `deviceExpired`, `removedLater`, `older` and `unreachable`, and at `/pair?entry=<name>#` with 22 times
+the letter C after it, `link`, `linkPending`, `alreadyIn`, `linkUsed`, `linkExpired`, `linkUnknown`,
+`tooManyDevices` and `tooManyAttempts`. The page has the service at `window.mock.service`, its door at `window.mock.door`, and `window.mock.request`
 to build one: `scripts/moving.mjs` makes requests arrive and end with them while it clicks.
 
 ## Layout and themes
@@ -153,8 +156,29 @@ The contract says it (`crates/client-contract/src/connection.rs`): the app offer
 WebSocket subprotocol, and the service gives that key one `clientId` on every connection. The app
 draws the key the first time it opens in a browser and keeps it in `localStorage`. The tabs of one
 browser are one client, and the service takes 8 connections of one client. A browser that keeps
-nothing is a new client on each load. The key is an identity and not a login: the service has none
-yet.
+nothing is a new client on each load. The key is an identity and not a login. The login is a cookie that
+the service gives the browser when the owner authorises it, which no script can read
+(`crates/client-contract/src/entry.rs`). It counts only beside the key it was given for.
+
+**Before it connects, the page asks the service whether this device is in** (`POST /session`): on each load, and
+again after a connection that failed before it opened. A browser says nothing of a refused upgrade, and this does.
+
+| The answer | What the page takes it for |
+|---|---|
+| 204 | The device is in. It connects |
+| 401 | The device is not in, and the reason says why: never authorised, removed, or 90 days without use. It opens no connection and asks no more. A reason it does not know, or none it can read, is "never authorised" |
+| 404 | A service from before this door. It connects, as it always did |
+| Anything else, or no answer | It cannot tell. It connects, and what the connection hears is what the page says. It never asks for a new link |
+
+An address `/pair#<code>` is a link that authorises one device, once. The page takes the code out of the address
+and of the history entry before it does anything else, and holds it in memory until the service answered. It is sent
+in the body of one request, `POST /pair`, and again only when no answer came, or one that says nothing of the link. A browser that is in already does not use the link. While
+the page cannot tell whether it is, it waits and keeps the link. Tabs that open links at once take turns, by the
+browser's own lock (`navigator.locks`), which a browser gives only on `https:` and on the computer itself.
+
+When the service ends the connection because the device was removed, or answers 401, the page drops all it held of
+the space, from memory, the screen and the address, and connects no more until it is loaded again. What was written
+and not sent goes with it, and the page says so.
 
 The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
 answers with a content policy that lets nothing inline run and nothing load from another origin: a

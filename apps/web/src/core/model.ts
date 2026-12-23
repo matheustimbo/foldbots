@@ -18,6 +18,7 @@ import {
   type CommandRejection,
   type EndedRequest as EndedAsRead,
   type EndedRequestsRead,
+  type EntryRefusal,
   type Event,
   type Message,
   type MessageId,
@@ -104,8 +105,20 @@ export interface Owed {
   readonly pages: ReadonlySet<ChannelId>;
 }
 
+/** What the page has to say of this device at the service's door, in place of the space. */
+export type Entry =
+  | { readonly step: "pairing" }
+  /** A link let it in just now, by this name. */
+  | { readonly step: "paired"; readonly name: string }
+  /** It was authorised before it opened a link, which stays unused. */
+  | { readonly step: "alreadyIn" }
+  /** Nothing more is asked until the page loads again. `lostText`: the owner had written something that was not sent. */
+  | { readonly step: "refused"; readonly why: EntryRefusal; readonly lostText: boolean };
+
 export interface ClientState {
   readonly status: ConnectionStatus;
+  /** Null when there is nothing to say: the device is in, or the service did not say that it is not. */
+  readonly entry: Entry | null;
   readonly clientId: ClientId | null;
   /** The contract version the service speaks. Null until it says. */
   readonly serviceVersion: number | null;
@@ -155,6 +168,7 @@ export const TEXT_MAX = 16_384;
 
 export const initialState: ClientState = {
   status: "connecting",
+  entry: null,
   clientId: null,
   serviceVersion: null,
   closed: null,
@@ -249,6 +263,9 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
   status: state.status === "outdated" ? "outdated" : "offline",
   pending: only(state.pending, (_, command) => !isRead(command)),
 });
+
+/** This device is not authorised: nothing of the space stays. */
+export const shutOut = (why: EntryRefusal, lostText: boolean): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText } });
 
 /** A command is over, with no effect. */
 export function refused(state: ClientState, commandId: CommandId, refusal: Refusal): ClientState {
@@ -670,6 +687,9 @@ export function outgoingTexts(state: ClientState, channelId: ChannelId): Outgoin
   }
   return [...texts.values()];
 }
+
+/** Whether a message of the owner's was not taken by the service, as far as this client knows. */
+export const hasUnsentMessage = ({ outgoing }: ClientState): boolean => outgoing.some(({ status }) => status !== "accepted");
 
 /** The messages to show for a channel: the history held, under what is still being read again. */
 export function shownHistory(state: ClientState, channelId: ChannelId): History | undefined {
