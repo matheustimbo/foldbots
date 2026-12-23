@@ -110,14 +110,24 @@
 //!
 //! | The service has | The computer has it | What happens |
 //! |---|---|---|
-//! | The bot | `Held`, `Changing` or `Leaving` | `keep` |
+//! | The bot | `Held` or `Changing` | `keep` |
 //! | The bot | `Kept` | Nothing |
+//! | The bot | `Leaving` | `take back`, which brings it back: the computer keeps none on the way out |
 //! | The bot | `Undoing`, or not at all | A line on the standard error. The bot stays, and cannot work |
-//! | A wish with no result | In any way, or not at all | It is asked again |
-//! | A wish that is off | In any way, or not at all | `take back` |
+//! | A wish with no result | In any way, or not at all | It is asked again. A computer that has the bot and does not make it ([`computer::NotMade::IsThere`]) ends the wish, and what it has is then in the rows of "nothing" |
+//! | A wish that is off | `Held` or `Undoing`, or not at all | `take back`, and the wish is forgotten |
+//! | A wish that is off | `Kept`, `Changing` or `Leaving` | The wish is forgotten, and the rows of "nothing" hold |
 //! | Nothing | `Held` | `take back` |
-//! | Nothing | `Kept`, `Changing` or `Leaving` | `stop`, and a line on the standard error. **Nobody deletes it**: an old copy of the store may have come back |
+//! | Nothing | `Kept` or `Leaving` | `stop`, and a line on the standard error. **Nobody deletes it**: an old copy of the store may have come back |
+//! | Nothing | `Changing` | `keep`, and then `stop` and its line: the computer stops none with a change still open |
 //! | Nothing | `Undoing` | Nothing |
+//!
+//! The service asks for nothing that the computer refuses in that state ([`computer`] has that table). A
+//! refusal all the same is told on the standard error as one.
+//!
+//! What the two have is compared by the bot's id alone. The generation goes with every question, and every bot
+//! is in its first, because none moves to another folder yet. No test holds what happens when the two have
+//! another one each: the slice that changes a bot's folder (slice 9 of the bots from the app) is to hold it.
 //!
 //! No frame and no line of this service holds a folder's real path. The computer gives the one from the
 //! owner's home on, and an answer with another is no answer.

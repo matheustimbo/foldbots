@@ -406,7 +406,6 @@ async fn a_refusal_of_the_computer_is_told_whole_and_nothing_is_made() {
             rejected(Why::LoginMayNotPublish),
         ),
         (NotMade::Full, rejected(Why::ComputerFull)),
-        (NotMade::DoesNotRun, folder(FolderProblem::CannotWork, None)),
     ] {
         tower.refuses(why);
         assert_eq!(make(&mut client, "Pipa", fresh("a")).await, answer);
@@ -920,25 +919,65 @@ async fn a_bot_asked_for_before_its_device_was_removed_is_made_and_says_who_aske
 
 // ---------- when the two meet again ----------
 
-/// The rows of the table with a bot in the space.
+/// The rows of the table with a bot in the space. A bot on the way out comes back by `take back`: the
+/// computer refuses to keep that one.
 #[tokio::test]
 async fn a_bot_of_the_space_is_kept_whatever_state_the_computer_has_it_in() {
-    for state in [State::Held, State::Changing, State::Leaving] {
+    let (keep, back) = (
+        Question::Keep as fn(_) -> _,
+        Question::TakeBack as fn(_) -> _,
+    );
+    for (state, asks) in [
+        (State::Held, keep),
+        (State::Changing, keep),
+        (State::Leaving, back),
+    ] {
         let tower = Tower::default();
         let world = world(&tower).await;
         let mut client = world.client("web").await;
         let bot = made(make(&mut client, "Pipa", fresh("a")).await).bot_id;
-        let keep = Question::Keep(bot.clone());
-        tower.until_asked(&keep, 1).await;
+        tower.until_asked(&keep(bot.clone()), 1).await;
         tower.go();
         tower.put(&bot.0, state);
+        let before = tower.asked().len();
         tower.come();
-        tower.until_asked(&keep, 2).await;
+        let asked = tower.until(|asked| asked.len() >= before + 2).await;
+        assert_eq!(asked[before..], [Question::List, asks(bot.clone())]);
         assert_eq!(states(&tower), [(bot, State::Kept)], "{state:?}");
     }
 }
 
-/// The rows with nothing in the space. What the computer keeps is stopped, and nobody deletes it.
+/// The computer is undoing the bot, or removes it for good, and brings it back for nobody. The space keeps
+/// it, and the owner decides.
+#[tokio::test]
+async fn a_bot_the_computer_does_not_bring_back_stays_in_the_space() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let undoing = made(make(&mut client, "Pipa", fresh("a")).await).bot_id;
+    let removed = made(make(&mut client, "Bento", fresh("b")).await).bot_id;
+    for bot in [&undoing, &removed] {
+        tower.until_asked(&Question::Keep(bot.clone()), 1).await;
+    }
+    tower.go();
+    tower.alter(&undoing, |bot| bot.state = State::Undoing);
+    tower.alter(&removed, |bot| {
+        (bot.state, bot.forgetting) = (State::Leaving, true);
+    });
+    let before = tower.asked().len();
+    tower.come();
+    let asked = tower.until(|asked| asked.len() >= before + 2).await;
+    let back = Question::TakeBack(removed.clone());
+    assert_eq!(asked[before..], [Question::List, back]);
+    let mut left = states(&tower);
+    left.sort_by_key(|(bot, _)| *bot != undoing);
+    let stays = [(undoing, State::Undoing), (removed, State::Leaving)];
+    assert_eq!(left, stays);
+    assert_eq!(client.state().await.bots.len(), 2);
+}
+
+/// The rows with nothing in the space. What the computer keeps is stopped, and nobody deletes it. One on
+/// the way to other places is kept first: the computer does not stop it before that.
 #[tokio::test]
 async fn a_bot_the_space_does_not_have_is_taken_back_or_stopped_and_never_deleted() {
     let tower = Tower::default();
@@ -958,12 +997,60 @@ async fn a_bot_the_space_does_not_have_is_taken_back_or_stopped_and_never_delete
     }
     let undo = Question::TakeBack(named("held"));
     tower.until_asked(&undo, 1).await;
-    let left: Vec<_> = states(&tower).into_iter().map(|(bot, _)| bot.0).collect();
-    assert_eq!(left, ["changing", "kept", "leaving", "undoing"]);
-    let asked = tower.asked().len();
-    assert_eq!(asked, 5, "{:?}", tower.asked());
+    let left = [
+        ("changing", State::Leaving),
+        ("kept", State::Leaving),
+        ("leaving", State::Leaving),
+        ("undoing", State::Undoing),
+    ];
+    assert_eq!(states(&tower), left.map(|(bot, state)| (named(bot), state)));
+    let asked = tower.asked();
+    assert_eq!(asked.len(), 6, "{asked:?}");
+    let place = |question| asked.iter().position(|q| *q == question);
+    let changing = named("changing");
+    let keep = place(Question::Keep(changing.clone()));
+    assert!(keep.is_some() && keep < place(Question::Stop(changing)));
     let mut client = world.client("web").await;
     assert!(client.state().await.bots.is_empty());
+}
+
+/// An old copy of the store came back with a wish in it, and the computer has long kept that bot. When it
+/// does not make it again it is as any other the space does not have: stopped at once if it was kept.
+#[tokio::test]
+async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is_stopped() {
+    let unreachable = rejected(Why::ComputerUnreachable);
+    let cannot = refused(Why::FolderRefused, Some(FolderProblem::CannotWork), None);
+    for (had, answer, left) in [
+        (State::Kept, cannot, State::Leaving),
+        (State::Changing, unreachable.clone(), State::Leaving),
+        (State::Leaving, unreachable.clone(), State::Leaving),
+        (State::Undoing, unreachable, State::Undoing),
+    ] {
+        let tower = Tower::default();
+        tower.makes(Makes::Mute);
+        let mut world = world(&tower).await;
+        let mut client = world.client("web").await;
+        let asked = asks_for(&mut client, "Pipa", uses("Projetos/notas")).await;
+        let asked = envelope(Command::MakeBot(asked));
+        client.send(&asked).await;
+        let bot = tower.until_made(1).await;
+        world.stop().await;
+        tower.alter(&bot, |bot| (bot.state, bot.runs) = (had, false));
+        tower.makes(Makes::Says);
+        let before = tower.asked().len();
+        world.start().await;
+        let mut client = world.client("web").await;
+        assert_eq!(client.ask_with(&asked).await, answer, "{had:?}");
+        if had != State::Undoing {
+            let stop = Question::Stop(bot.clone());
+            tower.until_asked(&stop, 1).await;
+        }
+        assert_eq!(states(&tower), [(bot.clone(), left)], "{had:?}");
+        let undo = Question::TakeBack(bot);
+        assert!(!tower.asked()[before..].contains(&undo), "{had:?}");
+        assert!(client.state().await.bots.is_empty());
+        assert!(tower.has_folder("Projetos/notas"));
+    }
 }
 
 /// The computer lost the bot, as when its disk was put back. The space keeps it, and takes it out by itself

@@ -1,5 +1,11 @@
 //! A computer the test plays: it makes bots in folders that are only names in memory, keeps what it has
 //! while the service stops and starts, and does as the test says when it is asked.
+//!
+//! What it refuses in each state is what the node refuses, written again here by hand from
+//! `crates/service/src/app.rs`, because the service does not depend on the node's crate: `Node::make`,
+//! `Node::stop`, `Node::keep` and `Node::take_back`, each a `match` on the state of the bot's record, and
+//! `Node::record`, which refuses another generation and a bot that is not there. A change there is a change
+//! here.
 
 use super::client::SECRET;
 use super::soon;
@@ -67,6 +73,9 @@ pub struct Resident {
     pub folder: String,
     /// The folder was made for the bot.
     pub own: bool,
+    pub runs: bool,
+    /// It is `Leaving` for good, and cannot come back.
+    pub forgetting: bool,
 }
 
 impl Default for Tower {
@@ -140,14 +149,20 @@ impl Tower {
         };
         let known = self.has().bots.get(bot).cloned();
         let folder = known.map_or(format!("FoldBots/{bot}"), |known| known.folder);
-        let own = true;
         let new = Resident {
             at,
             state,
             folder,
-            own,
+            own: true,
+            runs: true,
+            forgetting: false,
         };
         self.has().bots.insert(bot.to_owned(), new);
+    }
+
+    /// Changes a bot it has.
+    pub fn alter(&self, bot: &BotId, change: impl FnOnce(&mut Resident)) {
+        change(self.has().bots.get_mut(&bot.0).expect("a bot it has"));
     }
 
     /// Loses a bot.
@@ -243,8 +258,21 @@ impl Tower {
                 state: State::Held,
                 folder,
                 own,
+                runs: true,
+                forgetting: false,
             };
             has.bots.insert(id.clone(), bot);
+        }
+        match &has.bots[&id] {
+            Resident {
+                state: State::Held, ..
+            } => {}
+            Resident {
+                state: State::Kept,
+                runs: true,
+                ..
+            } => {}
+            Resident { state, .. } => return Err(NotMade::IsThere(*state)),
         }
         let folder = has.bots[&id].folder.clone();
         Ok(Made {
@@ -368,29 +396,54 @@ impl Computer for Tower {
 
     fn keep(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
         self.settle(Question::Keep(at.bot.clone()), move |has| {
-            let bot = has.bots.get_mut(&at.bot.0).ok_or(Cannot)?;
-            bot.state = State::Kept;
+            let bot = has.record(&at)?;
+            match bot.state {
+                State::Held | State::Changing | State::Kept => bot.state = State::Kept,
+                State::Leaving | State::Undoing => return Err(Cannot),
+            }
             Ok(())
         })
     }
 
     fn take_back(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
         self.settle(Question::TakeBack(at.bot.clone()), move |has| {
-            match has.bots.get(&at.bot.0).cloned() {
-                Some(bot) if bot.state != State::Held => Err(Cannot),
-                Some(bot) => {
-                    if bot.own {
-                        has.folders.remove(&bot.folder);
+            if !has.bots.contains_key(&at.bot.0) {
+                return Ok(());
+            }
+            let bot = has.record(&at)?;
+            match bot.state {
+                State::Held | State::Undoing => {
+                    let gone = bot.clone();
+                    // A folder that was there before the bot is the owner's, and stays.
+                    if gone.own {
+                        has.folders.remove(&gone.folder);
                     }
                     has.bots.remove(&at.bot.0);
-                    Ok(())
                 }
-                None => Ok(()),
+                State::Leaving if bot.forgetting => return Err(Cannot),
+                // One that is kept stays, and the answer is the same as when it goes.
+                State::Kept | State::Leaving | State::Changing => bot.state = State::Kept,
             }
+            Ok(())
         })
     }
 
     fn stop(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
-        self.settle(Question::Stop(at.bot), |_| Ok(()))
+        self.settle(Question::Stop(at.bot.clone()), move |has| {
+            let bot = has.record(&at)?;
+            match bot.state {
+                State::Kept | State::Leaving => bot.state = State::Leaving,
+                State::Held | State::Changing | State::Undoing => return Err(Cannot),
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Has {
+    /// The bot, if a step may go on from it.
+    fn record(&mut self, at: &BotAt) -> Result<&mut Resident, Cannot> {
+        let bot = self.bots.get_mut(&at.bot.0).ok_or(Cannot)?;
+        if bot.at == *at { Ok(bot) } else { Err(Cannot) }
     }
 }

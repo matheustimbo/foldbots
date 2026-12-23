@@ -12,7 +12,23 @@
 //! - A bot it made is `held` until it is told to [`keep`](Computer::keep) it. A held bot runs, and can be
 //!   taken back with nothing left behind.
 //! - It never undoes a bot it was told to keep.
-//! - A refusal to make a bot leaves nothing behind.
+//! - A refusal to make a bot leaves nothing new behind. [`IsThere`](NotMade::IsThere) is of a bot that was
+//!   there before the question, and that one stays. What it cannot remove at once is `Undoing`, and it
+//!   finishes that by itself.
+//! - A folder that was there before the bot is the owner's. Nothing here removes it, or anything in it.
+//!
+//! What it does with a bot depends on the state it has it in, and it refuses ([`Cannot`]) the rest:
+//!
+//! | It has the bot | `make` | `keep` | `take_back` | `stop` |
+//! |---|---|---|---|---|
+//! | Not at all | `Held` | Refused | Done | Refused |
+//! | `Held` | Done | `Kept` | Goes | Refused |
+//! | `Kept` | Done if it runs, else [`IsThere`](NotMade::IsThere) | Done | Done, **and it stays** | `Leaving` |
+//! | `Changing` | [`IsThere`](NotMade::IsThere) | `Kept`, as changed | `Kept`, as before, or refused | Refused |
+//! | `Leaving` | [`IsThere`](NotMade::IsThere) | Refused | `Kept`, or refused once it is removed for good | Done |
+//! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes | Refused |
+//!
+//! It refuses all of them of a bot it has in another generation.
 
 use client_contract::{
     Ability, BotId, FolderChoice, FolderPath, FolderProblem, FoldersRead, Publishes, ReadFolders,
@@ -52,7 +68,8 @@ pub trait Computer: Send + Sync + 'static {
     /// What was held is now for good.
     fn keep(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>>;
 
-    /// Undoes the making of a bot that it holds.
+    /// Undoes what was last done to a bot and not kept: one it holds goes, with what was made for it, and
+    /// one on the way out comes back. One it keeps stays as it is, so a yes does not say that it is gone.
     fn take_back(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>>;
 
     /// Stops a bot, which can come back. Nothing of it is deleted.
@@ -104,13 +121,13 @@ pub enum NotMade {
     LoginMayNotPublish,
     /// It has no memory, or no open files, for one bot more.
     Full,
-    /// The bot is there and does not run. Why names places of the owner's, so it stays with the computer,
-    /// which says it on its own terminal.
-    DoesNotRun,
+    /// It has the bot already, in this state, and makes nothing of it: it is [`Kept`](State::Kept) and does
+    /// not run, or it is `Changing`, `Leaving` or `Undoing`. The bot stays as it is. Why names places of the
+    /// owner's, so it stays with the computer, which says it on its own terminal.
+    IsThere(State),
 }
 
-/// The computer will not do that to this bot, as to undo one it was told to keep. It says why on its own
-/// terminal.
+/// The computer will not do that to this bot in the state it has it in. It says why on its own terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cannot;
 

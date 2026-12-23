@@ -29,7 +29,7 @@ use client_contract::{
     FolderProblem, FoldersRead, List, Reply, ReplyEnvelope, ServiceFrame, bounds::DEVICES_MAX,
 };
 use rusqlite::OptionalExtension;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -110,8 +110,8 @@ pub(crate) enum Job {
     Tick,
     /// The computer came within reach, or went out of it.
     Near(bool),
-    /// The two met again, and the computer said what it has.
-    Met(Vec<Standing>),
+    /// The two met again, and the computer said what it has. With the bots there were when it was asked.
+    Met(Vec<Standing>, BTreeSet<BotId>),
     /// What the computer said of a bot it was asked to make.
     Made(BotId, Came),
     /// The computer took back what it did for a bot.
@@ -148,6 +148,11 @@ impl Shared {
     pub fn served(&self, bot: &BotId) -> Option<Arc<Served>> {
         let served = self.served.read().unwrap_or_else(PoisonError::into_inner);
         served.get(bot).cloned()
+    }
+
+    pub fn all_served(&self) -> BTreeSet<BotId> {
+        let served = self.served.read().unwrap_or_else(PoisonError::into_inner);
+        served.keys().cloned().collect()
     }
 }
 
@@ -391,10 +396,10 @@ impl Core {
             }
             Job::Tick => self.tick(),
             Job::Near(near) => self.near(near),
-            Job::Met(standing) => {
-                let errands = self.run_tx(|tx, _| Ok((making::compare(tx, &standing)?, false)));
+            Job::Met(standing, known) => {
                 // A failure is logged. The next meeting compares again.
-                self.around.send(errands.unwrap_or_default());
+                self.run_tx(|tx, _| Ok((making::compare(tx, &standing, &known)?, true)))
+                    .ok();
                 self.step(Step::Told);
             }
             Job::Made(bot, came) => self.made(bot, came),

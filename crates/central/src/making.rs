@@ -11,6 +11,7 @@ use crate::space::{Tx, fits, is_one_line, json, named, new_id, parse, random, si
 use client_contract::bounds::{BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
 use rusqlite::{OptionalExtension, Row, params};
+use std::collections::BTreeSet;
 
 type Sql<T> = rusqlite::Result<T>;
 
@@ -227,24 +228,53 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
         Ok(made) => parse::<FolderPath>(&json(&made.folder).unwrap_or_default()).is_ok(),
         Err(_) => true,
     });
-    // Whether the computer has something of this bot that is to go.
-    let (reply, left) = match came {
+    let reply = match came {
         Some(Ok(made)) => match add(tx, &wish, &made.folder)? {
-            Ok(reply) => (reply, false),
-            Err(refused) => (refused, true),
+            Ok(reply) => {
+                forget(tx, bot)?;
+                reply
+            }
+            Err(refused) => return turn_off(tx, wish, refused).map(Some),
         },
-        Some(Err(not)) => (why(not), false),
-        None => (rejected(CommandRejection::ComputerUnreachable), true),
+        Some(Err(not)) => {
+            forget(tx, bot)?;
+            if let NotMade::IsThere(state) = &not {
+                tx.errands.extend(alone(wish.at.clone(), *state));
+            }
+            why(not)
+        }
+        None => {
+            let unreachable = rejected(CommandRejection::ComputerUnreachable);
+            return turn_off(tx, wish, unreachable).map(Some);
+        }
     };
-    if left {
-        let off = "UPDATE wishes SET off = TRUE WHERE bot_id = ?1";
-        tx.sql.execute(off, [&bot.0])?;
-        tx.errands.push(Errand::TakeBack(wish.at));
-    } else {
-        forget(tx, bot)?;
-    }
     settle(tx, &wish.client, &wish.command, &reply)?;
     Ok(Some(reply))
+}
+
+/// Ends a wish with this answer, and has the computer take back what it did for it. The wish stays, off,
+/// until it did.
+fn turn_off(tx: &mut Tx<'_>, wish: Wish, reply: Reply) -> Sql<Reply> {
+    let off = "UPDATE wishes SET off = TRUE WHERE bot_id = ?1";
+    tx.sql.execute(off, [&wish.at.bot.0])?;
+    settle(tx, &wish.client, &wish.command, &reply)?;
+    tx.errands.push(Errand::TakeBack(wish.at));
+    Ok(reply)
+}
+
+/// What is asked of a bot the computer has in this state, when the service has nothing of it. Nothing that
+/// was ever kept is taken back: an old copy of the store may have come back, and the bot be a real one.
+fn alone(at: BotAt, state: State) -> Option<Errand> {
+    let stop = |changing| {
+        let at = at.clone();
+        Some(Errand::Stop { at, changing })
+    };
+    match state {
+        State::Held => Some(Errand::TakeBack(at)),
+        State::Kept | State::Leaving => stop(false),
+        State::Changing => stop(true),
+        State::Undoing => None,
+    }
 }
 
 fn why(not: NotMade) -> Reply {
@@ -255,7 +285,11 @@ fn why(not: NotMade) -> Reply {
         }
         NotMade::LoginMayNotPublish => rejected(CommandRejection::LoginMayNotPublish),
         NotMade::Full => rejected(CommandRejection::ComputerFull),
-        NotMade::DoesNotRun => {
+        // The bot was there before it was asked for. A new command makes another.
+        NotMade::IsThere(State::Changing | State::Leaving | State::Undoing) => {
+            rejected(CommandRejection::ComputerUnreachable)
+        }
+        NotMade::IsThere(State::Held | State::Kept) => {
             let problem = Some(FolderProblem::CannotWork);
             refused(CommandRejection::FolderRefused, problem, None)
         }
@@ -405,40 +439,44 @@ pub(crate) fn settings(tx: &Tx<'_>, read: &ReadBotSettings) -> Sql<Reply> {
     })
 }
 
-/// The two met again: what the service asks of the computer, by what each has. A wish with no result is not
-/// here, because the errand of each goes on until it has one.
-pub(crate) fn compare(tx: &Tx<'_>, standing: &[Standing]) -> Sql<Vec<Errand>> {
-    let mut errands: Vec<Errand> = tx
+/// The two met again: what the service asks of the computer, by what each has. `known` are the bots there
+/// were before the computer was asked. A wish with no result is not here, because the errand of each goes on
+/// until it has one.
+pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<BotId>) -> Sql<()> {
+    let off = tx
         .sql
         .prepare("SELECT bot_id, generation FROM wishes WHERE off ORDER BY ord")?
-        .query_map([], |r| read_at(r).map(Errand::TakeBack))?
-        .collect::<Sql<_>>()?;
+        .query_map([], read_at)?
+        .collect::<Sql<Vec<_>>>()?;
+    for at in off {
+        let has = standing.iter().find(|has| has.at.bot == at.bot);
+        match has.map(|has| has.state) {
+            None | Some(State::Held | State::Undoing) => tx.errands.push(Errand::TakeBack(at)),
+            // It was kept after all, by a service whose store is not this one. It is as any other the space
+            // does not have.
+            Some(State::Kept | State::Changing | State::Leaving) => {
+                forget(tx, &at.bot)?;
+            }
+        }
+    }
     for Standing { at, state } in standing {
         if let Some(own) = app_bot(tx, &at.bot)? {
-            match state {
-                State::Kept => {}
-                State::Held | State::Changing | State::Leaving => errands.push(Errand::Keep(own)),
-                State::Undoing => say(&at.bot, "the computer is undoing it"),
-            }
+            tx.errands.extend(match state {
+                State::Kept => None,
+                State::Held | State::Changing => Some(Errand::Keep(own)),
+                State::Leaving => Some(Errand::BringBack(own)),
+                State::Undoing => {
+                    let what = "the computer is undoing it, so it cannot work";
+                    Some(Errand::Say(own.bot, what))
+                }
+            });
             continue;
         }
         let wish = "SELECT EXISTS (SELECT 1 FROM wishes WHERE bot_id = ?1)";
         let wished: bool = tx.sql.query_row(wish, [&at.bot.0], |r| r.get(0))?;
         // One of the file wins over one of the app with its id, which the computer refuses by itself.
-        if wished || tx.bot(&at.bot)?.is_some() {
-            continue;
-        }
-        match state {
-            State::Held => errands.push(Errand::TakeBack(at.clone())),
-            State::Kept | State::Changing | State::Leaving => {
-                say(
-                    &at.bot,
-                    "the computer has it and the space does not, as after an old copy of the store \
-                     came back. It is stopped, and nothing of it is deleted",
-                );
-                errands.push(Errand::Stop(at.clone()));
-            }
-            State::Undoing => {}
+        if !wished && tx.bot(&at.bot)?.is_none() {
+            tx.errands.extend(alone(at.clone(), *state));
         }
     }
     let app: Vec<BotId> = tx
@@ -446,15 +484,153 @@ pub(crate) fn compare(tx: &Tx<'_>, standing: &[Standing]) -> Sql<Vec<Errand>> {
         .prepare("SELECT bot_id FROM app_bots")?
         .query_map([], |r| Ok(BotId(r.get(0)?)))?
         .collect::<Sql<_>>()?;
-    for bot in &app {
-        if standing.iter().all(|s| s.at.bot != *bot) {
-            say(bot, "the computer does not have it, so it cannot work");
+    for bot in app {
+        if known.contains(&bot) && standing.iter().all(|has| has.at.bot != bot) {
+            let what = "the computer does not have it, so it cannot work";
+            tx.errands.push(Errand::Say(bot, what));
         }
     }
-    Ok(errands)
+    Ok(())
 }
 
 /// Tells the owner's terminal of a bot, by its id alone.
 pub(crate) fn say(bot: &BotId, what: &str) {
     eprintln!("foldbots-central: bot {:?}: {what}", bot.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Seed;
+    use crate::clock::Clock;
+    use crate::space::Facts;
+    use crate::store::Store;
+
+    fn a_space() -> (tempfile::TempDir, Store, Facts) {
+        let lab = tempfile::tempdir().expect("a scratch folder");
+        let path = lab.path().join("store/central.db");
+        let mut store = Store::open(&path, Clock::system()).expect("a store");
+        let space = Text::new("Casa").expect("short");
+        let machine = Text::new("torre").expect("short");
+        store.seed(&Seed::empty(space, machine)).expect("seeded");
+        let facts = store.facts().expect("a space");
+        (lab, store, facts)
+    }
+
+    /// Gives the space a bot of the app, of the file, or a wish for one.
+    fn has(tx: &Tx<'_>, id: &str, what: &str) {
+        let look = serde_json::json!({
+            "shape": "cat", "color": "grape", "eyes": "moon",
+            "mouth": "smile", "cheek": "spot", "temperament": "calm"
+        });
+        let look = serde_json::from_value(look).expect("a look");
+        let bot = NewBot {
+            id: &BotId(id.into()),
+            name: id,
+            role: "Convites",
+            job: None,
+            look: &look,
+        };
+        let row = match what {
+            "bot" => {
+                "INSERT INTO app_bots VALUES (?1, 'sp', 1, 'a', 'directly', 'asksToSend', 'fastest')"
+            }
+            "wish" | "off" => {
+                "INSERT INTO wishes (bot_id, generation, client_id, device_name, command_id, command)
+                 VALUES (?1, 1, 'client', 'phone', 'command', '{}')"
+            }
+            _ => "SELECT ?1",
+        };
+        if matches!(what, "bot" | "file") {
+            tx.add_bot(&bot).expect("added");
+        }
+        let mut row = tx.sql.prepare(row).expect("a row");
+        row.query([id])
+            .and_then(|mut rows| rows.next().map(drop))
+            .expect("there");
+        if what == "off" {
+            tx.sql
+                .execute("UPDATE wishes SET off = TRUE", [])
+                .expect("off");
+        }
+    }
+
+    /// The table of the crate's docs, each of its cells.
+    #[test]
+    fn what_the_two_ask_of_each_other_when_they_meet() {
+        let at = || BotAt {
+            bot: BotId("b".into()),
+            generation: 1,
+        };
+        let (keep, bring) = (Errand::Keep(at()), Errand::BringBack(at()));
+        let (undo, stop) = (Errand::TakeBack(at()), |changing| Errand::Stop {
+            at: at(),
+            changing,
+        });
+        let say = |what| Errand::Say(at().bot, what);
+        let undoing = say("the computer is undoing it, so it cannot work");
+        let lost = say("the computer does not have it, so it cannot work");
+        let states = [
+            None,
+            Some(State::Held),
+            Some(State::Kept),
+            Some(State::Changing),
+            Some(State::Leaving),
+            Some(State::Undoing),
+        ];
+        let (first, second) = (Some(&stop(false)), Some(&stop(true)));
+        for (what, row) in [
+            (
+                "bot",
+                [
+                    Some(&lost),
+                    Some(&keep),
+                    None,
+                    Some(&keep),
+                    Some(&bring),
+                    Some(&undoing),
+                ],
+            ),
+            ("wish", [None; 6]),
+            (
+                "off",
+                [Some(&undo), Some(&undo), first, second, first, Some(&undo)],
+            ),
+            ("nothing", [None, Some(&undo), first, second, first, None]),
+            ("file", [None; 6]),
+        ] {
+            for (state, asks) in states.into_iter().zip(row) {
+                let (_lab, mut store, facts) = a_space();
+                let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+                has(&tx, "b", what);
+                let standing = state.map(|state| Standing { at: at(), state });
+                let standing: Vec<_> = standing.into_iter().collect();
+                compare(&mut tx, &standing, &[at().bot].into()).expect("compared");
+                let asked: Vec<_> = tx.errands.iter().collect();
+                let asks: Vec<_> = asks.into_iter().collect();
+                assert_eq!(asked, asks, "the space has {what}, the computer {state:?}");
+                // Of a wish that is off, what was kept after all leaves nothing.
+                let kept = matches!(state, Some(State::Kept | State::Changing | State::Leaving));
+                let wishes: i64 = tx
+                    .sql
+                    .query_row("SELECT count(*) FROM wishes", [], |r| r.get(0))
+                    .expect("a count");
+                let stays = what == "wish" || (what == "off" && !kept);
+                assert_eq!(wishes, i64::from(stays), "{what} {state:?}");
+            }
+        }
+    }
+
+    /// The computer said what it has, and then made one more. Nothing says that this one is missing.
+    #[test]
+    fn a_bot_made_after_the_computer_was_asked_is_not_missing() {
+        let (_lab, mut store, facts) = a_space();
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        has(&tx, "old", "bot");
+        has(&tx, "new", "bot");
+        let old = BotId("old".into());
+        compare(&mut tx, &[], &[old.clone()].into()).expect("compared");
+        let lost = "the computer does not have it, so it cannot work";
+        assert_eq!(tx.errands, [Errand::Say(old, lost)]);
+    }
 }
