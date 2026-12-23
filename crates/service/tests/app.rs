@@ -433,7 +433,8 @@ async fn a_name_the_file_has_or_no_bot_may_have_is_refused_before_anything_is_wr
     let mut file = app.file.clone();
     file["bots"][0]["id"] = json!("Ana");
     let engine = LabEngine::default();
-    let mut node = Node::start(app.lab.config(&file), engine).await.unwrap();
+    let config = unhurried(app.lab.config(&file));
+    let mut node = Node::start(config, engine).await.unwrap();
     assert_eq!(node.make(app.ask("ana")).await, Err(No::InFile));
     for id in [
         "",
@@ -701,7 +702,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     ] {
         let mut file = app.file.clone();
         edit(&mut file, &at);
-        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
         let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
         let error = error.to_string();
         let path = at.to_str().unwrap();
@@ -737,7 +738,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         // folder, so there it names only the first.
         let mut moved = app.file.clone();
         edit(&mut moved, &outside);
-        let started = Node::start(app.lab.config(&moved), LabEngine::default()).await;
+        let started = Node::start(unhurried(app.lab.config(&moved)), LabEngine::default()).await;
         started.unwrap_or_else(|e| panic!("{field} moved out: {e}"));
         let by_hand = [app.record(bot), app.places(bot)];
         let named = by_hand
@@ -759,7 +760,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         for (path, aside) in by_hand.iter().zip(&aside) {
             std::fs::rename(path, aside).unwrap();
         }
-        let started = Node::start(app.lab.config(&file), LabEngine::default()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), LabEngine::default()).await;
         started.unwrap_or_else(|e| panic!("{field}, {bot} removed: {e}"));
         for (path, aside) in by_hand.iter().zip(&aside) {
             std::fs::rename(aside, path).unwrap();
@@ -827,7 +828,9 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     std::fs::copy("/usr/bin/true", beside.join("program")).unwrap();
     let mut file = app.file.clone();
     launcher(&mut file, &beside);
-    let mut node = Node::start(app.lab.config(&file), engine).await.unwrap();
+    let mut node = Node::start(unhurried(app.lab.config(&file)), engine)
+        .await
+        .unwrap();
     let refused = node.make(app.ask_in("f", &beside)).await;
     assert!(unfit(&refused).contains("launcher"), "{refused:?}");
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
@@ -847,7 +850,7 @@ async fn the_bots_the_engine_has_run_with_run_where_it_was() {
     private(&third);
     let mut file = app.file.clone();
     file["run"] = json!(third);
-    let node = Node::start(app.lab.config(&file), engine.clone()).await;
+    let node = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
     let node = node.unwrap();
     for bot in ["a", "c"] {
         let why = refusal(&node, bot);
@@ -1007,7 +1010,7 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
             std::fs::set_permissions(own.join("private"), mode(0)).unwrap();
         }
         let engine = LabEngine::default();
-        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
         if there == closed {
             std::fs::set_permissions(own.join("private"), mode(0o700)).unwrap();
         }
@@ -1056,7 +1059,7 @@ async fn a_record_left_without_its_places_says_that_the_bot_ran() {
     app.write("c", &left.expect("the record goes after the places"));
     let mut file = app.file.clone();
     file["policy"] = json!(work.join("rules"));
-    let started = Node::start(app.lab.config(&file), engine).await;
+    let started = Node::start(unhurried(app.lab.config(&file)), engine).await;
     let error = started.err().expect("the bot may have written the policy");
     assert!(error.to_string().starts_with("policy"), "{error}");
 }
@@ -1825,7 +1828,7 @@ async fn killed(root: PathBuf, name: &str, nth: usize) {
         file: Value::Null,
         own: "fb",
     };
-    let mut config = Config::load(&app.lab.root.join("node.json")).unwrap();
+    let mut config = unhurried(Config::load(&app.lab.root.join("node.json")).unwrap());
     let (armed, count) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));
     let now = armed.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {

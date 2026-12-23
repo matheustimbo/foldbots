@@ -19,6 +19,15 @@ pub const LOGIN: &str = "claude-login-in-jail";
 /// Longer than any step takes.
 const ROOMY: Duration = Duration::from_secs(600);
 
+/// `config`, with time for each step that a loaded computer does not run out of. A test of the time a
+/// step has gives its own.
+pub fn unhurried(mut config: Config) -> Config {
+    if let Some(app) = &mut config.app {
+        app.within = ROOMY;
+    }
+    config
+}
+
 /// The limit of a step whose time is not what the test is of.
 pub fn roomy() -> Limit {
     Limit::within(ROOMY)
@@ -72,14 +81,9 @@ impl App {
         self
     }
 
-    /// The configuration, with time for each step that a loaded computer does not run out of. A test of
-    /// the time a step has gives its own.
+    /// The configuration, with [`unhurried`] steps.
     pub fn config(&self) -> Config {
-        let mut config = self.lab.config(&self.file);
-        if let Some(app) = &mut config.app {
-            app.within = ROOMY;
-        }
-        config
+        unhurried(self.lab.config(&self.file))
     }
 
     pub async fn try_start(&self, engine: &LabEngine) -> Result<Node<LabEngine>, StartError> {
