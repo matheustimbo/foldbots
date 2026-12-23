@@ -353,10 +353,13 @@ fn why(tx: &Tx<'_>, not: NotMade) -> Sql<Reply> {
     })
 }
 
-/// Adds the bot the computer made, with its conversation. Refuses it when the owner's file took its name or
-/// its place meanwhile.
+/// Adds the bot the computer made, with its conversation. Refuses it when its space was removed, or the
+/// owner's file took its name or its place meanwhile.
 fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, Reply>> {
     let Wish { at, make, .. } = wish;
+    if !spaces::exists(tx, &make.space_id)? {
+        return Ok(Err(rejected(CommandRejection::NotFound)));
+    }
     if let Some(by) = has_name(tx, &make.name, Some(&at.bot))? {
         return Ok(Err(name_taken(by)));
     }

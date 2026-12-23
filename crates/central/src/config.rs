@@ -38,7 +38,7 @@ pub struct Config {
     /// How many bytes the store may hold, in place of the default
     /// ([`Limits::stored_bytes`](crate::Limits::stored_bytes)).
     pub stored_bytes: Option<u64>,
-    /// The name of a new space. Used only when the store holds none.
+    /// The name of the first space of a new store. Used only when the store holds none.
     pub space: Text<SPACE_NAME_MAX>,
     /// The name of the machine the bots work on. Used only when the store holds no space.
     pub machine: Text<NAME_MAX>,

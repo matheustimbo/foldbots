@@ -14,6 +14,7 @@ use crate::spaces;
 use crate::store::{Store, StoreError};
 use client_contract::bounds::{
     BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
+    REMOVED_BOTS_MAX,
 };
 use client_contract::*;
 use hmac::{Hmac, KeyInit, Mac};
@@ -448,6 +449,7 @@ impl<'a> Tx<'a> {
             .prepare("SELECT summary FROM requests WHERE resolution IS NULL ORDER BY ord")?
             .query_map([], |r| parse(&r.get::<_, String>(0)?))?
             .collect::<Sql<_>>()?;
+        let (removed, older) = self.removed_bots()?;
         let computer = if self.facts.near {
             ComputerState::Reachable
         } else {
@@ -460,7 +462,7 @@ impl<'a> Tx<'a> {
                 name: first.name.clone(),
             },
             owner: self.facts.owner.clone(),
-            had_bots: Some(!bots.is_empty()),
+            had_bots: Some(!bots.is_empty() || !removed.is_empty()),
             bots: fits(List::new(bots))?,
             channels: fits(List::new(channels))?,
             requests: fits(List::new(requests))?,
@@ -470,15 +472,45 @@ impl<'a> Tx<'a> {
             devices: None,
             open_link_id: None,
             spaces: Some(fits(List::new(spaces))?),
-            // No command removes a bot yet.
-            removed_bots: Some(List::default()),
-            older_removed_bots: Some(false),
+            removed_bots: Some(fits(List::new(removed))?),
+            older_removed_bots: Some(older),
+            // No command removes a bot yet, so none has a notice left from before those.
             removed_bot_notices: Some(List::default()),
             older_removed_bot_notices: Some(false),
             // A service with no computer to ask has nothing to say of one.
             computer: (!abilities.is_empty()).then_some(computer),
             abilities: Some(fits(List::new(abilities.clone()))?),
         })
+    }
+
+    /// The bots removed last, the one removed first first, and whether others were before.
+    fn removed_bots(&self) -> Sql<(Vec<RemovedBot>, bool)> {
+        let mut removed = self
+            .sql
+            .prepare(
+                "SELECT bots.*, channel_id FROM bots JOIN channel_bots USING (bot_id)
+                 WHERE removed_at IS NOT NULL ORDER BY removed_at DESC, bots.ord DESC LIMIT ?1",
+            )?
+            .query_map([REMOVED_BOTS_MAX as i64 + 1], |r| {
+                let (bot, space_id) = (read_bot(r)?, SpaceId(r.get("space_id")?));
+                let channel_id = ChannelId(r.get("channel_id")?);
+                Ok(RemovedBot {
+                    last_message: self.newest_whole(&channel_id)?.map(|(_, preview)| preview),
+                    folder_notice: notices::shown(self, &bot.bot_id)?,
+                    bot_id: bot.bot_id,
+                    name: bot.name,
+                    job: bot.job,
+                    look: bot.look,
+                    space_id,
+                    channel_id,
+                    removed_at: Timestamp(r.get("removed_at")?),
+                })
+            })?
+            .collect::<Sql<Vec<_>>>()?;
+        let older = removed.len() > REMOVED_BOTS_MAX;
+        removed.truncate(REMOVED_BOTS_MAX);
+        removed.reverse();
+        Ok((removed, older))
     }
 
     /// The bots of a channel, in the order they came to it.

@@ -1,4 +1,4 @@
-//! The central service: it owns the durable state of one space, and serves the client contract
+//! The central service: it owns the durable state of the owner's spaces, and serves the client contract
 //! (`crates/client-contract`, version 5, and from 2 up) to the owner's devices over a WebSocket. It can
 //! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
 //! behind a port ([`engine`]), so this crate names none, and so does the computer they work on
@@ -41,7 +41,7 @@
 //! one transaction, before any client connects, the bots of the space become those of the list, beside those
 //! made from the app.
 //!
-//! - A new `id` is a new bot, `idle`, with a channel of its own.
+//! - A new `id` is a new bot, `idle`, with a channel of its own, in the [first space](#the-spaces).
 //! - An `id` the space has gets the name, role, job and look of the file, over a name it got in the
 //!   app, and keeps its channels and history.
 //! - A bot the file no longer names keeps all of it too, and is `paused`. The engine does not hear of it,
@@ -144,12 +144,13 @@
 //! it is asked for: `takenByBot` always goes with the bot's id.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
-//! can and this service does its part: `makeBots`, and `existingFolders` with it. The others are not:
+//! can and this service does its part: `makeBots`, and `existingFolders` with it. `spaces` asks nothing of the
+//! computer, and comes with `makeBots` all the same: without it no bot can be put in another space. The others
+//! are not there:
 //!
 //! - `asksFirst`: nothing tells a bot to ask first yet, so the choice would be a promise nobody keeps.
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `editBots`, `changeFolder`, `pauseBots`, `removeBots`, `channels` and `spaces`: their commands are
-//!   `notOffered`.
+//! - `editBots`, `changeFolder`, `pauseBots`, `removeBots` and `channels`: their commands are `notOffered`.
 //!
 //! `foldbots-central` and every program of today have no computer to ask ([`computer::OutOfReach`]). The state
 //! then lists nothing and says nothing of a computer, because the bots of the file work, and "out of reach"
@@ -158,6 +159,44 @@
 //! **The notice of a folder.** A bot made in a folder that existed carries one, on every device. Whoever holds
 //! a device could do that to read the folder. So a newer notice waits behind the older, the device that left
 //! one cannot dismiss it, and it stays when the bot or the device goes. A bot holds 20.
+//!
+//! # The spaces
+//!
+//! The owner has 1 to 20 spaces, and each bot and each channel is in exactly one. All of them are in the one
+//! store, with one history and one `seq`. Below, and in the names of this crate, "the space" is all that the
+//! store holds, whichever of the owner's spaces it is in.
+//!
+//! **The first space** is the oldest of those there are. A new store has one, with the name that `space` has in
+//! the configuration, which is not read again: a name given in the app stays. It is the first by its age, and
+//! not by its name: one that is renamed is the first still, and one made later never becomes it while it is
+//! there. Once it is removed the next oldest is the first. Three things go by it:
+//!
+//! - A bot of the configuration is put in the space that is the first when its `id` comes, since the file has
+//!   no word for a space. It stays there. It holds the space as any other bot, also once it left the file. A
+//!   bot of the app whose `id` the file takes over stays in the space where the owner made it.
+//! - A client older than version 5 knows of one space. It reads the first one's name, and sees every bot and
+//!   every channel under it. It learns a new name when it next reads the state: `spacesChanged` is of a kind it
+//!   does not have, and it keeps it as unknown.
+//! - The conversations of removed bots go to it when their space is removed.
+//!
+//! What each command does, in one unit of work, with `spacesChanged` and the whole list to every client:
+//!
+//! | Command | Refused, in this order |
+//! |---|---|
+//! | `makeSpace` | `invalid` for a blank name, `nameTaken`, `tooMany` past 20 |
+//! | `renameSpace` | `notFound`, `invalid`, `nameTaken`. To the name it has it is accepted, and no event says so |
+//! | `removeSpace` | `notFound`, `spaceNotEmpty` for one with a bot or a channel, or the only one |
+//!
+//! Capitals, accents and extra spaces make no other name, as for a bot. A bot and a space may have the same.
+//!
+//! **A bot on its way holds no space.** Nobody sees it there yet, so its space can be removed. The bot is then
+//! not made: whoever asked for it hears `notFound`, and the computer takes back what it did.
+//!
+//! **A channel takes only bots of its own space.** The store itself refuses another, whichever command asks.
+//! Nothing moves a bot to another space.
+//!
+//! **Which space is on the screen is the device's own to remember.** No command says it, and the service sends
+//! every event to every client, of whichever space it is.
 //!
 //! # The order of a start
 //!
@@ -303,7 +342,7 @@
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post, a new name and a new bot are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post, a new name, a new bot and a new space are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
@@ -316,10 +355,10 @@
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
 //! | A new name | A blank one is `invalid`, and one that another bot has, or is about to have, is `nameTaken`. Capitals, accents and extra spaces make no other name. The same one is accepted, without an event. That of a bot of the file lasts until the service starts again, when the name in the file takes its place |
-//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for another space, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
+//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for a space that is not there, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
 //! | A folder in which the program does not run | `folderRefused` with `cannotWork`. The computer's own words stay on it |
 //! | A dismissal of several notices | All or none. One that names nothing, a bot twice, or one that the device left itself is `invalid` |
-//! | A bot that was removed | None is yet. One that is gone is known by the notices it left, and is `notFound` without any |
+//! | A bot that was removed | No command removes one yet. The store can hold one (`removed_at`), and what is done for it is what the spaces need: the state has it among `removedBots`, it holds no space, and its conversation is read. One the store does not have is known by the notices it left, and is `notFound` without any |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
 //! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |

@@ -7,6 +7,7 @@ use crate::making;
 use crate::notices;
 use crate::roll::Authorised;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
+use crate::spaces;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -59,7 +60,7 @@ pub(crate) fn refused(
     })
 }
 
-fn accepted(already_applied: bool) -> Reply {
+pub(crate) fn accepted(already_applied: bool) -> Reply {
     Reply::CommandAccepted(CommandAccepted { already_applied })
 }
 
@@ -166,9 +167,14 @@ pub(crate) fn answer(
     // Past the memory's bound, what could take effect a second time does not take it once.
     let twice = matches!(
         command,
-        Command::PostMessage(_) | Command::RenameBot(_) | Command::MakeDeviceLink
+        Command::PostMessage(_)
+            | Command::RenameBot(_)
+            | Command::MakeDeviceLink
+            | Command::MakeSpace(_)
+            | Command::RenameSpace(_)
     );
-    let applied = reply == accepted(false) || matches!(reply, Reply::DeviceLinkMade(_));
+    let applied =
+        reply == accepted(false) || matches!(reply, Reply::DeviceLinkMade(_) | Reply::SpaceMade(_));
     done(if remembered || !twice || !applied {
         reply
     } else {
@@ -223,7 +229,7 @@ fn outcome(reply: &Reply) -> Sql<String> {
 /// Keeps an answer that its outcome does not say all of: what was made, or what was in the way.
 fn keep_whole(tx: &Tx<'_>, client: &ClientId, command: &CommandId, reply: &Reply) -> Sql<()> {
     let says_more = match reply {
-        Reply::BotMade(_) => true,
+        Reply::BotMade(_) | Reply::SpaceMade(_) => true,
         Reply::CommandRejected(r) => r.folder_problem.is_some() || r.bot_id.is_some(),
         _ => false,
     };
@@ -282,6 +288,7 @@ fn apply(
     command: &Command,
 ) -> Sql<Reply> {
     let client = &device.client;
+    let offers_spaces = tx.facts.abilities.contains(&Ability::Spaces);
     match command {
         Command::Hello(hello) => Ok(if hello.contract_version < OLDEST_VERSION {
             rejected(CommandRejection::UnsupportedVersion)
@@ -357,6 +364,9 @@ fn apply(
             }))
         }
         Command::ReadRemovedBotNotices(_) => Ok(rejected(CommandRejection::NotFound)),
+        Command::MakeSpace(make) if offers_spaces => spaces::make(tx, make),
+        Command::RenameSpace(rename) if offers_spaces => spaces::rename(tx, rename),
+        Command::RemoveSpace(remove) if offers_spaces => spaces::remove(tx, remove),
         // Each takes an ability that no state of this service lists, or not now.
         Command::ReadFolders(_)
         | Command::MakeBot(_)

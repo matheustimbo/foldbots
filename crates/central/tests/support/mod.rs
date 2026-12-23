@@ -370,6 +370,27 @@ impl World {
         )
     }
 
+    /// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
+    /// now leaves.
+    pub fn as_killed(&self) -> Self {
+        let mut new = Self::empty();
+        for end in ["", "-wal", "-shm"] {
+            let named = |world: &World| {
+                let mut name = world.path().into_os_string();
+                name.push(end);
+                std::path::PathBuf::from(name)
+            };
+            std::fs::remove_file(named(&new)).ok();
+            // The index of the log is made again from the log.
+            if end != "-shm" && named(self).exists() {
+                std::fs::copy(named(self), named(&new)).expect("copied");
+            }
+        }
+        new.timing = self.timing.clone();
+        new.tower = self.tower.clone();
+        new
+    }
+
     pub fn connected(&self) -> usize {
         self.central.as_ref().expect("running").connected()
     }

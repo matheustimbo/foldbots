@@ -132,8 +132,9 @@ pub async fn serve<E: Engine>(
     serve_on(socket, store, options, engine).await
 }
 
-/// The parts of contract version 5 that work with this computer. The service does its part of these two
-/// alone, and the second takes the first.
+/// The parts of contract version 5 that work with this computer. The service does its part of the first two
+/// alone, and the second takes the first. Spaces are the service's own, and come with the bots that the owner
+/// can put in them.
 fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let can = computer.abilities();
     let mut works = vec![];
@@ -142,6 +143,9 @@ fn abilities(computer: &dyn Computer) -> Vec<Ability> {
             break;
         }
         works.push(ability);
+    }
+    if !works.is_empty() {
+        works.push(Ability::Spaces);
     }
     works
 }

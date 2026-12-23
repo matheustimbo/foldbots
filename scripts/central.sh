@@ -19,7 +19,7 @@ fail() {
 command -v node >/dev/null || fail "the central service's tests need Node. Run them with: mise run central"
 
 # The suite must not pass by running nothing: it lists at least this many tests.
-MIN_TESTS=419
+MIN_TESTS=437
 
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"

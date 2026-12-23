@@ -104,7 +104,7 @@ async fn the_owner_makes_a_bot_and_talks_to_it() {
     let before = client.state().await;
     assert_eq!(before.had_bots, Some(false));
     assert_eq!(before.computer, Some(ComputerState::Reachable));
-    let abilities = [Ability::MakeBots, Ability::ExistingFolders];
+    let abilities = [Ability::MakeBots, Ability::ExistingFolders, Ability::Spaces];
     assert_eq!(before.abilities, Some(list(abilities.into())));
 
     let at = client.frames.len();
@@ -307,7 +307,10 @@ async fn a_folder_that_exists_takes_an_ability_of_its_own() {
     let world = world(&tower).await;
     let mut client = world.client("web").await;
     let state = client.state().await;
-    assert_eq!(state.abilities, Some(list(vec![Ability::MakeBots])));
+    assert_eq!(
+        state.abilities,
+        Some(list(vec![Ability::MakeBots, Ability::Spaces]))
+    );
     let refused = make(&mut client, "Pipa", uses("Projetos/cartazes")).await;
     assert_eq!(refused, rejected(Why::NotOffered));
     made(make(&mut client, "Pipa", fresh("a")).await);
@@ -321,7 +324,7 @@ async fn the_service_lists_only_what_works_whole() {
         (&[Ability::ExistingFolders][..], vec![]),
         (
             &[Ability::RemoveBots, Ability::AsksFirst, Ability::MakeBots],
-            vec![Ability::MakeBots],
+            vec![Ability::MakeBots, Ability::Spaces],
         ),
     ] {
         let world = world(&Tower::with(can)).await;
@@ -734,7 +737,7 @@ async fn a_computer_that_has_fifty_bots_to_take_back_is_asked_for_no_other() {
     // That one waits for the computer, as any.
     client.state().await;
     let open = "SELECT count(*) FROM wishes WHERE NOT off";
-    assert_eq!(as_killed(&world).count(open), 1);
+    assert_eq!(world.as_killed().count(open), 1);
     drop(client);
     world.stop().await;
     off(&world, 0);
@@ -951,27 +954,6 @@ enum Kill {
     Keep(bool),
 }
 
-/// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
-/// now leaves.
-fn as_killed(world: &World) -> World {
-    let mut new = World::empty();
-    for end in ["", "-wal", "-shm"] {
-        let named = |world: &World| {
-            let mut name = world.path().into_os_string();
-            name.push(end);
-            std::path::PathBuf::from(name)
-        };
-        std::fs::remove_file(named(&new)).ok();
-        // The index of the log is made again from the log.
-        if end != "-shm" && named(world).exists() {
-            std::fs::copy(named(world), named(&new)).expect("copied");
-        }
-    }
-    new.timing = world.timing.clone();
-    new.tower = world.tower.clone();
-    new
-}
-
 /// Plays one kill, and gives what the next process finds of the wish and of the bot.
 async fn killed_at(kill: Kill) -> (i64, i64) {
     let tower = Tower::default();
@@ -1020,7 +1002,7 @@ async fn killed_at(kill: Kill) -> (i64, i64) {
             client.state().await;
         }
     }
-    let mut next = as_killed(&world);
+    let mut next = world.as_killed();
     let left = (
         next.count("SELECT count(*) FROM wishes"),
         next.count("SELECT count(*) FROM app_bots"),
@@ -1478,7 +1460,7 @@ async fn a_change_that_cannot_go_back_ends_the_wish_and_the_next_meeting_stops_t
 
 async fn no_wish_is_left(world: &World) {
     soon(async {
-        while as_killed(world).count("SELECT count(*) FROM wishes") > 0 {
+        while world.as_killed().count("SELECT count(*) FROM wishes") > 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
