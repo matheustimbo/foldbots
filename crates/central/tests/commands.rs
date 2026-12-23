@@ -1108,14 +1108,22 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     let before = client.state().await.position;
     for command in commands_of_version_five() {
         let shown = format!("{command:?}");
-        let why = match command {
+        let said = match command {
+            // No bot of this service was ever removed: the newest page is there, and empty.
+            Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }) => {
+                Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                    position: before,
+                    notices: List::default(),
+                    has_older: false,
+                })
+            }
             // These take no ability, and name what this space does not have.
             Command::NoticeBots(_)
             | Command::ReadFolderNotices(_)
-            | Command::ReadRemovedBotNotices(_) => Why::NotFound,
-            _ => Why::NotOffered,
+            | Command::ReadRemovedBotNotices(_) => rejected(Why::NotFound),
+            _ => rejected(Why::NotOffered),
         };
-        assert_eq!(client.ask(command).await, rejected(why), "{shown}");
+        assert_eq!(client.ask(command).await, said, "{shown}");
     }
     assert_eq!(client.state().await.position, before);
 }
