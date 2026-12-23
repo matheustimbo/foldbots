@@ -240,7 +240,6 @@ pub(crate) async fn until_told(
     config: &Path,
     folder: &Path,
 ) -> Result<(), Failure> {
-    // Off the list before the store is free: the next service with it has the same place there.
     let listed = running::list(config, folder);
     if let Err(e) = &listed {
         eprintln!(
@@ -252,6 +251,8 @@ pub(crate) async fn until_told(
         () = told.wait() => {}
         () = central.failed() => return Err("the core stopped".into()),
     }
+    // Off the list before the stop frees the store: the next service with it has the same place there.
+    drop(listed);
     central.stop().await;
     Ok(())
 }

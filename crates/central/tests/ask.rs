@@ -407,6 +407,28 @@ async fn a_killed_service_is_no_error_whatever_became_of_its_files() {
     assert_eq!(listed(home).len(), 1);
 }
 
+/// The next service with the same store can start as soon as this one let it go. Its place in the list is the
+/// same one, and must not be taken away from it.
+#[tokio::test]
+async fn a_service_leaves_the_list_before_its_store_is_free() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    for _ in 0..5 {
+        let mut service = start_at(home, &install).await;
+        assert_eq!(listed(home).len(), 1);
+        service.signal(Signal::TERM);
+        // The socket goes a moment before the store is free.
+        soon(async {
+            while socket(&install).exists() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(listed(home), [] as [PathBuf; 0]);
+        soon(service.child.wait()).await.expect("ended");
+    }
+}
+
 /// From another folder it would be another list.
 #[tokio::test]
 async fn a_home_that_is_no_absolute_path_is_not_followed_and_the_service_says_so() {
