@@ -83,7 +83,8 @@ const places: { name: PlaceName; art: ReactNode }[] = [
 
 const isOpen = (name: PlaceName): name is OpenPlace => name === "bots" || name === "settings";
 
-function useMissing(): (place: string) => void {
+/** Says that something does not exist in this version. */
+export function useMissing(): (place: string) => void {
   const say = useToast();
   return (place) => say(t.places.notYet(place), NOTICE_MS);
 }

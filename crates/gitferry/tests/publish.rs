@@ -6,7 +6,8 @@ mod support;
 use std::time::{Duration, Instant};
 
 use gitferry::Error;
-use support::Lab;
+use gitferry::limits::GRACE;
+use support::{HOLD, LATE, Lab, once_reached};
 
 const TARGET: &str = "foldbots/green/work";
 
@@ -151,32 +152,43 @@ fn runs(pid: &str) -> bool {
 
 #[test]
 fn a_remote_that_hangs_meets_the_deadline() {
-    let mut lab = Lab::new();
-    let commit = imported(&lab, b"a\n");
-    let pid_file = lab.root.join("hook.pid");
-    remote_hook(
-        &lab,
-        &format!("echo $$ > '{}'\nexec sleep 60", pid_file.display()),
-    );
-    lab.limits.push_time = Duration::from_secs(2);
-    let started = Instant::now();
-    // A push stopped once it started may have landed: it is never reported as nothing changed.
-    let stopped = lab.publish("work", &commit, "origin", TARGET, false);
-    assert!(matches!(stopped, Err(Error::Failed(_))), "{stopped:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
-    let pid = std::fs::read_to_string(&pid_file).expect("the hook ran");
-    // SIGKILL lands, and the orphan is reaped, a moment after the call returns.
-    let settled = Instant::now() + Duration::from_secs(5);
-    while runs(pid.trim()) && Instant::now() < settled {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(!runs(pid.trim()), "the remote's hook outlived the deadline");
-    assert_eq!(remote_tip(&lab, TARGET), None);
-    assert!(lab.work_is_empty());
+    once_reached(|push_time| {
+        let mut lab = Lab::new();
+        let commit = imported(&lab, b"a\n");
+        let pid_file = lab.root.join("hook.pid");
+        remote_hook(
+            &lab,
+            &format!("echo $$ > '{}'\nexec sleep {HOLD}", pid_file.display()),
+        );
+        lab.limits.push_time = push_time;
+        let started = Instant::now();
+        let stopped = lab.publish("work", &commit, "origin", TARGET, false);
+        let took = started.elapsed();
+        // Whatever it had reached, it had its time, and no more than that and the grace.
+        assert!(took >= push_time, "it had time left: {took:?}, {stopped:?}");
+        assert!(took < push_time + GRACE + LATE, "{took:?} of {push_time:?}");
+        assert_eq!(remote_tip(&lab, TARGET), None);
+        assert!(lab.work_is_empty());
+        let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .filter(|pid| pid.ends_with('\n'))
+        else {
+            assert!(
+                matches!(stopped, Err(Error::Deadline | Error::Failed(_))),
+                "{stopped:?}"
+            );
+            return None;
+        };
+        // A push stopped once it started may have landed: it is never reported as nothing changed.
+        assert!(matches!(stopped, Err(Error::Failed(_))), "{stopped:?}");
+        // SIGKILL lands, and the orphan is reaped, a moment after the call returns.
+        let settled = Instant::now() + LATE;
+        while runs(pid.trim()) && Instant::now() < settled {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!runs(pid.trim()), "the remote's hook outlived the deadline");
+        Some(())
+    });
 }
 
 #[test]

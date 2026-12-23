@@ -6,8 +6,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf, type DeviceSet } from "../../mock/devices.ts";
 import { MUSGO, channelOf, scenario } from "../../mock/scenario.ts";
-import { DEVICES_MAX, MockService, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
-import { FoldClient, type ClientOptions } from "../core/client.ts";
+import { DEVICES_MAX, LINKS_A_MINUTE, MockService, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
+import { BUSY_TRIES, FoldClient, type ClientOptions } from "../core/client.ts";
 import type { RemovedDevice } from "../core/devices.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
@@ -101,6 +101,8 @@ const toast = (text: string) => vi.waitFor(() => expect(plain(document.querySele
 const card = () => screen.getByRole("article");
 const cardSays = (text: string) => vi.waitFor(() => expect(plain(within(card()).getByRole("heading", { level: 2 }).textContent)).toBe(text));
 const cardHead = () => plain(card().querySelector(".letter-head")?.textContent);
+/** For a wait that a busy machine makes longer than the second it has by default. What it waits for ends it, and how soon that is drawn is the machine's to say. */
+const drawn = { timeout: 4000 };
 const shown = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 /** Opens a device and presses twice, as the owner does it. */
 const remove = async (user: User, name: string) => {
@@ -385,9 +387,12 @@ describe("a device whose author was removed", () => {
   const day = /\d+ [a-z]{3}/;
   const from = (name: string) => line(name).replace(day, "…");
 
-  it("says so, after the owner keeps it and the page is loaded again, and one let in directly still says by whom", async () => {
+  it.each([
+    ["by what this browser noted, when the service does not tell", 4, 1],
+    ["by the service, and nothing stays noted", 5, 0],
+  ] as const)("says so %s, after the owner keeps it and the page is loaded again, and one let in directly still says by whom", async (_, version, noted) => {
     const removed = notes();
-    const { service, user } = await open({ set: "twelve", me: "note", client: { removed } });
+    const { service, user } = await open({ set: "twelve", me: "note", client: { removed }, service: { version } });
     const before = from("Notebook do escritório");
     await remove(user, "Celular do escritório");
     await user.click(await screen.findByRole("button", { name: "Manter os 2" }));
@@ -396,9 +401,10 @@ describe("a device whose author was removed", () => {
       expect([from("Notebook do escritório"), before]).toEqual(["Por Computador do escritório, …", "Por Computador do escritório, …"]);
     };
     says();
+    expect(removed.read()).toHaveLength(noted);
     const left = service.devices;
     cleanup();
-    const again = await open({ devices: left, client: { removed } });
+    const again = await open({ devices: left, client: { removed }, service: { version } });
     expect(screen.queryByRole("article")).toBeNull();
     says();
     await again.user.click(row("Tablet da mostra"));
@@ -414,6 +420,24 @@ describe("a device whose author was removed", () => {
     expect(item("Monitor da recepção").querySelector(".line-turn"), "one that it did let in is under it").not.toBeNull();
     expect(from("Tablet da mostra")).toBe("Entrou por um aparelho removido, …");
     expect(line("Notebook do escritório")).toMatch(/^Entrou em .*, por Computador do escritório$/);
+  });
+
+  it("says so on the devices that did not remove it too, at once and in a new page", async () => {
+    const { service, user } = await open({ set: "twelve", me: "note", client: { removed: notes() } });
+    expect(from("Tablet da mostra")).toBe("Por Celular do escritório, …");
+    act(() => service.removeDevice(ClientId("client-officeCel")));
+    await vi.waitFor(() => expect(from("Tablet da mostra")).toBe("Entrou por um aparelho removido, …"));
+    // The author's author leaves too: it stays so, and so does who was let in by one that is in.
+    act(() => service.removeDevice(ClientId("client-officeNote")));
+    await vi.waitFor(() => expect(from("Monitor da recepção")).toBe("Entrou por um aparelho removido, …"));
+    expect(from("Tablet da mostra")).toBe("Entrou por um aparelho removido, …");
+    expect(screen.queryByRole("article"), "it was not removed here").toBeNull();
+    await user.click(row("Computador do escritório"));
+    expect(document.querySelector("dl")?.textContent).not.toContain("Deixou entrar");
+    const left = service.devices;
+    cleanup();
+    await open({ devices: left, client: { removed: notes() } });
+    expect([from("Tablet da mostra"), from("Celular")]).toEqual(["Entrou por um aparelho removido, …", "Por Notebook, …"]);
   });
 
   it("is in the card once, whatever the chain", async () => {
@@ -539,12 +563,12 @@ describe("the link for another device", () => {
     if (ends?.step !== "open") throw new Error("no link is open");
     const lastMinute = () => screen.queryByText("Falta um minuto para o link vencer.");
     now = ends.endsAt - 61_000;
-    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 1:01$/));
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 1:01$/), drawn);
     expect(lastMinute()).toBeNull();
     now = ends.endsAt - 60_000;
-    const said = await screen.findByText("Falta um minuto para o link vencer.");
+    const said = await screen.findByText("Falta um minuto para o link vencer.", {}, drawn);
     now = ends.endsAt - 30_000;
-    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 0:30$/));
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 0:30$/), drawn);
     expect(lastMinute(), "the same words are not said again").toBe(said);
   });
 
@@ -594,6 +618,31 @@ describe("the link for another device", () => {
     await user.click(button("Deixar como está"));
     await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
     expect(service.received("makeDeviceLink")).toHaveLength(1);
+  });
+
+  it("is over when the service started again, which forgets every link", async () => {
+    const { service, user } = await open();
+    await add(user);
+    act(() => service.restart());
+    await cardSays("Este link não vale mais.");
+    expect(cardHead()).toBe("Link encerrado");
+    expect(within(card()).getByText("Se um aparelho entrou com ele, está na lista.")).toBeTruthy();
+  });
+
+  it("is refused past ten in a minute, in words, and is made once the minute is over", async () => {
+    let now = Date.parse("2026-12-23T12:00:00Z");
+    const { service, user } = await open({ service: { now: () => new Date(now) }, client: { setTimer: (run, ms) => ((timer) => () => clearTimeout(timer))(setTimeout(run, ms / 100)) } });
+    for (let i = 0; i < LINKS_A_MINUTE; i++) {
+      await user.click(button("Adicionar aparelho"));
+      await user.click(await screen.findByRole("button", { name: "Cancelar o link" }));
+      await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    }
+    await user.click(button("Adicionar aparelho"));
+    await vi.waitFor(() => expect(cardHead()).toBe("Link não feito"));
+    expect(service.received("makeDeviceLink")).toHaveLength(LINKS_A_MINUTE + BUSY_TRIES);
+    now += 60_000;
+    await user.click(button("Tentar de novo"));
+    expect(await screen.findByRole("button", { name: "Cancelar o link" })).toBeTruthy();
   });
 
   it("is not made for one more than the space takes", async () => {
@@ -701,11 +750,11 @@ describe("the notice of a new device", () => {
   it("goes when another device answers it, or removes the device", async () => {
     const { service } = await open({ set: "new", at: "#/" });
     act(() => service.noticeDevice(ClientId("client-new")));
-    await vi.waitFor(() => expect(strip()).toBeNull());
+    await vi.waitFor(() => expect(strip()).toBeNull(), drawn);
     act(() => void service.letIn("Outro", ClientId("client-pc")));
-    await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/));
+    await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/), drawn);
     act(() => service.removeDevice(service.devices.find((d) => d.name === "Outro")?.clientId ?? ClientId("client-none")));
-    await vi.waitFor(() => expect(strip()).toBeNull());
+    await vi.waitFor(() => expect(strip()).toBeNull(), drawn);
   });
 });
 

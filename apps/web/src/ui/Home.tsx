@@ -1,7 +1,8 @@
 // The home: one list, grouped by what each conversation needs of the owner. A row is a sign only:
 // what a bot asks is answered in its conversation.
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Children, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { canMakeBots } from "../core/bots.ts";
 import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -13,7 +14,7 @@ import { useConfirm } from "./confirming.ts";
 import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
-import { NewRequest } from "./Places.tsx";
+import { shortWords } from "./marks.ts";
 import { Ring, Sign } from "./Sign.tsx";
 import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
 import { agoTime, shortTime, useNow } from "./time.ts";
@@ -36,8 +37,8 @@ const PAST_SLACK = 4;
 
 export interface HomeProps {
   state: ClientState;
-  /** The new request is at the top, not at the foot. */
-  side: boolean;
+  /** The plus button, when it is at the top. */
+  plus: ReactNode;
   /** Beside the list. Null when nothing is open there, or when there is no room for it. */
   openChannel: ChannelId | null;
   memory: HomeMemory;
@@ -45,11 +46,13 @@ export interface HomeProps {
   onOpen: (channelId: ChannelId) => void;
   /** What the app says above everything, such as a lost connection. */
   notice: ReactNode;
-  /** A device that came in, over the list. */
+  /** What another device did, over the list. */
   strip: ReactNode;
+  /** In place of the groups, while there is no bot. */
+  empty: ReactNode;
 }
 
-export function Home({ state, side, openChannel, memory, onMemory, onOpen, notice, strip }: HomeProps) {
+export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notice, strip, empty }: HomeProps) {
   const client = useClient();
   const now = useNow();
   const [query, setQuery] = useState<string | null>(null);
@@ -64,6 +67,17 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
     // A conversation the owner answered may have gone to a closed group, with no row to come back to.
     if (arrived.from !== null) (rowOf(list.current, arrived.from) ?? title.current)?.focus({ preventScroll: true });
   }, [arrived]);
+
+  // The open conversation's row is drawn anew in another group, and leaves a closed one when the conversation
+  // closes: the focus that was on it would be lost.
+  const focused = useRef<string | undefined>(undefined);
+  const lastOpen = useRef(openChannel);
+  useLayoutEffect(() => {
+    const channelId = openChannel ?? lastOpen.current;
+    lastOpen.current = openChannel;
+    if (list.current === null || channelId === null || focused.current !== channelId || document.activeElement !== document.body) return;
+    (rowOf(list.current, channelId) ?? title.current)?.focus({ preventScroll: true });
+  });
 
   const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
   const match = ({ bot, channel }: { bot: Bot | undefined; channel: Channel }) =>
@@ -104,6 +118,9 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
     </GroupOfRows>
   );
   const selected = (channelId: ChannelId) => channelId === openChannel;
+  /** A closed group still shows the conversation that is open beside the list. */
+  const shownOf = <T extends { channel: Channel }>(group: Group, rows: readonly T[]) =>
+    memory.open[group] || wanted !== "" ? rows : rows.filter((row) => selected(row.channel.channelId));
 
   return (
     <>
@@ -146,11 +163,20 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             </button>
           </search>
         )}
-        {side && <NewRequest />}
+        {plus}
       </header>
 
       {strip}
-      <div className="list" ref={list} onKeyDown={walk}>
+      <div
+        className="list"
+        ref={list}
+        onKeyDown={walk}
+        onFocus={(e) => (focused.current = e.target.dataset.channel)}
+        onBlur={(e) => {
+          // When the whole window loses the focus, the row is still the active element.
+          if (document.activeElement !== e.target) focused.current = undefined;
+        }}
+      >
         {notice}
         {state.spaceFull === true && openChannel === null && (
           <p className="notice fb-text-hint" role="status">
@@ -167,14 +193,15 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
           />
         )}
 
-        {all.waiting.length === 0 && wanted === "" && <p className="none-waiting fb-text-hint">{t.home.noneWaiting}</p>}
+        {empty}
+        {!empty && all.waiting.length === 0 && wanted === "" && <p className="none-waiting fb-text-hint">{t.home.noneWaiting}</p>}
         {waiting.length > 0 &&
           section(
             "waiting",
             t.home.waiting,
             waiting.length,
             named(waiting),
-            waiting.map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("waiting", waiting).map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {working.length > 0 &&
           section(
@@ -182,7 +209,7 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             t.home.working,
             working.length,
             [named(working), unreadIn(working)].filter((part) => part !== "").join(", "),
-            working.map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("working", working).map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {talks.length > 0 &&
           section(
@@ -190,7 +217,7 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             t.home.talks,
             null,
             newsIn(talks),
-            talks.map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("talks", talks).map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
       </div>
@@ -254,6 +281,7 @@ function GroupOfRows({
   inside: string;
   open: boolean;
   onToggle: () => void;
+  /** The rows to show: while it is closed, none or those of the open conversation. */
   children: ReactNode;
 }) {
   const id = useId();
@@ -269,7 +297,7 @@ function GroupOfRows({
           <Icon name={open ? "chevronDown" : "chevronRight"} size={16} stroke={2.4} className="group-arrow" />
         </button>
       </h2>
-      {open && (
+      {Children.count(children) > 0 && (
         <ul className="rows" data-rows={group}>
           {children}
         </ul>
@@ -348,14 +376,19 @@ function When({ at, now, ago = false }: { at: Timestamp; now: Date; ago?: boolea
   return <time dateTime={at}>{ago ? agoTime(at, now) : shortTime(at, now)}</time>;
 }
 
-/** The newest message as the row says it: who wrote it, when that is not the row's own bot. */
+/** The most of a message a preview has: the contract's `PREVIEW_MAX`. */
+const PREVIEW_MAX = 200;
+
+/** The newest message as the row says it: who wrote it, when that is not the row's own bot. With none yet, that the bot is ready. */
 function lastWords(state: ClientState, channel: Channel): string {
   const last = channel.lastMessage;
-  if (!last) return "";
+  if (!last) return canMakeBots(state) && directBot(state, channel) !== undefined ? t.home.ready : "";
   if (last.author.kind === "person") return last.author.personId === state.owner ? t.home.you(last.text) : last.text;
-  if (directBot(state, channel) !== undefined || last.author.kind !== "bot") return last.text;
+  if (last.author.kind !== "bot") return last.text;
+  const words = shortWords(last.text, Array.from(last.text).length >= PREVIEW_MAX);
+  if (directBot(state, channel) !== undefined) return words;
   const author = botById(state, last.author.botId);
-  return author === undefined ? last.text : t.conversation.said(calledBy(author), last.text);
+  return author === undefined ? words : t.conversation.said(calledBy(author), words);
 }
 
 function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen }: RowProps<WaitingRow>) {

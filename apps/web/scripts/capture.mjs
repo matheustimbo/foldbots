@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// The visual check. It serves the mock build and takes a picture of every screen and state at four
-// widths in the three themes, and in each measures what a picture can hide: text or a control that
-// is cut, and text with too little contrast. Then the design's measures against the tokens, the
-// widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
-// choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), the
-// approval lock (approval-lock.mjs), two taps at one point (wrong-taps.mjs), and taps that land on another
-// device than the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come
-// from designed.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
+// The visual check. It serves the mock build and takes a picture of every screen and state at four widths in
+// the three themes, and in each measures what a picture can hide: text or a control that is cut, and text
+// with too little contrast. Then the design's measures against the tokens, the widths from 320 to 1920, the
+// keyboard, a browser that darkens pages by itself, the text bots choose, 200% zoom, a large default font,
+// letters that move under a click (moving.mjs), the approval lock (approval-lock.mjs), two taps at one point
+// (wrong-taps.mjs), hostile text with formatting (formatted.mjs), and taps that land on another device than
+// the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come from
+// designed.mjs, and those of making a bot from making.mjs, by the design's own names. Nothing here compares a
+// picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -18,6 +19,8 @@ import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.m
 import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
 import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
+import { formatted } from "./formatted.mjs";
+import { making } from "./making.mjs";
 import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -108,7 +111,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -130,8 +133,8 @@ const cuts = () => {
     if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);
   }
-  // Each control in view is what a finger there would press.
-  for (const el of document.querySelectorAll("button, input")) {
+  // Each control in view is what a finger there would press, but for those out of reach behind an open menu.
+  for (const el of document.querySelectorAll(":is(button, input):not([inert] *)")) {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
     const within = [...function* up(p) { for (; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") yield p.getBoundingClientRect(); }(el.parentElement)];
@@ -196,11 +199,12 @@ const asks = async (page, control) => {
   await page.locator("[data-asking=ready]").waitFor();
 };
 
-/** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. */
+/** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. `from`: the least width that has it. */
 const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
   { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
   { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Conversas"); } },
+  { name: "home-closed-open-row", from: 600, query: "scenario=busy", hash: channel("bot-iris"), ready: (page) => page.locator("[data-message]").first().waitFor() },
   { name: "home-away", query: "scenario=away" },
   { name: "home-nobody", query: "scenario=ordinary" },
   { name: "home-full", query: "scenario=busy&full" },
@@ -308,6 +312,8 @@ const states = [
     },
   },
   { name: "channel", query: "scenario=busy", hash: channel("release"), ready: (page) => page.locator("[data-message]").first().waitFor() },
+  // Every kind of formatting a bot writes.
+  { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko"), ready: (page) => page.locator(".formatted").waitFor() },
   {
     name: "full",
     query: "scenario=busy&full",
@@ -352,7 +358,7 @@ const states = [
   { name: "link-here-only", query: "devices=four&address=http://localhost:4000", hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   // Seen on the day of the design's example.
-  ...designed.map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
+  ...[...designed, ...making].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
 ];
 const stateOf = (name) => states.find((state) => state.name === name);
 const show = async (page, { path, query, hash, link, ready }) => {
@@ -366,7 +372,7 @@ const show = async (page, { path, query, hash, link, ready }) => {
 async function pictures() {
   const least = { dark: Infinity, blue: Infinity, light: Infinity };
   // The design draws a phone and a desktop: between them the layout changes, and the colours do not.
-  const drawn = ({ width, theme, state }) => state.day !== true || width === 390 || width === 1440 || theme === "dark";
+  const drawn = ({ width, theme, state }) => width >= (state.from ?? 0) && (state.day !== true || width === 390 || width === 1440 || theme === "dark");
   const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state })))).filter(drawn);
   const take = async (label, { width, height, theme, state }) => {
     const page = await newPage(width, height, { theme, day: state.day });
@@ -386,9 +392,12 @@ async function pictures() {
   for (const theme of THEMES) console.log(`     the least contrast of text in ${theme}: ${least[theme].toFixed(2)}`);
 }
 
+/** The pages of making a bot, each with what fills it most. */
+const MAKING = ["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-varios", "design-av-nao", "design-mais"];
+
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes"].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "formatted", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes", ...MAKING].includes(name));
   await all(chosen, async (state) => {
     const page = await newPage(1920, 900, { theme: "light", day: state.day });
     await show(page, state);
@@ -450,6 +459,11 @@ const walks = [
   },
   { name: "design-link", reaches: ["Voltar aos aparelhos", "Copiar", "Cancelar o link"] },
   { name: "design-entrar", reaches: ["Nome deste aparelho", "Entrar"] },
+  { name: "design-b-rosto", reaches: ["Voltar", "Sortear", "Olhos e temperamento", "Continuar"] },
+  { name: "design-r-abre", reaches: ["Voltar", "Mudar o rosto", "Sortear", "FoldBots", "Como trabalha", "Criar bot"] },
+  { name: "design-rosto", reaches: ["Voltar", "Sortear", "Pronto"] },
+  { name: "design-pasta-dentro", reaches: ["Voltar", "text-line", "cartazes", "Criar uma pasta aqui"] },
+  { name: "design-av-nao", reaches: ["Voltar", "Remover o aparelho", "Ler o que foi pedido", "Já resolvi, tirar o aviso"] },
 ];
 
 /** Every step of the keyboard shows where it is, in each theme. */
@@ -468,7 +482,7 @@ async function keyboard() {
       const step = await page.evaluate((least) => {
         const el = document.activeElement;
         if (el === null || el === document.body) return null;
-        const drawn = el.matches(".theme-option input") ? el.closest(".theme-option") : el.closest(".composer, .search") ?? el;
+        const drawn = el.matches("[type=radio]") ? el.closest(".theme-option, .pick, .face-option, .paint-option") : el.closest(".composer, .search") ?? el;
         const canvas = document.createElement("canvas").getContext("2d");
         const light = (color) => {
           canvas.fillStyle = color;
@@ -477,7 +491,7 @@ async function keyboard() {
         };
         const { outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow } = getComputedStyle(drawn);
         // The field draws its focus as a line inside its edge. An outline outside a control is seen on what is around it.
-        const line = drawn.matches(".composer, .name-field") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
+        const line = drawn.matches(".composer, .name-field, .text-line") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
         let ground = parseFloat(outlineOffset) > 0 ? drawn.parentElement : drawn;
         while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
         const [a, b] = [light(line), light(getComputedStyle(ground).backgroundColor)];
@@ -680,25 +694,31 @@ async function hostile() {
 
 /** 200% zoom, which is half the CSS pixels, and a reader whose default font is 32 px. */
 async function enlarged() {
-  const places = [["home", "scenario=hostile", ""], ["letter", "scenario=hostile", channel("bot-bento")], ["question", "scenario=busy", channel("bot-jade")], ["channel", "scenario=busy", channel("release")]];
-  for (const [name, query, hash] of places) {
-    const zoom = await newPage(195, 422, { deviceScaleFactor: 2 });
-    await go(zoom, query, hash);
-    await settled(zoom);
+  const places = [
+    { name: "home", query: "scenario=hostile" },
+    { name: "letter", query: "scenario=hostile", hash: channel("bot-bento") },
+    { name: "question", query: "scenario=busy", hash: channel("bot-jade") },
+    { name: "channel", query: "scenario=busy", hash: channel("release") },
+    { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko") },
+    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao"].map(stateOf),
+  ];
+  await all(places, async (state) => {
+    const { name, day } = state;
+    const zoom = await newPage(195, 422, { deviceScaleFactor: 2, day });
+    await show(zoom, state);
     await shot(zoom, `zoom-${name}`);
     add(`${name} at 200% zoom: nothing is cut`, await cut(zoom), []);
     await zoom.context().close();
 
-    const large = await newPage(390, 844);
+    const large = await newPage(390, 844, { day });
     const cdp = await large.context().newCDPSession(large);
     await cdp.send("Page.setFontSizes", { fontSizes: { standard: 32, fixed: 32 } });
-    await go(large, query, hash);
-    await settled(large);
+    await show(large, state);
     await shot(large, `large-font-${name}`);
     add(`${name} in a large font: nothing is cut`, await cut(large), []);
     if (name === "home") add("a row grows with its text", (await box(large, ".row")).height > size.row, true);
     await large.context().close();
-  }
+  });
 }
 
 async function stillness() {
@@ -711,6 +731,9 @@ async function stillness() {
   await page.context().close();
 }
 
+/** A browser with a profile that is kept while it runs, as a person's is: not a private window. */
+const keptProfile = (options) => chromium.launchPersistentContext("", { executablePath, headless: true, locale: "pt-BR", ...options });
+
 /** Runs a part of the check. One that breaks is a difference, and stops no other. */
 const run = async (name, part) => {
   const from = Date.now();
@@ -722,6 +745,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("formatted text", async () => checks.push(...(await formatted(newPage, base, keptProfile, out))));
   await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
   await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));

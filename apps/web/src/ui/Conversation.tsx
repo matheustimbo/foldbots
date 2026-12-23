@@ -3,21 +3,26 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SubmitEvent } from "react";
 import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type BotRequestId, type Message, type MessageId, type RequestSummary, type Timestamp } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
+import { canMakeBots } from "../core/bots.ts";
 import { retryable } from "../core/client.ts";
+import { spokenWords } from "./marks.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
+import { MessageText, shownText } from "./BotText.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
 import { channelName, directBot } from "./channels.ts";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
 import { colorOf } from "./face.ts";
+import { Arrived } from "./FirstBot.tsx";
 import { Icon } from "./Icon.tsx";
 import { BotReactionsContext } from "./reactions.ts";
 import { ClosedLetter, EndedLetter, Letter, StoppedLetter, answerTo, onlyQuestion, readOf, type WordsField } from "./Letter.tsx";
 import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
-import { scrollTo, scrolledPerhapsByOwner } from "./scroll.ts";
+import { MemoryContext } from "./memory.ts";
+import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
 import { activityText, endedText, failedText, refusalText } from "./words.ts";
@@ -59,7 +64,7 @@ export interface ConversationProps {
   onBack: () => void;
   /** What the app has to say of the connection, when nothing else on screen says it. */
   notice?: ReactNode;
-  /** A device that came in, under the header. */
+  /** What another device did, under the header. */
   strip?: ReactNode;
 }
 
@@ -120,6 +125,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
     }),
     [],
   );
+  const { arrived } = useContext(MemoryContext);
   const announcement = useAnnouncement(state, history === undefined ? null : messages.at(-1), requests);
 
   if (channel === undefined) return null;
@@ -128,6 +134,9 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
   const refusal = state.pageRefusals.get(channelId);
   const endedAfter = (messageId: MessageId | null) =>
     ended.get(messageId)?.map((e) => <EndedLetter key={e.request.requestId} ended={e} bot={botById(state, e.request.botId)} state={state} inChannel={bot === undefined} now={now} />);
+  /** The first bot of all: the owner has still to see how it goes. */
+  const first = canMakeBots(state) && state.bots.length === 1 && state.bots[0] === bot && (state.removedBots ?? []).length === 0;
+  const nothingYet = history !== undefined && messages.length + requests.length + outgoing.length + ended.size === 0;
   const { to } = draft;
   const pointed = to === "message" ? null : to;
   const waits = (requestId: BotRequestId) => requests.some((r) => r.requestId === requestId) && isOpen(state, requestId);
@@ -209,7 +218,21 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
                 </div>
               )
             )}
-            {history !== undefined && messages.length + requests.length + outgoing.length + ended.size === 0 && <p className="log-note fb-text-hint">{t.conversation.empty}</p>}
+            {nothingYet &&
+              (bot !== undefined && canMakeBots(state) ? (
+                <Arrived
+                  bot={bot}
+                  first={first}
+                  folder={arrived.get(bot.botId) ?? null}
+                  text={draft.text}
+                  onTake={(request) => {
+                    draft.write(request);
+                    field.current?.focus();
+                  }}
+                />
+              ) : (
+                <p className="log-note fb-text-hint">{t.conversation.empty}</p>
+              ))}
             {endedAfter(null)}
             {messages.map((message, i) => {
               const previous = messages[i - 1];
@@ -234,6 +257,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
             {outgoing.map((o) => (
               <OutgoingMessage key={o.id} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
             ))}
+            {first && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
             {bot?.activity === "error" && requests.length === 0 && history !== undefined && <StoppedLetter bot={bot} />}
             {requests.map((request) => {
               const { requestId } = request;
@@ -285,6 +309,12 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
       </section>
   );
 }
+
+/** The owner asked for one thing, and its answer is still on its way. */
+const isFirstRequest = (state: ClientState, messages: readonly Message[], outgoing: readonly OutgoingText[]): boolean =>
+  messages.filter((m) => m.author.kind === "person").length + outgoing.filter((o) => o.status !== "failed").length === 1 &&
+  messages.every((m) => m.state === "writing" || m.author.kind === "person") &&
+  state.bots.every((b) => b.activity !== "error" && b.activity !== "paused");
 
 /** The owner has not answered it, or the service did not take the answer. */
 function isOpen(state: ClientState, requestId: BotRequestId): boolean {
@@ -400,6 +430,8 @@ function useLog(
   const atEnd = useRef(true);
   /** How far the owner had scrolled when it was last asked. */
   const scrolledBefore = useRef(0);
+  /** The same, with only what is theirs for sure. */
+  const surelyBefore = useRef(0);
   /** They scrolled, and the browser did not say so yet. */
   const toHear = useRef(false);
   const place = useRef(NOWHERE);
@@ -443,9 +475,11 @@ function useLog(
   const isAtEnd = (log: HTMLElement) => log.scrollHeight - log.scrollTop - log.clientHeight <= END_SLACK;
   /** Whether the owner scrolled since it was last asked. Only that takes them from the end: text that grows does not. */
   const heedScroll = (log: HTMLElement) => {
-    const now = scrolledPerhapsByOwner(log);
-    const by = now - scrolledBefore.current;
-    scrolledBefore.current = now;
+    const [perhaps, surely] = [scrolledPerhapsByOwner(log), scrolledByOwner(log)];
+    // A font that comes while the letters are read takes back some of the text, and with it some of the scroll.
+    const by = place.current.answerable ? perhaps - scrolledBefore.current : surely - surelyBefore.current;
+    scrolledBefore.current = perhaps;
+    surelyBefore.current = surely;
     if (by === 0) return false;
     opening.current = null;
     if (isAtEnd(log)) atEnd.current = true;
@@ -537,6 +571,7 @@ function useLog(
       yields.current = true; // the sign goes, and the log has its room
       scrollTo(log, log.scrollHeight);
       scrolledBefore.current = scrolledPerhapsByOwner(log);
+      surelyBefore.current = scrolledByOwner(log);
       remember(log);
       sayNews();
       // The sign they pressed is gone.
@@ -607,7 +642,8 @@ function useAnnouncement(state: ClientState, last: Message | undefined | null, r
 function spoken(state: ClientState, message: Message): string | null {
   const writer = writerOf(state, message);
   if (writer.kind === "owner") return null;
-  const text = message.text.length > ANNOUNCE_MAX ? `${message.text.slice(0, ANNOUNCE_MAX).toWellFormed()}…` : message.text;
+  const words = message.author.kind === "bot" ? spokenWords(message.text) : message.text;
+  const text = words.length > ANNOUNCE_MAX ? `${words.slice(0, ANNOUNCE_MAX).toWellFormed()}…` : words;
   const said = t.conversation.said(writer.kind === "bot" ? spokenName(writer.bot) : writer.label, text);
   return message.state === "failed" ? `${said} ${failedText(message)}` : said;
 }
@@ -679,7 +715,7 @@ function MessageView({ writer, message, inChannel, own }: MessageProps) {
           {headed && time}
         </header>
         <div className="balloon">
-          {message.text === "" && message.state === "writing" ? (
+          {shownText(message) === "" && message.state === "writing" ? (
             <p className="dots">
               <i />
               <i />
@@ -687,11 +723,7 @@ function MessageView({ writer, message, inChannel, own }: MessageProps) {
               <span className="visually-hidden">{t.conversation.writing}</span>
             </p>
           ) : (
-            <p className="balloon-text">
-              <Said className="fb-text-body message-text">{message.text}</Said>
-              {!headed && "\u2002"}
-              {!headed && time}
-            </p>
+            <MessageText message={message}>{!headed && time}</MessageText>
           )}
           {message.state === "failed" && <p className="message-stopped fb-text-note danger">{failedText(message)}</p>}
           {attachments}

@@ -25,6 +25,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/004.sql"),
     include_str!("schema/005.sql"),
     include_str!("schema/006.sql"),
+    include_str!("schema/007.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -647,6 +648,74 @@ mod tests {
         assert_eq!(tx.state().expect("the state").requests.len(), 1);
     }
 
+    /// Versions 4 to 6 kept where a device stands and not that its author had left: of the devices they have,
+    /// nobody can tell which had been handed on.
+    #[test]
+    fn an_older_store_does_not_say_who_let_its_devices_in_until_one_leaves() {
+        // Version 5 dropped a column of the clients that has no default.
+        let before = "INSERT INTO clients (client_id, key_hash, last_seen) VALUES (?1, ?2, 0)";
+        let since = "INSERT INTO clients (client_id, key_hash) VALUES (?1, ?2)";
+        for (version, client) in [(4, before), (5, since), (6, since)] {
+            an_older_store_says_nothing_until_one_leaves(version, client);
+        }
+    }
+
+    fn an_older_store_says_nothing_until_one_leaves(version: usize, client: &str) {
+        use crate::devices::{Removal, list, remove};
+        use client_contract::ClientId;
+        let lab = Lab::new();
+        version_two(&lab);
+        let mut sql = Connection::open(lab.path()).expect("the recorded store");
+        migrate(&mut sql, &MIGRATIONS[..version], &|| ()).expect("the older version");
+        for (id, key) in [("a", 1_u8), ("b", 2), ("c", 3), ("d", 4)] {
+            sql.execute(client, rusqlite::params![id, [key; 32]])
+                .expect("a client");
+        }
+        sql.execute_batch(
+            "INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed, added_by) VALUES
+               ('a', 'laptop', CAST(zeroblob(31) || x'05' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'thisComputer', 1, NULL),
+               ('b', 'phone', CAST(zeroblob(31) || x'06' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'network', 0, 'a'),
+               ('c', 'tablet', CAST(zeroblob(31) || x'07' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'network', 1, 'b'),
+               ('d', 'watch', CAST(zeroblob(31) || x'08' AS BLOB), '2026-12-21T07:30:00Z', '2026-12-21T07:30:00Z', 0, 'network', 1, 'c')",
+        )
+        .expect("devices");
+        drop(sql);
+        let mut store = lab.open().expect("the store");
+        let facts = store.facts().expect("a space");
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        let line = |tx: &Tx<'_>| -> Vec<(String, Option<String>, bool, Option<bool>)> {
+            let devices = list(tx).expect("a list");
+            let told = devices.iter().map(|d| {
+                let by = d.added_by.as_ref().map(|by| by.0.clone());
+                (d.name.to_string(), by, d.noticed, d.author_removed)
+            });
+            told.collect()
+        };
+        let device = |name: &str, by: Option<&str>, noticed, left| {
+            (name.to_owned(), by.map(str::to_owned), noticed, left)
+        };
+        assert_eq!(
+            line(&tx),
+            [
+                device("laptop", None, true, None),
+                device("phone", Some("a"), false, None),
+                device("tablet", Some("b"), true, None),
+                device("watch", Some("c"), true, None),
+            ]
+        );
+        // Whoever let the tablet in, the phone or one before it, is gone from now on. Of the watch it still cannot say.
+        let done = remove(&mut tx, &ClientId("b".into()), &crate::Limits::default());
+        assert_eq!(done.expect("removed"), Removal::Done);
+        assert_eq!(
+            line(&tx),
+            [
+                device("laptop", None, true, None),
+                device("tablet", Some("a"), true, Some(true)),
+                device("watch", Some("c"), true, None),
+            ]
+        );
+    }
+
     /// Version 2 of the service kept no kind of a request that ended, only its heading, in the
     /// event that opened it. These are the six headings it wrote.
     #[test]
@@ -755,6 +824,7 @@ mod tests {
                 (3, "SELECT failure FROM messages"),
                 (4, "SELECT name FROM devices"),
                 (6, "SELECT folder FROM app_bots"),
+                (7, "SELECT author_removed FROM devices"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -773,7 +843,8 @@ mod tests {
         assert!(versions.is_sorted(), "{versions:?}");
         assert!(at(2) >= 7 && at(3) >= 3 && at(4) >= 4, "{versions:?}");
         assert!(at(5) >= 7, "{versions:?}");
-        assert_eq!(at(6), 1, "{versions:?}");
+        assert!(at(6) >= 4, "{versions:?}");
+        assert_eq!(at(7), 1, "{versions:?}");
     }
 
     #[test]

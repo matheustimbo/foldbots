@@ -2,7 +2,7 @@
 
 Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
 
-The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. It has no approvals yet.
+The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. What the bot asks reaches you in the app, and you answer it there.
 
 ## What it will be
 

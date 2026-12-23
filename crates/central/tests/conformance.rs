@@ -1087,6 +1087,23 @@ async fn play(path: &Path) -> (Value, Value) {
         assert_eq!(*here, told, "{name}: {place}");
     }
     assert_eq!(outside.is_empty(), name != "device_chain", "{name}");
+    // The recorded service is of version 4, and does not say that who let a device in left. Here the third device
+    // hears it when the second is removed, and so does the one below the device that is forgotten.
+    let (left, others): (Differences, Differences) = others
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/authorRemoved"));
+    let trues = left.iter().filter(|(_, here)| *here == json!(true));
+    let trues: Vec<&str> = trues.map(|(place, _)| place.as_str()).collect();
+    let told: &[&str] = match &name[..] {
+        "device_chain" => &[
+            "810/event/devices/3/authorRemoved",
+            "811/event/devices/1/authorRemoved",
+            "811/event/devices/2/authorRemoved",
+        ],
+        _ => &[],
+    };
+    assert_eq!(trues, told, "{name}: authors that left");
+    assert!(left.iter().all(|(_, here)| here.is_boolean()), "{name}");
     // The older recordings are of a service that told of no device. This one tells every client.
     let (devices, others): (Differences, Differences) = others
         .into_iter()
@@ -1108,8 +1125,11 @@ async fn play(path: &Path) -> (Value, Value) {
         *expected.pointer_mut(member).expect("the member") = value;
     }
     if name == "device_chain" {
-        for device in expected["devices"].as_array_mut().expect("devices") {
+        let devices = expected["devices"].as_array_mut().expect("devices");
+        // Who let the other two in left.
+        for (device, left) in devices.iter_mut().zip([false, true, true]) {
             device["way"] = json!("thisComputer");
+            device["authorRemoved"] = json!(left);
         }
     }
     let mut expected = run.names.translate(&expected);

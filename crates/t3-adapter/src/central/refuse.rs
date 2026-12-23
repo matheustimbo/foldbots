@@ -1,154 +1,118 @@
-//! Refuses every request a bot makes of its owner: none reaches the app yet.
+//! Refuses, at the engine, what the owner cannot be shown: whole, exactly, and with answers T3 Code
+//! takes. The bot is told why.
 //!
 //! | The request | What T3 Code is told |
 //! |---|---|
-//! | An approval | declined, with [`NOTE`] for the bot where the provider takes one |
-//! | A tool server's form | declined; it takes no note |
-//! | A question the bot waits on | answered with [`NOTE`], in the place of own words |
+//! | An approval | declined, with the reason for the bot where the provider takes one |
+//! | One this program does not read | the same, where the provider takes a reason |
+//! | A tool server's form | declined; it takes no reason |
+//! | A question the bot waits on | answered with the reason, in the place of own words |
 //! | A question the bot does not wait on | put aside |
-//! | Anything that takes none of these, such as a question that takes only its options | the turn is stopped |
+//! | Anything that takes none of these, such as a question that takes only its options | the turn that waits for it is interrupted |
 //!
 //! No option of a question is ever picked, not even none of them where several may be, and nothing is
 //! ever accepted.
 
-use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
+use std::collections::BTreeMap;
 
-use tokio::time::Instant;
+use central::engine::Denial;
 
-use super::ids::{self, Does};
-use super::link::{Link, Place, Trouble};
-use super::say::clean;
-use crate::T3Client;
-use crate::ids::{QuestionId, RunId, RuntimeRequestId};
+use crate::ids::QuestionId;
 use crate::requests::{
-    Answer, ApprovalDecision, Ask, PendingRequest, Question, RequestRefusal, ResponseCapability,
+    Answer, ApprovalDecision, Ask, PendingRequest, Question, ResponseCapability,
 };
 use crate::rpc::{DismissRequest, RespondToRequest};
 
-/// What the bot is told.
-pub(super) const NOTE: &str = "Your owner cannot see or answer this yet, so take it as a no: \
-    nothing was allowed. Go on without it, and say in your answer what you needed and why.";
-
-/// How long a request may stay one the adapter does not read. What it asks can come after it.
-const UNREAD: Duration = Duration::from_secs(10);
-
-/// How many answers T3 Code may refuse before the turn is stopped.
-const TRIES: u32 = 5;
-
-#[derive(Debug)]
-struct Tried {
-    since: Instant,
-    /// The next attempt.
-    n: u32,
-    /// T3 Code takes no note with this one.
-    plain: bool,
-    over: bool,
+/// Why the owner is not asked, or no longer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Why {
+    /// It is of a kind this program does not know, or T3 Code never said what it asks.
+    Unread,
+    /// T3 Code has no word for what is asked.
+    Blank,
+    /// T3 Code does not say all that would be done.
+    Untold,
+    /// The same of a change of a file, which can be asked for in another way.
+    ChangeUntold,
+    /// T3 Code says two things of it.
+    Differs,
+    /// Its card closed before, and is shown once.
+    Closed,
+    /// It cannot be allowed once.
+    OnlyForGood,
+    /// A question wants a number of options, which the app cannot hold the owner to.
+    ManyAtLeast,
+    Denied(Denial),
+    /// The space is full.
+    Full,
+    /// The owner answered, and T3 Code takes no such answer.
+    Untakable,
 }
 
-#[derive(Debug, Default)]
-pub(super) struct Refuser {
-    tried: HashMap<RuntimeRequestId, Tried>,
+impl Why {
+    /// The reason, as the end of a sentence for the bot and for the terminal.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Unread | Self::Denied(Denial::Answers) => {
+                "the program between you cannot read what is asked"
+            }
+            Self::Blank | Self::Denied(Denial::AsksNothing) => "it does not say what is wanted",
+            Self::Untold => "the program between you does not say all of what would be done",
+            Self::ChangeUntold => {
+                "the program between you does not say what would change in the file"
+            }
+            Self::Differs => "what it says is not what would be done",
+            Self::Closed => "its card in the app was closed before",
+            Self::OnlyForGood => "it can only be allowed for good, and not once",
+            Self::ManyAtLeast => "it wants a number of options picked, which the app cannot say",
+            Self::Denied(Denial::PastABound) => "it is too long to be shown whole",
+            Self::Denied(Denial::NotText) => "it holds something that is not text",
+            Self::Denied(Denial::LabelTwice) => "two options of a question have the same name",
+            Self::Denied(Denial::TooManyOpen) => "too many requests wait already",
+            Self::Full => "there is no room left for a new request",
+            Self::Denied(Denial::KeyReused) => "it changed after it was first shown",
+            Self::Untakable => "their answer could not be passed on",
+        }
+    }
+
+    /// What the bot is told.
+    pub fn note(self) -> String {
+        let head = match self {
+            Self::Untakable => "Your owner answered this, but",
+            _ => "Your owner cannot answer this:",
+        };
+        let again = match self {
+            Self::Denied(Denial::PastABound) => "Ask again for less at a time, or go on",
+            Self::Denied(Denial::LabelTwice) | Self::Blank | Self::Denied(Denial::AsksNothing) => {
+                "Ask again in clearer words, or go on"
+            }
+            Self::ChangeUntold => {
+                "Ask to change it with a command, which your owner can read whole, or go on"
+            }
+            Self::Untold => "Ask for it with a command, which your owner can read whole, or go on",
+            Self::Closed => "Ask again, or go on",
+            _ => "Go on",
+        };
+        format!(
+            "{head} {}. Take it as a no: nothing was allowed. {again} without it, and say in your \
+             answer what you needed and why.",
+            self.reason()
+        )
+    }
 }
 
 #[derive(Debug)]
-enum Way {
+pub(super) enum Way {
     Respond(RespondToRequest),
     PutAside(DismissRequest),
+    /// Only the end of the turn.
     Stop,
-    /// What it asks may still come.
-    Wait,
-}
-
-impl Refuser {
-    /// Refuses each request that waits and was not refused yet. `run` is the turn that asks: T3
-    /// Code runs one at a time, and names none on the request.
-    pub async fn refuse(
-        &mut self,
-        link: &Link,
-        client: &T3Client,
-        place: &Place,
-        run: Option<&RunId>,
-        pending: &[PendingRequest],
-    ) -> Result<(), Trouble> {
-        let waits = |id: &RuntimeRequestId| pending.iter().any(|request| request.id() == id);
-        self.tried.retain(|id, _| waits(id));
-        for request in pending {
-            let id = request.id().clone();
-            let tried = self.tried.entry(id).or_insert_with(|| Tried {
-                since: Instant::now(),
-                n: 1,
-                plain: false,
-                over: false,
-            });
-            if !tried.over {
-                refuse_one(link, client, place, run, request, tried).await?;
-            }
-        }
-        Ok(())
-    }
-}
-
-async fn refuse_one(
-    link: &Link,
-    client: &T3Client,
-    place: &Place,
-    run: Option<&RunId>,
-    request: &PendingRequest,
-    tried: &mut Tried,
-) -> Result<(), Trouble> {
-    let of = request.id().as_str();
-    let first = ids::command(Does::Refuse, of);
-    let what = clean(request.kind().as_str());
-    while tried.n <= TRIES {
-        let id = ids::attempt(&first, tried.n);
-        let sent = match way(request, tried.plain) {
-            Way::Wait if tried.since.elapsed() < UNREAD => return Ok(()),
-            Way::Wait | Way::Stop => break,
-            Way::Respond(answer) => client.call(answer.with_command_id(id)).await,
-            Way::PutAside(dismiss) => client.call(dismiss.with_command_id(id)).await,
-        };
-        let Err(error) = sent else {
-            tried.over = true;
-            place.say(&format!(
-                "it asked its owner something ({what}). That reaches no app yet, so it was refused"
-            ));
-            return Ok(());
-        };
-        match RequestRefusal::read(&error) {
-            Some(
-                RequestRefusal::Ended(_)
-                | RequestRefusal::NotFound
-                | RequestRefusal::NotWaiting
-                | RequestRefusal::ThreadNotFound,
-            ) => {
-                tried.over = true;
-                return Ok(());
-            }
-            Some(RequestRefusal::NeedsAnswer) => break,
-            Some(RequestRefusal::FeedbackNotTaken) => tried.plain = true,
-            Some(RequestRefusal::RefusedBefore) => {}
-            None => return Err(Trouble::of("the refusal of a request", &error)),
-        }
-        tried.n += 1;
-    }
-    // One that is over, or does not end yet, is looked at again.
-    let Some(run) = run else { return Ok(()) };
-    let thread = request.thread_id();
-    if !link.interrupt(client, place, thread, run).await? {
-        return Ok(());
-    }
-    tried.over = true;
-    place.say(&format!(
-        "it asked its owner something ({what}) that takes no refusal, so its turn was stopped"
-    ));
-    Ok(())
 }
 
 /// How to refuse the request, with the note when `plain` is false and it takes one.
-fn way(request: &PendingRequest, plain: bool) -> Way {
+pub(super) fn way(request: &PendingRequest, note: &str, plain: bool) -> Way {
     match request.ask() {
-        Ask::Unread => Way::Wait,
+        Ask::Unread => request.decline_unread(note).map_or(Way::Stop, Way::Respond),
         Ask::Approval(_) => {
             let takes_note = matches!(
                 request.response_capability(),
@@ -157,7 +121,7 @@ fn way(request: &PendingRequest, plain: bool) -> Way {
                 }
             );
             let with_note = (takes_note && !plain)
-                .then(|| request.decline_with_feedback(NOTE).ok())
+                .then(|| request.decline_with_feedback(note).ok())
                 .flatten();
             with_note
                 .or_else(|| request.decide(ApprovalDecision::Decline).ok())
@@ -174,7 +138,7 @@ fn way(request: &PendingRequest, plain: bool) -> Way {
             }
             let answers: BTreeMap<QuestionId, Answer> = questions
                 .iter()
-                .map(|question| (question.id().clone(), Answer::Text(NOTE.to_owned())))
+                .map(|question| (question.id().clone(), Answer::Text(note.to_owned())))
                 .collect();
             request.answer(answers).map_or(Way::Stop, Way::Respond)
         }

@@ -71,12 +71,13 @@ export function byAuthor(devices: readonly Device[], removed: readonly RemovedDe
 export type Author = Device | "removed" | null;
 
 /**
- * The list says where a device stands, and not who let it in: once its author left it stands under the author's own.
- * That it moved up is known here from what this browser noted as it removed the author. Null: nothing says who it was.
+ * `addedBy` says where a device stands, and not who let it in: once its author left it stands under the author's own.
+ * That it moved up is what the service says in `authorRemoved`. Of a device it does not say that of, as one older than
+ * version 5 never does, it is known from what this browser noted as it removed the author. Null: nothing says who it was.
  */
 export function authorOf(device: Device, devices: readonly Device[], removed: readonly RemovedDevice[]): Author {
   const left = ({ clientId }: RemovedDevice) => !devices.some((d) => d.clientId === clientId);
-  if (removed.some((r) => r.letIn.includes(device.clientId) && left(r))) return "removed";
+  if (device.authorRemoved ?? removed.some((r) => r.letIn.includes(device.clientId) && left(r))) return "removed";
   return devices.find((d) => d.clientId === device.addedBy) ?? null;
 }
 
@@ -92,7 +93,7 @@ export interface RemovedDevice {
   readonly name: string;
   /** Who had come in by it, this device too. */
   readonly letIn: readonly ClientId[];
-  /** The owner looked at them. The note stays while one of them is in: only it says that their author was removed. */
+  /** The owner looked at them. The note stays while one of them is in of which only it says that its author was removed. */
   readonly looked: boolean;
 }
 
@@ -123,14 +124,18 @@ export function aftermath(devices: readonly Device[], removed: readonly RemovedD
   return left.length === 0 ? null : { gone: gone.map((r) => r.name), left };
 }
 
-/** The notes once `devices` is the list: of those still in as they were, and of those that left while who they let in is in, or while the owner has some of them to look at. */
+/**
+ * The notes once `devices` is the list: of those still in as they were, and of those that left while the owner has some
+ * of who they let in to look at, or while one of these is in and the service does not say that its author left.
+ */
 export function keptNotes(devices: readonly Device[], removed: readonly RemovedDevice[], me: ClientId | null): readonly RemovedDevice[] {
   const isIn = (id: ClientId) => devices.some((d) => d.clientId === id);
+  const isUntold = (id: ClientId) => devices.some((d) => d.clientId === id && d.authorRemoved === undefined);
   const looking = aftermath(devices, removed, me) !== null;
   return removed.flatMap((note) => {
     if (isIn(note.clientId)) return [note];
     const now = { ...note, letIn: note.letIn.filter(isIn), looked: note.looked || !looking };
-    return now.letIn.length > 0 || !now.looked ? [now] : [];
+    return now.letIn.some(isUntold) || !now.looked ? [now] : [];
   });
 }
 
@@ -138,6 +143,7 @@ export function keptNotes(devices: readonly Device[], removed: readonly RemovedD
 
 /** The names a computer has for itself, which no other device can open. */
 const OWN_NAMES = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/;
+export const isOwnName = (host: string): boolean => OWN_NAMES.test(host);
 
 /**
  * Where another device opens the link. `address`: what the service names, or null, and then it is `origin`, by which
@@ -145,7 +151,7 @@ const OWN_NAMES = /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/;
  */
 export function linkAt(address: string | null, origin: string, code: DeviceLinkCode): { readonly url: string; readonly hereOnly: boolean } {
   const url = new URL(`${address ?? origin}/pair`);
-  return { url: `${url.href}#${code}`, hereOnly: OWN_NAMES.test(url.hostname) };
+  return { url: `${url.href}#${code}`, hereOnly: isOwnName(url.hostname) };
 }
 
 /** What a client does with the answer to `makeDeviceLink`. `waiting`: the owner is still where the link would stand. */

@@ -34,7 +34,9 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time, in the order the owner made them. The service
+    /// Each bot gets its deliveries one at a time: the answers in the order the owner gave them, and
+    /// then the messages in the order the owner wrote them. An answer passes the messages before it,
+    /// since one of those can wait for the very work that waits for the answer. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
@@ -49,7 +51,7 @@ pub struct EngineError;
 /// Something the owner did that a bot must learn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
-    /// Grows from one delivery to the next, and never names two.
+    /// Never names two deliveries. The later of two messages, or of two answers, has the greater.
     pub id: u64,
     pub bot: BotId,
     pub body: Body,
@@ -316,9 +318,14 @@ pub enum Refused {
     /// It names a bot, a channel of that bot, a message, or a request the service does not hold.
     #[error("names something the service does not hold")]
     Unknown,
-    /// The message or the request it names has ended. Nothing more is taken for it.
+    /// The message or the request it names has ended. Nothing more is taken for it. Of a request that
+    /// is asked again, this also says that no answer of the owner is on its way: the engine has it, or
+    /// there never was one.
     #[error("the message or the request has ended")]
     Ended,
+    /// The owner answered the request that is asked again, and the answer will be delivered.
+    #[error("the owner answered the request, and the answer will be delivered")]
+    Answered,
     /// The piece starts past the end of the text the service holds, `have` code points long. The
     /// engine sends what is missing first.
     #[error("the piece starts past the {have} code points held")]

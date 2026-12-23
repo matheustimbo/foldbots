@@ -208,4 +208,57 @@ describe("a long conversation", () => {
     more();
     expect(log.scrollTop).toBe(200);
   });
+
+  describe("with a request that is still being read", () => {
+    const requestId = BotRequestId("request-late");
+    const summary = { requestId, botId: NILO, channelId: DM, openedAt: Timestamp("2026-12-21T10:01:00Z"), title: "Posso ler?", summary: ClaimedSummary("Posso?") };
+    const request: BotRequest = { ...summary, machine: "torre", reason: null, detail: { kind: "readFiles", paths: [FilePath("a")] }, approvals: ["approveOnce"], refusals: ["deny"] };
+    const asked: ClientState = { ...withMessages(4), requests: [summary] };
+    const read: ClientState = { ...asked, details: new Map([[requestId, { request, approvalToken: ApprovalToken("token-of-the-first-read-1") }]]) };
+    const opens = () => {
+      const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(840);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(179);
+      const { container, update } = show(asked);
+      const log = container.querySelector("[role=log]");
+      if (log === null) throw new Error("no log");
+      expect(log.scrollTop).toBe(840);
+      return { height, log, update };
+    };
+
+    it("stays at its end when the browser takes some of it back as a font arrives, in the frame in which the request was read", () => {
+      const { height, log, update } = opens();
+      log.scrollTop = 639; // of 818 px, for a moment
+      height.mockReturnValue(1358);
+      update(read);
+      expect(log.scrollTop).toBe(1358);
+    });
+
+    it("stays at its end also when the browser tells of that scroll before the letter is measured", () => {
+      const { height, log, update } = opens();
+      const letter = log.querySelector("[data-asks]");
+      if (letter === null) throw new Error("no letter");
+      log.scrollTop = 639;
+      height.mockReturnValue(1358);
+      // The letter grows by itself: its answers are there, and the log is not told yet.
+      const answers = document.createElement("div");
+      answers.className = "answers";
+      letter.append(answers);
+      const box = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => null });
+      vi.spyOn(log, "getBoundingClientRect").mockReturnValue(box(0, 179));
+      vi.spyOn(letter, "getBoundingClientRect").mockReturnValue(box(10, 863));
+      fireEvent.scroll(log);
+      answers.remove();
+      update(read);
+      expect(log.scrollTop).toBe(1358);
+    });
+
+    it("leaves the owner where they scrolled meanwhile", () => {
+      const { height, log, update } = opens();
+      log.scrollTop = 200;
+      fireEvent.scroll(log);
+      height.mockReturnValue(1358);
+      update(read);
+      expect(log.scrollTop).toBe(200);
+    });
+  });
 });

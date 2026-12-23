@@ -1,0 +1,1095 @@
+/* The pages that make a bot, the empty home, the moment a bot arrives, and the notice of a folder of the owner's. */
+
+/* ---- What the pages share */
+
+.make-page .page-scroll,
+.folder-page .page-scroll {
+  outline: 0;
+  padding-bottom: 24px;
+}
+
+.make-page .page-scroll {
+  container: make / inline-size;
+}
+
+.main-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  min-height: 50px;
+  padding: 6px 18px;
+  border-radius: 12px;
+  background: var(--fb-talk-strong);
+  color: var(--fb-talk-strong-text);
+  text-align: center;
+}
+
+.main-button-faint,
+:is(.main-button, .question-card .enter)[aria-disabled] {
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+}
+
+:is(.main-button, .question-card .enter)[aria-disabled] {
+  cursor: default;
+  filter: none;
+}
+
+.main-button:focus-visible {
+  outline-offset: 2px;
+}
+
+:is(.main-button, .question-card .enter) .dots {
+  height: 22px;
+}
+
+:is(.main-button, .question-card .enter) .dots i {
+  background: currentColor;
+}
+
+.page-header:has(> .main-button) {
+  gap: 12px;
+}
+
+.page-header > .main-button {
+  flex: none;
+  width: auto;
+  max-width: 60%;
+  min-height: var(--fb-size-touch);
+  white-space: nowrap;
+}
+
+.page-header > .missing {
+  flex: 0 1 auto;
+  text-align: right;
+}
+
+.missing {
+  color: var(--fb-talk-support);
+}
+
+.page-foot > .missing {
+  padding: 4px 0;
+  text-align: center;
+}
+
+.page-foot > .missing:has(+ .main-button) {
+  padding: 0 0 8px;
+}
+
+.app:not([data-width="phone"]) .not-mine .main-button {
+  max-width: 648px;
+  margin: 0 auto;
+}
+
+.make-columns {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.bot-on-top {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 16px 14px;
+  text-align: center;
+}
+
+.bot-stage {
+  display: grid;
+  place-items: center;
+  width: 112px;
+  height: 112px;
+}
+
+.drawn .avatar {
+  animation: drawn 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes drawn {
+  from {
+    opacity: 0;
+    transform: scale(0.6) rotate(-9deg);
+  }
+}
+
+.bot-called {
+  max-width: 100%;
+}
+
+.bot-called .beside {
+  color: var(--fb-talk-support);
+}
+
+.bot-called .not-yet {
+  color: var(--fb-talk-dates);
+  font-weight: 400;
+}
+
+.small-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.bot-on-top .small-buttons {
+  justify-content: center;
+  margin-top: 11px;
+}
+
+.small-buttons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--fb-size-touch);
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+}
+
+/* ---- Fields */
+
+.fields {
+  padding: 0 16px;
+}
+
+.field {
+  margin-top: 15px;
+}
+
+.folder-page .field {
+  margin-top: 4px;
+}
+
+.field-name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.field-count {
+  color: var(--fb-talk-support);
+}
+
+.text-line {
+  display: block;
+  width: 100%;
+  height: 54px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  outline: 0;
+  background: var(--fb-color-sheet);
+  color: var(--fb-color-text);
+  box-shadow: inset 0 0 0 1px var(--fb-color-line);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.text-line::placeholder {
+  color: var(--fb-talk-support);
+  opacity: 1;
+}
+
+.text-line:focus {
+  outline: 0;
+  box-shadow: inset 0 0 0 2px var(--fb-talk-strong);
+}
+
+.text-line[aria-invalid],
+.folder-button[data-wrong] {
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+}
+
+.field .wrong,
+.folder-button + .wrong {
+  margin-top: 7px;
+}
+
+.folder-button {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 8px 12px 8px 9px;
+  border-radius: 12px;
+  background: var(--fb-color-sheet);
+  box-shadow: inset 0 0 0 1px var(--fb-color-line);
+  text-align: left;
+}
+
+.folder-button > .icon {
+  color: var(--fb-talk-support);
+}
+
+.folder-trail i {
+  padding: 0 5px;
+  color: var(--fb-talk-support);
+  font-style: normal;
+}
+
+.touches {
+  margin-top: 10px;
+  padding: 11px 14px 12px;
+  border-radius: 12px;
+  background: var(--fb-color-hover);
+}
+
+.touches b {
+  font-weight: 600;
+}
+
+.touches p + p {
+  margin-top: 7px;
+}
+
+.card .touches {
+  background: var(--fb-talk-background);
+}
+
+/* ---- A row that opens */
+
+/* What a row opened keeps this much of the page around it. */
+li:has(> .fold) {
+  scroll-margin-block: 8px 12px;
+}
+
+.row.fold {
+  height: auto;
+  min-height: 58px;
+  padding-block: 7px;
+  text-align: left;
+}
+
+.fold .row-face {
+  width: 42px;
+  height: 42px;
+  margin-left: 0;
+}
+
+.fold .setting-arrow {
+  color: var(--fb-talk-support);
+}
+
+.fold-arrow {
+  transition: transform 0.18s;
+}
+
+[aria-expanded="true"] > .fold-arrow {
+  transform: rotate(90deg);
+}
+
+.fold[aria-disabled] {
+  cursor: default;
+}
+
+.fold:is([aria-disabled], .fold-done) .fb-text-strong {
+  color: var(--fb-talk-support);
+  font-weight: 400;
+}
+
+.fold-inside {
+  margin: 0 10px 12px;
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  background: var(--fb-color-hover);
+}
+
+.picks + p {
+  margin-top: 8px;
+}
+
+.work-rows {
+  margin-top: 22px;
+  margin-bottom: 0;
+}
+
+/* ---- One choice among a few */
+
+.pick {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 11px;
+  padding: 10px 10px 11px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.pick + .pick {
+  margin-top: 2px;
+}
+
+:is(.pick, .face-option, .paint-option) input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+:is(.pick, .face-option, .paint-option):has(:focus-visible) {
+  outline: 2.5px solid var(--fb-talk-strong);
+  outline-offset: -2.5px;
+}
+
+.pick b,
+.pick-says,
+.pick-why {
+  display: block;
+}
+
+.pick-says {
+  color: var(--fb-talk-support);
+}
+
+.pick-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 2px var(--fb-color-line);
+}
+
+.pick:has(:checked) {
+  background: var(--fb-color-sheet);
+  box-shadow: inset 0 0 0 1.5px var(--fb-color-line);
+}
+
+.pick:has(:checked) .pick-mark {
+  box-shadow: inset 0 0 0 6.5px var(--fb-talk-strong);
+}
+
+.pick[data-locked] {
+  cursor: default;
+}
+
+.pick[data-locked] b {
+  color: var(--fb-talk-support);
+}
+
+.pick[data-locked] .pick-mark {
+  color: var(--fb-talk-support);
+  box-shadow: none;
+}
+
+.pick-why {
+  margin-top: 5px;
+}
+
+/* ---- The face */
+
+.face-parts {
+  padding: 0 16px;
+}
+
+.tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--fb-talk-border);
+}
+
+.tabs button {
+  min-height: var(--fb-size-touch);
+  color: var(--fb-talk-support);
+  text-align: center;
+}
+
+.tabs button[aria-selected="true"] {
+  color: var(--fb-color-text);
+  box-shadow: inset 0 -3px 0 var(--fb-talk-strong);
+}
+
+.face-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.face-grid[data-part="shape"] {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.face-option {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 62px;
+  border-radius: 12px;
+  background: var(--fb-color-sheet);
+  cursor: pointer;
+}
+
+.face-option:has(:checked) {
+  box-shadow: inset 0 0 0 2px var(--fb-color-text);
+}
+
+.face-tick {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--fb-color-text);
+  color: var(--fb-talk-background);
+}
+
+:has(:checked) > .face-tick {
+  display: grid;
+}
+
+.face-parts section > h2 {
+  padding: 15px 2px 7px;
+}
+
+.face-parts section:first-child > h2 {
+  padding-top: 0;
+}
+
+.paint-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.paint-option {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 46px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.paint {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--paint);
+  color: var(--fb-sign-ink);
+}
+
+.paint .icon {
+  display: none;
+}
+
+.paint-option:has(:checked) .icon {
+  display: block;
+}
+
+.paint-option:has(:checked) .paint {
+  box-shadow:
+    0 0 0 3px var(--under, var(--fb-talk-background)),
+    0 0 0 5px var(--fb-color-text);
+}
+
+.temper-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.temper {
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 9px;
+  place-items: center start;
+  min-height: 60px;
+  padding: 6px 8px 6px 9px;
+}
+
+.temper :is(b, span) {
+  display: block;
+}
+
+.temper .fb-text-situation {
+  color: var(--fb-talk-support);
+}
+
+/* The bot stays in sight while its face is chosen. */
+.face-stays .bot-on-top {
+  position: sticky;
+  top: -12px;
+  z-index: 2;
+  margin-top: -12px;
+  padding-top: 6px;
+  padding-bottom: 8px;
+  background: var(--fb-talk-background);
+}
+
+.app:not([data-width="phone"]) .face-stays .bot-on-top {
+  top: -18px;
+  margin-top: -18px;
+}
+
+.face-stays .bot-stage {
+  width: 104px;
+  height: 104px;
+}
+
+@media (height <= 700px) {
+  .face-stays .bot-stage {
+    width: 76px;
+    height: 76px;
+  }
+
+  .face-stays .bot-stage .avatar {
+    width: 72px;
+    height: 72px;
+  }
+}
+
+/* ---- The first bot, one question at a time */
+
+.guided .bot-on-top {
+  padding-bottom: 12px;
+}
+
+.guided .bot-stage {
+  height: 100px;
+}
+
+.guided .make-fields {
+  padding: 0 16px;
+}
+
+.question-card.letter {
+  --under: var(--fb-talk-balloon);
+  max-width: 560px;
+}
+
+.question-card > .letter-question {
+  margin-top: 0;
+  padding-right: 14px;
+  outline: 0;
+  text-wrap: pretty;
+}
+
+.question-card :is(.text-line, .face-option) {
+  background: var(--fb-talk-background);
+}
+
+.question-card .field {
+  margin-top: 12px;
+}
+
+.field-under {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 20px;
+  margin-top: 6px;
+  color: var(--fb-talk-support);
+}
+
+.question-card .wrong {
+  margin-top: 8px;
+}
+
+.question-card .enter {
+  margin-top: 14px;
+}
+
+.ideas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+:is(.ideas, .first-requests) button {
+  border-radius: 12px;
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+.ideas button {
+  min-height: var(--fb-size-touch);
+  padding: 0 15px;
+}
+
+:is(.ideas, .first-requests) button[aria-pressed="true"] {
+  background: var(--fb-talk-strong);
+  color: var(--fb-talk-strong-text);
+}
+
+.question-card .face-grid {
+  margin-top: 14px;
+}
+
+.question-card .paint-grid {
+  margin-top: 8px;
+}
+
+.question-card .small-buttons button {
+  flex: 1 1 auto;
+  padding: 0 12px;
+}
+
+.question-card > .picks {
+  margin: 10px -8px 0;
+}
+
+.question-card .pick:has(:checked) {
+  background: var(--fb-talk-background);
+}
+
+.question-card .folder-button {
+  margin-top: 10px;
+  background: var(--fb-talk-background);
+}
+
+.not-made-here {
+  margin-top: 14px;
+}
+
+.not-made-here > p + p {
+  margin-top: 4px;
+}
+
+.then {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 12px 4px 0;
+  color: var(--fb-talk-support);
+  overflow-wrap: anywhere;
+}
+
+.answered {
+  max-width: 560px;
+  margin: 0 auto 12px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+}
+
+:is(.question-card, .then) + .answered {
+  margin-top: 12px;
+}
+
+.answered-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 14px 7px 16px;
+  text-align: left;
+}
+
+.answered-row + .answered-row {
+  box-shadow: inset 0 1px 0 var(--fb-color-divider);
+}
+
+.answered-row > span:first-child,
+.answered-row > .icon {
+  color: var(--fb-talk-support);
+}
+
+.work-in-card {
+  margin: 12px -18px 0;
+  border-top: 1px solid var(--fb-talk-border);
+  border-bottom: 1px solid var(--fb-talk-border);
+}
+
+.work-in-card .row {
+  grid-template-columns: 50px minmax(0, 1fr) auto;
+  padding-right: 14px;
+  padding-left: 18px;
+}
+
+.work-in-card li {
+  position: relative;
+}
+
+.work-in-card li + li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 68px;
+  height: 1px;
+  background: var(--fb-color-divider);
+}
+
+.work-in-card .fold-inside {
+  background: var(--fb-talk-background);
+}
+
+.work-in-card .pick:has(:checked) {
+  background: var(--fb-talk-balloon);
+}
+
+/* ---- All in sight */
+
+.not-made {
+  margin: 0 10px 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+}
+
+.not-made > p + p {
+  margin-top: 4px;
+}
+
+/* ---- Folders */
+
+.folder-open {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: var(--fb-size-touch);
+  padding: 16px 10px 6px 16px;
+}
+
+.folder-open b {
+  flex: 1;
+  min-width: 0;
+}
+
+.folder-open .icon-button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-left: -10px;
+}
+
+.folder-says {
+  padding: 0 22px 10px;
+  color: var(--fb-talk-support);
+}
+
+.folder-page .rows,
+.not-mine .rows {
+  margin-bottom: 0;
+}
+
+.folder-none,
+.folder-foot {
+  padding: 16px 22px;
+  color: var(--fb-color-hint);
+}
+
+.folder-foot + .folder-foot {
+  padding-top: 0;
+}
+
+.folder-reading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 22px;
+  color: var(--fb-talk-support);
+}
+
+.name-folder {
+  display: flex;
+  gap: 8px;
+  padding: 11px 12px 12px;
+}
+
+.name-folder .text-line {
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  background: var(--fb-talk-background);
+}
+
+.name-folder button {
+  flex: none;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+}
+
+/* ---- Before there is a bot, and as one arrives */
+
+.no-bot-here {
+  padding: 14px 16px;
+  text-align: left;
+}
+
+.empty-side > .no-bot-here {
+  width: 100%;
+  max-width: 522px;
+  color: var(--fb-color-text);
+}
+
+.bot-waits {
+  display: flex;
+  margin: 14px 0 2px;
+}
+
+.no-bot .bot-waits + p {
+  margin-top: 8px;
+}
+
+.no-bot .enter,
+.page-cards .card > .enter {
+  margin-top: 16px;
+}
+
+.quiet-button {
+  display: block;
+  width: 100%;
+  min-height: var(--fb-size-touch);
+  margin-top: 6px;
+  text-align: center;
+}
+
+.arrived {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 440px;
+  margin: auto;
+  padding: 20px 10px;
+  text-align: center;
+}
+
+.arrived > b {
+  max-width: 100%;
+  margin-top: 10px;
+}
+
+.arrived > p {
+  max-width: 330px;
+  margin-top: 6px;
+  color: var(--fb-talk-support);
+}
+
+.first-requests {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin-top: 18px;
+}
+
+.first-requests button {
+  min-height: 48px;
+  padding: 8px 14px;
+  color: var(--fb-color-text);
+}
+
+.first-requests button[aria-pressed="true"] {
+  background: var(--fb-talk-own);
+  color: var(--fb-talk-own-text);
+}
+
+/* With nothing said yet, the middle of the log and not its end. */
+.column:has(> .arrived) {
+  margin-block: auto;
+}
+
+.can-leave {
+  align-self: center;
+  max-width: 340px;
+  margin: 14px auto 6px;
+  color: var(--fb-talk-support);
+  text-align: center;
+}
+
+/* ---- A bot in a folder of the owner's */
+
+.strip-face {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-left: -3px;
+}
+
+.waiting-behind {
+  flex: 1 1 100%;
+
+  & > button {
+    min-height: var(--fb-size-touch);
+  }
+
+  & > ul {
+    display: grid;
+    gap: 4px;
+    margin: 0;
+    padding: 0 0 6px;
+    list-style: none;
+    color: var(--fb-color-hint);
+  }
+}
+
+.not-mine .page-cards {
+  padding: 4px 16px 14px;
+}
+
+.not-mine .card.letter {
+  max-width: none;
+}
+
+/* ---- What the plus button opens */
+
+.menu-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+}
+
+.menu-veil {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--fb-color-veil);
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-height: 86%;
+  padding: 10px 6px calc(12px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border-radius: 18px 18px 0 0;
+  outline: 0;
+  background: var(--fb-color-sheet);
+  animation: menu-in 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(40px);
+  }
+}
+
+.menu .row {
+  padding: 7px 12px;
+  border-radius: 12px;
+}
+
+.menu[data-beside] {
+  right: auto;
+  bottom: auto;
+  width: 340px;
+  max-height: calc(100% - 24px);
+  padding: 6px;
+  border-radius: 16px;
+  box-shadow:
+    0 0 0 1px var(--fb-color-line),
+    0 14px 40px #0006;
+  animation: none;
+}
+
+.menu-layer:has(.menu[data-beside]) .menu-veil {
+  background: none;
+}
+
+/* ---- Room for two columns: the bot stays in sight, and the fields run beside it */
+
+@container make (width >= 800px) {
+  .make-columns {
+    display: grid;
+    grid-template-columns: 290px minmax(0, 560px);
+    gap: 0 24px;
+    align-items: start;
+    justify-content: center;
+    max-width: none;
+  }
+
+  .app .make-columns > .bot-on-top {
+    position: sticky;
+    top: 0;
+    z-index: 0;
+    margin: 0;
+    padding: 26px 0 0;
+  }
+
+  .make-columns > .bot-on-top .bot-stage {
+    width: 176px;
+    height: 176px;
+  }
+
+  .make-columns > .bot-on-top .avatar {
+    width: 168px;
+    height: 168px;
+  }
+
+  .app .guided .make-columns > .bot-on-top {
+    padding-top: 8px;
+  }
+
+  .guided .make-fields {
+    padding: 0;
+  }
+
+  .make-fields > .fields > .field:first-child {
+    margin-top: 0;
+  }
+
+  .face-grid {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .face-grid[data-part="shape"] {
+    grid-template-columns: repeat(8, 1fr);
+  }
+
+  .paint-grid {
+    grid-template-columns: repeat(10, 1fr);
+  }
+}
+
+@media (width < 360px) {
+  .temper {
+    grid-template-columns: 1fr;
+  }
+
+  .temper .avatar {
+    display: none;
+  }
+}
+
+/* ---- Under the pointer */
+
+@media (hover: hover) {
+  :is(.main-button, .small-buttons button, .name-folder button, .ideas button, .first-requests button):hover {
+    filter: brightness(1.1);
+  }
+
+  :is(.face-option, .answered-row):hover {
+    background: var(--fb-color-hover);
+  }
+
+  .fold[aria-disabled]:hover {
+    background: none;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :is(.small-buttons button, .name-folder button, .ideas button, .first-requests button):hover {
+      filter: brightness(0.95);
+    }
+  }
+}

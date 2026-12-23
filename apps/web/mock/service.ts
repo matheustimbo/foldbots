@@ -12,19 +12,24 @@ import {
   encodeCloseReason,
   encodeServiceFrame,
   isBlank,
+  BotId,
+  ChannelId,
+  FolderName,
+  FolderNoticeId,
+  SpaceId,
+  type Ability,
   type Author,
   type AwayNotice,
   type Bot,
   type BotActivity,
-  type BotId,
   type BotRequest,
   type BotRequestId,
   type Channel,
-  type ChannelId,
   type CloseReason,
   type Command,
   type CommandEnvelope,
   type CommandId,
+  type CommandRejected,
   type CommandRejection,
   type Device,
   type DeviceLinkEnding,
@@ -32,17 +37,24 @@ import {
   type Event,
   type EventEnvelope,
   type FailureReason,
+  type FolderNotice,
+  type MakeBot,
   type Message,
+  type RemovedBot,
+  type RemovedBotNotice,
   type Reply,
   type RequestPlace,
   type RequestReply,
   type RequestSummary,
   type Resolution,
   type ServiceFrame,
+  type Space,
   type SpaceProfile,
 } from "@foldbots/client-contract";
+import { BOTS_MAX, CONVERSATIONS_MAX, sameName } from "../src/core/bots.ts";
 import { codePoints } from "../src/core/model.ts";
 import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
+import { MockComputer } from "./computer.ts";
 
 export interface MockSeed {
   readonly space: SpaceProfile;
@@ -58,7 +70,19 @@ export interface MockSeed {
   readonly devices?: readonly Device[];
   /** What each bot answers, streamed in pieces. */
   readonly replies?: Readonly<Record<string, ScriptedReplies>>;
+  /** Where each bot works, by its id. */
+  readonly folders?: Readonly<Record<string, string>>;
+  /** Folders of the computer besides the example's. */
+  readonly moreFolders?: readonly string[];
+  /** The notices of each bot that were not dismissed, oldest first. */
+  readonly notices?: Readonly<Record<string, readonly SeedNotice[]>>;
+  /** The one removed first first. */
+  readonly removedBots?: readonly Omit<RemovedBot, "folderNotice">[];
+  /** Without it, whether there is a bot now. */
+  readonly hadBots?: boolean;
 }
+
+export type SeedNotice = Omit<FolderNotice, "waiting">;
 
 export interface ScriptedReplies {
   readonly message?: string;
@@ -72,6 +96,8 @@ export interface MockOptions {
   readonly now?: () => Date;
   /** Pause between the pieces of a message being written, in ms. */
   readonly streamStepMs?: number;
+  /** The parts of version 5 it does. */
+  readonly abilities?: readonly Ability[];
   /** The contract version it speaks. As an older service, it says nothing that one does not know. */
   readonly version?: Version;
   /** How long a link for another device is open, in ms. */
@@ -81,7 +107,7 @@ export interface MockOptions {
   /** This browser's device was removed: its door is to say so too. */
   readonly onRemoved?: () => void;
 }
-type Version = 2 | 3 | 4;
+type Version = 2 | 3 | 4 | 5;
 
 export const OWNER = PersonId("person-owner");
 /** The client every connection of this mock belongs to. */
@@ -92,7 +118,11 @@ export const PAGE = 16;
 export const ENDED_PAGE = 4;
 const COMMAND_ID_MIN = 22;
 const OLDEST_VERSION = 2;
-const SERVED_VERSION = 4;
+const SERVED_VERSION = 5;
+export const SPACE = SpaceId("space-lume");
+/** The removed bots a state tells of, and the notices of a page of older ones: fewer than the contract's most, so a test reaches the second page. */
+export const REMOVED_BOTS = 2;
+export const REMOVED_NOTICES_PAGE = 2;
 /** The most devices a space has, and the most links made in a minute (the contract's). */
 export const DEVICES_MAX = 32;
 export const LINKS_A_MINUTE = 10;
@@ -130,6 +160,20 @@ export class MockService {
   readonly #pastLinks = new Set<DeviceLinkId>();
   /** When each link was made, in ms. */
   #linksMade: readonly number[] = [];
+  #abilities: readonly Ability[];
+  readonly #spaces: readonly Space[];
+  readonly #computer: MockComputer;
+  /** What each command that made a bot was answered with. */
+  readonly #made = new Map<CommandId, Reply>();
+  /** Every notice that was not dismissed, oldest first. */
+  readonly #notices = new Map<BotId, readonly SeedNotice[]>();
+  readonly #dismissed = new Set<FolderNoticeId>();
+  #removedBots: readonly Omit<RemovedBot, "folderNotice">[];
+  #hadBots: boolean;
+  #computerAway = false;
+  /** The kinds of command that get no answer for now, and those that wait for one. */
+  readonly #held = new Set<Command["type"]>();
+  #waiting: readonly { readonly open: Open; readonly envelope: CommandEnvelope }[] = [];
   readonly #places = new Map<BotRequestId, RequestPlace>();
   /** In the order they were opened. */
   #ended: readonly EndedRequest[] = [];
@@ -140,12 +184,12 @@ export class MockService {
   #messages: readonly Message[];
   #requests: readonly BotRequest[];
   #away: AwayNotice | null;
-  #loseNextReply = false;
+  #loseNextReply: Command["type"] | "owners" | null = null;
   #refuseConnections = false;
   #turnsAway: CloseReason | null = null;
   #silent = false;
   #full = false;
-  readonly #refusals: { reason: CommandRejection; type: Command["type"] | undefined }[] = [];
+  readonly #refusals: { reason: CommandRejection; type: Command["type"] | undefined; why: Why }[] = [];
 
   constructor(seed: MockSeed, options: MockOptions = {}) {
     this.#schedule = options.schedule ?? ((run, ms) => void setTimeout(run, ms));
@@ -155,7 +199,14 @@ export class MockService {
     this.#linkLastsMs = options.linkLastsMs ?? LINK_LASTS_MS;
     this.#address = options.address;
     this.#onRemoved = options.onRemoved ?? (() => {});
-    this.#devices = seed.devices ?? [{ clientId: THIS_CLIENT, name: "Este navegador", addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: true }];
+    this.#devices = seed.devices ?? [{ clientId: THIS_CLIENT, name: "Este navegador", addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: true, authorRemoved: false }];
+    if (this.#version < 5) {
+      this.#devices = this.#devices.map((d) => {
+        const older = { ...d };
+        delete older.authorRemoved;
+        return older;
+      });
+    }
     this.#replies = seed.replies ?? {};
     this.#space = seed.space;
     this.#bots = seed.bots;
@@ -166,6 +217,12 @@ export class MockService {
       this.#places.set(requestId, { after: seed.messages.findLast((m) => m.channelId === channelId && Date.parse(m.sentAt) <= Date.parse(openedAt))?.messageId ?? null });
     }
     this.#away = seed.away;
+    this.#abilities = options.abilities ?? ["makeBots", "existingFolders"];
+    this.#spaces = [{ spaceId: SPACE, name: seed.space.name }];
+    this.#computer = new MockComputer(seed.folders, seed.moreFolders);
+    for (const [botId, notices] of Object.entries(seed.notices ?? {})) this.#notices.set(BotId(botId), notices);
+    this.#removedBots = seed.removedBots ?? [];
+    this.#hadBots = seed.hadBots ?? (seed.bots.length > 0 || this.#removedBots.length > 0);
     this.transport = { connect: (handlers) => this.#connect(handlers) };
   }
 
@@ -176,6 +233,14 @@ export class MockService {
     const open = [...this.#open];
     this.#open.clear();
     for (const { handlers } of open) handlers.closed(reason);
+  }
+
+  /** The service starts again: its links were in its memory alone, and nobody hears how the open one ended. */
+  restart(): void {
+    this.#link = null;
+    this.#pastLinks.clear();
+    this.#linksMade = [];
+    this.dropConnections();
   }
 
   /** Refuses new connections until called with false. */
@@ -193,14 +258,38 @@ export class MockService {
     this.#silent = silent;
   }
 
-  /** The next message or answer is applied, then the connection drops before the client hears so. */
-  loseNextReply(): void {
-    this.#loseNextReply = true;
+  /** The next command of a kind, or the next message or answer, is applied, then the connection drops before the client hears so. */
+  loseNextReply(type?: Command["type"]): void {
+    this.#loseNextReply = type ?? "owners";
   }
 
   /** Rejects the next command of a kind, or the next message or answer. Calls add up. */
-  refuseNext(reason: CommandRejection, type?: Command["type"]): void {
-    this.#refusals.push({ reason, type });
+  refuseNext(reason: CommandRejection, type?: Command["type"], why: Why = {}): void {
+    this.#refusals.push({ reason, type, why });
+  }
+
+  /** It does other things from the next state read on, as one that started again with another way to run bots. */
+  offer(abilities: readonly Ability[]): void {
+    this.#abilities = abilities;
+  }
+
+  /** The commands of a kind wait from now on, as while the computer works. */
+  hold(type: Command["type"]): void {
+    this.#held.add(type);
+  }
+
+  /** Those that wait get their answer, and the next ones do not wait. */
+  letGo(): void {
+    this.#held.clear();
+    const waiting = this.#waiting;
+    this.#waiting = [];
+    for (const { open, envelope } of waiting) if (this.#open.has(open)) this.#handle(open, envelope);
+  }
+
+  /** The computer the bots run on no longer answers the service, or does again. */
+  loseComputer(away: boolean): void {
+    this.#computerAway = away;
+    if (this.#version >= 5) this.emit({ type: "computerChanged", computer: away ? "unreachable" : "reachable" });
   }
 
   /** Sends text to every open connection, as it is. */
@@ -269,6 +358,108 @@ export class MockService {
     this.emit({ type: "spaceFullChanged", full });
   }
 
+  // The bots, as the owner or another device of theirs changes them
+
+  get bots(): readonly Bot[] {
+    return this.#bots;
+  }
+
+  /** A bot made on another device, with its conversation. One put in a folder that exists leaves a notice. */
+  makeElsewhere(bot: Bot, channelId: ChannelId, notice?: SeedNotice): void {
+    this.#join(bot, channelId, notice);
+  }
+
+  /** The bot leaves the space, and its conversation stays to be read. */
+  removeBot(botId: BotId): void {
+    const bot = this.#bots.find((b) => b.botId === botId);
+    const channel = this.#channels.find((c) => c.name === null && c.botIds[0] === botId);
+    if (bot === undefined || channel === undefined) return;
+    const { name, job, look } = bot;
+    this.#computer.leave(botId);
+    this.#removedBots = [...this.#removedBots, { botId, name, look, ...(job === undefined ? {} : { job }), spaceId: SPACE, channelId: channel.channelId, removedAt: this.#at(), lastMessage: channel.lastMessage }];
+    this.emit({ type: "botRemoved", bot: this.#removed(botId) });
+  }
+
+  /** The bot as the wire has it. */
+  #told(bot: Bot): Bot {
+    if (this.#version < 5) return bot;
+    const folderNotice = this.#noticeOf(bot.botId);
+    const told = { ...bot, spaceId: SPACE };
+    delete told.folderNotice;
+    return folderNotice === undefined ? told : { ...told, folderNotice };
+  }
+
+  #removed(botId: BotId): RemovedBot {
+    const bot = this.#removedBots.find((b) => b.botId === botId);
+    if (bot === undefined) throw new Error(`mock: ${botId} was not removed`);
+    const folderNotice = this.#noticeOf(botId);
+    return { ...bot, ...(folderNotice === undefined ? {} : { folderNotice }) };
+  }
+
+  /** The oldest notice of a bot, and how many wait behind it. */
+  #noticeOf(botId: BotId): FolderNotice | undefined {
+    const all = this.#notices.get(botId) ?? [];
+    return all[0] && { ...all[0], waiting: all.length - 1 };
+  }
+
+  /** The notices of the bots removed before those that a state tells of. */
+  #olderNotices(): readonly RemovedBotNotice[] {
+    return this.#removedBots.slice(0, -REMOVED_BOTS).flatMap(({ botId, name, job, look }) => {
+      const notice = this.#noticeOf(botId);
+      return notice === undefined ? [] : [{ bot: { botId, name, look, ...(job === undefined ? {} : { job }) }, notice }];
+    });
+  }
+
+  #join(bot: Bot, channelId: ChannelId, notice?: SeedNotice): void {
+    if (notice !== undefined) this.#notices.set(bot.botId, [...(this.#notices.get(bot.botId) ?? []), notice]);
+    this.emit({ type: "botChanged", bot: this.#told(bot) });
+    this.emit({ type: "channelChanged", channel: { channelId, name: null, botIds: [bot.botId], unread: 0, readUpTo: null, lastMessage: null, spaceId: SPACE } });
+  }
+
+  #makeBot({ name, job, look, folder, spaceId, acts, publishes, role }: MakeBot): Reply {
+    if (isBlank(name) || isBlank(job)) return rejected("invalid");
+    if (spaceId !== SPACE) return rejected("notFound");
+    const lists = (ability: Ability) => this.#abilities.includes(ability);
+    if ((folder.kind === "use" && !lists("existingFolders")) || (acts === "asksFirst" && !lists("asksFirst")) || (publishes === "onItsOwn" && !lists("publishOnItsOwn"))) return rejected("notOffered");
+    if (this.#bots.length >= BOTS_MAX || this.#channels.length >= CONVERSATIONS_MAX) return rejected("tooMany");
+    const holder = this.#bots.find((b) => sameName(b.name, name));
+    if (holder !== undefined) return rejected("nameTaken", { botId: holder.botId });
+    if ([...this.#channels, ...this.#spaces].some((c) => c.name !== null && sameName(c.name, name))) return rejected("nameTaken");
+    if (this.#computerAway) return rejected("computerUnreachable");
+    const placed = this.#computer.place(folder);
+    if (!("path" in placed)) return rejected("folderRefused", placed);
+    const botId = BotId(`bot-mock-${this.#nextId++}`);
+    const channelId = ChannelId(`channel-${botId}`);
+    placed.settle(botId);
+    const notice = folder.kind === "use" ? { noticeId: FolderNoticeId(`notice-mock-${this.#nextId++}`), clientId: THIS_CLIENT, deviceName: "Este navegador", folderName: FolderName(placed.path.split("/").at(-1) ?? ""), at: this.#at() } : undefined;
+    this.#join({ botId, name, job, look, role: role ?? job, pinned: false, activity: "idle" }, channelId, notice);
+    return { type: "botMade", botId, channelId, folder: placed.path };
+  }
+
+  #noticeBots(notices: Extract<Command, { type: "noticeBots" }>["notices"]): Reply {
+    if (notices.length === 0 || new Set(notices.map((n) => n.botId)).size < notices.length) return rejected("invalid");
+    const isBot = (id: BotId) => [...this.#bots, ...this.#removedBots].some((b) => b.botId === id);
+    if (!notices.every((n) => isBot(n.botId))) return rejected("notFound");
+    const shown = notices.filter(({ botId, noticeId }) => this.#noticeOf(botId)?.noticeId === noticeId);
+    if (shown.some(({ botId }) => this.#noticeOf(botId)?.clientId === THIS_CLIENT)) return rejected("invalid");
+    for (const { botId, noticeId } of shown) this.dismissNotice(botId, noticeId);
+    return shown.length === 0 ? { type: "commandAccepted", alreadyApplied: true } : accepted;
+  }
+
+  /** The owner dismissed the notice shown of a bot, on this device or another. */
+  dismissNotice(botId: BotId, noticeId: FolderNoticeId): void {
+    this.#dismissed.add(noticeId);
+    this.#notices.set(botId, (this.#notices.get(botId) ?? []).filter((n) => n.noticeId !== noticeId));
+    const bot = this.#bots.find((b) => b.botId === botId);
+    if (bot !== undefined) this.emit({ type: "botChanged", bot: this.#told(bot) });
+    else this.emit({ type: "botRemoved", bot: this.#removed(botId) });
+  }
+
+  /** Whether the owner dismissed it. */
+  dismissed(noticeId: FolderNoticeId): boolean {
+    return this.#dismissed.has(noticeId);
+  }
+
   ask(request: BotRequest): void {
     this.#requests = [...this.#requests, request];
     this.#places.set(request.requestId, { after: this.#messages.findLast((m) => m.channelId === request.channelId)?.messageId ?? null });
@@ -289,7 +480,7 @@ export class MockService {
   /** A device comes in by the open link, or by a link of `by`. Null is the computer's own command. Returns its id. */
   letIn(name: string, by: ClientId | null = this.#link?.by ?? null): ClientId {
     const clientId = ClientId(`client-mock-${this.#nextId++}`);
-    this.#list([...this.#devices, { clientId, name, addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: false, ...(by === null ? {} : { addedBy: by }) }]);
+    this.#list([...this.#devices, { clientId, name, addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: false, ...(by === null ? {} : { addedBy: by }), ...this.#authorLeft(false) }]);
     if (this.#link !== null && this.#link.by === by) this.#endLink({ how: "used", clientId });
     return clientId;
   }
@@ -313,11 +504,13 @@ export class MockService {
     this.#list(
       this.#devices
         .filter((d) => d !== gone)
-        .map(({ addedBy, ...d }) => {
-          const author = addedBy === clientId ? gone.addedBy : addedBy;
-          return author === undefined ? d : { ...d, addedBy: author };
+        .map((d) => {
+          const { addedBy, ...orphan } = d;
+          if (addedBy !== clientId) return d;
+          return { ...orphan, ...(gone.addedBy === undefined ? {} : { addedBy: gone.addedBy }), ...this.#authorLeft(true) };
         }),
     );
+    if (this.#link?.by === clientId) this.#endLink({ how: "cancelled" });
     if (clientId !== THIS_CLIENT) return;
     this.#onRemoved();
     queueMicrotask(() => this.dropConnections("deviceRemoved"));
@@ -325,6 +518,11 @@ export class MockService {
 
   noticeDevice(clientId: ClientId): void {
     this.#list(this.#devices.map((d) => (d.clientId === clientId ? { ...d, noticed: true } : d)));
+  }
+
+  /** Whether the device that let one in left, which a service before version 5 does not say. */
+  #authorLeft(left: boolean): Pick<Device, "authorRemoved"> {
+    return this.#version >= 5 ? { authorRemoved: left } : {};
   }
 
   #list(devices: readonly Device[]): void {
@@ -425,11 +623,15 @@ export class MockService {
       return;
     }
     this.commands.push(envelope);
-    const { commandId, command } = envelope;
+    if (this.#held.has(envelope.command.type)) this.#waiting = [...this.#waiting, { open, envelope }];
+    else this.#handle(open, envelope);
+  }
+
+  #handle(open: Open, { commandId, command }: CommandEnvelope): void {
     const owners = command.type === "postMessage" || command.type === "answerBotRequest";
     const reply = this.#answer(open, commandId, command, owners);
-    if (owners && this.#loseNextReply) {
-      this.#loseNextReply = false;
+    if (this.#loseNextReply === command.type || (owners && this.#loseNextReply === "owners")) {
+      this.#loseNextReply = null;
       this.#end(open, "");
       return;
     }
@@ -442,10 +644,13 @@ export class MockService {
     if (command.type !== "hello" && !open.greeted) return rejected("helloFirst");
     if (this.#applied.has(commandId)) return { type: "commandAccepted", alreadyApplied: true };
     if (this.#tooFull.has(commandId)) return rejected("spaceFull");
+    const made = this.#made.get(commandId);
+    if (made !== undefined) return made;
     const at = this.#refusals.findIndex((r) => (r.type === undefined ? owners : r.type === command.type));
     const [refusal] = at < 0 ? [] : this.#refusals.splice(at, 1);
-    if (refusal !== undefined) return rejected(refusal.reason);
+    if (refusal !== undefined) return rejected(refusal.reason, refusal.why);
     const reply = this.#apply(open, commandId, command);
+    if (command.type === "makeBot") this.#made.set(commandId, reply);
     if (command.type !== "ping" && ["commandAccepted", "devicesRemoved", "deviceLinkMade"].includes(reply.type)) this.#applied.add(commandId);
     return reply;
   }
@@ -464,16 +669,17 @@ export class MockService {
           position: this.#seq,
           space: this.#space,
           owner: OWNER,
-          bots: this.#bots,
+          bots: this.#bots.map((b) => this.#told(b)),
           channels: this.#channels,
           requests: this.#requests.map((r) => this.#summary(r)),
           away: this.#away,
           ...(this.#version >= 3 ? { spaceFull: this.#full } : {}),
           ...(this.#version >= 4 ? { devices: this.#devices, ...(this.#link?.by === THIS_CLIENT ? { openLinkId: this.#link.linkId } : {}) } : {}),
+          ...(this.#version >= 5 ? this.#five() : {}),
         };
       case "readMessages": {
         const { channelId, before } = command;
-        if (!this.#channels.some((c) => c.channelId === channelId)) return rejected("notFound");
+        if (![...this.#channels, ...this.#removedBots].some((c) => c.channelId === channelId)) return rejected("notFound");
         const all = this.#messages.filter((m) => m.channelId === channelId);
         const end = before === undefined ? all.length : all.findIndex((m) => m.messageId === before);
         if (end < 0) return rejected("notFound");
@@ -535,27 +741,89 @@ export class MockService {
       case "makeDeviceLink":
       case "endDeviceLink":
         return this.#version >= 4 ? this.#onDevices(command) : rejected("unknownCommand");
-      case "answerAuthorization":
       case "readFolders":
       case "makeBot":
       case "readBotSettings":
-      case "editBot":
       case "noticeBots":
+      case "readFolderNotices":
+      case "readRemovedBotNotices":
+        return this.#version >= 5 ? this.#onBots(command) : rejected("unknownCommand");
+      case "editBot":
       case "pauseBot":
       case "resumeBot":
       case "removeBot":
       case "readRemovedBots":
-      case "readFolderNotices":
-      case "readRemovedBotNotices":
       case "makeChannel":
       case "editChannel":
       case "removeChannel":
       case "makeSpace":
       case "renameSpace":
       case "removeSpace":
+        return rejected(this.#version >= 5 ? "notOffered" : "unknownCommand");
+      case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
     }
+  }
+
+  /** What a state of version 5 has besides. */
+  #five() {
+    const older = this.#olderNotices();
+    return {
+      spaces: this.#spaces,
+      removedBots: this.#removedBots.slice(-REMOVED_BOTS).map((b) => this.#removed(b.botId)),
+      olderRemovedBots: this.#removedBots.length > REMOVED_BOTS,
+      removedBotNotices: older.slice(-REMOVED_NOTICES_PAGE),
+      olderRemovedBotNotices: older.length > REMOVED_NOTICES_PAGE,
+      hadBots: this.#hadBots,
+      computer: this.#computerAway ? ("unreachable" as const) : ("reachable" as const),
+      abilities: this.#abilities,
+    };
+  }
+
+  #onBots(command: Extract<Command, { type: "readFolders" | "makeBot" | "readBotSettings" | "noticeBots" | "readFolderNotices" | "readRemovedBotNotices" }>): Reply {
+    switch (command.type) {
+      case "noticeBots":
+        return this.#noticeBots(command.notices);
+      case "readFolderNotices": {
+        const { botId } = command;
+        if (![...this.#bots, ...this.#removedBots].some((b) => b.botId === botId)) return rejected("notFound");
+        const all = this.#notices.get(botId) ?? [];
+        return { type: "folderNoticesRead", botId, notices: all.map((n, i) => ({ ...n, waiting: all.length - 1 - i })) };
+      }
+      case "readRemovedBotNotices": {
+        const all = this.#olderNotices();
+        const end = command.before === undefined ? all.length : all.findIndex((n) => n.bot.botId === command.before);
+        if (end < 0) return rejected("notFound");
+        const start = Math.max(0, end - REMOVED_NOTICES_PAGE);
+        return { type: "removedBotNoticesRead", position: this.#seq, notices: all.slice(start, end), hasOlder: start > 0 };
+      }
+    }
+    if (!this.#abilities.includes("makeBots")) return rejected("notOffered");
+    switch (command.type) {
+      case "makeBot":
+        return this.#makeBot(command);
+      case "readFolders": {
+        if (this.#computerAway) return rejected("computerUnreachable");
+        const read = this.#computer.read(command.path, command.after);
+        return "folders" in read ? { type: "foldersRead", ...read } : rejected("folderRefused", read);
+      }
+      case "readBotSettings": {
+        const bot = this.#bots.find((b) => b.botId === command.botId);
+        if (bot === undefined) return rejected("notFound");
+        const folder = this.#computer.folderOf(bot.botId);
+        if (bot.madeInFile === true || folder === undefined) return rejected("madeInFile");
+        return { type: "botSettingsRead", botId: bot.botId, settings: { folder, ...this.#work(bot.botId) } };
+      }
+    }
+  }
+
+  /** How a bot works: as it was made here, or as the first one comes. */
+  #work(botId: BotId) {
+    const at = [...this.#made].find(([, reply]) => reply.type === "botMade" && reply.botId === botId)?.[0];
+    const made = this.commands.find((c) => c.commandId === at)?.command;
+    if (made?.type !== "makeBot") return { strength: "strongest", acts: "directly", publishes: "asksToSend" } as const;
+    return { strength: made.strength, acts: made.acts, publishes: made.publishes };
   }
 
   #onDevices(command: Extract<Command, { type: "removeDevice" | "noticeDevice" | "makeDeviceLink" | "endDeviceLink" }>): Reply {
@@ -621,8 +889,20 @@ export class MockService {
       case "unreadChanged":
         onChannel(event.channelId, { unread: event.unread, readUpTo: event.readUpTo });
         return;
-      case "botChanged":
-        this.#bots = this.#bots.map((b) => (b.botId === event.bot.botId ? event.bot : b));
+      case "botChanged": {
+        const { bot } = event;
+        this.#hadBots = true;
+        this.#bots = this.#bots.some((b) => b.botId === bot.botId) ? this.#bots.map((b) => (b.botId === bot.botId ? bot : b)) : [...this.#bots, bot];
+        return;
+      }
+      case "channelChanged": {
+        const { channel } = event;
+        this.#channels = this.#channels.some((c) => c.channelId === channel.channelId) ? this.#channels.map((c) => (c.channelId === channel.channelId ? channel : c)) : [...this.#channels, channel];
+        return;
+      }
+      case "botRemoved":
+        this.#bots = this.#bots.filter((b) => b.botId !== event.bot.botId);
+        this.#channels = this.#channels.filter((c) => c.channelId !== event.bot.channelId);
         return;
       case "botActivityChanged":
         this.#bots = this.#bots.map((b) => (b.botId === event.botId ? { ...b, activity: event.activity } : b));
@@ -645,6 +925,9 @@ export class MockService {
         return;
       case "deviceLinkEnded": // `#endLink` holds which one is open
       case "botRequestOpened": // `ask` holds the whole request
+      case "computerChanged": // `loseComputer` holds it
+      case "channelRemoved":
+      case "spacesChanged":
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":
@@ -691,10 +974,11 @@ export class MockService {
 }
 
 const accepted: Reply = { type: "commandAccepted", alreadyApplied: false };
-const rejected = (reason: CommandRejection): Reply => ({ type: "commandRejected", reason });
+type Why = Pick<CommandRejected, "folderProblem" | "botId">;
+const rejected = (reason: CommandRejection, why: Why = {}): Reply => ({ type: "commandRejected", reason, ...why });
 
 const previewOf = (message: Message | undefined): Channel["lastMessage"] =>
-  message === undefined ? null : { messageId: message.messageId, author: message.author, sentAt: message.sentAt, text: Array.from(message.text).slice(0, 120).join("") };
+  message === undefined ? null : { messageId: message.messageId, author: message.author, sentAt: message.sentAt, text: Array.from(message.text).slice(0, 200).join("") };
 
 /** One reply per question, each choosing what the question offers, and none that must be answered left empty. */
 function answersAll({ detail }: BotRequest, reply: RequestReply): boolean {
