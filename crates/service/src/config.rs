@@ -70,6 +70,7 @@
 //!   the login.
 //! - `engine` is the engine's own section, which the engine reads with its own rules, its paths
 //!   through [`Owner::check`].
+//! - `app`, which may be left out, is what bots made while the node runs are made from ([`App`]).
 //!
 //! The file holds no credential, only the paths of some. It is read like the launcher reads its
 //! settings, and stricter: a regular file of this user, not a link, closed to group and others,
@@ -154,6 +155,9 @@
 //! from `launch`, no absolute path, a link that leads nowhere) refuses the whole file. A refused
 //! bot's place on an overlay, FUSE or eCryptfs mount is compared by its path and that mount alone:
 //! what the mount takes from another folder is not seen.
+//!
+//! A bot from the app is judged by the same rules, alone and against all of this, and a fault that
+//! would refuse the whole file refuses that bot: of it and the file's bot, the file's is right.
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -161,11 +165,16 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use node::{BotId, CredentialKind, Upstream, UpstreamAuth};
 use rustix::fs::OFlags;
 use serde::Deserialize;
 use serde_json::{Map, Value};
+
+mod app;
+pub use app::{App, MAX_GENERATION, Models};
+pub(crate) use app::{Claim, check_app_id};
 
 /// The one format this service reads.
 pub const CONFIG_FORMAT: u64 = 1;
@@ -271,7 +280,13 @@ impl AsRef<Path> for OwnerPath {
 #[derive(Clone, Debug)]
 pub struct Owner {
     places: Vec<Place>,
+    /// Every path that passed as the owner's, the engine's among them: a bot that comes later is
+    /// judged against each. Clones share it.
+    known: Arc<Mutex<Vec<Known>>>,
 }
+
+/// An owner's path that passed, as its field names it.
+type Known = (String, PathBuf, OwnerKind);
 
 #[derive(Clone, Debug)]
 struct Place {
@@ -289,6 +304,7 @@ pub struct WorkTrees {
 }
 
 /// A link on the way to a place.
+#[derive(Clone, Debug)]
 struct Link {
     bot: String,
     role: Role,
@@ -301,7 +317,24 @@ struct Link {
 impl Owner {
     /// `path` as an owner's path of `kind`, or why not. `field` names it in the answer.
     pub fn check(&self, field: &str, path: &Path, kind: OwnerKind) -> Result<OwnerPath, String> {
-        self.judge(field, path, kind, &self.places.iter().collect::<Vec<_>>())
+        let checked = self.judge(field, path, kind, &self.places.iter().collect::<Vec<_>>())?;
+        self.know(field, path, kind);
+        Ok(checked)
+    }
+
+    fn know(&self, field: &str, path: &Path, kind: OwnerKind) {
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if !known
+            .iter()
+            .any(|(_, p, k)| (p.as_path(), *k) == (path, kind))
+        {
+            known.push((field.to_owned(), path.to_owned(), kind));
+        }
+    }
+
+    fn known(&self) -> Vec<Known> {
+        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        known.clone()
     }
 
     /// [`Owner::check`] against `places`.
@@ -360,12 +393,7 @@ impl Owner {
             )));
         }
         for place in places {
-            let kept = if kind == OwnerKind::Home {
-                not_at_or_below(&info, path, &place.path)
-            } else {
-                apart(&info, path, &place.path)
-            };
-            if !kept.map_err(fail)? {
+            if !kept_from(&info, path, kind, place).map_err(fail)? {
                 let how = if kind == OwnerKind::Home {
                     "is or is held by"
                 } else {
@@ -434,6 +462,7 @@ impl Owner {
             }));
         }
         let base = self.judge(field, path, OwnerKind::Folder, &others)?;
+        self.know(field, path, OwnerKind::Folder);
         Ok((base, refused))
     }
 }
@@ -521,6 +550,15 @@ impl Stamp {
 }
 
 impl PolicyFile {
+    /// The file at `path`, as it is now, with none of a load's checks.
+    #[cfg(test)]
+    pub(crate) fn unjudged(path: &Path) -> PolicyFile {
+        PolicyFile {
+            path: OwnerPath(path.to_owned()),
+            stamp: Stamp::of(&std::fs::metadata(path).expect("a policy file")),
+        }
+    }
+
     pub fn path(&self) -> &Path {
         self.path.path()
     }
@@ -570,8 +608,14 @@ pub struct Config {
     /// have written its token in a project.
     pub asks_for_login: Vec<BotId>,
     pub engine: Value,
-    /// Every bot's places: the engine checks its own paths with it.
+    /// The places of every bot of the file: the engine checks its own paths with it.
     pub owner: Owner,
+    /// What bots from the app are made from. Without it there are none.
+    pub app: Option<App>,
+    /// Every link on the way to a place of the file's bots.
+    links: Vec<Link>,
+    /// Every folder a Claude login may be in, by what the file says.
+    login_folders: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -668,6 +712,8 @@ struct File {
     upstream: UpstreamFile,
     bots: Vec<BotFile>,
     #[serde(default)]
+    app: Option<app::AppFile>,
+    #[serde(default)]
     engine: Value,
 }
 
@@ -683,7 +729,7 @@ struct UpstreamFile {
     extra_root: Option<PathBuf>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BotFile {
     id: String,
@@ -787,7 +833,7 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
-        let text = read_private(path)?;
+        let text = read_private("the configuration", path)?;
         let file: File = serde_json::from_slice(&text)
             .map_err(|e| ConfigError(format!("{} is not valid: {e}", path.display())))?;
         if file.format != CONFIG_FORMAT {
@@ -841,16 +887,27 @@ impl Config {
                 bot.id
             )));
         }
-        if let Some(bot) = file
-            .bots
-            .iter()
-            .find(|b| b.model_credential.as_deref() == Some(CLAUDE_LOGIN))
-        {
+        let mould = file.app.as_ref().map(|app| &app.bot);
+        if credential.is_none() && mould.is_some_and(|bot| bot.model_credential.is_none()) {
+            return Err(ConfigError(
+                "upstream names no credential and kind, which pay for the model calls of bots from \
+                 the app: app.bot has no model_credential of its own"
+                    .into(),
+            ));
+        }
+        let on_login = |mode: &Option<String>| mode.as_deref() == Some(CLAUDE_LOGIN);
+        let bot = file.bots.iter().find(|b| on_login(&b.model_credential));
+        let bot = bot.map(|bot| format!("bot {}", bot.id)).or_else(|| {
+            mould
+                .filter(|bot| on_login(&bot.model_credential))
+                .map(|_| "app.bot".into())
+        });
+        if let Some(bot) = bot {
             let login = UpstreamAuth::ClaudeLogin(PathBuf::new());
             Upstream::new(&file.upstream.origin, login).map_err(|e| {
                 ConfigError(format!(
-                    "upstream.origin {:?}, with bot {} on \"model_credential\": {CLAUDE_LOGIN:?}: {e}",
-                    file.upstream.origin, bot.id
+                    "upstream.origin {:?}, with {bot} on \"model_credential\": {CLAUDE_LOGIN:?}: {e}",
+                    file.upstream.origin
                 ))
             })?;
         }
@@ -881,8 +938,22 @@ impl Config {
         }
         apart_bots(&info, &places)?;
         out_of_reach(&info, &links, &places)?;
-        let owner = Owner { places };
-        let logins = logins(&file.bots);
+        let owner = Owner {
+            places,
+            known: Arc::default(),
+        };
+        let mut login_folders: Vec<PathBuf> = { file.bots.iter() }
+            .flat_map(|bot| {
+                let home = bot.launch.get("home").and_then(Value::as_str);
+                login_folders_of(bot.claude_config_dir.as_ref(), home.map(Path::new))
+            })
+            .collect();
+        login_folders.extend(
+            mould
+                .into_iter()
+                .flat_map(|bot| login_folders_of(bot.claude_config_dir.as_ref(), bot.home())),
+        );
+        let logins = logins(&login_folders);
         let asks_for_login = file
             .bots
             .iter()
@@ -904,7 +975,7 @@ impl Config {
             .map_err(|e| ConfigError(format!("{}: {e}", path.display())))?;
         let config_file = shared("the configuration", &config_file, OwnerKind::Secret)?;
         let run = shared("run", &file.run, OwnerKind::Folder)?;
-        private_folder(run.path())?;
+        private_folder("run", run.path())?;
         let upstream = UpstreamConfig {
             origin: file.upstream.origin,
             credential: credential
@@ -928,6 +999,7 @@ impl Config {
             path: policy,
             stamp,
         };
+        let app = file.app.map(|app| App::check(app, &owner)).transpose()?;
 
         let mut bots = Vec::new();
         for bot in placed {
@@ -949,19 +1021,24 @@ impl Config {
             asks_for_login,
             engine: file.engine,
             owner,
+            app,
+            links,
+            login_folders,
         })
     }
 }
 
-/// Every Claude login that is there now where a bot's entry says one may be: in its
-/// `claude_config_dir` and in its home's `.claude`, whatever pays for its model calls.
-fn logins(bots: &[BotFile]) -> Vec<PathBuf> {
-    bots.iter()
-        .flat_map(|bot| {
-            let home = bot.launch.get("home").and_then(Value::as_str);
-            let default = home.map(|home| Path::new(home).join(".claude"));
-            bot.claude_config_dir.clone().into_iter().chain(default)
-        })
+/// Where a bot's entry says a Claude login may be: in its `claude_config_dir` and in its home's
+/// `.claude`, whatever pays for its model calls.
+fn login_folders_of(named: Option<&PathBuf>, home: Option<&Path>) -> Vec<PathBuf> {
+    let default = home.map(|home| home.join(".claude"));
+    named.cloned().into_iter().chain(default).collect()
+}
+
+/// Every Claude login that is there now in `folders`.
+fn logins(folders: &[PathBuf]) -> Vec<PathBuf> {
+    folders
+        .iter()
         .filter_map(|folder| leads_to(&folder.join(claude_login::FILE)).ok())
         .filter(|login| login.exists())
         .collect()
@@ -1134,6 +1211,15 @@ fn not_at_or_below(info: &[u8], home: &Path, place: &Path) -> Result<bool, Strin
     Ok(true)
 }
 
+/// Whether `path`, an owner's of `kind`, is apart from `place` as its kind must be: a home may hold
+/// a place, and nothing else of the owner's may.
+fn kept_from(info: &[u8], path: &Path, kind: OwnerKind, place: &Place) -> Result<bool, String> {
+    match kind {
+        OwnerKind::Home => not_at_or_below(info, path, &place.path),
+        _ => apart(info, path, &place.path),
+    }
+}
+
 /// Whether `a` or a folder above it is `b`, by device and inode.
 fn within(a: &Path, b: &Path) -> bool {
     let Ok(b) = std::fs::metadata(b) else {
@@ -1144,9 +1230,9 @@ fn within(a: &Path, b: &Path) -> bool {
 }
 
 /// The file's bytes, if it is a regular file of this user, not a link, closed to group and
-/// others, and within [`MAX_CONFIG_FILE`].
-fn read_private(path: &Path) -> Result<Vec<u8>, ConfigError> {
-    let fail = |what: String| ConfigError(format!("the configuration {}: {what}", path.display()));
+/// others, and within [`MAX_CONFIG_FILE`]. `what` names it in the answer.
+pub(crate) fn read_private(what: &str, path: &Path) -> Result<Vec<u8>, ConfigError> {
+    let fail = |why: String| ConfigError(format!("{what} {}: {why}", path.display()));
     // As the exit reads a credential: no link followed, no FIFO waited on, no terminal taken.
     let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     let file = OpenOptions::new()
@@ -1178,10 +1264,10 @@ fn read_private(path: &Path) -> Result<Vec<u8>, ConfigError> {
     Ok(text)
 }
 
-/// The service's own folder is this user's and closed to everyone else: no access for group and
-/// others, and no set-id or sticky bit.
-fn private_folder(path: &Path) -> Result<(), ConfigError> {
-    let fail = |what: &str| ConfigError(format!("run {}: {what}", path.display()));
+/// A folder of the service's own, `field`, is this user's and closed to everyone else: no access for
+/// group and others, and no set-id or sticky bit.
+pub(crate) fn private_folder(field: &str, path: &Path) -> Result<(), ConfigError> {
+    let fail = |what: &str| ConfigError(format!("{field} {}: {what}", path.display()));
     let meta = std::fs::symlink_metadata(path).map_err(|e| fail(&e.to_string()))?;
     if !meta.is_dir() || meta.uid() != rustix::process::geteuid().as_raw() {
         return Err(fail("must be a folder this user owns"));
@@ -1370,6 +1456,48 @@ fn leads_to(path: &Path) -> Result<PathBuf, String> {
     real
 }
 
+/// What a bot's entry says besides its places, read and checked by itself.
+struct Said {
+    provider: ProviderKind,
+    launch: LaunchFile,
+    env: Vec<(String, String)>,
+    login_dir: Option<PathBuf>,
+}
+
+fn settings(bot: &BotFile) -> Result<Said, String> {
+    let provider = ProviderKind::parse(&bot.provider)?;
+    if !bot.launch.contains_key("tools") {
+        return Err("its launch settings name no tools".into());
+    }
+    let mut launch: LaunchFile = serde_json::from_value(Value::Object(bot.launch.clone()))
+        .map_err(|e| format!("its launch settings are not valid: {e}"))?;
+    let env = owner_variables(std::mem::take(&mut launch.env))?;
+    let login_dir = login_dir(bot, &launch.home)?;
+    for (field, path) in [("launch.inside", launch.inside.as_ref())]
+        .into_iter()
+        .chain([("launch.provider", Some(&launch.provider))])
+    {
+        if let Some(path) = path {
+            jail::lexically_normal(path, "path inside the jail")
+                .map_err(|e| format!("its {field}: {e}"))?;
+        }
+    }
+    if let Some(path) = &launch.path {
+        launch::tools::check_path(path).map_err(|e| format!("its launch.path: {e}"))?;
+    }
+    if let Some(label) = &launch.label
+        && label.contains(['\0', '\n', '\r'])
+    {
+        return Err("its launch.label holds a NUL or a line break".into());
+    }
+    Ok(Said {
+        provider,
+        launch,
+        env,
+        login_dir,
+    })
+}
+
 /// The bot's provider kind, its launcher settings read, and its places, each named as it
 /// resolves and apart from the others. A bot whose places do not all exist yet, are named through
 /// a link or otherwise than byte for byte as they resolve, sit on an overlay or FUSE mount, meet
@@ -1380,33 +1508,12 @@ fn place(info: &[u8], bot: BotFile) -> Result<Placed, Refusal> {
         bot: bot.id.clone(),
         reason,
     };
-    let provider = ProviderKind::parse(&bot.provider).map_err(refuse)?;
-    if !bot.launch.contains_key("tools") {
-        return Err(refuse("its launch settings name no tools".into()));
-    }
-    let mut launch: LaunchFile = serde_json::from_value(Value::Object(bot.launch.clone()))
-        .map_err(|e| refuse(format!("its launch settings are not valid: {e}")))?;
-    let env = owner_variables(std::mem::take(&mut launch.env)).map_err(refuse)?;
-    let login_dir = login_dir(&bot, &launch.home).map_err(refuse)?;
-    for (field, path) in [("launch.inside", launch.inside.as_ref())]
-        .into_iter()
-        .chain([("launch.provider", Some(&launch.provider))])
-    {
-        if let Some(path) = path {
-            jail::lexically_normal(path, "path inside the jail")
-                .map_err(|e| refuse(format!("its {field}: {e}")))?;
-        }
-    }
-    if let Some(path) = &launch.path {
-        launch::tools::check_path(path).map_err(|e| refuse(format!("its launch.path: {e}")))?;
-    }
-    if let Some(label) = &launch.label
-        && label.contains(['\0', '\n', '\r'])
-    {
-        return Err(refuse(
-            "its launch.label holds a NUL or a line break".into(),
-        ));
-    }
+    let Said {
+        provider,
+        launch,
+        env,
+        login_dir,
+    } = settings(&bot).map_err(refuse)?;
     let as_resolves = |field: &str, path: &Path| {
         let real = path.canonicalize().map_err(|e| {
             refuse(format!(
@@ -1526,24 +1633,29 @@ fn out_of_reach(info: &[u8], links: &[Link], places: &[Place]) -> Result<(), Con
 fn apart_bots(info: &[u8], places: &[Place]) -> Result<(), ConfigError> {
     for (i, a) in places.iter().enumerate() {
         for b in &places[i + 1..] {
-            if a.bot != b.bot
-                && kept_apart(a.role, b.role)
-                && !apart(info, &a.path, &b.path).map_err(ConfigError)?
-            {
-                return Err(ConfigError(format!(
-                    "bots {} and {} share a place: {}'s {} {} and {}'s {} {} are the same or one \
-                     inside the other on disk",
-                    a.bot,
-                    b.bot,
-                    a.bot,
-                    a.role.name(),
-                    a.path.display(),
-                    b.bot,
-                    b.role.name(),
-                    b.path.display()
-                )));
-            }
+            apart_pair(info, a, b)?;
         }
+    }
+    Ok(())
+}
+
+fn apart_pair(info: &[u8], a: &Place, b: &Place) -> Result<(), ConfigError> {
+    if a.bot != b.bot
+        && kept_apart(a.role, b.role)
+        && !apart(info, &a.path, &b.path).map_err(ConfigError)?
+    {
+        return Err(ConfigError(format!(
+            "bots {} and {} share a place: {}'s {} {} and {}'s {} {} are the same or one \
+             inside the other on disk",
+            a.bot,
+            b.bot,
+            a.bot,
+            a.role.name(),
+            a.path.display(),
+            b.bot,
+            b.role.name(),
+            b.path.display()
+        )));
     }
     Ok(())
 }

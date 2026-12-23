@@ -1,0 +1,288 @@
+//! The `app` section: what a bot the owner's file does not name is made from, and the judging of
+//! one such bot against every other bot and every path of the owner's.
+//!
+//! ```json
+//! "app": {
+//!   "home": "/home/owner/.foldbots",
+//!   "never": ["/home/owner/miniconda3"],
+//!   "models": { "strongest": "...", "fastest": "..." },
+//!   "bot": { "provider": "claude-code", "launch": { "home": "...", "tools": {}, "...": "..." } }
+//! }
+//! ```
+//!
+//! - `home` holds the node's records and every such bot's own places ([`crate::records`]): a folder
+//!   of this user's, mode `0700`, apart from every place of the file's bots, and not in
+//!   `~/.local` or `~/.config`, where the jail lets no bot write.
+//! - `never` names folders no such bot may work in, below or above. It only forbids.
+//! - `models` says which model each word of the app is. The node checks that both are there and
+//!   uses neither.
+//! - `bot` is the mould: an entry of `bots` without what the node makes for each.
+//!
+//! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
+//! the mould names (a tool, the login) refuses each bot made from it, alone.
+
+use super::*;
+use crate::steps::Steps;
+
+/// What a launcher's settings hold that the node makes for each bot, besides [`SERVICE_OWNED`].
+const MADE_FOR_EACH: [&str; 4] = ["project", "private", "state", "socket_dir"];
+
+/// The highest generation a bot may have. With [`MAX_BOT_ID`] it bounds the path of its socket.
+pub const MAX_GENERATION: u32 = 9999;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AppFile {
+    home: PathBuf,
+    #[serde(default)]
+    never: Vec<PathBuf>,
+    models: Models,
+    pub(super) bot: Mould,
+}
+
+/// The model each word of the app stands for.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub strongest: String,
+    pub fastest: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Mould {
+    provider: String,
+    #[serde(default)]
+    pub(super) model_credential: Option<String>,
+    #[serde(default)]
+    pub(super) claude_config_dir: Option<PathBuf>,
+    launch: Map<String, Value>,
+}
+
+/// The section, checked.
+#[derive(Clone, Debug)]
+pub struct App {
+    pub home: OwnerPath,
+    pub models: Models,
+    /// Told after each thing the node does for a bot from the app.
+    pub steps: Steps,
+    never: Vec<PathBuf>,
+    mould: Mould,
+}
+
+/// A bot from the app whose places are apart from every other bot's. They stay its own while its
+/// record is there, whatever else is wrong with it.
+#[derive(Clone, Debug)]
+pub(crate) struct Claim {
+    entry: BotFile,
+    places: Vec<Place>,
+}
+
+impl Mould {
+    /// The home its bots' launcher settings name, whatever else is wrong with them.
+    pub(super) fn home(&self) -> Option<&Path> {
+        self.launch
+            .get("home")
+            .and_then(Value::as_str)
+            .map(Path::new)
+    }
+
+    /// The entry of `bots` that `id` would have, working in `folder`, its own places in `own`.
+    fn entry(&self, id: &str, folder: &Path, own: &Path) -> BotFile {
+        let mut launch = self.launch.clone();
+        for (name, path) in [
+            ("project", folder.to_owned()),
+            ("private", own.join("private")),
+            ("state", own.join("state")),
+        ] {
+            launch.insert(name.into(), path.to_string_lossy().into());
+        }
+        BotFile {
+            id: id.to_owned(),
+            provider: self.provider.clone(),
+            socket_dir: own.join("exit"),
+            model_credential: self.model_credential.clone(),
+            claude_config_dir: self.claude_config_dir.clone(),
+            launch,
+        }
+    }
+}
+
+impl App {
+    /// The section `file`, against `owner`'s places.
+    pub(super) fn check(file: AppFile, owner: &Owner) -> Result<App, ConfigError> {
+        let fail = |what: String| ConfigError(format!("the app section: {what}"));
+        let (home, mould) = (file.home, file.bot);
+        let named = MADE_FOR_EACH.iter().chain(&SERVICE_OWNED);
+        if let Some(field) = { named }.find(|field| mould.launch.contains_key(**field)) {
+            return Err(fail(format!(
+                "bot.launch names {field:?}, which the node makes for each bot"
+            )));
+        }
+        let entry = mould.entry("bot", Path::new("/project"), Path::new("/own"));
+        let read = settings(&entry).map_err(|why| fail(format!("bot: {why}")))?;
+        for (word, model) in [
+            ("strongest", &file.models.strongest),
+            ("fastest", &file.models.fastest),
+        ] {
+            if model.is_empty() || model.chars().any(char::is_control) {
+                return Err(fail(format!("models.{word} names no model")));
+            }
+        }
+        if let Some(path) = file.never.iter().find(|path| !path.is_absolute()) {
+            return Err(fail(format!(
+                "never {} is not an absolute path",
+                path.display()
+            )));
+        }
+        // Not kept among the paths known to be the owner's: the bots' own places are in it.
+        let places: Vec<&Place> = owner.places.iter().collect();
+        let home = owner
+            .judge("home", &home, OwnerKind::Folder, &places)
+            .map_err(fail)?;
+        private_folder("the app section: home", home.path())?;
+        if let Some(closed) = [".local", ".config"]
+            .iter()
+            .map(|name| read.launch.home.join(name))
+            .find(|closed| home.path().starts_with(closed))
+        {
+            return Err(fail(format!(
+                "home {} is in {}, where the jail lets no bot write. Name a folder outside it, \
+                 such as .foldbots in the owner's home",
+                home.path().display(),
+                closed.display()
+            )));
+        }
+        let app = App {
+            home,
+            models: file.models,
+            steps: Steps::default(),
+            never: file.never,
+            mould,
+        };
+        let longest = app
+            .own(&"x".repeat(MAX_BOT_ID), MAX_GENERATION)
+            .join("exit")
+            .join(node::SOCKET_NAME);
+        let over = longest
+            .as_os_str()
+            .len()
+            .saturating_sub(node::MAX_SOCKET_PATH);
+        if over > 0 {
+            return Err(fail(format!(
+                "home {} is {over} bytes too long: a bot's socket there would not fit the {} a \
+                 socket's path may have",
+                app.home.path().display(),
+                node::MAX_SOCKET_PATH
+            )));
+        }
+        Ok(app)
+    }
+
+    /// Whether the bots of this section may have the owner's Claude login: by the same words that
+    /// count in [`Config::asks_for_login`].
+    pub fn on_login(&self) -> bool {
+        self.mould.model_credential.is_some() || self.mould.claude_config_dir.is_some()
+    }
+
+    /// The folder of `bot`'s own places in `generation`.
+    pub(crate) fn own(&self, bot: &str, generation: u32) -> PathBuf {
+        self.home
+            .path()
+            .join("bots")
+            .join(bot)
+            .join(format!("g{generation}"))
+    }
+}
+
+/// `id` as a bot of the app's: one the file could name, in lower case.
+pub(crate) fn check_app_id(id: &str) -> Result<(), String> {
+    check_id(id).map_err(|e| e.0)?;
+    match id.bytes().any(|b| b.is_ascii_uppercase()) {
+        true => Err(format!("the bot id {id:?} is not in lower case")),
+        false => Ok(()),
+    }
+}
+
+impl Config {
+    /// Whether the file names `bot`, in any letter case, refused or not.
+    pub(crate) fn names(&self, bot: &str) -> bool {
+        let mut places = self.owner.places.iter();
+        places.any(|place| place.bot.eq_ignore_ascii_case(bot))
+    }
+
+    /// The places of `bot`, a bot of `app`'s that works in `folder`, if none touches a place of the
+    /// file's bots or of `others`.
+    pub(crate) fn claim(
+        &self,
+        app: &App,
+        bot: &str,
+        generation: u32,
+        folder: &Path,
+        others: &[&Claim],
+    ) -> Result<Claim, String> {
+        let info = mountinfo().map_err(|e| e.0)?;
+        let entry = app.mould.entry(bot, folder, &app.own(bot, generation));
+        // Its own links need no look: one on the way to a place refuses the bot in `place`.
+        let (places, _) = declared(&entry).map_err(|e| e.0)?;
+        let taken = others.iter().flat_map(|other| &other.places);
+        for other in self.owner.places.iter().chain(taken) {
+            for place in &places {
+                apart_pair(&info, place, other).map_err(|e| e.0)?;
+            }
+        }
+        out_of_reach(&info, &self.links, &places).map_err(|e| e.0)?;
+        Ok(Claim { entry, places })
+    }
+
+    /// The bot of `claim`, its places there now, judged by every rule for a bot of the file, and
+    /// against every path known to be the owner's.
+    pub(crate) fn judge(
+        &self,
+        app: &App,
+        claim: &Claim,
+        others: &[&Claim],
+    ) -> Result<BotConfig, String> {
+        let info = mountinfo().map_err(|e| e.0)?;
+        let bot = place(&info, claim.entry.clone()).map_err(|refusal| refusal.reason)?;
+        let touches = |place: &Place, what: &str, path: &Path| {
+            format!(
+                "its {} {} is, holds or is inside {what} {}",
+                place.role.name(),
+                place.path.display(),
+                path.display()
+            )
+        };
+        for (field, path, kind) in self.owner.known() {
+            for place in &claim.places {
+                if !kept_from(&info, &path, kind, place)? {
+                    return Err(touches(place, &format!("the owner's {field},"), &path));
+                }
+            }
+        }
+        for place in &claim.places {
+            let shown = matches!(place.role, Role::Project | Role::ReadOnly);
+            if shown && !apart(&info, app.home.path(), &place.path)? {
+                let what = "the folder of the node's own records,";
+                return Err(touches(place, what, app.home.path()));
+            }
+            for never in app.never.iter().filter(|_| place.role == Role::Project) {
+                let at = leads_to(never).unwrap_or_else(|_| never.clone());
+                if !apart(&info, &at, &place.path)? {
+                    return Err(touches(place, "a folder the app section forbids,", never));
+                }
+            }
+        }
+        let all = others.iter().flat_map(|other| &other.places);
+        let owner = Owner {
+            places: { self.owner.places.iter() }
+                .chain(all)
+                .chain(&claim.places)
+                .cloned()
+                .collect(),
+            known: Arc::default(),
+        };
+        let bot = shows_no_login(&info, &owner, &logins(&self.login_folders), bot)?;
+        owners_of(&owner, bot)
+    }
+}

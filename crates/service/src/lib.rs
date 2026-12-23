@@ -10,6 +10,10 @@
 //! registers that program with the engine through the engine port ([`broker::Provision`]). The
 //! engine starts each provider; the service never does.
 //!
+//! With an `app` section in the configuration it also takes bots while it runs, each made, changed,
+//! stopped and forgotten beside the others ([`app`]), and finds them again by their records
+//! ([`records`]). Nothing outside this process can ask for that yet.
+//!
 //! # What it guarantees
 //!
 //! - **No bot half confined.** A bot runs only with every part: a failure at any step leaves no
@@ -30,6 +34,13 @@
 //!   lets one bot plant scripts, hooks and settings the other runs in its own jail with its own
 //!   identity. Each bot works on its own checkout. Only read-only paths may meet ([`config`]).
 //!   Ids are unique in any letter case.
+//! - **A bot from the app is one bot's matter.** Its bad record, a place that touches another's or the
+//!   owner's, a name the file has, and a publishing rule its login forbids refuse it alone; the
+//!   file's bots, and the policy they share, stay as they are. It comes and goes with no call of
+//!   another bot lost (`tests/app.rs`).
+//! - **A bot from the app is known before anything of it is there.** Its record is written before its
+//!   places and its registration, and removed after them, so a node killed at any point finds at
+//!   its next start what each one left belongs to.
 //! - **The owner's paths are the owner's.** `run`, the launcher, the policy, the credential, the
 //!   extra root, the configuration file, every bot's tools and home, and the engine's own paths
 //!   are each named as they resolve, byte for byte, in folders only this user or root can change,
@@ -81,11 +92,13 @@
 //! - **Stopping leaves no socket.** SIGTERM and SIGINT close every exit, which removes its
 //!   socket, also while the node starts: then the programs this start wrote go too. SIGHUP
 //!   reloads the policy.
-//! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>`, and there
-//!   replaces or removes only its own names (`launch.json`, `provider` and their `.new`), each
-//!   only when it is a regular file of this user's with one name. In a bot's `private/refused` it
-//!   removes each refusal the launcher left once it told it. A bot whose folder holds
-//!   anything else is refused, and that entry stays.
+//! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>` and in the home of
+//!   the `app` section. Of a bot from the app that is taken back or forgotten it removes the
+//!   launcher's folder and the state it made there, whatever the bot left in them, and never the
+//!   folder the bot worked in. In `run/<bot>` it replaces or removes only its own names
+//!   (`launch.json`, `provider` and their `.new`), each only when it is a regular file of this
+//!   user's with one name. In a bot's `private/refused` it removes each refusal the launcher left
+//!   once it told it. A bot whose folder holds anything else is refused, and that entry stays.
 //!
 //! # Known limits of the MVP
 //!
@@ -169,10 +182,14 @@
 //!   - The launcher: not judged again. The engine starts it by its path, with the service not
 //!     there to look. The launcher judges its own tools and settings at each start.
 
+pub mod app;
 pub mod bot;
 pub mod config;
 pub mod fds;
 pub mod memory;
+mod policy;
+pub mod records;
+pub mod steps;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -183,6 +200,7 @@ use broker::{
     BotId, Broker, Engine, EngineError, EngineVersion, Launch, Policy, PolicyError, ProjectId,
     ProviderStart, Provision, Slot, ThreadEntry, ThreadId, ThreadView, Timing,
 };
+use node::Credential;
 
 /// A kind of request an exit refused: its method, its path as the exit logs it, and how many
 /// times.
@@ -197,8 +215,10 @@ const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
 
+use app::AppBots;
 pub use bot::{OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
 use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal};
+use policy::Joint;
 
 /// The engine, shared by the broker, which asks it about threads, and the node, which registers
 /// each bot's provider with it.
@@ -304,6 +324,14 @@ impl Room {
 
 /// A running node. Dropping it closes every exit and removes every socket.
 pub struct Node<E: Engine> {
+    config: Config,
+    engine: Arc<E>,
+    credential: Option<Credential>,
+    /// Why no bot runs with this engine, if none does.
+    no_engine: Option<String>,
+    joint: Arc<Joint>,
+    /// The bots from the app, when the configuration takes any.
+    app: Option<AppBots>,
     broker: Broker<Shared<E>>,
     running: Vec<bot::Running>,
     refused: Vec<Refusal>,
@@ -352,8 +380,8 @@ impl Refusals {
 
 impl<E: Engine + Provision> Node<E> {
     /// Opens the broker on the policy, then starts each bot that passed the configuration's
-    /// checks, with the descriptors [`fds::room`] and the memory
-    /// [`memory::room`] leave. A bot that fails is refused alone.
+    /// checks, then each from the app that its record says runs, with the descriptors [`fds::room`]
+    /// and the memory [`memory::room`] leave. A bot that fails is refused alone.
     /// Call it in a Tokio runtime.
     pub async fn start(config: Config, engine: E) -> Result<Node<E>, StartError> {
         Node::start_within(config, engine, Room::now(fds::room().left)).await
@@ -361,21 +389,36 @@ impl<E: Engine + Provision> Node<E> {
 
     /// [`Node::start`] with `room` for bots.
     pub async fn start_within(
-        config: Config,
+        mut config: Config,
         engine: E,
         mut room: Room,
     ) -> Result<Node<E>, StartError> {
         let engine = Arc::new(engine);
-        let policy = config.policy.clone();
-        let with_login = config.asks_for_login.clone();
+        let mut from_app = Vec::new();
+        let mut app = None;
+        if let Some(section) = config.app.take() {
+            let mut refused = Vec::new();
+            let (bots, pass) = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
+            config.refused.extend(refused);
+            from_app = pass;
+            app = Some(bots);
+        }
+        let app_on_login = app.as_ref().is_some_and(|app| app.app().on_login());
+        let steps = { app.as_ref() }
+            .map(|app| app.app().steps.clone())
+            .unwrap_or_default();
+        let rules = { from_app.iter() }
+            .filter_map(|bot| Some((bot.id.clone(), app.as_ref()?.mode(bot.id.as_str())?)))
+            .collect();
+        let joint = Arc::new(Joint::new(
+            config.policy.clone(),
+            config.asks_for_login.clone(),
+            app_on_login,
+            rules,
+        ));
+        let source = joint.clone();
         let (broker, loaded) = Broker::open_reading(
-            move || {
-                let policy = Policy::read_open(policy.open().map_err(PolicyError::Refused)?)?;
-                match publishes_a_login(&policy, &with_login) {
-                    Some(why) => Err(PolicyError::Refused(why)),
-                    None => Ok(policy),
-                }
-            },
+            move || source.read(),
             Shared(engine.clone()),
             Timing::default(),
         )
@@ -388,10 +431,7 @@ impl<E: Engine + Provision> Node<E> {
         })?;
         let credential = bot::credential(&config).map_err(StartError)?;
         let run = config.run.path();
-        let per_bot = Room {
-            descriptors: fds::per_bot(engine.descriptors_per_call()),
-            memory: memory::PER_BOT,
-        };
+        let per_bot = per_bot(engine.as_ref());
         let mut refused = Refusals(config.refused.clone());
         let (warnings, no_engine) = judged(engine.version().await);
 
@@ -408,8 +448,7 @@ impl<E: Engine + Provision> Node<E> {
                 Vec::new()
             }
         };
-        let ours =
-            |bot: &BotId, start: &ProviderStart| start.program == bot::program(run, bot.as_str());
+        let ours = |bot: &BotId, start: &ProviderStart| is_ours(run, bot, start);
         let unproven: Vec<(BotId, PathBuf)> = listed
             .iter()
             .filter(|(bot, start)| !ours(bot, start))
@@ -419,20 +458,13 @@ impl<E: Engine + Provision> Node<E> {
         // Which bots start, decided before any does.
         let mut chosen = VecDeque::new();
         let mut waiting = VecDeque::new();
-        for bot in &config.bots {
+        for bot in config.bots.iter().chain(&from_app) {
             if let Some(reason) = &no_engine {
                 refused.say(bot.id.as_str(), reason.clone());
                 continue;
             }
-            if let Some((_, program)) = unproven.iter().find(|(b, _)| *b == bot.id) {
-                refused.say(
-                    bot.id.as_str(),
-                    format!(
-                        "the engine holds a registration under this bot's name that this node \
-                         cannot prove its own (it starts {}): it is left as it is",
-                        program.display()
-                    ),
-                );
+            if let Some(reason) = another_program(run, &listed, &bot.id) {
+                refused.say(bot.id.as_str(), reason);
                 continue;
             }
             match bot::folder(run, bot.id.as_str()) {
@@ -470,6 +502,7 @@ impl<E: Engine + Provision> Node<E> {
                 credential.clone(),
                 broker.clone(),
                 engine.as_ref(),
+                &steps,
             )
             .await;
             match started {
@@ -493,15 +526,52 @@ impl<E: Engine + Provision> Node<E> {
             refused.say(bot.id.as_str(), reason);
         }
         partial.folders.clear();
-        Ok(Node {
+        let unfinished = app.as_mut().map(|app| {
+            app.told(&refused.0);
+            app.unfinished()
+        });
+        let mut node = Node {
+            config,
+            engine,
+            credential,
+            no_engine,
+            joint,
+            app,
             broker,
             running: std::mem::take(&mut partial.running),
             refused: refused.0,
             withdrawn,
             unproven,
             warnings,
-        })
+        };
+        for (bot, reason) in node.finish(unfinished.unwrap_or_default()).await {
+            node.refused.push(Refusal { bot, reason });
+        }
+        Ok(node)
     }
+}
+
+/// What one bot may take of each resource, at its worst.
+fn per_bot<E: Provision>(engine: &E) -> Room {
+    Room {
+        descriptors: fds::per_bot(engine.descriptors_per_call()),
+        memory: memory::PER_BOT,
+    }
+}
+
+/// Whether `start` is what this node registers for `bot`.
+fn is_ours(run: &Path, bot: &BotId, start: &ProviderStart) -> bool {
+    start.program == bot::program(run, bot.as_str())
+}
+
+/// Why `bot` does not run while the engine lists a registration of its name that is not this node's.
+fn another_program(run: &Path, listed: &[(BotId, ProviderStart)], bot: &BotId) -> Option<String> {
+    let (_, start) = { listed.iter() }.find(|(b, start)| b == bot && !is_ours(run, b, start))?;
+    Some(format!(
+        "the engine holds a registration under this bot's name that this node cannot prove its own \
+         (it starts {}): it is left as it is",
+        start.program.display()
+    ))
 }
 
 /// Why `policy` is refused while the bots of `with_login` ask for the owner's own login, if it is: a
@@ -729,9 +799,16 @@ impl<E: Engine> Node<E> {
             .collect()
     }
 
-    /// Reads the policy file again.
+    /// Reads the owner's policy file again and joins the rules of the bots from the app to it.
+    /// Returns the file's revision.
     pub fn reload_policy(&self) -> Result<u64, PolicyError> {
-        self.broker.reload()
+        let joined = self.broker.reload()?;
+        Ok(self.joint.revision().unwrap_or(joined))
+    }
+
+    /// Whether the node takes bots from the app, and so stays up with none.
+    pub fn takes_bots(&self) -> bool {
+        self.app.is_some()
     }
 }
 
@@ -741,7 +818,7 @@ impl<E: Engine> Node<E> {
 /// checks its own paths ([`Owner::check`]). With the engine it gives the bots refused there
 /// ([`Owner::check_base`]). Every line it prints goes to standard error and
 /// starts with `foldbots-node:`. Returns the process's exit status: 0 after a stop by signal, 2
-/// for a configuration or start it refuses, 1 when no bot runs, 130 or 143 for SIGINT or SIGTERM
+/// for a configuration or start it refuses, 1 when no bot runs and none may come from the app, 130 or 143 for SIGINT or SIGTERM
 /// while it starts.
 pub fn run<E, F, Fut>(path: &Path, engine: F) -> std::process::ExitCode
 where
@@ -838,9 +915,12 @@ where
         for (bot, socket) in &serving {
             say(&format!("bot {bot}: serving at {}", socket.display()));
         }
-        if serving.is_empty() {
+        if serving.is_empty() && !node.takes_bots() {
             say("no bot runs");
             return ExitCode::from(1);
+        }
+        if serving.is_empty() {
+            say("no bot runs: waiting for one from the app");
         }
         say("ready");
         let mut look = tokio::time::interval(REFUSED_RUNS_EVERY);

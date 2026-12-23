@@ -1,0 +1,668 @@
+//! Bots from the app: each made, changed, stopped and forgotten while the node runs and the others
+//! run on.
+//!
+//! Each step names its bot and its generation and is safe to repeat: one already done is answered
+//! as done. A step first writes the bot's record ([`crate::records`]) and then does what the record
+//! says, so a node killed in the middle finds at its next start what to finish or to take back:
+//!
+//! ```text
+//!           make          keep           stop            forget
+//!  (nothing) --> held ---------> kept ---------> leaving -------> (nothing)
+//!      ^          |              |  ^               |
+//!      '-take back'       change |  | keep,         | take back: kept
+//!                                v  | take back
+//!                              changing
+//! ```
+//!
+//! One step at a time is open for a bot: what `keep` or `take back` has not closed refuses another
+//! step. A bot is judged alone, against every place of the other bots and every path of the
+//! owner's ([`Config::judge`]), and its refusal is its own.
+//!
+//! The steps take the node whole (`&mut self`), so one runs at a time. While one waits, the other
+//! bots' exits and the broker go on, on tasks of their own. A step dropped before it ends leaves
+//! what a kill there would.
+
+use std::collections::BTreeMap;
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use broker::{BotId, Engine, ProviderStart, Provision};
+use launch::settings::Private;
+
+use crate::config::{App, BotConfig, Claim, Config, Refusal, check_app_id};
+use crate::records::{Publishes, Record, Records, Setting, State};
+use crate::{Node, Room, another_program, bot, fds, one_line};
+
+/// How long a step that removes a bot's places waits for a session of it that still runs.
+pub const SESSION_WAIT: Duration = Duration::from_secs(5);
+
+/// What a new bot is asked for with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Make {
+    pub bot: String,
+    pub generation: u32,
+    /// A folder that is there, named as it resolves.
+    pub folder: String,
+    pub publishes: Publishes,
+}
+
+/// A bot that is made and runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub folder: String,
+    /// What the engine starts in place of the provider.
+    pub program: PathBuf,
+}
+
+/// What of a bot changes. `None` stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Change {
+    pub folder: Option<String>,
+    pub publishes: Option<Publishes>,
+}
+
+/// One bot from the app, as it is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub bot: String,
+    /// `None` when its record is not one the node reads.
+    pub record: Option<Record>,
+    /// Or why it does not run.
+    pub runs: Result<(), String>,
+}
+
+/// Why a step was not done. What it says is one line, and holds no credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum No {
+    /// The configuration has no `app` section.
+    NoApp,
+    /// What was asked cannot be.
+    Invalid(String),
+    /// The owner's file has a bot of this name.
+    InFile,
+    /// No such bot. `forget` and `take back` answer it as done.
+    Unknown,
+    /// Its record is not one the node reads.
+    Unreadable(String),
+    /// It has another generation, this one.
+    OtherGeneration(u32),
+    /// `make` for a bot that is there with other settings.
+    Exists,
+    /// It is in a step that `keep`, `take back` or `forget` must close first, or not in the one
+    /// asked to go on.
+    Open(&'static str),
+    /// It is being forgotten and cannot come back.
+    Forgotten,
+    /// A bot's folder cannot change yet.
+    NoNewFolder,
+    /// The forbidden pair: it is on the owner's login and would publish by itself.
+    LoginMayNotPublish,
+    /// Its places, or what the mould names, do not pass.
+    Refused(String),
+    /// The computer has no room for one more bot.
+    Full(String),
+    /// It passed and did not start.
+    NotStarted(String),
+    /// A session of it still runs, so its places stay. Ask again.
+    StillRuns,
+    /// Something of it could not be written or removed. Ask again.
+    Stays(String),
+}
+
+impl std::fmt::Display for No {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let line = match self {
+            No::NoApp => {
+                "this node takes no bot from the app: its configuration has no app section"
+            }
+            No::InFile => "the configuration has a bot of this name, and that one stays",
+            No::Unknown => "there is no such bot",
+            No::OtherGeneration(now) => {
+                return write!(f, "it is in generation {now}, not the one asked for");
+            }
+            No::Exists => "it is there already, with another folder or publishing rule",
+            No::Open(state) => {
+                return write!(f, "it is {state}, and this step does not follow from there");
+            }
+            No::Forgotten => "it is being removed for good and cannot come back",
+            No::NoNewFolder => "the folder of a bot cannot be changed yet",
+            No::LoginMayNotPublish => {
+                "it is set for the owner's Claude login and to publish by itself: it could publish \
+                 the login's access token with no one looking. It may ask always, or ask before it \
+                 sends"
+            }
+            No::StillRuns => "a session of it still runs, so its own folders stay for now",
+            No::Invalid(why)
+            | No::Unreadable(why)
+            | No::Refused(why)
+            | No::Full(why)
+            | No::NotStarted(why)
+            | No::Stays(why) => return f.write_str(&one_line(why.chars())),
+        };
+        f.write_str(line)
+    }
+}
+
+impl std::error::Error for No {}
+
+/// The bots from the app the node knows, by their ids.
+pub(crate) struct AppBots {
+    records: Records,
+    known: BTreeMap<String, Known>,
+}
+
+struct Known {
+    record: Result<Record, String>,
+    /// Its places, once they are apart from the others'.
+    claim: Option<Claim>,
+    /// Why it does not run, when it does not.
+    why: String,
+}
+
+impl Known {
+    fn of(record: Result<Record, String>) -> Known {
+        let why = match &record {
+            Ok(Record {
+                state: State::Leaving { .. },
+                ..
+            }) => "it was stopped".into(),
+            Ok(_) => "it was not started".into(),
+            Err(why) => why.clone(),
+        };
+        Known {
+            record,
+            claim: None,
+            why,
+        }
+    }
+}
+
+/// The forbidden pair.
+fn may_publish(app: &App, publishes: Publishes) -> Result<(), No> {
+    match app.on_login() && publishes == Publishes::OnItsOwn {
+        true => Err(No::LoginMayNotPublish),
+        false => Ok(()),
+    }
+}
+
+impl AppBots {
+    /// The records in `app`'s home, and the bots of them to start: each judged alone. One that does
+    /// not pass is told in `refused`. Those that were for good come first, so none loses its
+    /// folder to one that was not.
+    pub(crate) fn open(
+        app: App,
+        config: &Config,
+        refused: &mut Vec<Refusal>,
+    ) -> Result<(AppBots, Vec<BotConfig>), String> {
+        let records = Records::open(app)?;
+        let known = records.all()?;
+        let mut order: Vec<String> = known.keys().cloned().collect();
+        order.sort_by_key(|bot| matches!(&known[bot], Ok(record) if record.state == State::Held));
+        let mut bots = AppBots {
+            records,
+            known: { known.into_iter() }
+                .map(|(bot, record)| (bot, Known::of(record)))
+                .collect(),
+        };
+        let mut pass = Vec::new();
+        for id in order {
+            let judged = bots.judged(config, &id);
+            let known = bots.known.get_mut(&id).expect("listed above");
+            let leaves = matches!(&known.record, Ok(r) if matches!(r.state, State::Leaving { .. }));
+            match judged {
+                // Its places are its own until it is gone, and it does not start.
+                _ if leaves => {}
+                Ok(bot) => pass.push(bot),
+                Err(no) => {
+                    known.why = no.to_string();
+                    let bot = match config.names(&id) {
+                        true => format!("{id} (from the app)"),
+                        false => one_line(id.chars()),
+                    };
+                    let reason = known.why.clone();
+                    refused.push(Refusal { bot, reason });
+                }
+            }
+        }
+        Ok((bots, pass))
+    }
+
+    /// `bot`, its places made if it was only just asked for, judged against everything else there.
+    fn judged(&mut self, config: &Config, bot: &str) -> Result<BotConfig, No> {
+        let known = self.known.get(bot).ok_or(No::Unknown)?;
+        let record = known.record.clone().map_err(No::Unreadable)?;
+        if config.names(bot) {
+            return Err(No::InFile);
+        }
+        let Setting {
+            generation, folder, ..
+        } = &record.now;
+        let app = self.records.app();
+        let claim = config
+            .claim(app, bot, *generation, Path::new(folder), &self.others(bot))
+            .map_err(No::Refused)?;
+        // From here on its places are its own, also when it is refused below.
+        if let Some(known) = self.known.get_mut(bot) {
+            known.claim = Some(claim.clone());
+        }
+        let app = self.records.app();
+        may_publish(app, record.now.publishes)?;
+        // One that was for good and lost its places is not given empty ones in silence.
+        if record.state == State::Held {
+            { self.records.make_places(bot, *generation) }.map_err(No::Stays)?;
+        }
+        { config.judge(app, &claim, &self.others(bot)) }.map_err(No::Refused)
+    }
+
+    /// What every bot from the app but `bot` has.
+    fn others(&self, bot: &str) -> Vec<&Claim> {
+        { self.known.iter() }
+            .filter(|(other, _)| *other != bot)
+            .filter_map(|(_, known)| known.claim.as_ref())
+            .collect()
+    }
+
+    /// The git mode of each bot that has one now.
+    pub(crate) fn mode(&self, bot: &str) -> Option<broker::GitMode> {
+        let record = self.known.get(bot)?.record.as_ref().ok()?;
+        Some(record.now.publishes.mode())
+    }
+
+    pub(crate) fn app(&self) -> &App {
+        self.records.app()
+    }
+
+    /// Takes what a start said of each bot that does not run.
+    pub(crate) fn told(&mut self, refused: &[Refusal]) {
+        for refusal in refused {
+            if let Some(known) = self.known.get_mut(&refusal.bot) {
+                known.why.clone_from(&refusal.reason);
+            }
+        }
+    }
+
+    /// The bots whose removal a stop cut short.
+    pub(crate) fn unfinished(&self) -> Vec<String> {
+        { self.known.iter() }
+            .filter_map(|(bot, known)| Some((bot, known.record.as_ref().ok()?)))
+            .filter(|(_, record)| record.state == State::Leaving { forgetting: true })
+            .map(|(bot, _)| bot.clone())
+            .collect()
+    }
+
+    fn save(&mut self, record: Record) -> Result<(), No> {
+        self.records.write(&record).map_err(No::Stays)?;
+        match self.known.get_mut(&record.bot) {
+            Some(known) => known.record = Ok(record),
+            None => {
+                let bot = record.bot.clone();
+                self.known.insert(bot, Known::of(Ok(record)));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<E: Engine + Provision> Node<E> {
+    /// Every bot from the app, those that do not run too.
+    pub fn list(&self) -> Vec<Listed> {
+        let known = self.app.iter().flat_map(|app| &app.known);
+        known
+            .map(|(bot, known)| Listed {
+                bot: bot.clone(),
+                record: known.record.as_ref().ok().cloned(),
+                // One the file names is the file's bot, not this one.
+                runs: match self.runs(bot) && !self.config.names(bot) {
+                    true => Ok(()),
+                    false => Err(known.why.clone()),
+                },
+            })
+            .collect()
+    }
+
+    /// Makes a bot and starts it, held until [`Node::keep`] or [`Node::take_back`]. Refused, it
+    /// leaves nothing behind but what the answer names.
+    pub async fn make(&mut self, ask: Make) -> Result<Made, No> {
+        self.make_within(ask, Room::now(fds::room().left)).await
+    }
+
+    /// [`Node::make`] with `room` for every bot of the node, those that run too.
+    pub async fn make_within(&mut self, ask: Make, room: Room) -> Result<Made, No> {
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        may_publish(app.app(), ask.publishes)?;
+        check_app_id(&ask.bot).map_err(No::Invalid)?;
+        if !(1..=crate::config::MAX_GENERATION).contains(&ask.generation) {
+            return Err(No::Invalid("there is no such generation".into()));
+        }
+        if self.config.names(&ask.bot) {
+            return Err(No::InFile);
+        }
+        let made = Made {
+            folder: ask.folder.clone(),
+            program: bot::program(self.config.run.path(), &ask.bot),
+        };
+        let bot = ask.bot;
+        let now = Setting {
+            generation: ask.generation,
+            folder: ask.folder,
+            made: false,
+            publishes: ask.publishes,
+        };
+        match app.known.get(&bot).map(|known| known.record.clone()) {
+            None => app.save(Record::new(bot.clone(), now))?,
+            Some(Err(why)) => return Err(No::Unreadable(why)),
+            Some(Ok(record)) => match record.state {
+                _ if record.now != now => return Err(No::Exists),
+                State::Held => {}
+                State::Kept => return Ok(made),
+                state => return Err(No::Open(word(&state))),
+            },
+        }
+        if self.runs(&bot) {
+            return Ok(made);
+        }
+        match self.bring_up(&bot, room).await {
+            Ok(()) => Ok(made),
+            Err(no) => match self.away(&bot, SESSION_WAIT).await {
+                Ok(()) => Err(no),
+                Err(stays) => Err(No::Stays(format!(
+                    "{no}; and what was made of it stays, to be taken back: {stays}"
+                ))),
+            },
+        }
+    }
+
+    /// Changes a bot that was for good. It holds from now on, and [`Node::take_back`] undoes it.
+    pub async fn change(&mut self, bot: &str, generation: u32, to: Change) -> Result<(), No> {
+        let record = self.record(bot, generation)?;
+        if to.folder.is_some_and(|folder| folder != record.now.folder) {
+            return Err(No::NoNewFolder);
+        }
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let publishes = to.publishes.unwrap_or(record.now.publishes);
+        may_publish(app.app(), publishes)?;
+        match record.state {
+            State::Kept | State::Changing { .. } if publishes == record.now.publishes => {
+                return Ok(());
+            }
+            State::Kept => {}
+            state => return Err(No::Open(word(&state))),
+        }
+        app.save(Record {
+            now: Setting {
+                publishes,
+                ..record.now.clone()
+            },
+            state: State::Changing { before: record.now },
+            ..record
+        })?;
+        self.settle(bot).await;
+        Ok(())
+    }
+
+    /// Stops a bot that was for good, so that it can come back. Its work ends now.
+    pub async fn stop(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let record = self.record(bot, generation)?;
+        match record.state {
+            State::Kept => {
+                let state = State::Leaving { forgetting: false };
+                self.save(Record { state, ..record })?;
+            }
+            State::Leaving { .. } => {}
+            state => return Err(No::Open(word(&state))),
+        }
+        self.take_down(bot).await.map_err(No::Stays)
+    }
+
+    /// What was made or changed is for good.
+    pub async fn keep(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let record = self.record(bot, generation)?;
+        match record.state {
+            State::Held | State::Changing { .. } => self.save(Record {
+                state: State::Kept,
+                ..record
+            }),
+            State::Kept => Ok(()),
+            state => Err(No::Open(word(&state))),
+        }
+    }
+
+    /// Undoes the last [`Node::make`], [`Node::change`] or [`Node::stop`]. A bot that comes back and
+    /// does not start is there all the same, and [`Node::list`] says why it does not run.
+    pub async fn take_back(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let record = match self.record(bot, generation) {
+            Err(No::Unknown) => return Ok(()),
+            record => record?,
+        };
+        let now = match record.state {
+            State::Held => return self.away(bot, SESSION_WAIT).await,
+            State::Kept => return Ok(()),
+            State::Leaving { forgetting: true } => return Err(No::Forgotten),
+            State::Leaving { forgetting: false } => record.now,
+            State::Changing { before } => before,
+        };
+        self.save(Record {
+            now,
+            state: State::Kept,
+            ..record
+        })?;
+        self.settle(bot).await;
+        Ok(())
+    }
+
+    /// Removes a stopped bot for good: its own places, its registration and its record. The folder
+    /// it worked in stays, with everything in it.
+    pub async fn forget(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let record = match self.record(bot, generation) {
+            Err(No::Unknown) => return Ok(()),
+            record => record?,
+        };
+        match record.state {
+            State::Leaving { forgetting: true } => {}
+            State::Leaving { forgetting: false } => {
+                let state = State::Leaving { forgetting: true };
+                self.save(Record { state, ..record })?;
+            }
+            state => return Err(No::Open(word(&state))),
+        }
+        self.away(bot, SESSION_WAIT).await
+    }
+
+    /// Goes on with each removal a stop cut short, waiting for no session: what stays, with why.
+    pub(crate) async fn finish(&mut self, unfinished: Vec<String>) -> Vec<(String, String)> {
+        let mut stays = Vec::new();
+        for bot in unfinished {
+            if let Err(no) = self.away(&bot, Duration::ZERO).await {
+                stays.push((
+                    bot,
+                    format!("it was removed, and something of it stays: {no}"),
+                ));
+            }
+        }
+        stays
+    }
+
+    /// The record of `bot`, if a step may go on from it.
+    fn record(&self, bot: &str, generation: u32) -> Result<Record, No> {
+        let app = self.app.as_ref().ok_or(No::NoApp)?;
+        if self.config.names(bot) {
+            return Err(No::InFile);
+        }
+        let known = app.known.get(bot).ok_or(No::Unknown)?;
+        let record = known.record.clone().map_err(No::Unreadable)?;
+        match record.now.generation {
+            now if now == generation => Ok(record),
+            now => Err(No::OtherGeneration(now)),
+        }
+    }
+
+    fn save(&mut self, record: Record) -> Result<(), No> {
+        self.app.as_mut().ok_or(No::NoApp)?.save(record)
+    }
+
+    fn runs(&self, bot: &str) -> bool {
+        self.running.iter().any(|r| r.id.as_str() == bot)
+    }
+
+    /// Brings `bot` to what its record says now: its rule when it runs, itself when it does not.
+    async fn settle(&mut self, bot: &str) {
+        let done = if self.runs(bot) {
+            let mode = self.app.as_ref().and_then(|app| app.mode(bot));
+            self.joint.set(&self.broker, &BotId::new(bot), mode)
+        } else {
+            let room = Room::now(fds::room().left);
+            self.bring_up(bot, room).await.map_err(|no| no.to_string())
+        };
+        // `bring_up` kept why. A rule of the app's alone never makes the policy refused.
+        debug_assert!(done.is_ok() || !self.runs(bot), "{done:?}");
+    }
+
+    /// Starts `bot` as its record says, and remembers why when it does not start.
+    async fn bring_up(&mut self, bot: &str, room: Room) -> Result<(), No> {
+        let started = self.started(bot, room).await;
+        match &started {
+            Ok(()) => self.refused.retain(|refusal| refusal.bot != bot),
+            Err(no) => {
+                if let Some(known) = { self.app.as_mut() }.and_then(|app| app.known.get_mut(bot)) {
+                    known.why = no.to_string();
+                }
+            }
+        }
+        started
+    }
+
+    async fn started(&mut self, bot: &str, mut room: Room) -> Result<(), No> {
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let config = app.judged(&self.config, bot)?;
+        if let Some(why) = &self.no_engine {
+            return Err(No::NotStarted(why.clone()));
+        }
+        // Each bot that runs may still take its worst case of what is there now.
+        let share = crate::per_bot(self.engine.as_ref());
+        if !(0..=self.running.len()).all(|_| room.take(share)) {
+            return Err(No::Full(room.lacks(share)));
+        }
+        let run = self.config.run.path();
+        let listed =
+            self.engine.registered().await.map_err(|_| {
+                No::NotStarted("the engine's registrations cannot be listed".into())
+            })?;
+        if let Some(why) = another_program(run, &listed, &config.id) {
+            return Err(No::NotStarted(why));
+        }
+        let folder = bot::folder(run, bot).map_err(No::NotStarted)?;
+        app.app().steps.done();
+        self.joint
+            .set(&self.broker, &config.id, app.mode(bot))
+            .map_err(No::Refused)?;
+        let started = bot::start(
+            &config,
+            &folder,
+            &self.config,
+            self.credential.clone(),
+            self.broker.clone(),
+            self.engine.as_ref(),
+            &app.app().steps,
+        )
+        .await;
+        match started {
+            Ok(running) => {
+                self.running.push(running);
+                Ok(())
+            }
+            Err(why) => {
+                let engine = self.engine.as_ref();
+                let why = crate::undo(run, &config, &folder, engine, why).await;
+                Err(No::NotStarted(why))
+            }
+        }
+    }
+
+    /// Ends `bot`'s work and leaves the engine nothing of it to start.
+    async fn take_down(&mut self, bot: &str) -> Result<(), String> {
+        let Some(app) = self.app.as_mut() else {
+            return Ok(());
+        };
+        let steps = app.app().steps.clone();
+        self.running.retain(|running| running.id.as_str() != bot);
+        if let Some(known) = app.known.get_mut(bot) {
+            known.why = "it was stopped".into();
+        }
+        self.refused.retain(|refusal| refusal.bot != bot);
+        let id = BotId::new(bot);
+        // Refused only when the owner's file, with what it says of this name uncovered, would be.
+        // Then the rule stays, and gives nothing: the bot has no exit.
+        let _ = self.joint.set(&self.broker, &id, None);
+        let run = self.config.run.path();
+        let folder = run.join(bot);
+        bot::clear(&folder)?;
+        steps.done();
+        let start = ProviderStart {
+            program: bot::program(run, bot),
+        };
+        let listed = self.engine.registered().await.map_err(|_| {
+            "the engine's registrations cannot be listed, so it may still be registered".to_owned()
+        })?;
+        if listed.iter().any(|(b, s)| *b == id && *s == start) {
+            self.engine
+                .unregister(&id, &start)
+                .await
+                .map_err(|_| "the engine refused to withdraw its registration".to_owned())?;
+            steps.done();
+        }
+        // One that holds something of the owner's stays.
+        let _ = std::fs::remove_dir(&folder);
+        steps.done();
+        Ok(())
+    }
+
+    /// Removes everything of `bot` that is the node's, its record last.
+    async fn away(&mut self, bot: &str, wait: Duration) -> Result<(), No> {
+        self.take_down(bot).await.map_err(No::Stays)?;
+        let app = self.app.as_mut().ok_or(No::NoApp)?;
+        let Some(Ok(record)) = app.known.get(bot).map(|known| &known.record) else {
+            return Err(No::Unknown);
+        };
+        let private = app.app().own(bot, record.now.generation).join("private");
+        // Held until the places are gone, so no session starts in them meanwhile.
+        let _held = no_session(&private, wait).await?;
+        tokio::task::block_in_place(|| app.records.remove_places(bot)).map_err(No::Stays)?;
+        app.records.remove(bot).map_err(No::Stays)?;
+        app.known.remove(bot);
+        Ok(())
+    }
+}
+
+/// The lock of the bot whose launcher's folder is `private`, once no session of it runs. `None` when
+/// none ever did.
+async fn no_session(private: &Path, wait: Duration) -> Result<Option<File>, No> {
+    let path = Private::at(private).lock();
+    let lock = match File::options().write(true).open(&path) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(No::Stays(format!("cannot open {}: {e}", path.display()))),
+    };
+    let until = Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(TryLockError::WouldBlock) => return Err(No::StillRuns),
+            Err(TryLockError::Error(e)) => {
+                return Err(No::Stays(format!("cannot lock {}: {e}", path.display())));
+            }
+        }
+    }
+}
+
+fn word(state: &State) -> &'static str {
+    match state {
+        State::Held => "made and not kept yet",
+        State::Kept => "kept",
+        State::Changing { .. } => "changed and not kept yet",
+        State::Leaving { .. } => "stopped",
+    }
+}
