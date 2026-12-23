@@ -782,6 +782,142 @@ async fn a_kill_at_any_step_of_making_a_bot_leaves_one_bot() {
     }
 }
 
+// ---------- a device that is removed ----------
+
+/// Orders the removal of the guest `phone`, as the computer's own command does.
+fn removes_phone(world: &World) -> tokio::task::JoinHandle<serde_json::Value> {
+    let one = serde_json::json!({ "order": "remove", "clientId": "client_phone" });
+    let socket = world.socket();
+    tokio::spawn(async move { support::device::order(&socket, one).await })
+}
+
+async fn until_waiting(world: &World, behind: usize) {
+    soon(async {
+        while !(world.gate.holds() && world.queued().1 == behind) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
+async fn assert_removed(client: &mut Client) {
+    let why = (1008, "deviceRemoved".to_owned());
+    assert_eq!(client.closed().await, Some(why));
+}
+
+/// Whatever a removed device sent that the service had not come to does nothing: no bot, no question to the
+/// computer, no notice dismissed or read. It is so for a connection the core knows, and for one whose `hello`
+/// came behind the removal too.
+#[tokio::test]
+async fn what_a_removed_device_had_on_its_way_makes_nothing_and_dismisses_nothing() {
+    let tower = Tower::default();
+    let mut timing = timing(HANG * 2);
+    timing.tick = HANG * 2;
+    let world = World::with_tower(&tower, timing).await;
+    let mut web = world.client("web").await;
+    let bot = made(make(&mut web, "Pipa", uses("Projetos/notas")).await).bot_id;
+    tower.until_asked(&Question::Keep(bot.clone()), 1).await;
+    let mut phone = world.client("phone").await;
+    let mut early = world.stranger("phone").await;
+    let makes = asks_for(&mut phone, "Bento", uses("Projetos/cartazes")).await;
+    let notice = phone.state().await.bots[0].folder_notice.clone();
+    let notice_id = notice.clone().expect("a notice").notice_id;
+    web.state().await;
+    let asked = tower.asked();
+
+    world.gate.freeze();
+    let removal = removes_phone(&world);
+    until_waiting(&world, 0).await;
+    let greeted = phone.frames.len();
+    let hello = Command::Hello(Hello {
+        contract_version: CONTRACT_VERSION,
+    });
+    early.send(&envelope(hello)).await;
+    let read = ReadFolderNotices {
+        bot_id: bot.clone(),
+    };
+    let seen = SeenNotice {
+        bot_id: bot,
+        notice_id,
+    };
+    let late = [
+        Command::MakeBot(makes),
+        read_folders(None),
+        Command::ReadFolderNotices(read),
+        Command::NoticeBots(NoticeBots {
+            notices: list(vec![seen]),
+        }),
+    ];
+    for command in late {
+        phone.send(&envelope(command.clone())).await;
+        early.send(&envelope(command)).await;
+    }
+    until_waiting(&world, 9).await;
+    world.gate.thaw();
+    // The connections share this thread, so none of them cuts itself before the core did all of it.
+    let began = std::time::Instant::now();
+    while world.queued() != (0, 0) {
+        assert!(began.elapsed() < HANG, "the core has not come to them");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(removal.await.expect("answered")["told"], "removed");
+    assert_removed(&mut phone).await;
+    assert_removed(&mut early).await;
+    let heard = |client: &Client, from: usize| {
+        let frames = client.frames[from..].iter();
+        frames
+            .filter(|f| matches!(f, ServiceFrame::Reply(_)))
+            .count()
+    };
+    assert_eq!((heard(&phone, greeted), heard(&early, 0)), (0, 0));
+    let state = web.state().await;
+    assert_eq!(state.bots.len(), 1);
+    assert_eq!(state.bots[0].folder_notice, notice);
+    assert_eq!(tower.asked(), asked);
+}
+
+/// A bot the computer was already asked for is made, as a message that was already taken is delivered. The
+/// device hears nothing of it. Its notice names the device, and another dismisses it.
+#[tokio::test]
+async fn a_bot_asked_for_before_its_device_was_removed_is_made_and_says_who_asked() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let asked = asks_for(&mut phone, "Pipa", uses("Projetos/cartazes")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    tower.makes(Makes::Late);
+    phone.send(&asked).await;
+    let bot = tower.until_made(1).await;
+    let told = removes_phone(&world).await.expect("answered");
+    assert_eq!(told["told"], "removed");
+    assert_removed(&mut phone).await;
+    assert!(web.state().await.bots.is_empty());
+
+    tower.makes(Makes::Says);
+    let shown = web.event(|e| match e {
+        Event::BotChanged(e) => Some(e.bot.clone()),
+        _ => None,
+    });
+    let shown = shown.await;
+    assert_eq!(shown.bot_id, bot);
+    let notice = shown.folder_notice.expect("a notice");
+    assert_eq!(notice.client_id.0, "client_phone");
+    let replies = phone.frames.iter().filter(|frame| match frame {
+        ServiceFrame::Reply(reply) => reply.command_id == asked.command_id,
+        ServiceFrame::Event(_) => false,
+    });
+    assert_eq!(replies.count(), 0);
+    let seen = SeenNotice {
+        bot_id: bot,
+        notice_id: notice.notice_id,
+    };
+    let seen = NoticeBots {
+        notices: list(vec![seen]),
+    };
+    assert_eq!(web.ask(Command::NoticeBots(seen)).await, ACCEPTED);
+}
+
 // ---------- when the two meet again ----------
 
 /// The rows of the table with a bot in the space.

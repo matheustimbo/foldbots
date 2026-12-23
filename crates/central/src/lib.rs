@@ -102,6 +102,9 @@
 //! stays, marked as off, until the computer took back what it did. A service that starts again asks again for
 //! each wish with no result. The same command sent again, meanwhile or later, hears the one answer.
 //!
+//! What a removed device sent does nothing unless the service had come to it before the removal. Once the wish
+//! is written, it goes on: the bot is made, the device hears nothing of it, and the notice names it.
+//!
 //! When the two meet, at a start and each time the computer comes back within reach, the service compares
 //! what each has ([`computer::Standing`]):
 //!
