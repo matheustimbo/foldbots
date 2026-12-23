@@ -19,12 +19,12 @@ const open = async (page, name) => {
   await row(page, name).click();
   await page.locator(".device-detail").waitFor();
 };
-const arm = async (page, name) => {
+export const arm = async (page, name) => {
   await open(page, name);
   await press(page, /^Remover/, page.locator(".device-detail"));
   await page.locator("[data-asks]").waitFor();
 };
-const remove = async (page, name) => {
+export const remove = async (page, name) => {
   await arm(page, name);
   await page.waitForTimeout(ARMED);
   await press(page, /^Confirmar/);
@@ -70,13 +70,13 @@ export const designed = [
   }),
   door("ja-dentro", "alreadyIn", "Este aparelho já estava dentro."),
   { name: "sem-link", query: "entry=notPaired", ready: (page) => card(page, "Este aparelho ainda não entrou.") },
-  door("vencido", "linkExpired", "Este link venceu.", { ready: enters("Este link venceu.") }),
+  door("vencido", "linkExpired", "", { ready: enters("Este link não vale mais.") }),
   door("usado", "linkUsed", "", { ready: enters("Outro aparelho já entrou com este link.") }),
   door("nao-vale", "linkUnknown", "", { link: LINK.slice(1), ready: (page) => card(page, "Este link não está inteiro.") }),
   door("tentativas", "tooManyAttempts", "", { ready: enters("Foram muitas tentativas seguidas.") }),
   door("cheio", "tooManyDevices", "", { ready: enters("Já são 32 aparelhos, o máximo.") }),
   { name: "sem-contato", query: "entry=unreachable", ready: (page) => card(page, "O computador do FoldBots não respondeu.") },
-  { name: "removido", query: "entry=deviceRemoved", ready: (page) => card(page, "Este aparelho foi removido.") },
+  { name: "removido", query: "entry=removedLater", ready: (page) => card(page, "Este aparelho foi removido.") },
   {
     name: "removido-rascunho",
     query: "scenario=busy",

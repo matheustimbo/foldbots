@@ -39,7 +39,9 @@ afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.stop();
   window.history.replaceState(null, "", "/");
+  fireEvent.blur(window); // a key that is held does not go on into the next test
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 interface Opened {
@@ -263,6 +265,7 @@ describe("the removal of a device", () => {
     await vi.waitFor(() => expect(service.received("removeDevice")).toEqual([{ type: "removeDevice", clientId: ClientId("client-kitchen") }]));
     await toast("Tablet da cozinha saiu.");
     expect(names()).toEqual(["Celular", "Computador", "Notebook"]);
+    expect(document.activeElement, "the button that had the focus went with its device").toBe(document.querySelector(".page-scroll"));
   });
 
   it("does not take a held key as two presses", async () => {
@@ -347,6 +350,18 @@ describe("the removal of a device", () => {
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Este aparelho foi removido.");
     expect(window.location.hash).toBe("#/");
     expect(document.body.textContent).not.toMatch(/Notebook|Tablet da cozinha/);
+  });
+
+  it("of the last device says that the computer has the conversations, and shows the command that brings it back", async () => {
+    const { user } = await open({ set: "one", me: "pc" });
+    await remove(user, "Computador");
+    await vi.waitFor(() => expect(h1()).toEqual(["FoldBots"]));
+    expect(card().textContent).toContain("As conversas continuam guardadas no computador do FoldBots.");
+    expect(card().textContent).toContain("Para voltar, rode este comando no computador onde o FoldBots está instalado.");
+    expect(card().textContent).not.toMatch(/outros aparelhos|aparelho que já entrou|Ajustes/);
+    expect(document.querySelector("details:not([open])")).toBeNull();
+    await user.click(button("Copiar"));
+    expect(copied).toHaveBeenCalledTimes(1);
   });
 
   it("made on another device takes the row away, without a card here", async () => {
@@ -549,6 +564,22 @@ describe("the notice of a new device", () => {
     expect(service.received("noticeDevice")).toHaveLength(3);
   });
 
+  it("is said aloud from a place that was there before it, once at each change", async () => {
+    const { service } = await open({ at: "#/" });
+    const aloud = document.querySelector("[data-aloud=newcomer]");
+    expect([aloud?.getAttribute("role"), aloud?.textContent]).toEqual(["status", ""]);
+    act(() => void service.letIn("Tablet da Lia", ClientId("client-pc")));
+    await vi.waitFor(() => expect(plain(aloud?.textContent)).toMatch(/^Tablet da Lia entrou\. .*, por Computador$/));
+    expect(document.querySelector("[data-aloud=newcomer]")).toBe(aloud);
+    expect(strip()?.querySelector("[role=status]")).toBeNull();
+    cleanup();
+    // One that waited since before the page: its words come once the place was drawn.
+    const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+    await open({ set: "new", at: "#/" });
+    expect([says(), document.querySelector("[data-aloud=newcomer]")?.textContent]).toEqual([expect.stringMatching(/^Celular novo entrou/), ""]);
+    frames.mockRestore();
+  });
+
   it("opens the device when the owner does not know it, and does not count as knowing it", async () => {
     const { service, user } = await open({ set: "new", at: "#/" });
     await user.click(button("Não fui eu"));
@@ -576,6 +607,126 @@ describe("the notice of a new device", () => {
     await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/));
     act(() => service.removeDevice(service.devices.find((d) => d.name === "Outro")?.clientId ?? ClientId("client-none")));
     await vi.waitFor(() => expect(strip()).toBeNull());
+  });
+});
+
+describe("a press on what the owner did not see there", () => {
+  /** How long what is under the finger has to be still, in these tests, in ms. */
+  const LEAST = 200;
+  /** How far down everything is. */
+  const place = { low: 0 };
+  beforeEach(() => {
+    place.low = 0;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(10, 100 + place.low, 200, 46));
+  });
+  const wait = (ms: number) => act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+  /** Until a press counts, however late a busy machine draws. */
+  const pressUntil = (press: () => Promise<void>, done: () => void) =>
+    vi.waitFor(async () => {
+      await press();
+      done();
+    }, { timeout: 5000, interval: LEAST + 100 });
+  const strip = () => plain(screen.getByRole("region", { name: "Aparelho novo" }).querySelector("b")?.textContent);
+  const armed = async (user: User) => {
+    await user.click(row("Tablet da cozinha"));
+    await user.click(button("Remover"));
+    await wait(LEAST + 150);
+  };
+
+  it("does not say that they know a device that has just come under it", async () => {
+    const { service, user } = await open({ set: "threeNew", at: "#/", wait: LEAST });
+    await user.click(button("Fui eu"));
+    expect(service.received("noticeDevice"), "the notice came as the finger went down").toEqual([]);
+    await pressUntil(() => user.click(button("Fui eu")), () => expect(service.received("noticeDevice")).toHaveLength(1));
+    await vi.waitFor(() => expect(strip()).toBe("Tablet emprestado entrou"));
+    await user.click(button("Fui eu"));
+    await user.click(button("Não fui eu"));
+    expect(service.received("noticeDevice"), "the second half of a double tap").toHaveLength(1);
+    expect(h1()).toEqual(["Lume"]);
+    await pressUntil(() => user.click(button("Fui eu")), () => expect(service.received("noticeDevice")).toHaveLength(2));
+  });
+
+  it("does not say it of a device by a notice that moved", async () => {
+    const { service, user } = await open({ set: "new", at: "#/", wait: LEAST });
+    await wait(LEAST + 150);
+    place.low = 60;
+    await user.click(button("Fui eu"));
+    expect(service.received("noticeDevice")).toEqual([]);
+    await pressUntil(() => user.click(button("Fui eu")), () => expect(service.received("noticeDevice")).toHaveLength(1));
+  });
+
+  it("does not remove a device by a button that moved there, seen or not", async () => {
+    const { service, user } = await open({ wait: LEAST });
+    await armed(user);
+    place.low = 62;
+    await user.click(button("Confirmar: remover"));
+    expect(service.received("removeDevice"), "no frame was drawn since").toEqual([]);
+    await wait(LEAST + 150);
+    place.low = 124;
+    await wait(LEAST / 2 + 20);
+    await user.click(button("Confirmar: remover"));
+    expect(service.received("removeDevice"), "it was there for less than the least time").toEqual([]);
+    expect(button("Cancelar"), "and it goes on asking").toBeTruthy();
+    await pressUntil(() => user.click(button("Confirmar: remover")), () => expect(service.received("removeDevice")).toHaveLength(1));
+  });
+
+  it("does not remove a device by a finger that went down too soon, however late it comes up", async () => {
+    const { service, user } = await open({ wait: LEAST });
+    await user.click(row("Tablet da cozinha"));
+    await user.click(button("Remover"));
+    await user.pointer({ keys: "[MouseLeft>]", target: button("Confirmar: remover") });
+    await wait(2 * LEAST + 150);
+    await user.pointer({ keys: "[/MouseLeft]", target: button("Confirmar: remover") });
+    expect(service.received("removeDevice")).toEqual([]);
+    await user.click(button("Confirmar: remover"));
+    await vi.waitFor(() => expect(service.received("removeDevice")).toHaveLength(1));
+  });
+
+  it("does not remove a device whose question was left for another device", async () => {
+    const { service, user } = await open({ wait: LEAST });
+    await armed(user);
+    await user.click(row("Computador"));
+    await user.click(row("Tablet da cozinha"));
+    await wait(LEAST + 150);
+    expect(screen.queryByRole("button", { name: "Cancelar" })).toBeNull();
+    await user.click(button("Remover"));
+    expect(service.received("removeDevice")).toEqual([]);
+  });
+
+  it("does not keep the devices that are left by the second half of a double tap", async () => {
+    const { user } = await open({ set: "twelve", me: "note", wait: LEAST });
+    const confirm = (name: RegExp) => within(card()).getByRole("button", { name });
+    await user.click(row("Celular do escritório"));
+    await user.click(button("Remover"));
+    await wait(LEAST + 150);
+    await user.click(button("Confirmar: remover"));
+    await cardSays("2 aparelhos entraram por Celular do escritório.");
+    await user.click(button("Manter os 2"));
+    expect(card()).toBeTruthy();
+    await user.click(confirm(/^Remover Celular reserva/));
+    await wait(LEAST + 150);
+    await user.click(confirm(/^Confirmar Celular reserva/));
+    await vi.waitFor(() => expect(button("Manter")).toBeTruthy());
+    await user.click(button("Manter"));
+    expect(plain(card().querySelector("li b")?.textContent)).toBe("Tablet da mostra");
+    await pressUntil(async () => {
+      const keep = screen.queryByRole("button", { name: "Manter" });
+      if (keep !== null) await user.click(keep);
+    }, () => expect(screen.queryByRole("article")).toBeNull());
+  });
+
+  it("does not cancel a link, nor say that they know who came in by it, as either comes on screen", async () => {
+    const { service, user } = await open({ wait: LEAST });
+    await user.click(button("Adicionar aparelho"));
+    await user.click(await screen.findByRole("button", { name: "Cancelar o link" }));
+    expect(service.received("endDeviceLink")).toEqual([]);
+    act(() => void service.letIn("Tablet da Lia"));
+    await user.click(await screen.findByRole("button", { name: "Fui eu" }));
+    expect(service.received("noticeDevice")).toEqual([]);
+    await pressUntil(async () => {
+      const mine = screen.queryByRole("button", { name: "Fui eu" });
+      if (mine !== null) await user.click(mine);
+    }, () => expect(service.received("noticeDevice")).toHaveLength(1));
   });
 });
 

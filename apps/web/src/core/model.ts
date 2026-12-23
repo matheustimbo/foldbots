@@ -151,8 +151,8 @@ export type Entry =
   | { readonly step: "paired"; readonly name: string }
   /** It was authorised already when it opened a link, which it did not use. Said until the owner goes on. */
   | { readonly step: "alreadyIn" }
-  /** Nothing more is asked until the page loads again, or the owner tries the same link again. `lostText`: the owner had written something that was not sent. */
-  | { readonly step: "refused"; readonly why: Barred; readonly lostText: boolean };
+  /** Nothing more is asked until the page loads again, or the owner tries the same link again. `lostText`: the owner had written something that was not sent. `others`: whether another device was in then. Null when the page cannot know. */
+  | { readonly step: "refused"; readonly why: Barred; readonly lostText: boolean; readonly others: boolean | null };
 
 export interface ClientState {
   readonly status: ConnectionStatus;
@@ -334,7 +334,7 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
 });
 
 /** This device is not authorised: nothing of the space stays. */
-export const shutOut = (why: Barred, lostText: boolean): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText } });
+export const shutOut = (why: Barred, lostText: boolean, others: boolean | null): ClientState => ({ ...initialState, status: "offline", entry: { step: "refused", why, lostText, others } });
 
 /** A command is over, with no effect. */
 export function refused(state: ClientState, commandId: CommandId, refusal: Refusal): ClientState {

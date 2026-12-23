@@ -84,8 +84,8 @@ interface Said {
 const removed: Said = {
   head: "Aparelho removido",
   says: "Este aparelho foi removido.",
-  hint: "As conversas saíram daqui e continuam nos outros aparelhos.",
-  way: "Para voltar, faça um link em um aparelho que já entrou",
+  hint: "As conversas continuam guardadas no computador do FoldBots.",
+  way: "Se outro aparelho ainda está dentro, faça um link nele",
 };
 const notPaired: Said = {
   head: "Primeira vez aqui",
@@ -108,7 +108,7 @@ describe("the page says", () => {
     [
       "that the device went too long without use",
       { known: true, before: (door) => door.leave("deviceExpired") },
-      { head: "Muito tempo sem uso", says: "Este aparelho ficou 90 dias parado.", hint: "Por segurança, ele precisa entrar de novo.", way: "Faça um link em um aparelho que já entrou" },
+      { head: "Muito tempo sem uso", says: "Este aparelho ficou 90 dias parado.", hint: "Por segurança, ele precisa entrar de novo.", way: "Se outro aparelho ainda está dentro, faça um link nele" },
     ],
     [
       "that the link was not needed",
@@ -128,7 +128,7 @@ describe("the page says", () => {
           door.endLinks();
         },
       },
-      { head: "Link vencido", says: "Este link venceu.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
+      { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
     ],
     [
       "that there are too many devices",
@@ -204,10 +204,20 @@ describe("the page says", () => {
     expect(card().querySelector("details")?.open).toBe(true);
     expect(screen.getByText("Nenhum aparelho entrou ainda?")).toBeTruthy();
     cleanup();
-    open({ known: true, before: (door) => door.leave("deviceRemoved") });
-    await says(removed.says);
+    open({ link: MOCK_CODE.slice(1), before: (door) => door.link() });
+    await says(cutShort.says);
     expect(card().querySelector("details")?.open).toBe(false);
     expect(screen.getByText("Nenhum aparelho por perto?")).toBeTruthy();
+  });
+
+  it("both ways back to a device that finds itself out, which may have been the last", async () => {
+    for (const why of ["deviceRemoved", "deviceExpired"] as const) {
+      open({ known: true, before: (door) => door.leave(why) });
+      await vi.waitFor(() => expect(card().querySelector(".way")?.textContent).toBe(`Se outro aparelho ainda está dentro, faça um link nele${TRAIL}`));
+      expect(card().querySelector("details")?.open).toBe(true);
+      expect(screen.getByText("Nenhum aparelho por perto?")).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("nothing about one way in as the only one", () => {

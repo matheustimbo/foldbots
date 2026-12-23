@@ -64,7 +64,8 @@ export const ptBR = {
         hint: "Cada link serve para um aparelho só. Se não foi você, abra Aparelhos e remova o que não reconhecer.",
         way: "Para este entrar, faça outro link em",
       },
-      linkExpired: { head: "Link vencido", says: "Este link venceu.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
+      /** Its time ran out, or it was cancelled or replaced: the service does not say which. */
+      linkExpired: { head: "Link encerrado", says: "Este link não vale mais.", hint: "Cada link vale por 5 minutos.", way: "Faça outro em um aparelho que já entrou" },
       tooManyDevices: {
         head: "Sem lugar",
         says: "Já são 32 aparelhos, o máximo.",
@@ -78,6 +79,7 @@ export const ptBR = {
         hint: "Recarregue a página e abra um link novo.",
         way: "Faça outro em um aparelho que já entrou",
       },
+      /** While another device was in. `removed` has the other cases. */
       deviceRemoved: {
         head: "Aparelho removido",
         says: "Este aparelho foi removido.",
@@ -88,7 +90,7 @@ export const ptBR = {
         head: "Muito tempo sem uso",
         says: "Este aparelho ficou 90 dias parado.",
         hint: "Por segurança, ele precisa entrar de novo.",
-        way: "Faça um link em um aparelho que já entrou",
+        way: "Se outro aparelho ainda está dentro, faça um link nele",
       },
       notKept: {
         head: "Não deu para entrar",
@@ -97,6 +99,12 @@ export const ptBR = {
         way: null,
       },
     } satisfies Record<Known<EntryRefusal> | "notKept", { head: string; says: string; hint: string; way: string | null }>,
+    /** Of a removed device: where the conversations are, and the way back when no other device was in, or when that is not known. */
+    removed: {
+      hint: "As conversas continuam guardadas no computador do FoldBots.",
+      alone: "Para voltar, rode este comando no computador onde o FoldBots está instalado.",
+      perhaps: "Se outro aparelho ainda está dentro, faça um link nele",
+    },
     /** After one of these, when the page held something. */
     lostText: "A mensagem que você ainda não tinha enviado se perdeu.",
     tryAgain: "Tentar de novo",

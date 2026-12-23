@@ -14,7 +14,7 @@ import { EntryPage, NoContact } from "./EntryPage.tsx";
 import { groupsOf } from "./groups.ts";
 import { Home, freshHome } from "./Home.tsx";
 import { MemoryContext, hasUnsent, newMemory } from "./memory.ts";
-import { Newcomer } from "./Newcomer.tsx";
+import { Newcomer, NewcomerAloud } from "./Newcomer.tsx";
 import { Panel } from "./Panel.tsx";
 import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
@@ -272,6 +272,7 @@ function Space() {
         )}
         {three && channel !== undefined && <Panel key="panel" state={state} channel={channel} onOpen={(channelId) => go({ at: "talk", channelId })} />}
       </div>
+      <NewcomerAloud state={state} shown={!inSettings} />
     </MemoryContext>
   );
 }

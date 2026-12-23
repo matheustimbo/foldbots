@@ -1333,12 +1333,18 @@ button:disabled {
   margin-top: 10px;
 }
 
+/* With little room beside the name, as in a large font, its buttons go under it. */
 .after li {
-  display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
-  align-items: start;
-  column-gap: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 11px;
   padding: 11px 0;
+}
+
+.after li > div:not(.device-actions) {
+  flex: 1000 1 5rem;
+  min-width: 0;
 }
 
 .after li + li {
@@ -1359,7 +1365,7 @@ button:disabled {
 }
 
 .after .device-actions {
-  min-width: 104px;
+  flex: 1 0 104px;
   margin: 0;
 }
 
@@ -1372,8 +1378,9 @@ button:disabled {
 }
 
 .after .wrong {
-  grid-column: 2 / 4;
-  margin-top: 6px;
+  flex: 1 0 100%;
+  margin-top: -2px;
+  padding-left: 47px;
 }
 
 .after .answers {

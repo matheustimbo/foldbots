@@ -587,7 +587,7 @@ describe("the owner's devices", () => {
     });
 
     it("goes with everything else when this device is shut out", () => {
-      expect(shutOut("deviceRemoved", false)).toMatchObject({ link: null, devices: null, removed: [] });
+      expect(shutOut("deviceRemoved", false, null)).toMatchObject({ link: null, devices: null, removed: [] });
     });
   });
 });

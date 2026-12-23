@@ -10,8 +10,9 @@ import { useClient } from "./client-context.ts";
 import { Icon } from "./Icon.tsx";
 import { useSecondsLeft } from "./left.ts";
 import { deviceOrder, keepDeviceOrder, type DeviceOrder } from "./order.ts";
-import { useRemoving, type Removing } from "./removing.ts";
+import { useRemoveButton, useRemoving, type Removing } from "./removing.ts";
 import { Plate } from "./Settings.tsx";
+import { useStill } from "./still.ts";
 import { Said, isolate } from "./text.tsx";
 import { addedAt, cameIn, dayAdded, lastSeen, minutesLeft, useNow } from "./time.ts";
 import { useToast } from "./toast.ts";
@@ -22,8 +23,9 @@ const DEEPEST = 3;
 /** How far right each level goes, and where the line of the first one is, in px. */
 const STEP = 26;
 const LINE = 29;
-/** What is left between a device that opened and the edge of the list, in px. */
+/** What is left between what came on screen and the foot and the top of the list, in px. */
 const ROOM = 12;
+const ROOM_OVER = 8;
 
 const NONE: readonly Device[] = [];
 
@@ -84,12 +86,13 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
     card.current?.focus({ preventScroll: true });
   }, [devices, after, say]);
   useLayoutEffect(() => {
-    const row = open === null ? undefined : rowOf(scroller.current, open);
-    if (row === undefined || scroller.current === null) return;
-    const [around, box] = [row.getBoundingClientRect(), scroller.current.getBoundingClientRect()];
-    if (around.bottom > box.bottom) scroller.current.scrollTop += Math.min(around.bottom - box.bottom + ROOM, around.top - box.top - 8);
-    else if (around.top < box.top) scroller.current.scrollTop += around.top - box.top - 8;
+    if (open !== null) reveal(scroller.current, rowOf(scroller.current, open));
   }, [open]);
+  const { armed } = removing;
+  // What takes the question back comes under it, and may be past the foot of the list.
+  useLayoutEffect(() => {
+    if (armed !== null) reveal(scroller.current, rowOf(scroller.current, armed)?.querySelector(".device-actions"));
+  }, [armed]);
 
   const inCard = new Set(after?.left.map(({ device }) => device.clientId));
   const rest = devices.filter((d) => !inCard.has(d.clientId));
@@ -104,13 +107,12 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
   };
   const focusOn = (clientId: ClientId, control: string) => rowOf(scroller.current, clientId)?.querySelector<HTMLElement>(control)?.focus({ preventScroll: true });
   const disarm = () => {
-    const { armed } = removing;
     removing.disarm();
     if (armed !== null) focusOn(armed, ".remove");
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
-    if (removing.armed !== null) disarm();
+    if (armed !== null) disarm();
     else if (open !== null) {
       focusOn(open, ".device-row");
       onOpen(null);
@@ -199,6 +201,14 @@ export function Devices({ state, beside, side, open, onOpen, onBack, onAdd, noti
 }
 
 const rowOf = (box: HTMLElement | null, clientId: ClientId) => [...(box?.querySelectorAll<HTMLElement>("[data-device]") ?? [])].find((row) => row.dataset.device === clientId);
+
+/** Scrolls `box` until the whole of `el` is in view, or its start when it is taller. */
+function reveal(box: HTMLElement | null, el: Element | null | undefined) {
+  if (box === null || !el) return;
+  const [around, view] = [el.getBoundingClientRect(), box.getBoundingClientRect()];
+  if (around.bottom > view.bottom) box.scrollTop += Math.min(around.bottom - view.bottom + ROOM, around.top - view.top - ROOM_OVER);
+  else if (around.top < view.top) box.scrollTop += around.top - view.top - ROOM_OVER;
+}
 
 /** Adds a device, or goes back to the link that is open. */
 function AddButton({ state: { link }, onAdd }: { state: ClientState; onAdd: () => void }) {
@@ -331,6 +341,7 @@ const Fact = ({ name, children }: { name: string; children: ReactNode }) => (
 /** The button that removes a device, and the one that takes the question back. */
 function Remove({ clientId, removal, removing, onDisarm, says, asks, of }: { clientId: ClientId; removal: Removal | undefined; removing: Removing; onDisarm: () => void; says: string; asks: string; /** What it is about, when the button is to say so. */ of: ReactNode }) {
   const asking = removing.armed === clientId;
+  const button = useRemoveButton(clientId, removing);
   if (removal !== undefined && removal.status !== "failed") {
     return (
       <div className="device-actions">
@@ -346,7 +357,7 @@ function Remove({ clientId, removal, removing, onDisarm, says, asks, of }: { cli
   }
   return (
     <div className="device-actions">
-      <button type="button" className="remove fb-text-strong" data-asks={asking || undefined} {...removing.control(clientId)}>
+      <button type="button" className="remove fb-text-strong" data-asks={asking || undefined} {...button}>
         <span>
           {asking ? asks : says}
           {of}
@@ -367,6 +378,7 @@ function Remove({ clientId, removal, removing, onDisarm, says, asks, of }: { cli
 function After({ ref, after: { gone, left }, state, now, removing, onDisarm, onKeep }: { ref: React.Ref<HTMLElement>; after: Aftermath; state: ClientState; now: Date; removing: Removing; onDisarm: () => void; onKeep: () => void }) {
   const [first = ""] = gone;
   const only = gone.length === 1 ? isolate(first) : null;
+  const { ref: keep, saw } = useStill(left.map(({ device }) => device.clientId).join(" "));
   return (
     <div className="page-cards">
       <Card ref={ref} icon="check" head={t.devices.after.head(gone.length, isolate(first))} says={t.devices.after.cameBy(left.length, only)} className="after">
@@ -405,7 +417,7 @@ function After({ ref, after: { gone, left }, state, now, removing, onDisarm, onK
           })}
         </ul>
         <div className="answers">
-          <button type="button" className="answer fb-text-strong" onClick={onKeep}>
+          <button type="button" className="answer fb-text-strong" ref={keep} onClick={(e) => saw(e) && onKeep()}>
             {t.devices.after.keep(left.length)}
           </button>
         </div>

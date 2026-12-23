@@ -721,13 +721,13 @@ export class FoldClient {
   }
 
   /** This device is not authorised, or no longer: drops all this client holds of the space, and stops. */
-  #shutOut(why: Barred): void {
+  #shutOut(why: Barred, others: boolean | null = null): void {
     const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
     if (!canPass(why)) this.#link = null;
     for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#marked, this.#toMark]) held.clear();
     if (this.#state.removed.length > 0) this.#keepRemoved([]);
-    this.#state = shutOut(why, lostText); // `#set` would take a request that is gone for one that was answered
+    this.#state = shutOut(why, lostText, others); // `#set` would take a request that is gone for one that was answered
     this.#publish();
   }
 
@@ -896,7 +896,9 @@ export class FoldClient {
   #lost(said = "", unheard = false): void {
     const reason = closeReason(said);
     if (reason === "deviceRemoved") {
-      this.#shutOut(reason);
+      // Said on a connection that was live, so the list of devices is of now. One from before would say nothing.
+      const { devices, clientId } = this.#state;
+      this.#shutOut(reason, this.#welcomed && devices !== null ? devices.some((d) => d.clientId !== clientId) : null);
       return;
     }
     if (this.#connection === null) this.#asks = true;

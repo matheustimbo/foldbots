@@ -19,7 +19,7 @@ const icons: Readonly<Record<Known, IconName>> = {
   notPaired: "letter",
   linkUnknown: "link",
   linkUsed: "stop",
-  linkExpired: "clock",
+  linkExpired: "link",
   tooManyDevices: "stop",
   tooManyAttempts: "clock",
   invalid: "stop",
@@ -48,7 +48,7 @@ export function EntryPage({ entry }: { entry: Exclude<Entry, { step: "paired" }>
       const why = typeof entry.why === "string" ? entry.why : "notPaired";
       return (
         <Door>
-          <Refused key={why} why={why} lostText={entry.lostText} />
+          <Refused key={why} why={why} lostText={entry.lostText} others={entry.others} />
         </Door>
       );
     }
@@ -127,8 +127,14 @@ function AlreadyIn() {
   );
 }
 
-function Refused({ why, lostText }: { why: Known; lostText: boolean }) {
-  const { head, says, hint, way } = t.entry.refused[why];
+function Refused({ why, lostText, others }: { why: Known; lostText: boolean; others: boolean | null }) {
+  const { head, says, ...told } = t.entry.refused[why];
+  const { removed, command } = t.entry;
+  const { hint, way } = why === "deviceRemoved" && others !== true ? { hint: removed.hint, way: removed.perhaps } : told;
+  /** No device is in, so the computer is the one way back. */
+  const alone = why === "deviceRemoved" && others === false;
+  /** Whether a device is in is not known, so both ways are in view. */
+  const unsure = others === null && (why === "deviceRemoved" || why === "deviceExpired");
   return (
     <Card focused icon={icons[why]} head={head} says={says} wrong={why === "linkUsed"}>
       <p>
@@ -140,13 +146,21 @@ function Refused({ why, lostText }: { why: Known; lostText: boolean }) {
           </>
         )}
       </p>
-      {way !== null && (
+      {alone && (
+        <>
+          <div className="way">
+            <b className="fb-text-strong">{removed.alone}</b>
+          </div>
+          <CopyBox code text={command.line} copied={command.copied} />
+        </>
+      )}
+      {way !== null && !alone && (
         <>
           <div className="way">
             <b className="fb-text-strong">{way}</b>
             <Trail steps={[t.settings.title, t.devices.title, t.devices.add]} />
           </div>
-          <Command open={why === "notPaired"} />
+          <Command open={why === "notPaired" || unsure} asks={why === "notPaired" ? command.nobodyIn : command.nobodyNear} />
         </>
       )}
       {why === "tooManyAttempts" && <AfterPause />}
@@ -167,12 +181,12 @@ const Trail = ({ steps }: { steps: readonly string[] }) => (
 );
 
 /** The way in with no other device at hand. */
-const Command = ({ open }: { open: boolean }) => {
-  const { nobodyIn, nobodyNear, hint, line, copied } = t.entry.command;
+const Command = ({ open, asks }: { open: boolean; asks: string }) => {
+  const { hint, line, copied } = t.entry.command;
   return (
     <details className="command" open={open}>
       <summary className="fb-text-hint-strong">
-        {open ? nobodyIn : nobodyNear}
+        {asks}
         <Icon name="chevronDown" size={17} stroke={2.2} />
       </summary>
       <p className="aside-text fb-text-hint">{hint}</p>

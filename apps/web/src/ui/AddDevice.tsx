@@ -1,7 +1,7 @@
 // The link that lets another device in: its code to point a camera at, and its address to copy. What it says is a
 // secret, so it is only drawn and copied from here: no log, no address of the app and nothing the browser keeps has it.
 import type { ClientId } from "@foldbots/client-contract";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ComponentProps, type ReactNode } from "react";
 import { linkAt } from "../core/devices.ts";
 import type { ClientState, DeviceLink, LinkEnding } from "../core/model.ts";
 import { qrPath } from "../core/qr.ts";
@@ -10,6 +10,7 @@ import { Card, CopyBox, Dots, TimeRing, type CardProps } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { Icon } from "./Icon.tsx";
 import { useSecondsLeft } from "./left.ts";
+import { useStill } from "./still.ts";
 import { isolate } from "./text.tsx";
 import { clockTime, minutesLeft } from "./time.ts";
 import { useToast } from "./toast.ts";
@@ -73,6 +74,7 @@ function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" 
   const left = useSecondsLeft(link.endsAt);
   const { url, hereOnly } = linkAt(link.address, client.origin ?? window.location.origin, link.code);
   const code = qrPath(url);
+  const { ref, saw } = useStill(link.linkId);
   const { seconds = 0, part = 0 } = left ?? {};
   return (
     <Card
@@ -106,9 +108,11 @@ function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" 
         <p className="aside-text fb-text-hint">{t.link.once}</p>
         <div className="answers">
           <button
+            ref={ref}
             type="button"
             className="answer fb-text-strong"
-            onClick={() => {
+            onClick={(e) => {
+              if (!saw(e)) return;
               client.endLink();
               onEnded();
               say(t.link.ended);
@@ -128,6 +132,7 @@ function OpenLink({ link, onEnded }: { link: Extract<DeviceLink, { step: "open" 
 
 function EndedLink({ link: { ending, at }, state, onBack }: { link: Extract<DeviceLink, { step: "ended" }>; state: ClientState; onBack: AddDeviceProps["onBack"] }) {
   const client = useClient();
+  const { ref, saw } = useStill(ending.how === "used" ? ending.clientId : null);
   if (ending.how === "used") {
     const { clientId, again } = ending;
     const name = state.devices?.find((d) => d.clientId === clientId)?.name;
@@ -135,7 +140,7 @@ function EndedLink({ link: { ending, at }, state, onBack }: { link: Extract<Devi
     return (
       <Card focused brief icon="check" head={t.link.used.head} aside={t.link.used.now} says={again ? t.link.used.saysAgain(said) : t.link.used.says(said)}>
         <p>{t.link.used.hint}</p>
-        <Actions>
+        <Actions ref={ref} onClickCapture={(e) => !saw(e) && e.stopPropagation()}>
           <Action
             says={t.newcomer.mine}
             does={() => {
@@ -212,7 +217,7 @@ function FailedLink({ refusal, onBack }: { refusal: Extract<DeviceLink, { step: 
   );
 }
 
-const Actions = ({ children }: { children: ReactNode }) => <div className="answers">{children}</div>;
+const Actions = (props: ComponentProps<"div">) => <div className="answers" {...props} />;
 
 const Action = ({ main = false, says, does }: { main?: boolean; says: string; does: () => void }) => (
   <button type="button" className={`answer fb-text-strong ${main ? "answer-recommended" : ""}`} onClick={does}>

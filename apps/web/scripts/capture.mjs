@@ -4,8 +4,9 @@
 // is cut, and text with too little contrast. Then the design's measures against the tokens, the
 // widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
 // choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), the
-// approval lock (approval-lock.mjs), and two taps at one point (wrong-taps.mjs). The states of the
-// design of the owner's devices come from designed.mjs, by the design's own names.
+// approval lock (approval-lock.mjs), two taps at one point (wrong-taps.mjs), and taps that land on another
+// device than the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come
+// from designed.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -16,7 +17,8 @@ import { approvalLock, readWhole } from "./approval-lock.mjs";
 import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
 import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
-import { designed, onTheDay } from "./designed.mjs";
+import { designed, onTheDay, remove } from "./designed.mjs";
+import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -328,6 +330,9 @@ const states = [
   },
   { name: "home-offline", query: "scenario=away&offline", ready: (page) => page.locator(".connection-banner").waitFor() },
   { name: "offline", query: "scenario=away&offline", hash: channel("bot-bento"), ready: (page) => page.getByText(/^Sem conexão\. Para aprovar/).waitFor() },
+  // What the design does not draw of a device that is out: it may have been the last one, or it was.
+  { name: "out-perhaps-last", query: "entry=deviceRemoved", ready: (page) => page.getByText(/^Se outro aparelho ainda/).waitFor() },
+  { name: "out-last", query: "devices=one&this=pc", hash: "#/ajustes/aparelhos", ready: async (page) => { await remove(page, "Computador"); await page.getByText(/^Para voltar, rode este comando/).waitFor(); } },
   // Seen on the day of the design's example.
   ...designed.map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
 ];
@@ -699,6 +704,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
   await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
   await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));
