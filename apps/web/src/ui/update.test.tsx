@@ -931,6 +931,23 @@ describe("the service back on another version", () => {
     expect(copied.mock.lastCall?.[0]).toContain("o que eu escrevi");
   });
 
+  it("does not take the bots that the owner chose for a channel, which no copy holds", async () => {
+    const opened = await open("building", { at: "#/novo-canal", service: { abilities: ["makeBots", "existingFolders", "updates", "channels"] } });
+    await pass(1_000);
+    const [bot] = screen.getAllByRole("checkbox");
+    if (bot === undefined) throw new Error("no bot to choose");
+    fireEvent.click(bot);
+    await change(opened);
+    await looksPass();
+    expect(reloaded).not.toHaveBeenCalled();
+    await press("Copiar o texto");
+    await press("Recarregar", ARM_MS + 50);
+    expect(reloaded).not.toHaveBeenCalled();
+    fireEvent.click(bot); // out again: there is nothing to lose
+    await looksPass();
+    expect(reloaded).toHaveBeenCalledTimes(1);
+  });
+
   it("does not take a folder that the owner named and did not choose yet, and lets go of a path they gave up", async () => {
     const opened = await open("building", { at: "#/novo-bot/pasta" });
     await pass(1_000);
