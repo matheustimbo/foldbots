@@ -62,7 +62,7 @@ watched() {
   touch "$at/orders/seen-enough"
   strange="$(grep -vE -e "^(since|running_made|looked|offer_made|last_at)=$time\$" -e '^(order|running|more_changes|failures)=[0-9]+$' \
     -e '^(running_commit|offer|last_offer)=[0-9a-f]{40}$' -e '^phase=(idle|looking|fetching|building|changing)$' -e '^(format=1|look_failed=yes)$' \
-    -e '^answer=(taken|offerGone|needsComputer|updateOpen|tooLate|tooSoon|busy)$' -e '^needs_computer=(failures|question|history)$' \
+    -e '^answer=(taken|offerGone|needsComputer|updateOpen|tooLate|tooSoon|busy)$' -e '^needs_computer=(failedThreeTimes|needsAnswer|historyChanged)$' \
     -e '^last_result=(updated|failed|wentBack)$' -e '^last_problem=(noRoom|networkLost|cannotBuild|interrupted|historyChanged|needsComputer)$' \
     -e '^change[123]=([^/]|[[:alnum:]]/)+$' "$at/orders/states" | sort -u)" || true
   [ -z "$strange" ] || die "the state held: $strange"
@@ -478,14 +478,14 @@ updater_says_why_it_failed() {
   touch "$at/orders/build-fails"
   fails 4 cannotBuild 3
   grep -q /home/planted "$test/logs/update.log" || die "the case planted no path in the log"
-  must_tell needs_computer failures
+  must_tell needs_computer failedThreeTimes
   rm "$at/orders/build-fails" "$at/orders/build-began"
   asks 5 start "$offer"
   answers 5 needsComputer
   must_tell phase idle
   [ ! -e "$at/orders/build-began" ] || die "it tries a fourth time"
   looks 6
-  must_tell needs_computer failures
+  must_tell needs_computer failedThreeTimes
   run status
   says "It failed three times"
   # Another commit begins anew. This one asks what only `setup` asks.
@@ -498,7 +498,7 @@ updater_says_why_it_failed() {
   must_tell needs_computer ""
   must_tell failures ""
   fails 8 needsComputer 1
-  must_tell needs_computer question
+  must_tell needs_computer needsAnswer
   # The offer is taken back, and the history is another one.
   publish 4
   offer="$(newest)"
@@ -507,13 +507,13 @@ updater_says_why_it_failed() {
   own_git -C "$at/tree" reset -q --hard "$first"
   publish other
   fails 10 historyChanged 1
-  must_tell needs_computer history
+  must_tell needs_computer historyChanged
   # Nor is one offered that does not come after what runs.
   own_git -C "$at/tree" checkout -q --orphan alone
   publish alone
   looks 11
   must_tell offer "$(newest)"
-  must_tell needs_computer history
+  must_tell needs_computer historyChanged
   asks 12 start "$(newest)"
   answers 12 needsComputer
   # A look that gets no answer leaves the offer.

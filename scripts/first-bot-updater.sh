@@ -78,19 +78,19 @@ update_ended() {
     return
   fi
   failures=$((failures + 1))
-  [ -n "$needs" ] || [ "$failures" -lt 3 ] || needs=failures
-  case "${2-}" in historyChanged) needs=history ;; needsComputer) needs=question ;; esac
+  [ -n "$needs" ] || [ "$failures" -lt 3 ] || needs=failedThreeTimes
+  case "${2-}" in historyChanged) needs=historyChanged ;; needsComputer) needs=needsAnswer ;; esac
   note_state phase=idle failures="$failures" needs_computer="$needs" "${last[@]}"
 }
 
-# Writes down commit $1 as what is offered, and that the look for it ended. $2 is `history` when the followed
+# Writes down commit $1 as what is offered, and that the look for it ended. $2 is `historyChanged` when the followed
 # branch does not lead to it. What is known of a commit that was offered before stays.
 note_offer() {
   local needs="${2-}" failures='' more line new=()
   if [ "${state[offer]-}" = "$1" ]; then
     failures="${state[failures]-}"
-    [ -n "$needs" ] || [ "${state[needs_computer]-}" != question ] || needs=question
-    [ -n "$needs" ] || [ "${failures:-0}" -lt 3 ] || needs=failures
+    [ -n "$needs" ] || [ "${state[needs_computer]-}" != needsAnswer ] || needs=needsAnswer
+    [ -n "$needs" ] || [ "${failures:-0}" -lt 3 ] || needs=failedThreeTimes
   fi
   while IFS= read -r line; do new+=("$line"); done < <(news "$(fact commit)" "$1")
   more=$((${#new[@]} > 3 ? ${#new[@]} - 3 : 0))
@@ -413,9 +413,9 @@ show_update() {
   read_state
   [ -z "${state[offer]-}" ] || say "There is a newer version, of ${state[offer_made]:0:10} (${state[offer]:0:7})."
   case "${state[needs_computer]-}" in
-    failures) say "It failed three times, so the app does not bring it any more. Try it here: $ME update" ;;
-    question) say "It asks what only setup asks, so the app does not bring it. By hand: git pull, and then $ME stop, setup and start" ;;
-    history) say "It does not come after the version that runs, so nothing was installed. If you do not know why, look at $(known address) before you go on. What to do: $ME update" ;;
+    failedThreeTimes) say "It failed three times, so the app does not bring it any more. Try it here: $ME update" ;;
+    needsAnswer) say "It asks what only setup asks, so the app does not bring it. By hand: git pull, and then $ME stop, setup and start" ;;
+    historyChanged) say "It does not come after the version that runs, so nothing was installed. If you do not know why, look at $(known address) before you go on. What to do: $ME update" ;;
   esac
   case "${state[last_result]-}" in
     failed) say "The last update, of ${state[last_at]}, failed and changed nothing (${state[last_problem]-}). Why is in $folder/logs/update.log" ;;

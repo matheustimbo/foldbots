@@ -331,7 +331,7 @@ look() {
     commit=
   elif ! comes_after "$running" "$commit"; then
     barred="The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on."
-    note_offer "$commit" history
+    note_offer "$commit" historyChanged
     return
   elif ! in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log"; then
     barred="The version at $address, of $date (${commit:0:7}), is from before \`update\` was there."

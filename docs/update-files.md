@@ -159,9 +159,9 @@ An answer comes within some two seconds, and within ten when a command is at wor
 
 | `needs_computer` | Why |
 |---|---|
-| `failures` | Three updates to this commit ended badly |
-| `question` | This version asks what only `setup` asks |
-| `history` | The followed branch does not lead from the version that runs to this commit. It can be an older one, when the branch went back |
+| `failedThreeTimes` | Three updates to this commit ended badly |
+| `needsAnswer` | This version asks what only `setup` asks |
+| `historyChanged` | The followed branch does not lead from the version that runs to this commit. It can be an older one, when the branch went back |
 
 In each case the owner runs `scripts/first-bot.sh update` on the computer, which says what to do. A newer commit is a new offer, and begins without this.
 
