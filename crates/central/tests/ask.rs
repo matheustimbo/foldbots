@@ -403,6 +403,28 @@ async fn the_way_to_undo_a_link_outlives_a_change_of_the_file() {
     assert_eq!(said(&removed), "Removed: stranger\n");
 }
 
+/// Both have the same place in the list, and the one that stops takes away what it made alone.
+#[tokio::test]
+async fn a_service_whose_folder_moved_leaves_the_place_to_the_one_that_came_after() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let first = start_at(home, &install).await;
+    let phone = install.let_in(&first, "phone").await;
+    let folder = install.store().parent().expect("a folder").to_owned();
+    let moved = folder.with_file_name("moved");
+    std::fs::rename(&folder, &moved).expect("moved");
+    let _second = start_at(home, &install).await;
+    // The list leads to the second. The first is reached where it is now.
+    let found = typed(home, &["devices"]).await;
+    assert!(said(&found).starts_with("No device"));
+    let by_store = ["devices", "--store", moved.to_str().expect("text")];
+    let reached = typed(home, &by_store).await;
+    assert!(said(&reached).contains(&phone.id.0));
+    end(first, Signal::TERM).await;
+    assert_eq!(listed(home), [real(&install.config())]);
+    assert!(typed(home, &["devices"]).await.status.success());
+}
+
 #[tokio::test]
 async fn a_command_that_cannot_say_which_service_it_found_goes_on() {
     let (install, home) = (Install::new(), a_home());

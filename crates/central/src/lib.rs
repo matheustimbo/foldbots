@@ -257,7 +257,8 @@
 //! They find the service by themselves, and say on the standard error which configuration it was started with
 //! and where its store is. One that runs keeps a link to its configuration in
 //! `~/.local/state/foldbots/running`, whichever program started it, and takes it away when it stops. The link
-//! says where its store is too, so one whose configuration changed since it started is found all the same. One that was killed leaves
+//! says where its store is too, so one whose configuration changed since it started is found all the same. One
+//! whose store's folder was moved while it runs is not: the list has the old place. One that was killed leaves
 //! its link, and is not taken for one that runs: the command asks at its socket. When none runs, or more than
 //! one, or one in the list cannot be asked, the command does nothing and says what to type.
 //!

@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 
 const LIST: &str = ".local/state/foldbots/running";
@@ -55,12 +55,28 @@ impl Running {
 }
 
 /// The place of a service in the list, until this drops.
-pub(crate) struct Listed(PathBuf);
+pub(crate) struct Listed {
+    place: PathBuf,
+    /// The link this service made.
+    made: Made,
+}
 
 impl Drop for Listed {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.0).ok();
+        // The folder of the store may have moved, and another service come up where it was, with this place.
+        if made(&self.place).is_ok_and(|now| now == self.made) {
+            std::fs::remove_file(&self.place).ok();
+        }
     }
+}
+
+/// Which link lies at a place: its device and inode, and when it was made, since the next one may get the
+/// inode of one that is gone.
+type Made = (u64, u64, i64, i64);
+
+fn made(place: &Path) -> io::Result<Made> {
+    let link = std::fs::symlink_metadata(place)?;
+    Ok((link.dev(), link.ino(), link.ctime(), link.ctime_nsec()))
 }
 
 /// Lists the service that runs with the configuration at `config` and has the store in `folder`, a path with
@@ -85,7 +101,8 @@ pub(crate) fn list(config: &Path, folder: &Path) -> Result<Listed, Unfit> {
     // Of a service that was killed: this one has its store now.
     std::fs::remove_file(&place).ok();
     symlink(config, &place).map_err(failed(&place))?;
-    Ok(Listed(place))
+    let made = made(&place).map_err(failed(&place))?;
+    Ok(Listed { place, made })
 }
 
 /// The services in the list. None for who has no home folder.
