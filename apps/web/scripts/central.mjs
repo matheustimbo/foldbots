@@ -1292,7 +1292,8 @@ const flows = {
       document.addEventListener("securitypolicyviolation", (e) => globalThis.refused.push(`${e.effectiveDirective} ${e.blockedURI}`));
     });
     await page.goto(there);
-    await page.getByText("Pronto. Este aparelho foi autorizado como Safari no iPhone.").waitFor();
+    await page.getByRole("button", { name: "Entrar" }).click();
+    await page.getByText(/^Pronto\. Este aparelho entrou como .?Safari no iPhone.?\.$/).waitFor();
     await used;
     await page.locator(".app").waitFor();
     assert.equal(page.url(), `https://${name}/`);
@@ -1339,12 +1340,12 @@ const flows = {
     const { there } = await service.link();
     const own = refusable(await newPhone());
     await own.goto(there);
-    await own.locator(".app").waitFor();
+    await getIn(own);
     const [key] = await keysOf(own);
     const page = await newPhone(own.context());
     tailnet.leads.set(other, await serveApp(`wss://${name}/service`));
     await page.goto(`https://${other}/`);
-    await page.getByText("Não foi possível falar com o serviço. Tentando de novo…").waitFor();
+    await page.getByText("O computador do FoldBots não respondeu.").waitFor();
     assert.deepEqual([await opensBy(own, `wss://${name}/service`, key), await opensBy(page, `wss://${name}/service`, key)], [true, false]);
     // The two are one site to the browser, so `SameSite` does not stop it: the exact `Origin` does.
     assert.ok(tailnet.asked.some(({ host, path, origin, cookie }) => host === name && path === "/service" && origin === `https://${other}` && cookie));
