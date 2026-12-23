@@ -95,6 +95,8 @@ pub(crate) struct InReach {
     pub what: String,
     /// It is in the bot's own places, and not in the folder it works in.
     pub own: bool,
+    /// It is `run`, whose programs the engine starts.
+    pub run: bool,
 }
 
 impl Mould {
@@ -321,6 +323,7 @@ impl Config {
                     return Ok(Some(InReach {
                         what: format!("{field} {} is in {}", path.display(), place.display()),
                         own: *own,
+                        run: field == "run",
                     }));
                 }
             }

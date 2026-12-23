@@ -174,7 +174,7 @@ use serde_json::{Map, Value};
 
 mod app;
 pub use app::{App, MAX_GENERATION, Models};
-pub(crate) use app::{Claim, check_app_id};
+pub(crate) use app::{Claim, InReach, check_app_id};
 
 /// The one format this service reads.
 pub const CONFIG_FORMAT: u64 = 1;

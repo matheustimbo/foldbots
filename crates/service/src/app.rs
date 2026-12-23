@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use broker::{BotId, Engine, ProviderStart, Provision};
 use launch::settings::Private;
 
-use crate::config::{App, BotConfig, Claim, Config, Refusal, check_app_id};
+use crate::config::{App, BotConfig, Claim, Config, InReach, Refusal, check_app_id};
 use crate::records::{Publishes, Record, Records, Setting, State};
 use crate::{Node, Room, another_program, bot, fds, one_line};
 
@@ -196,6 +196,42 @@ fn may_publish(app: &App, publishes: Publishes) -> Result<(), No> {
     }
 }
 
+/// Why the node does not start with `found`, and what the owner can do. A look at a program does not
+/// show what became of it, so nothing here says to trust what is there.
+fn way_out(records: &Records, bot: &str, found: &InReach) -> String {
+    let (place, stays) = match found.run {
+        // The engine starts its bots by their programs in `run`.
+        true => (
+            "name in the configuration the place `run` had before: at any other the node refuses the \
+             bots the engine already has",
+            "empty it",
+        ),
+        false => (
+            "put in another folder, where no bot writes, a copy from a source you trust, not the one \
+             that is there, for a look does not show all that was changed in it; and name the new \
+             place in the configuration",
+            "put such a copy over it",
+        ),
+    };
+    let mut why = format!(
+        "{}, where bot {bot}, from the app, writes. The node does not start: it would run, read or \
+         obey what that bot may have put there. End its sessions first: stop the engine, for they go \
+         on without the node. Then {place}",
+        found.what
+    );
+    // By hand, for the node takes no step while it does not start.
+    if !found.own {
+        why.push_str(&format!(
+            ". Or, to leave it where it is, {stays}, and move that bot away by hand, out of {}: the \
+             file {} and the folder {}, which holds its memory",
+            records.app().home.path().display(),
+            records.path(bot).display(),
+            records.app().places(bot).display()
+        ));
+    }
+    why
+}
+
 /// The refusal of `bot`, told from the file's bot of that name if there is one.
 fn refusal(config: &Config, bot: &str, reason: String) -> Refusal {
     let bot = match config.names(bot) {
@@ -223,21 +259,7 @@ impl AppBots {
             let ran = record.as_ref().ok().filter(|r| records.may_have_run(r));
             let folder = ran.map(|r| Path::new(&r.now.folder));
             if let Some(found) = config.in_reach(records.app(), bot, folder)? {
-                let mut why = format!(
-                    "{}, where bot {bot}, from the app, writes. The node does not start: it would \
-                     run, read or obey what that bot may have put there. Look at it first. Then move \
-                     it out of that folder, and name its new place in the configuration",
-                    found.what
-                );
-                // By hand, for the node takes no step while it does not start.
-                if !found.own {
-                    why.push_str(&format!(
-                        ". Or, to leave it there, remove that bot by hand: the file {} and the \
-                         folder {}",
-                        records.path(bot).display(),
-                        records.app().places(bot).display()
-                    ));
-                }
+                let why = way_out(&records, bot, &found);
                 return Err(one_line(why.chars()));
             }
         }
@@ -732,12 +754,17 @@ impl<E: Engine + Provision> Node<E> {
             self.take_down(bot).await.map_err(No::Stays)?;
         }
         let app = self.app.as_mut().ok_or(No::NoApp)?;
-        let Some(Ok(record)) = app.known.get(bot).map(|known| &known.record) else {
+        let Some(Ok(record)) = app.known.get(bot).map(|known| known.record.clone()) else {
             return Err(No::Unknown);
         };
         let private = app.app().own(bot, record.now.generation).join("private");
         // Held until the places are gone, so no session starts in them meanwhile.
         let _held = no_session(&private, wait).await?;
+        // A session may have begun after `ran` was written, and what shows it goes with the places.
+        if record.state == (State::Undoing { ran: false }) && app.records.may_have_run(&record) {
+            let state = State::Undoing { ran: true };
+            app.save(Record { state, ..record })?;
+        }
         tokio::task::block_in_place(|| app.records.remove_places(bot)).map_err(No::Stays)?;
         app.records.remove(bot).map_err(No::Stays)?;
         app.known.remove(bot);

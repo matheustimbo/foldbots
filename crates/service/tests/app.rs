@@ -11,7 +11,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -826,11 +826,16 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
         let error = error.to_string();
         let path = at.to_str().unwrap();
+        let way_out = match field {
+            "run" => "name in the configuration the place `run` had before",
+            _ => "a copy from a source you trust, not the one that is there",
+        };
         for says in [
             path,
             &format!("bot {bot}"),
             "run, read or obey",
-            "move it out",
+            "End its sessions first: stop the engine",
+            way_out,
         ] {
             assert!(error.contains(says), "{field}: {error}");
         }
@@ -854,6 +859,10 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
             continue;
         }
         assert_eq!(named, [true, true], "{error}");
+        let home = app.lab.root.join("fb");
+        let away = format!("move that bot away by hand, out of {}", home.display());
+        assert!(error.contains(&away), "{error}");
+        assert!(error.contains("its memory"), "{error}");
         let aside = by_hand
             .each_ref()
             .map(|p| app.lab.root.join("aside").join(p.file_name().unwrap()));
@@ -905,6 +914,32 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         matches!(&refused, Err(No::Refused(why)) if why.contains("launcher")),
         "{refused:?}"
     );
+    assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
+}
+
+/// The engine starts a bot by its program in `run`. With `run` at a new place the node cannot tell
+/// that registration for its own; with `run` back at the old one it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bots_the_engine_has_run_with_run_where_it_was() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    node.make(app.ask("c")).await.unwrap();
+    node.keep("c", 1).await.unwrap();
+    drop(node);
+    let third = app.lab.root.join("third");
+    private(&third);
+    let mut file = app.file.clone();
+    file["run"] = json!(third);
+    let node = Node::start(app.lab.config(&file), engine.clone()).await;
+    let node = node.unwrap();
+    for bot in ["a", "c"] {
+        let why = refusal(&node, bot);
+        assert!(why.contains("cannot prove its own"), "{bot}: {why}");
+    }
+    drop(node);
+    let node = app.start(&engine).await;
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
 }
 
@@ -1019,31 +1054,55 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
     std::fs::copy(app.lab.root.join("policy.json"), &policy).unwrap();
     let mut file = app.file.clone();
     file["policy"] = json!(policy);
-    let git = launch::settings::Private::at(&app.places("c").join("g1/private")).git();
     let undoing = |ran: bool| json!({"undoing": {"ran": ran}});
     let before = json!({"changing": {"before": {"generation": 1, "folder": work, "made": false,
                                                "publishes": "asksAlways"}}});
-    for (state, launched, stops) in [
-        (json!("held"), false, false),
-        (json!("held"), true, true),
-        (undoing(false), false, false),
+    // What is where the launcher makes the bot's git before its first session.
+    let (nothing, git, link, closed) = ("nothing", "git", "a broken link", "a closed folder");
+    for (state, generation, there, stops) in [
+        (json!("held"), 1, nothing, false),
+        (json!("held"), 1, git, true),
+        (json!("held"), 7, nothing, false),
+        (json!("held"), 7, git, true),
+        (json!("held"), 1, link, true),
+        // It cannot be told, so it may have run.
+        (json!("held"), 1, closed, true),
+        (undoing(false), 1, nothing, false),
         // It began as its making was taken back.
-        (undoing(false), true, true),
-        (undoing(true), false, true),
-        (json!("kept"), false, true),
-        (before, false, true),
-        (json!({"leaving": {"forgetting": false}}), false, true),
-        (json!({"leaving": {"forgetting": true}}), false, true),
+        (undoing(false), 1, git, true),
+        (undoing(false), 7, git, true),
+        (undoing(true), 1, nothing, true),
+        (json!("kept"), 1, nothing, true),
+        (before, 1, nothing, true),
+        (json!({"leaving": {"forgetting": false}}), 1, nothing, true),
+        (json!({"leaving": {"forgetting": true}}), 1, nothing, true),
     ] {
+        let _ = std::fs::remove_dir_all(app.places("c"));
         app.kept("c", &work);
-        app.write("c", &app.text("c", &work, "asksToSend", &state));
-        let _ = std::fs::remove_dir(&git);
-        if launched {
-            private(&git);
+        let text = app.text("c", &work, "asksToSend", &state);
+        let mut record: Value = serde_json::from_str(&text).unwrap();
+        record["now"]["generation"] = json!(generation);
+        app.write("c", &record.to_string());
+        let own = app.places("c").join(format!("g{generation}"));
+        for at in ["", "private", "state"] {
+            private(&own.join(at));
+        }
+        let at = launch::settings::Private::at(&own.join("private")).git();
+        match there {
+            "git" => private(&at),
+            "a broken link" => std::os::unix::fs::symlink("nowhere", &at).unwrap(),
+            _ => {}
+        }
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        if there == closed {
+            std::fs::set_permissions(own.join("private"), mode(0)).unwrap();
         }
         let engine = LabEngine::default();
         let started = Node::start(app.lab.config(&file), engine.clone()).await;
-        assert_eq!(started.is_err(), stops, "{state} {launched}");
+        if there == closed {
+            std::fs::set_permissions(own.join("private"), mode(0o700)).unwrap();
+        }
+        assert_eq!(started.is_err(), stops, "{state} g{generation} {there}");
         let Ok(node) = started else { continue };
         assert!(answers(&app, "a").await, "{state}");
         assert!(!engine.registered().contains_key("c"));
@@ -1058,6 +1117,39 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
             assert!(node.warnings().iter().any(|line| line.contains("bot c")));
         }
     }
+}
+
+/// What shows that a bot ran goes with its places. A stop between them and its record leaves one that
+/// says it did, also when its session began after its making was taken back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_left_without_its_places_says_that_the_bot_ran() {
+    let app = App::new(&["a"]);
+    let work = app.folder("c");
+    std::fs::copy(app.lab.root.join("policy.json"), work.join("rules")).unwrap();
+    let undoing = json!({"undoing": {"ran": false}});
+    app.kept("c", &work);
+    app.write("c", &app.text("c", &work, "asksToSend", &undoing));
+    private(&launch::settings::Private::at(&app.places("c").join("g1/private")).git());
+    let engine = LabEngine::default();
+    let mut config = app.lab.config(&app.file);
+    let left = Arc::new(Mutex::new(None));
+    let (found, places, record) = (left.clone(), app.places("c"), app.record("c"));
+    config.app.as_mut().unwrap().steps = Steps::new(move || {
+        if !places.exists()
+            && let Ok(text) = std::fs::read_to_string(&record)
+        {
+            *found.lock().unwrap() = Some(text);
+        }
+    });
+    drop(Node::start(config, engine.clone()).await.unwrap());
+    app.gone("c", &engine);
+    let left = left.lock().unwrap().take();
+    app.write("c", &left.expect("the record goes after the places"));
+    let mut file = app.file.clone();
+    file["policy"] = json!(work.join("rules"));
+    let started = Node::start(app.lab.config(&file), engine).await;
+    let error = started.err().expect("the bot may have written the policy");
+    assert!(error.to_string().starts_with("policy"), "{error}");
 }
 
 /// A bot of the file whose place is named through a link in the folder of a bot from the app would
