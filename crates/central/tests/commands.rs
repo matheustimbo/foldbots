@@ -1112,7 +1112,7 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
             // No bot of this service was ever removed: the newest page is there, and empty.
             Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }) => {
                 Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
-                    position: before.clone(),
+                    position: before,
                     notices: List::default(),
                     has_older: false,
                 })
