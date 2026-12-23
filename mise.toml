@@ -85,7 +85,7 @@ run = "scripts/web-central.sh"
 extends = "web-tools"
 description = "What scripts/first-bot.sh setup builds: the release programs and the web app"
 run = [
-  "cargo build --release --locked -p service -p launch -p gitfilter -p jail",
+  "cargo build --release --locked -p t3-adapter -p launch -p gitfilter -p jail",
   "pnpm install --frozen-lockfile",
   "env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build",
   "node apps/web/scripts/check-bundle.mjs",
