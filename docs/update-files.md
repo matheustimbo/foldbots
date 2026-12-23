@@ -209,7 +209,7 @@ In each case the owner runs `scripts/first-bot.sh update` on the computer, which
 
 An update that was left has no result: `phase` goes back to `idle`, the offer stays, and the `left_` lines say so. The `last_` lines stay as they were. The same holds for `update` typed on the computer and ended there with Ctrl-C.
 
-After `back`, or after a `setup`, another version runs than the one that `state` spoke of. The offer, its failures, and the `last_` and `left_` lines go, and a new look finds the offer again. A `back` that fails takes nothing away.
+After `back`, or after a `setup`, another version runs than the one that `state` spoke of. The offer, its failures, `looked`, `look_failed`, and the `last_` and `left_` lines go, and a new look finds the offer again, also within the same minute. A `back` that fails takes nothing away.
 
 ## The order of one update
 
