@@ -400,8 +400,9 @@ impl Shared {
         self.news.send(News { at, thread, item }).ok();
     }
 
-    /// Keeps the record and tells of it. When a turn's provider began and when the turn ended is
-    /// written on it, and the thread moves to the selection of one that waits no longer.
+    /// Keeps the record and tells of it. When a request was raised, when a turn's provider began and
+    /// when the turn ended is written on it, and the thread moves to the selection of one that waits
+    /// no longer.
     fn tell(&self, state: &mut State, thread: &str, kind: &str, mut record: Value) {
         let now = moment(state.at);
         let held = state.threads.get_mut(thread).expect("a thread");
@@ -427,8 +428,12 @@ impl Shared {
                 moves = held.moves.remove(record["id"].as_str().unwrap_or_default());
             }
             if ended(&record) && record["completedAt"].is_null() {
-                record["completedAt"] = now;
+                record["completedAt"] = now.clone();
             }
+        }
+        if kind == "runtime-request.updated" {
+            let known = records.iter().find(|r| r["id"] == record["id"]);
+            record["createdAt"] = known.map_or(now, |known| known["createdAt"].clone());
         }
         match records.iter_mut().find(|r| r["id"] == record["id"]) {
             Some(known) => *known = record.clone(),

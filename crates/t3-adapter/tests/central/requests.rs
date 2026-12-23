@@ -131,6 +131,13 @@ impl Lab {
         told
     }
 
+    /// As in a long thread, whose older items T3 Code leaves out.
+    fn forget_items(&self) {
+        let thread = self.t3.thread();
+        let mut state = self.t3.state();
+        state.threads.get_mut(&thread).expect("it").items.clear();
+    }
+
     async fn stopped(&self, run: &str) {
         self.t3
             .until(|state| state.done.iter().any(|c| c["type"] == "run.interrupt"))
@@ -518,12 +525,15 @@ async fn what_would_be_shown_in_part_is_refused() {
     let change = "the program between you does not say what would change in the file";
     let long = "it is too long to be shown whole";
     let big = json!({ "command": "status", "then": "x".repeat(200) });
+    let summed = json!({ "summary": r#"{"command":"status","host":"p"#, "truncated": true });
     let nameless = tool("nameless", "dynamic_tool", json!({ "input": { "a": 1 } }));
     let inputless = tool("inputless", "dynamic_tool", json!({ "toolName": "t" }));
     let edit = tool("edit", "file_change", json!({ "fileName": "/lab/a.txt" }));
     let cases = [
         (Some(edit), "Edit: /lab/a.txt", change),
         (Some(other("big", big)), "status", long),
+        // In the place of more than 16 KiB.
+        (Some(other("summed", summed)), "status", unsaid),
         (
             Some(other("changed", json!({ "command": "ls" }))),
             "rm -rf .",
@@ -647,6 +657,52 @@ async fn a_request_that_changes_while_its_answer_waits_does_not_get_it() {
         .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     lab.told(1).await;
+    clean(server.stop().await);
+}
+
+/// T3 Code lists the request again before it says what is asked. The owner's answer waits for that.
+#[tokio::test]
+async fn an_answer_waits_until_its_request_reads() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise_command("r", "ls");
+    let asked = owner.asked("lia").await;
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    owner.approves(&asked).await;
+    lab.forget_items();
+    lab.t3.again().await;
+    owner.until_it("lia", BotActivity::Working).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.told(0).await;
+    lab.raise_command("r", "ls");
+    assert_eq!(lab.told(1).await[0]["decision"], "accept");
+    clean(server.stop().await);
+}
+
+/// T3 Code takes neither the owner's answer nor the refusal in its place, and does not end the turn.
+/// The answer is not done with: once the turn is over, the owner hears that nothing came of it.
+#[tokio::test]
+async fn an_answer_nothing_takes_is_told_when_its_turn_is_over() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    let refuse = [(RESPOND, 10), ("run.interrupt", 1_000)];
+    let refuse = refuse.map(|(kind, n)| (kind.to_owned(), vec!["Something new.".to_owned(); n]));
+    lab.t3.state().refuse.extend(refuse);
+    lab.raise_command("r", "ls");
+    let asked = owner.asked("lia").await;
+    owner.approves(&asked).await;
+    let stopped = |state: &t3::State| state.refused.iter().any(|c| c["type"] == "run.interrupt");
+    lab.t3.until(stopped).await;
+    assert_eq!(lab.t3.refused(RESPOND), 10);
+    // The service hands the answer over again meanwhile.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    lab.t3.cut("expired");
+    let line =
+        "bot lia: your answer came after its request was over in T3 Code, so nothing came of it";
+    server.says(line).await;
+    lab.told(0).await;
+    assert_eq!(super::interrupts(&lab), [] as [Value; 0]);
     clean(server.stop().await);
 }
 
@@ -1129,10 +1185,7 @@ async fn a_task_is_stopped_also_when_its_request_is_over() {
         );
         lab.t3.tell("runtime-request.updated", end);
         if !listed {
-            // As in a long thread, whose older items T3 Code leaves out.
-            let thread = lab.t3.thread();
-            let mut state = lab.t3.state();
-            state.threads.get_mut(&thread).expect("it").items.clear();
+            lab.forget_items();
         }
         lab.t3.again().await;
         lab.stopped("run-1").await;
@@ -1163,29 +1216,77 @@ async fn a_task_is_stopped_when_its_request_ended_an_instant_before() {
 }
 
 /// The task ended by itself before the owner's stop came, and the bot is at another by now. That one
-/// is not stopped, and the owner hears that nothing was.
+/// is not stopped, and the owner hears that nothing was. So also when T3 Code leaves out which turn
+/// asked.
 #[tokio::test]
 async fn a_stop_that_comes_after_its_task_stops_no_other() {
+    for listed in [true, false] {
+        let mut lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        lab.t3.stop().await;
+        owner.until_it("lia", BotActivity::Paused).await;
+        owner.answers(&asked, RequestReply::CancelTask).await;
+        let end = json!({ "status": "resolved", "decision": "accept" });
+        lab.t3
+            .tell("runtime-request.updated", over(record("r", "command"), end));
+        lab.t3.run(1, "completed");
+        lab.t3.foreign(2, "running", &instance("lia"));
+        if !listed {
+            lab.forget_items();
+        }
+        lab.t3.again().await;
+        let line = "bot lia: you stopped its task, and that task was over by then, so nothing was \
+                    stopped";
+        server.says(line).await;
+        owner.until_it("lia", BotActivity::Working).await;
+        assert_eq!(super::interrupts(&lab), [] as [Value; 0]);
+        clean(server.stop().await);
+    }
+}
+
+/// T3 Code took the `cancel`, the bot goes on, and the connection is lost before its turn was ended:
+/// the stop is not done, so it comes again.
+#[tokio::test]
+async fn a_stop_that_waits_for_its_turn_outlives_the_connection() {
     let mut lab = Lab::new().await;
     let (server, mut owner) = lab.at_work().await;
+    lab.t3.state().goes_on = true;
     lab.raise_command("r", "ls");
     let asked = owner.asked("lia").await;
-    lab.t3.stop().await;
-    owner.until_it("lia", BotActivity::Paused).await;
     owner.answers(&asked, RequestReply::CancelTask).await;
-    let end = json!({ "status": "resolved", "decision": "accept" });
-    lab.t3
-        .tell("runtime-request.updated", over(record("r", "command"), end));
-    lab.t3.run(1, "completed");
-    lab.t3.foreign(2, "running", &instance("lia"));
+    assert_eq!(lab.told(1).await[0]["decision"], "cancel");
+    // The service hands the answer over again meanwhile.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    lab.t3.stop().await;
     lab.t3.again().await;
-    server
-        .says(
-            "bot lia: you stopped its task, and that task was over by then, so nothing was stopped",
-        )
-        .await;
-    owner.until_it("lia", BotActivity::Working).await;
-    assert_eq!(super::interrupts(&lab), [] as [Value; 0]);
+    lab.stopped("run-1").await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    clean(server.stop().await);
+}
+
+/// T3 Code did nothing for the first request the owner stopped the task on, however often it was told.
+/// The next request of the same turn stops it with words of its own, or T3 Code would take them for
+/// the ones it had.
+#[tokio::test]
+async fn a_stop_on_the_next_request_of_a_turn_is_another() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    let kind = "run.interrupt".to_owned();
+    lab.t3.state().undo.insert(kind, 3);
+    let first = asks("first", json!([color()]));
+    lab.raise(None, record("first", "user_input"), first);
+    let asked = owner.asked("lia").await;
+    owner.answers(&asked, RequestReply::CancelTask).await;
+    server.says("T3 Code does not end the turn").await;
+    assert_eq!(super::interrupts(&lab), ["run-1"; 3]);
+    lab.raise_command("second", "ls");
+    lab.t3.state().goes_on = true;
+    let asked = owner.asked("lia").await;
+    owner.answers(&asked, RequestReply::CancelTask).await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    assert_eq!(super::interrupts(&lab), ["run-1"; 4]);
     clean(server.stop().await);
 }
 
@@ -1913,7 +2014,7 @@ async fn a_thread_is_in_its_mode_before_any_turn() {
     let server = lab.server().await;
     lab.t3.until(|state| now(state, "approval-required")).await;
     server
-        .says("bot lia: its thread in T3 Code was in a mode in which it acts without asking you. It is now in the one your file gives it, and asks first")
+        .says("bot lia: its thread in T3 Code was in a mode in which it acts without asking you. It is now in the one your file gives it, and asks first. What it did before that, it may have done without asking you, inside its confinement")
         .await;
     // Someone picks another in T3 Code's own app, while the program sees it and while it does not.
     lab.t3.set("runtimeMode", json!("full-access"));

@@ -308,6 +308,15 @@ impl Story {
         })
     }
 
+    /// The bot's turn under way, if it began before `then`. What was asked then, it asked: T3 Code runs
+    /// one turn at a time in a thread.
+    pub fn under_way_since(&self, then: &str) -> Option<RunId> {
+        let run = self.under_way()?;
+        let told = self.told(&run)?;
+        let before = told.started_at.as_deref().is_some_and(|at| at < then);
+        (before && self.owns(&told)).then_some(run)
+    }
+
     pub fn status(&self, run: &RunId) -> Option<RunStatus> {
         self.told(run)?.status
     }

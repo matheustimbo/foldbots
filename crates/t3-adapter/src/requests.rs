@@ -191,6 +191,12 @@ pub struct PendingRequest {
 #[serde(transparent)]
 pub(crate) struct CreatedAt(String);
 
+impl CreatedAt {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl std::fmt::Debug for CreatedAt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if reads_as_time(&self.0) {
@@ -975,6 +981,7 @@ pub(crate) struct EndedRequest {
     pub id: RuntimeRequestId,
     pub kind: RequestKind,
     pub status: RequestStatus,
+    pub created_at: CreatedAt,
     pub answer: Option<GivenAnswer>,
 }
 
@@ -984,6 +991,7 @@ impl RequestRecord {
             id: self.id.clone(),
             kind: self.kind.clone(),
             status: self.status.clone(),
+            created_at: self.created_at.clone(),
             answer: self.given(),
         })
     }

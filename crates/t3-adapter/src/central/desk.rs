@@ -40,7 +40,7 @@ use super::say::clean;
 use super::story::Story;
 use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 use crate::requests::{
-    AnswerError, Ask as Asks, EndedRequest, GivenAnswer, PendingRequest, RequestKind,
+    AnswerError, Ask as Asks, CreatedAt, EndedRequest, GivenAnswer, PendingRequest, RequestKind,
     RequestRefusal, RequestStatus, ResponseCapability,
 };
 use crate::turn::{RunStatus, Tool};
@@ -127,6 +127,7 @@ pub(super) struct Desk {
 #[derive(Debug)]
 struct Past {
     status: RequestStatus,
+    created_at: CreatedAt,
     how: Ended,
     given: Option<GivenAnswer>,
 }
@@ -164,8 +165,13 @@ impl Desk {
         if self.cases.remove(&request.id).is_some() {
             self.ending.push((key.clone(), how.clone()));
         }
-        let status = request.status;
-        self.past.insert(key, Past { status, how, given });
+        let past = Past {
+            status: request.status,
+            created_at: request.created_at,
+            how,
+            given,
+        };
+        self.past.insert(key, past);
     }
 
     /// Takes the turn that asked something.
@@ -329,12 +335,10 @@ impl Desk {
         let case = cases.find(|(id, _)| ids::request(at.thread, id) == *key);
         let Some((_, case)) = case else {
             match self.past.get(key) {
-                Some(_) if stops => {
-                    // Of an old request T3 Code can leave out which turn asked. One turn runs at a
-                    // time, so it is that one if it is any.
+                Some(past) if stops => {
+                    // Of an old request T3 Code can leave out which turn asked.
                     let known = self.asked_in.get(key).cloned();
-                    let now = || turns.under_way().filter(|run| turns.is_the_bots(run));
-                    let run = known.or_else(now);
+                    let run = known.or_else(|| turns.under_way_since(past.created_at.as_str()));
                     return self.stop_late(at, key, run, turns).await;
                 }
                 Some(past) if !past.came_of(answer) => at.place.say(LATE),

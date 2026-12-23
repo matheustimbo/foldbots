@@ -10,6 +10,7 @@
 //! | A command, and the request names the same | a command | the request's text, exact. T3 Code tells neither its folder nor the tool's other fields |
 //! | A command, and the request names another | a permission | both, as a claim |
 //! | Any other tool | a permission | its name and its whole input, as a claim, after T3 Code's text where that says something else |
+//! | The same, with more than 16 KiB of input | nothing | T3 Code tells only how the input begins |
 //! | A read or a search of the web | a permission | T3 Code's text, when that is the whole input and names the same place |
 //! | A change of a file | nothing | T3 Code does not say what would change |
 //! | None: a tool server's form, or the hooks of a push | a permission | T3 Code's text, and the hooks |
@@ -116,7 +117,7 @@ fn permission(
 /// The tool's name and all it is given. T3 Code's text goes before it when it is words about the call.
 fn whole(text: &str, name: Option<&str>, input: &Value) -> Result<String, Why> {
     let name = name.filter(|name| !is_blank(name)).ok_or(Why::Untold)?;
-    if input.is_null() {
+    if input.is_null() || is_a_summary(input) {
         return Err(Why::Untold);
     }
     let call = format!("{name}: {input}");
@@ -144,6 +145,12 @@ fn whole(text: &str, name: Option<&str>, input: &Value) -> Result<String, Why> {
             .any(|given| given.trim() == said.trim()),
     };
     if same { Ok(call) } else { Err(Why::Differs) }
+}
+
+/// Whether this is what T3 Code tells in the place of an input of more than 16 KiB: how it begins.
+fn is_a_summary(input: &Value) -> bool {
+    let fields = input.as_object().map_or(0, serde_json::Map::len);
+    fields == 2 && input["summary"].is_string() && input["truncated"] == true
 }
 
 /// The arguments that T3 Code says in the place of all, when a tool has one.

@@ -566,6 +566,11 @@ A refusal is for ever under its id, so each later try goes under the next of the
   (`each_request_reaches_the_owner_and_each_answer_the_bot`) The connector shows a request only when
   T3 Code names its turn so and that turn is on the bot's instance, whoever began it.
   (`a_request_that_ends_elsewhere_leaves_the_app`)
+- T3 Code can leave out the item of an old request, and with it which turn asked. The request's
+  `createdAt` is later than the `startedAt` of the turn that asked
+  (`each_request_reaches_the_owner_and_each_answer_the_bot`), and one turn runs at a time. So the
+  connector takes the turn under way for it only when that began before the request.
+  (`a_stop_that_comes_after_its_task_stops_no_other`)
 - **The text of an approval is not all of what is asked**, while `accept` allows all of it: T3 Code
   gives Claude Code its own whole input back (read in the source). The text is the first there is of
   the input's `command`, for whatever tool; Claude Code's `title`; its `description`; its reason; and
@@ -580,7 +585,7 @@ A refusal is for ever under its id, so each later try goes under the next of the
   | The tool | What T3 Code tells of its input | The owner |
   |---|---|---|
   | Bash | the command, and the bot's own `description` of it, which the connector does not read. Not its other fields, such as `run_in_background`, `timeout` and `dangerouslyDisableSandbox`, nor the folder | reads the command, whole. **The other fields are not shown, and nothing says when there are any** |
-  | A tool of an MCP server, `Read` and any other with the item `dynamic_tool` | all of it, as the bot first gave it | reads the name and all of it |
+  | A tool of an MCP server, `Read` and any other with the item `dynamic_tool` | all of it, as the bot first gave it, up to 16,384 bytes of JSON. In the place of more, `{"summary": …, "truncated": true}`, where the summary is at most 160 characters of how it begins | reads the name and all of it. With more than 16,384 bytes, is not asked: refused |
   | `WebFetch`, `WebSearch` | the address or the words, and in the text all of it up to 400 characters | reads the text, when it is all |
   | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | the path, and not the change | is not asked: refused, and the bot is told to use a command |
   | `Agent` and any other with no item | the text alone | is not asked: refused |
@@ -595,6 +600,8 @@ A refusal is for ever under its id, so each later try goes under the next of the
   has one, are 200 characters or less; `WebFetch` and `WebSearch` within 200 characters; and a tool
   server's form within 200 characters. `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Agent` are
   always refused, and so is all that is longer. Each time the bot is told why.
+- Of what is in this table, T3 Code sums up only the input of a `dynamic_tool` when it tells a client.
+  A command of Claude Code goes out as it keeps it. (read in the source)
 - An input that a hook changed shows in the text alone, and only when the text comes of the input.
   When text and item differ, a command is shown with both, and anything else is refused. **A change
   behind a `title` cannot be seen.**

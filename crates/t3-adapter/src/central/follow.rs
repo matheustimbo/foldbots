@@ -559,7 +559,8 @@ impl<'a> Thread<'a> {
                 about.runtime_mode = place.mode.as_str().to_owned();
                 place.say(if place.asks_first() {
                     "its thread in T3 Code was in a mode in which it acts without asking you. It is \
-                     now in the one your file gives it, and asks first"
+                     now in the one your file gives it, and asks first. What it did before that, it \
+                     may have done without asking you, inside its confinement"
                 } else {
                     "its thread in T3 Code was in another mode than your file gives it. It is now in \
                      that one, and acts without asking you first"

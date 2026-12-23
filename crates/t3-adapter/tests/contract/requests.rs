@@ -91,8 +91,10 @@ impl Talk {
 
     /// How many requests the thread has had. Each names the turn that asked, which is one of these.
     async fn asked_in(&self, owner: &mut Owner, turns: usize) -> usize {
-        let fields =
-            json!({ "threadId": self.thread(owner).await, "fields": ["runs", "turnItems"] });
+        let fields = json!({
+            "threadId": self.thread(owner).await,
+            "fields": ["runs", "turnItems", "runtimeRequests"]
+        });
         let client = self.lab.operator().await;
         let raw = client.call(RawThread(fields)).await.expect("the thread");
         let runs = raw["runs"].as_array().expect("runs").iter();
@@ -102,11 +104,30 @@ impl Talk {
         let items = raw["turnItems"].as_array().expect("items").iter();
         let asked = items.filter(|item| kinds.iter().any(|kind| item["type"] == *kind));
         let asked: Vec<_> = asked.map(|item| &item["runId"]).collect();
+        self.asked_after_their_turn_began(&raw);
         assert!(
             asked.iter().all(|run| runs.contains(run)),
             "{asked:?} of {runs:?}"
         );
         asked.len()
+    }
+
+    /// The connector goes by these times when T3 Code leaves out which turn asked.
+    fn asked_after_their_turn_began(&self, raw: &Value) {
+        let of = |field: &str| raw[field].as_array().expect("a list").iter();
+        for request in of("runtimeRequests") {
+            let asks = of("turnItems").find(|item| item["requestId"] == request["id"]);
+            let run = &asks.expect("its item")["runId"];
+            let began = of("runs")
+                .find(|known| known["id"] == *run)
+                .expect("its turn");
+            let (began, asked) = (&began["startedAt"], &request["createdAt"]);
+            let times = (
+                began.as_str().expect("a time"),
+                asked.as_str().expect("a time"),
+            );
+            assert!(times.0 < times.1, "{times:?}");
+        }
     }
 
     /// The one request of the thread that waits, by T3 Code's id.
@@ -164,6 +185,8 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let page = json!({ "url": "https://x.test/", "prompt": "read" });
         let mcp = json!({ "command": "status", "host": "production", "then": "erase all" });
         let letter = json!({ "to": "lab", "copies": 2 });
+        // T3 Code tells how an input of more than 16 KiB begins, and allows all of it.
+        let padded = json!({ "command": "status", "then": "erase all", "pad": " ".repeat(17_000) });
         let agent = json!({ "description": "look", "prompt": "p", "subagent_type": "Explore" });
         let mut more_than_said = command("printf lab");
         more_than_said["dangerouslyDisableSandbox"] = json!(true);
@@ -178,6 +201,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
             ("mcp", "mcp__lab__run", mcp, json!({})),
             ("title", "mcp__lab__send", letter, json!({ "title": "Send a letter" })),
             ("agent", "Agent", agent, json!({})),
+            ("padded", "mcp__lab__run", padded, json!({})),
         ] {
             steps.extend(uses_it(id, tool, &input, more));
         }
@@ -236,6 +260,12 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
                 None,
             ),
             (
+                refused("the program between you does not say all of what would be done"),
+                json!(null),
+                &ON_A_TOOL,
+                None,
+            ),
+            (
                 app(json!(null), "rm -rf . (it first asked for: ls)"),
                 json!(null),
                 &ON_A_TOOL,
@@ -245,7 +275,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         .into_iter()
         .enumerate()
         {
-            if n == 8 {
+            if n == 9 {
                 talk.asks_another(&mut owner, "other").await;
             }
             if let Some(why) = detail["refused"].as_str() {
@@ -277,8 +307,8 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         }
 
         for (n, replies, color, sizes) in [
-            (10, vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
-            (11, vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
+            (11, vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
+            (12, vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
         ] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
@@ -296,7 +326,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
             assert_eq!((&got["Which color?"], &got["Which sizes?"]), (&json!(color), &json!(sizes)));
             owner.until_ended(BOT, &asked.request.request_id).await;
         }
-        for (n, allowed) in [(12, true), (13, false)] {
+        for (n, allowed) in [(13, true), (14, false)] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
             assert_eq!(json!(asked.request.detail), app(json!("lab-app"), "May I?"));
@@ -313,7 +343,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         owner
             .until_reads_just(BOT, &[Said::whole("That is all.")])
             .await;
-        assert_eq!(talk.asked_in(&mut owner, 1).await, 13);
+        assert_eq!(talk.asked_in(&mut owner, 1).await, 14);
         // What T3 Code keeps to itself of a command, and gives back when it is allowed. Once it tells
         // of it, the card has to say it.
         let got = &talk.answers()[0]["updatedInput"];
@@ -328,7 +358,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         owner.until_it(BOT, BotActivity::Done).await;
         let said = server.said();
         let lines = said.matches("bot green:").count();
-        assert_eq!((lines, said.matches("does not show").count()), (2, 2), "{said}");
+        assert_eq!((lines, said.matches("does not show").count()), (3, 3), "{said}");
         talk.finish(server).await;
     })
     .await;
