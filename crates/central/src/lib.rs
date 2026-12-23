@@ -286,7 +286,9 @@
 //!   the answer. The cookie counts only in a request with an `Origin`, `Authorization` only in one without.
 //! - **A removal takes the device it names and no other.** What that one had let in stays, and passes to
 //!   its author, or to none. The door forgets the credential first, and then its connections end, one that
-//!   did not say `hello` yet too. What it had asked and got no reply to is not done.
+//!   did not say `hello` yet too. A command of its that got no reply may have been done or not: what waited
+//!   for it was dropped, replies too. If it is let in again it is the client it was, and sending the command
+//!   again under the same id tells, by `alreadyApplied`.
 //! - **A device not used for 90 days is forgotten**, the same way. One is used by a connection, a command, or a
 //!   `/session`. The days are those the service ran, and an hour more, since the last use is
 //!   written down once an hour.
@@ -328,8 +330,11 @@
 //!   connection opened was cut in 3 to 20 of 50 tries, one sent after 50 ms in 2 at most, and one sent at once
 //!   in none. Over a network such a delay is common, so a door with another address needs an answer to it.
 //! - Once this build opened a store, the build before refuses it: "schema version 5, newer than this
-//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that is no
-//!   authorised device, with what was remembered of its commands. No message goes with them.
+//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that never was a
+//!   device, or is remembered as one no more, with what was remembered of its commands. No message goes with
+//!   them.
+//! - A signal to stop that comes between two steps of the library that takes it, in the first instant of the
+//!   program, may be lost. The program then goes on, and stops at the next one.
 //!
 //! # How it closes a connection
 //!
@@ -344,7 +349,7 @@
 //! | 1008 | `deviceRemoved` | The device it belongs to was removed, or forgotten. What waited may not reach it |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. At a stop the replies already made go first, for 2 seconds. For an old credential what waits is dropped, replies too. Either way a command without a reply may have been applied: its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the

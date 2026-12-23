@@ -100,6 +100,22 @@ async fn a_page_of_another_origin() {
         assert_eq!(pair.status, 403, "{origin}");
         assert_eq!(pair.header("access-control-allow-origin"), None);
     }
+    // No browser sends two. The service's own among them helps no one.
+    let own = format!("http://{addr}");
+    for (one, two) in [
+        (&own[..], &own[..]),
+        (&own, "http://evil.example"),
+        ("http://evil.example", &own),
+    ] {
+        let cookie = &browser.cookie;
+        let both = format!("Origin: {one}\r\nOrigin: {two}\r\nCookie: {cookie}\r\n");
+        let why = format!("{one}, {two}");
+        assert_eq!(knock(addr, "browser", &both).await.0, 403, "{why}");
+        let session = session(addr, "browser", &both).await;
+        assert_eq!(session.status, 403, "{why}");
+        let pair = post(addr, "/pair", &both, &pair_body(&code, "theirs")).await;
+        assert_eq!(pair.status, 403, "{why}");
+    }
     // The link is as good as before, and so is the browser.
     paired(&pair(addr, &code, "phone").await, "phone");
     assert_eq!(knock(addr, "browser", &browser.headers()).await.0, 101);

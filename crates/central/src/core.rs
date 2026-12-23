@@ -254,7 +254,7 @@ impl Core {
         match job {
             Job::Command(conn, envelope) => {
                 if let Some(why) = self.shared.roll.ends(&conn.seat.device) {
-                    // Its credential ended between its upgrade and its `hello`.
+                    // Its credential ended before its `hello`, and its own task did not cut it yet.
                     conn.out.cut(Ending::Closed(why));
                 }
                 // The one rule for a connection that is ending, whoever ends it: what it still had

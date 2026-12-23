@@ -435,6 +435,21 @@ async fn a_page_gets_a_cookie_no_script_reads_and_never_its_token() {
             "browser",
             format!("{page}Cookie: {name}={}\r\n", "T".repeat(43)),
         ),
+        (
+            "the cookie of another port",
+            "browser",
+            format!("{page}Cookie: foldbots-{}={token}\r\n", addr.port() ^ 1),
+        ),
+        (
+            "a cookie with more behind its token",
+            "browser",
+            format!("{page}Cookie: {pair}x\r\n"),
+        ),
+        (
+            "more behind the token",
+            "browser",
+            format!("Authorization: Bearer {token}x\r\n"),
+        ),
     ] {
         let answer = session(addr, name, &more).await;
         assert_eq!(answer.status, 401, "{why}");
@@ -463,8 +478,6 @@ async fn the_door_refuses_in_the_contracts_order_and_words() {
     for target in ["/pair", "/session"] {
         let evil = "Origin: http://evil.example\r\n";
         assert_eq!(post(addr, target, evil, &good).await.status, 403);
-        let own = format!("Origin: http://{addr}\r\n");
-        assert_eq!(post(addr, target, &own.repeat(2), &good).await.status, 403);
         let named = format!(
             "POST {target} HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\n{{}}"
         );
@@ -1113,6 +1126,9 @@ async fn a_removed_device_let_in_again_does_not_bring_its_old_credential_back() 
     assert_removed(&mut client).await;
     let knocks = async || knock(addr, "laptop", &opens(&laptop.token)).await;
     assert_eq!(knocks().await, (401, Some(EntryRefusal::DeviceRemoved)));
+    // Who has the token and not its key is a stranger, and hears nothing of the device.
+    let half = knock(addr, "other", &opens(&laptop.token)).await;
+    assert_eq!(half, (401, Some(EntryRefusal::NotPaired)));
 
     let again = world.let_in("laptop").await;
     assert_eq!(again.id, laptop.id);
@@ -1189,6 +1205,51 @@ async fn a_removal_drops_what_its_device_had_queued() {
     assert_eq!(client.state().await.open_link_id, None);
     until_waiting_none(&world).await;
     assert_eq!(world.connected(), 1);
+}
+
+/// The same of a connection that says `hello` behind the removal: the core does not know it yet, and cuts only
+/// those it knows.
+#[tokio::test]
+async fn a_hello_behind_the_removal_of_its_device_opens_nothing() {
+    let world = still_world(|_| {}).await;
+    let addr = world.addr();
+    let laptop = let_in_and_settle(&world, "laptop").await;
+    let phone = let_in_and_settle(&world, "phone").await;
+    let mut client = laptop.client(addr).await;
+    let before = client.page("ch_bento", None).await.messages.len();
+    let mut early = vec![];
+    for _ in 0..8 {
+        early.push(phone.connect(addr).await);
+    }
+    listed(&world).await;
+
+    world.gate.freeze();
+    let (socket, id) = (world.socket(), phone.id.clone());
+    let one = json!({ "order": "remove", "clientId": id });
+    let removal = tokio::spawn(async move { order(&socket, one).await });
+    until_waiting(&world, 0).await;
+    let hello = Command::Hello(Hello {
+        contract_version: CONTRACT_VERSION,
+    });
+    for (n, phone) in early.iter_mut().enumerate() {
+        phone.send(&support::client::envelope(hello.clone())).await;
+        let post = message("ch_bento", &format!("late {n}"));
+        phone.send(&support::client::envelope(post)).await;
+    }
+    until_waiting(&world, 16).await;
+    world.gate.thaw();
+    // The connections share this thread, so none of them cuts itself before the core did all of it.
+    let began = std::time::Instant::now();
+    while world.queued() != (0, 0) {
+        assert!(began.elapsed() < HANG, "the core has not come to them");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(removal.await.expect("answered")["told"], "removed");
+    for phone in &mut early {
+        assert_removed(phone).await;
+        assert_eq!(phone.frames, []);
+    }
+    assert_eq!(client.page("ch_bento", None).await.messages.len(), before);
 }
 
 /// Two tabs of one browser: one asks who it is while a link in the other gives the browser a new cookie. The
