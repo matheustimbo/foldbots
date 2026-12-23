@@ -1,5 +1,5 @@
 // The contract's recorded sequences, and what they record of a client's state. For tests.
-import { encodeBotActivity, encodeFailureReason, encodeMessageState, encodeRequestKind, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
+import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeRequestKind, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
 import type { ClientState } from "../src/core/model.ts";
 
 export interface Sequence {
@@ -32,7 +32,14 @@ export function recorded(state: ClientState) {
     requests: state.requests.map((r) => ({ ...asked(r), detail: state.details.get(r.requestId)?.request.detail.kind ?? null })),
     spaceFull: state.spaceFull,
     away: state.away && { since: state.away.since, dismissed: state.away.dismissed },
+    devices: state.devices?.map(encodeDevice) ?? null,
   };
+}
+
+/** Notes in `links` how the link the client holds stands. It holds one at a time, and a sequence records every one it made. */
+export function noteLink(links: Record<string, string>, { link }: ClientState): void {
+  if (link?.step === "open") links[link.linkId] = "open";
+  if (link?.step === "ended") links[link.linkId] = link.ending.how === "used" ? `used ${link.ending.clientId}` : link.ending.how;
 }
 
 function endedOf(state: ClientState, channelId: ChannelId) {

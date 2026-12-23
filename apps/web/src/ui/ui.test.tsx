@@ -287,13 +287,20 @@ describe("home", () => {
 
   it("lets the owner choose which dark the app uses, and remembers it", async () => {
     vi.stubGlobal("localStorage", keptIn(new Map()));
+    const look = async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.click(screen.getByRole("button", { name: "Ajustes" }));
+      await user.click(screen.getByRole("button", { name: /^Aparência/ }));
+    };
     const { user } = await mount("ordinary");
+    await look(user);
     const dark = within(screen.getByRole("group", { name: "Tema escuro" }));
     expect(dark.getByRole<HTMLInputElement>("radio", { name: "Escuro" }).checked).toBe(true);
     await user.click(dark.getByRole("radio", { name: "Azul" }));
     expect(document.documentElement.dataset.dark).toBe("blue");
+    expect(screen.getByRole("button", { name: /^Aparência/ }).textContent).toBe("AparênciaAzul");
     cleanup();
     const later = await mount("ordinary");
+    await look(later.user);
     expect(screen.getByRole<HTMLInputElement>("radio", { name: "Azul" }).checked).toBe(true);
     await later.user.click(screen.getByRole("radio", { name: "Escuro" }));
     expect(document.documentElement.dataset.dark).not.toBe("blue");

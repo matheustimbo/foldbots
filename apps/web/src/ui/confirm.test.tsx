@@ -16,7 +16,11 @@ afterEach(() => {
 /** The least time between the two presses, in these tests. */
 const LEAST = 150;
 const wait = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
-const later = () => wait(LEAST + 40);
+/** Long enough after a press for a second one to count. The time runs from when the question was drawn, which a busy machine does late. */
+const later = async () => {
+  await wait(LEAST + 40);
+  await vi.waitFor(() => expect(document.querySelector("[data-asking=early]")).toBeNull());
+};
 
 const done = vi.fn();
 const place = { low: 0 };

@@ -14,17 +14,21 @@ import {
   decodeCommandEnvelope,
   decodeServiceFrame,
   encodeCommandEnvelope,
+  isBlank,
   type BotRequestId,
   type ChannelId,
+  type ClientId,
   type CloseReason,
   type Command,
   type CommandEnvelope,
   type MessageId,
   type QuestionReply,
+  type Reply,
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, offeredAnswers, received, refused, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
+import { afterLinkAsked, type RemovedDevice } from "./devices.ts";
+import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, offeredAnswers, received, refused, removalFailed, sent, shutOut, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import type { Connection, Transport } from "./transport.ts";
 
@@ -35,7 +39,7 @@ export interface EntryOptions {
   readonly key: string;
   /** Whether the other tabs of this browser, and those to come, offer the same key. */
   readonly kept: boolean;
-  /** What this device calls itself. */
+  /** What this device would call itself, for the owner to take or change. */
   readonly name: string;
   /** The link the page was opened by. The client forgets its code as soon as it is of no more use. */
   readonly link: Link | null;
@@ -54,6 +58,10 @@ export interface ClientOptions {
   readonly now?: () => number;
   /** A number in [0, 1). */
   readonly random?: () => number;
+  /** By which this client reaches the service, for a link when the service names no address of its own. */
+  readonly origin?: string;
+  /** Where this browser keeps what the client noted of the devices it removed, until the owner looked at who they let in. */
+  readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void };
 }
 
 /** The owner's answer to a request, before the client adds the approval token. */
@@ -92,7 +100,9 @@ export const REQUEST_READS = 4;
 export const ANSWER_GUARD_MS = 1_000;
 /** How often a link is used for a credential that this browser then holds. */
 const PAIR_TRIES = 4;
-/** How long the page says that this device got in before it shows the space. */
+/** The longest name of a device, in Unicode code points (the contract's bound). */
+export const DEVICE_NAME_MAX = 40;
+/** How long the page says that this device got in. */
 export const ENTRY_SAID_MS = 3_000;
 /** Events that arrive together reach the screen together, at most this often. */
 const PUBLISH_MS = 50;
@@ -123,13 +133,17 @@ export class FoldClient {
   readonly #entry: Omit<EntryOptions, "link"> | null = null;
   /**
    * The link that opened the page, while it may still be of use. `sent`: a request with it went out. `let`: how
-   * often the service said that it let this device in.
+   * often the service said that it let this device in. `name`: what the owner called this device, once they did.
    */
-  #link: (Link & { readonly sent: boolean; readonly let: number }) | null = null;
+  #link: (Link & { readonly sent: boolean; readonly let: number; readonly name: string | null }) | null = null;
   /** The service is asked about this device before the next connection: at the start, and after one that never opened. */
   #asks = true;
   /** Runs while the page says that this device got in. */
   #saying: Cancel | null = null;
+  /** Runs until the time of the link this client made is over. */
+  #linkTimer: Cancel | null = null;
+  readonly origin: string | undefined;
+  readonly #keepRemoved: (removed: readonly RemovedDevice[]) => void;
   readonly #unsent = new Set<() => boolean>();
   /** Gives up a connection still being made, or a question to the door. */
   #connecting: AbortController | null = null;
@@ -179,10 +193,13 @@ export class FoldClient {
     this.#setTimer = options.setTimer ?? defaultTimer;
     this.#now = options.now ?? (() => performance.now());
     this.#random = options.random ?? Math.random;
+    this.origin = options.origin;
+    this.#keepRemoved = options.removed?.write ?? (() => {});
+    this.#state = { ...initialState, removed: options.removed?.read() ?? [] };
     if (options.entry !== undefined) {
       const { link, ...entry } = options.entry;
       this.#entry = entry;
-      this.#link = link && { ...link, sent: false, let: 0 }; // the only place that holds it, or it could not be forgotten
+      this.#link = link && { ...link, sent: false, let: 0, name: null }; // the only place that holds it, or it could not be forgotten
     }
   }
 
@@ -211,6 +228,42 @@ export class FoldClient {
     this.#saying = null;
     this.#justAnswered?.cancel();
     this.#justAnswered = null;
+    this.#set({ ...this.#state, link: null }); // its code is not to outlive what shows it
+  }
+
+  /** The clock that `endsAt` of a link is on, in ms. */
+  clock(): number {
+    return this.#now();
+  }
+
+  // How this device gets in
+
+  /** The owner names this device, and it uses its link. Returns whether the name is one. */
+  enter(called: string): boolean {
+    const name = called.toWellFormed().trim();
+    if (this.#state.entry?.step !== "naming" || this.#link === null || isBlank(name) || codePoints(name) > DEVICE_NAME_MAX) return false;
+    this.#link = { ...this.#link, name };
+    this.#set({ ...this.#state, entry: { step: "pairing", name } });
+    this.#connect();
+    return true;
+  }
+
+  /** The owner read that this device was in already. */
+  goOn(): void {
+    if (this.#state.entry?.step === "alreadyIn") this.#set({ ...this.#state, entry: null });
+  }
+
+  /** Asks the service again now: with the same link after a refusal that can pass, or instead of the wait before the next try. */
+  tryAgain(): void {
+    const { entry, status } = this.#state;
+    if (entry?.step === "refused" && this.#link !== null) {
+      this.#set({ ...this.#state, entry: { step: "pairing", name: this.#link.name ?? "" } });
+      this.start();
+    } else if (entry === null && this.#running && status === "offline") {
+      this.#connectionTimer?.();
+      this.#connectionTimer = null;
+      this.#connect();
+    }
   }
 
   /** `check` says whether the page holds something the owner wrote and did not send. Returns the release. */
@@ -334,6 +387,82 @@ export class FoldClient {
     const { away } = this.#state;
     if (away === null || away.dismissed || this.#reading((c) => c.type === "dismissAway")) return;
     this.#make({ type: "dismissAway", since: away.since });
+  }
+
+  // The owner's devices
+
+  /**
+   * Removes a device. Without a connection it fails at once: one that waited would happen when the owner no longer
+   * looks. Does nothing while the same one is on its way.
+   */
+  removeDevice(clientId: ClientId): void {
+    const { devices, removals, status } = this.#state;
+    const removal = removals.get(clientId);
+    if (!devices?.some((d) => d.clientId === clientId) || (removal !== undefined && removal.status !== "failed")) return;
+    if (status === "live") this.#make({ type: "removeDevice", clientId });
+    else this.#set(removalFailed(this.#state, clientId, "noAnswer"));
+  }
+
+  /** The owner goes on from a removal that failed. */
+  forgetRemoval(clientId: ClientId): void {
+    const { removals } = this.#state;
+    if (removals.get(clientId)?.status !== "failed") return;
+    this.#set({ ...this.#state, removals: new Map([...removals].filter(([id]) => id !== clientId)) });
+  }
+
+  /** The owner looked at who the removed devices had let in, and keeps them. */
+  keepRest(): void {
+    this.#set({ ...this.#state, removed: this.#state.removed.filter((r) => this.#state.devices?.some((d) => d.clientId === r.clientId)) });
+  }
+
+  /** The owner knows the device that came in. */
+  noticeDevice(clientId: ClientId): void {
+    const known = this.#state.devices?.find((d) => d.clientId === clientId)?.noticed ?? true;
+    if (!known && !this.#reading((c) => c.type === "noticeDevice" && c.clientId === clientId)) this.#make({ type: "noticeDevice", clientId });
+  }
+
+  /** Makes a link for another device, unless one is open or on its way. It ends any other link of the space. */
+  askForLink(): void {
+    const { devices, link, status } = this.#state;
+    if (devices === null || link?.step === "making" || link?.step === "open") return;
+    if (status === "live") this.#make({ type: "makeDeviceLink" });
+    else this.#set({ ...this.#state, link: { step: "failed", refusal: "noAnswer" } });
+  }
+
+  /** The owner leaves the place where a link stands. One that is open stays so, for them to come back to it. */
+  leaveLink(): void {
+    if (this.#state.link !== null && this.#state.link.step !== "open") this.#set({ ...this.#state, link: null });
+  }
+
+  /** Ends the open link. Its code is forgotten at once, and the service ends it when it hears so. */
+  endLink(): void {
+    const { link } = this.#state;
+    if (link?.step === "open") this.#make({ type: "endDeviceLink", linkId: link.linkId });
+  }
+
+  /** The answer to a link that was asked for. Returns whether nothing else is to be done with it. */
+  #linkAnswered(commandId: CommandId, reply: Reply): boolean {
+    switch (afterLinkAsked(reply, isMaking(this.#state, commandId))) {
+      case "endLink":
+        this.#set(refused(this.#state, commandId, "unknownReply"));
+        this.#forget(commandId);
+        if (reply.type === "deviceLinkMade") this.#make({ type: "endDeviceLink", linkId: reply.linkId });
+        return true;
+      case "makeAnother":
+        this.#set(refused(this.#state, commandId, "unknownReply"));
+        this.#forget(commandId);
+        this.#make({ type: "makeDeviceLink" });
+        return true;
+      case "nothing":
+        this.#set(refused(this.#state, commandId, "busy"));
+        this.#forget(commandId);
+        this.#pump();
+        return true;
+      case "show":
+      case "sendAgain":
+      case "sayWhy":
+        return false;
+    }
   }
 
   /**
@@ -505,12 +634,18 @@ export class FoldClient {
     if (next === null || !current()) return;
     if (next === "open") this.#open();
     else if (next === "again") this.#lost();
-    else this.#shutOut(next.why);
+    else if (next === "name") {
+      this.#disconnect();
+      this.#set({ ...this.#state, entry: { step: "naming", name: entry.name } });
+    } else this.#shutOut(next.why);
   }
 
-  /** What comes next: the socket, the same questions after a wait, or nothing more. Null once the connection is not `current`. */
-  async #knock(entry: Omit<EntryOptions, "link">, current: () => boolean): Promise<"open" | "again" | { readonly why: Barred } | null> {
-    const { door, key, kept, name } = entry;
+  /**
+   * What comes next: the socket, the same questions after a wait, the owner's name for this device, or nothing more.
+   * Null once the connection is not `current`.
+   */
+  async #knock(entry: Omit<EntryOptions, "link">, current: () => boolean): Promise<"open" | "again" | "name" | { readonly why: Barred } | null> {
+    const { door, key, kept } = entry;
     const session = judgeSession(await this.#ask(door, "/session", sessionBody(key)));
     if (!current()) return null;
     // The credential would be good for this page alone, and the link spent.
@@ -521,7 +656,10 @@ export class FoldClient {
     if (session.is === "unknown") return this.#notNow();
     if (session.is !== "refused") {
       this.#link = null;
-      if (session.is === "in") this.#say(link.sent ? { step: "paired", name } : { step: "alreadyIn" });
+      if (session.is === "in") {
+        if (link.sent && link.name !== null) this.#say({ step: "paired", name: link.name });
+        else this.#set({ ...this.#state, entry: { step: "alreadyIn" } });
+      }
       return "open";
     }
     // Let in, and not in: another tab's older credential came last, and this one asks again, by the same link. Or the
@@ -530,17 +668,19 @@ export class FoldClient {
       this.#link = null;
       return session.why === "notPaired" ? { why: "notKept" } : session;
     }
-    const body = pairBody(link, key, name);
+    const body = pairBody(link, key, link.name ?? entry.name);
     if (body === null) {
       this.#link = null;
       return { why: "linkUnknown" };
     }
+    // The owner takes the time they need, so another tab has its turn, and all of this is asked again after it.
+    if (link.name === null) return "name";
     this.#link = { ...link, sent: true };
-    if (this.#state.entry === null) this.#set({ ...this.#state, entry: { step: "pairing" } });
+    if (this.#state.entry === null) this.#set({ ...this.#state, entry: { step: "pairing", name: link.name } });
     const paired = judgePair(await this.#ask(door, "/pair", body));
     if (!current()) return null;
     if (paired.is === "refused") {
-      this.#link = null;
+      if (!canPass(paired.why)) this.#link = null;
       return paired;
     }
     if (paired.is === "in") {
@@ -584,8 +724,9 @@ export class FoldClient {
   #shutOut(why: Barred): void {
     const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
-    this.#link = null;
+    if (!canPass(why)) this.#link = null;
     for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#marked, this.#toMark]) held.clear();
+    if (this.#state.removed.length > 0) this.#keepRemoved([]);
     this.#state = shutOut(why, lostText); // `#set` would take a request that is gone for one that was answered
     this.#publish();
   }
@@ -691,11 +832,12 @@ export class FoldClient {
       this.#inFlight.set(later, this.#unanswered());
     }
     if (command === undefined) return;
+    if (command.type === "makeDeviceLink" && this.#linkAnswered(commandId, reply)) return;
     if (reply.type === "commandRejected" && reply.reason === "busy" && command.type !== "ping") {
       this.#busy(commandId, command);
       return;
     }
-    this.#set(received(this.#state, frame));
+    this.#set(received(this.#state, frame, this.#now()));
     this.#forget(commandId);
     if (command.type === "hello") {
       if (this.#state.status === "outdated") {
@@ -811,7 +953,13 @@ export class FoldClient {
       // The answered request leaves, and what is below it moves up.
       if (status !== "failed" && !state.requests.some((r) => r.requestId === requestId)) this.#guard(requestId);
     }
+    const { link, removed } = this.#state;
     this.#state = state;
+    if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
+    if (state.link !== link) {
+      this.#linkTimer?.();
+      this.#linkTimer = state.link?.step === "open" ? this.#setTimer(() => this.#set(linkTimeOver(this.#state)), Math.max(0, state.link.endsAt - this.#now())) : null;
+    }
     if (when === "soon") {
       this.#publishing ??= this.#setTimer(() => this.#publish(), PUBLISH_MS);
       return;
@@ -825,6 +973,9 @@ export class FoldClient {
     for (const listener of this.#listeners) listener();
   }
 }
+
+/** A refusal that the same link gets past later: the space makes room, or the minute of too many tries ends. */
+export const canPass = (why: Barred): boolean => why === "tooManyDevices" || why === "tooManyAttempts";
 
 /** What a close says. A connection that just broke says nothing, and neither does text that is no reason. */
 function closeReason(said: string): CloseReason | null {

@@ -52,6 +52,49 @@ export function dayLabel(at: Timestamp, now: Date = new Date()): string {
   return format(day, at);
 }
 
+// A device
+
+const hourOf = new Intl.DateTimeFormat(t.locale, { hour: "numeric" });
+const weekday = new Intl.DateTimeFormat(t.locale, { weekday: "long" });
+const dayAndMonth = new Intl.DateTimeFormat(t.locale, { day: "numeric", month: "short" });
+/** The service writes when it last saw a device at most once an hour. */
+const IN_USE_MINUTES = 60;
+
+/** "5 nov", with the year when it is not this one, and never broken over two lines. */
+function date(at: Timestamp, now: Date): string {
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return "";
+  const part = (type: Intl.DateTimeFormatPartTypes) => (dayAndMonth.formatToParts(when).find((p) => p.type === type)?.value ?? "").replace(/\.$/, "");
+  const year = when.getFullYear() === now.getFullYear() ? [] : [String(when.getFullYear())];
+  return [part("day"), part("month"), ...year].join("\u00a0");
+}
+
+const isToday = (at: Timestamp, now: Date) => daysBefore(at, now) <= 0;
+
+/** The day a device came in: "hoje", "5 nov". */
+export const dayAdded = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.todayWord : date(at, now));
+
+/** "hoje, 10:26", "5 nov, 14:10". */
+export const addedAt = (at: Timestamp, now: Date): string => `${dayAdded(at, now)}, ${format(clock, at)}`;
+
+/** After "Entrou": "hoje, 10:26", "em 5 nov". */
+export const cameIn = (at: Timestamp, now: Date): string => (isToday(at, now) ? addedAt(at, now) : t.time.onDay(date(at, now)));
+
+/** After "Às" or "Em", the start of a sentence: "Às 10:26" today, and then "Em 5 nov, 14:10". */
+export const cameInAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.atClock(format(clock, at)) : t.time.onDate(addedAt(at, now)));
+
+/** When a device was last seen: null while it is in use, and then "hoje, 9h", "ontem", "sábado", "20 nov". */
+export function lastSeen(at: Timestamp, now: Date): string | null {
+  if (now.getTime() - new Date(at).getTime() < IN_USE_MINUTES * 60_000) return null;
+  const days = daysBefore(at, now);
+  if (days <= 0) return `${t.time.todayWord}, ${t.time.hour(hourOf.formatToParts(new Date(at)).find((p) => p.type === "hour")?.value ?? "")}`;
+  if (days === 1) return t.time.yesterday;
+  return days < 7 ? format(weekday, at).replace(/-feira$/, "") : date(at, now);
+}
+
+/** "0:42", from whole seconds. */
+export const minutesLeft = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
 export const clockTime = (at: Timestamp): string => format(clock, at);
 
 export const sameDay = (a: Timestamp, b: Timestamp): boolean => new Date(a).toDateString() === new Date(b).toDateString();

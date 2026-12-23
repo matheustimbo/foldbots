@@ -1,0 +1,631 @@
+// The owner's devices, as the owner reads and changes them: the settings, the list in both orders, a removal and what
+// it leaves to look at, the link for another device, and the notice of one that came in.
+import { ClientId, type Device } from "@foldbots/client-contract";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { devicesOf, type DeviceSet } from "../../mock/devices.ts";
+import { MUSGO, channelOf, scenario } from "../../mock/scenario.ts";
+import { DEVICES_MAX, MockService, THIS_CLIENT, type MockOptions } from "../../mock/service.ts";
+import { FoldClient, type ClientOptions } from "../core/client.ts";
+import { App } from "./App.tsx";
+import { ClientContext } from "./client-context.ts";
+import { GuardContext } from "./lock.ts";
+import { BotReactionsContext, botReactions } from "./reactions.ts";
+import { ARM_MS } from "./removing.ts";
+import { isolate } from "./text.tsx";
+
+const DEVICES = "#/ajustes/aparelhos";
+const ADD = `${DEVICES}/adicionar`;
+const ORIGIN = "https://lume.example";
+
+const clients: FoldClient[] = [];
+/** What the browser keeps. jsdom keeps nothing on this page. */
+const kept = new Map<string, string>();
+const copied = vi.fn<(text: string) => Promise<void>>();
+let width = 390;
+
+beforeEach(() => {
+  kept.clear();
+  copied.mockClear();
+  copied.mockImplementation(() => Promise.resolve());
+  vi.stubGlobal("localStorage", { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) });
+  vi.stubGlobal("matchMedia", (query: string) => {
+    const least = /min-width: (\d+)px/.exec(query)?.[1];
+    return { matches: least !== undefined && width >= Number(least), addEventListener: () => {}, removeEventListener: () => {} };
+  });
+});
+afterEach(() => {
+  cleanup();
+  for (const client of clients.splice(0)) client.stop();
+  window.history.replaceState(null, "", "/");
+  vi.unstubAllGlobals();
+});
+
+interface Opened {
+  set?: DeviceSet;
+  /** Which of them this browser is. */
+  me?: string;
+  devices?: readonly Device[];
+  at?: string;
+  px?: number;
+  /** How long a press waits to count as the second, in ms. */
+  wait?: number;
+  service?: MockOptions;
+  /** Where another device reaches the service. Null: it does not say. */
+  address?: string | null;
+  client?: Partial<ClientOptions>;
+}
+
+async function open({ set = "four", me = "cel", devices, at = DEVICES, px = 390, wait = 0, address = ORIGIN, service: served, client: more }: Opened = {}) {
+  width = px;
+  window.history.replaceState(null, "", at);
+  const service = new MockService({ ...scenario("busy"), devices: devices ?? devicesOf(set, me) }, { schedule: () => {}, ...(address !== null && { address }), ...served });
+  const client = new FoldClient(service.transport, { origin: ORIGIN, ...more });
+  clients.push(client);
+  client.start();
+  const user = userEvent.setup();
+  vi.spyOn(navigator.clipboard, "writeText").mockImplementation(copied);
+  render(
+    <ClientContext value={client}>
+      <BotReactionsContext value={botReactions()}>
+        <GuardContext value={wait}>
+          <App />
+        </GuardContext>
+      </BotReactionsContext>
+    </ClientContext>,
+  );
+  await screen.findAllByRole("heading", { level: 1 });
+  return { service, client, user };
+}
+
+type User = Awaited<ReturnType<typeof open>>["user"];
+/** The text without the marks that keep each name's direction to itself. */
+const plain = (text: string | null | undefined) => (text ?? "").replace(/[\u2068\u2069]/g, "").replaceAll("\u00a0", " ");
+const h1 = () => screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent);
+const items = () => [...document.querySelectorAll<HTMLElement>(".devices > li")];
+const names = () => items().map((item) => plain(item.querySelector(".row-text > :first-child")?.textContent));
+const item = (name: string) => {
+  const found = items()[names().indexOf(name)];
+  if (found === undefined) throw new Error(`no device is called ${name}: ${names().join(", ")}`);
+  return found;
+};
+const line = (name: string) => plain(item(name).querySelector(".device-hint")?.textContent);
+const end = (name: string) => plain(item(name).querySelector(".row-end")?.textContent);
+const row = (name: string) => within(item(name)).getByRole("button", { name: new RegExp(`^\u2068?${name}`) });
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const toast = (text: string) => vi.waitFor(() => expect(plain(document.querySelector(".toast")?.textContent)).toBe(text));
+const card = () => screen.getByRole("article");
+const cardSays = (text: string) => vi.waitFor(() => expect(plain(within(card()).getByRole("heading", { level: 2 }).textContent)).toBe(text));
+const cardHead = () => plain(card().querySelector(".letter-head")?.textContent);
+const shown = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
+/** Opens a device and presses twice, as the owner does it. */
+const remove = async (user: User, name: string) => {
+  await user.click(row(name));
+  await user.click(within(item(name)).getByRole("button", { name: /^Remover/ }));
+  await shown();
+  await user.click(within(item(name)).getByRole("button", { name: /^Confirmar/ }));
+};
+const effect = (name: string) => plain(item(name).querySelector(".device-effect > p")?.textContent);
+const back = () =>
+  act(async () => {
+    const moved = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+    window.history.back();
+    await moved;
+  });
+
+describe("the settings", () => {
+  it("are the fifth place, which says where the owner is and keeps the focus", async () => {
+    const { user } = await open({ at: "#/" });
+    const places = within(screen.getByRole("navigation"));
+    expect(places.getAllByRole("listitem").map((li) => li.querySelector(".place-name")?.textContent)).toEqual(["Bots", "Tarefas", "Rotinas", "Biblioteca", "Ajustes"]);
+    await user.click(places.getByRole("button", { name: "Ajustes" }));
+    expect(window.location.hash).toBe("#/ajustes");
+    expect(h1()).toEqual(["Ajustes"]);
+    const here = button("Ajustes");
+    expect(here.getAttribute("aria-current")).toBe("page");
+    expect(document.activeElement).toBe(here);
+    await user.click(button(/^Bots/));
+    await vi.waitFor(() => expect(h1()).toEqual(["Lume"]));
+  });
+
+  it("say how many devices open the app, and lead to them and back to their row", async () => {
+    const { user } = await open({ at: "#/ajustes" });
+    await user.click(button("Aparelhos4 podem abrir o FoldBots"));
+    expect(window.location.hash).toBe(DEVICES);
+    expect(h1()).toEqual(["Aparelhos"]);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    await user.click(button("Voltar aos ajustes"));
+    await vi.waitFor(() => expect(h1()).toEqual(["Ajustes"]));
+    expect(document.activeElement).toBe(button(/^Aparelhos/));
+  });
+
+  it("say nothing of devices with a service that has none to tell, not even at their address", async () => {
+    await open({ service: { version: 3 } });
+    expect(h1()).toEqual(["Ajustes"]);
+    expect(screen.queryByRole("button", { name: /^Aparelhos/ })).toBeNull();
+    expect(button(/^Aparência/)).toBeTruthy();
+  });
+
+  it("stand beside what they open, from the width of an open foldable", async () => {
+    const { user } = await open({ at: "#/ajustes", px: 720 });
+    expect(screen.getByText("Escolha um ajuste na lista.")).toBeTruthy();
+    await user.click(button(/^Aparelhos/));
+    expect(h1()).toEqual(["Ajustes", "Aparelhos"]);
+    expect(button(/^Aparelhos/).getAttribute("aria-current")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Voltar aos ajustes" })).toBeNull();
+  });
+});
+
+describe("the devices", () => {
+  it("come by last use, this one first, each with who let it in and when", async () => {
+    await open();
+    expect(screen.getByText("4 podem abrir o FoldBots")).toBeTruthy();
+    expect(names()).toEqual(["Celular", "Computador", "Notebook", "Tablet da cozinha"]);
+    expect(end("Celular")).toBe("Este aparelhoem uso agora");
+    expect(end("Tablet da cozinha")).toBe("visto ontem");
+    expect(line("Celular")).toMatch(/^Por Notebook, \d+ [a-z]{3}/);
+    expect(line("Computador")).toMatch(/^Entrou em \d+ [a-z]{3}/);
+  });
+
+  it("stand under who let them in when the owner says so, and this browser remembers it", async () => {
+    const { user } = await open({ set: "twelve" });
+    expect(button("Usados há pouco").getAttribute("aria-pressed")).toBe("true");
+    await user.click(button("Quem deixou entrar"));
+    expect(names()).toEqual([
+      "Computador", "Notebook", "Celular", "Celular antigo", "Tablet da cozinha", "TV da sala",
+      "Computador do escritório", "Notebook do escritório", "Celular do escritório", "Tablet da mostra", "Celular reserva da equipe de montagem", "Monitor da recepção",
+    ]);
+    expect(items().map((li) => li.style.getPropertyValue("--in"))).toEqual(["0px", "26px", "52px", "78px", "26px", "26px", "0px", "26px", "52px", "78px", "78px", "52px"]);
+    // The line on screen says who; to a screen reader, the words do.
+    expect(line("Celular")).toMatch(/^Entrou em .*, por Notebook$/);
+    cleanup();
+    await open({ set: "twelve" });
+    expect(button("Quem deixou entrar").getAttribute("aria-pressed")).toBe("true");
+    expect(names()[0]).toBe("Computador");
+  });
+
+  it("stop moving right at the fifth in a chain, which says in words who let it in", async () => {
+    const { user } = await open({ set: "deep" });
+    await user.click(button("Quem deixou entrar"));
+    const [fourth, fifth] = [item("Tablet da mostra"), item("Celular reserva da equipe de montagem")];
+    expect([fourth, fifth].map((li) => li.style.getPropertyValue("--in"))).toEqual(["78px", "78px"]);
+    expect([fourth, fifth].map((li) => li.querySelector(".line-turn") !== null)).toEqual([true, false]);
+    expect(line("Celular reserva da equipe de montagem")).toMatch(/^Por Tablet da mostra, /);
+  });
+
+  it("are one device alone, with what to do about it", async () => {
+    await open({ set: "one", me: "pc" });
+    expect(screen.getByText("Só este pode abrir o FoldBots")).toBeTruthy();
+    expect(screen.getByText("Adicione outro para usar o FoldBots nele também.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Quem deixou entrar" })).toBeNull();
+  });
+
+  it("open one at a time, in their place", async () => {
+    const { user } = await open();
+    await user.click(row("Computador"));
+    const facts = () => [...document.querySelectorAll("dl > div")].map((fact) => [plain(fact.querySelector("dt")?.textContent), plain(fact.querySelector("dd")?.textContent)]);
+    expect(facts()).toEqual([
+      ["Quem deixou entrar", "Nenhum dos atuais"],
+      ["Deixou entrar", "Notebook, Tablet da cozinha"],
+      ["Entrou", expect.stringMatching(/18:20$/)],
+      ["Visto por último", "agora"],
+    ]);
+    await user.click(row("Celular"));
+    expect(document.querySelectorAll(".device-detail")).toHaveLength(1);
+    expect(facts()[0]).toEqual(["Quem deixou entrar", "Notebook"]);
+    await user.click(row("Celular"));
+    expect(document.querySelector(".device-detail")).toBeNull();
+  });
+
+  it("draws a name as text, whatever it holds, and names one that shows nothing", async () => {
+    const [first, ...others] = devicesOf("four", "cel");
+    const hostile = "<img src=x onerror=alert(1)>\u202etnirp";
+    const devices = [{ ...first, name: hostile } as Device, ...others.map((d, i) => (i === 0 ? { ...d, name: "\u200b\u2063" } : d))];
+    await open({ devices });
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.body.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(document.body.textContent).not.toContain("\u202e");
+    expect(names()).toContain("Aparelho sem nome");
+  });
+});
+
+describe("the removal of a device", () => {
+  it.each([
+    ["Tablet da cozinha", "four", "O acesso acaba na hora."],
+    ["Computador", "four", "O acesso acaba na hora. Os 2 que entraram por ele continuam dentro. Em seguida, você decide um por um."],
+    ["Notebook", "four", "O acesso acaba na hora. Este aparelho entrou por ele e continua dentro."],
+    ["Celular", "four", "Você sai do FoldBots neste aparelho, na hora. Para voltar, ele vai precisar de um link novo."],
+  ] as const)("says what %s takes with it before the first press", async (name, set, says) => {
+    const { user } = await open({ set });
+    await user.click(row(name));
+    expect(effect(name)).toBe(says);
+  });
+
+  it("says of the last device that only the computer brings it back", async () => {
+    const { user } = await open({ set: "one", me: "pc" });
+    await user.click(row("Computador"));
+    expect(effect("Computador")).toBe("É o único aparelho dentro. Se ele sair, a volta é só com o comando no computador.");
+    expect(button("Remover este aparelho")).toBeTruthy();
+  });
+
+  it("takes two presses, and a nervous double tap is only the first", async () => {
+    const { service, user } = await open({ wait: 700 });
+    await user.click(row("Tablet da cozinha"));
+    await user.dblClick(button("Remover"));
+    expect(button("Confirmar: remover").dataset.asks).toBe("true");
+    expect(end("Tablet da cozinha")).toBe("Vai sairvisto ontem");
+    await shown();
+    await user.click(button("Confirmar: remover"));
+    expect(service.received("removeDevice"), "still within the half second").toEqual([]);
+    await act(() => new Promise((resolve) => setTimeout(resolve, ARM_MS)));
+    await user.click(button("Confirmar: remover"));
+    await vi.waitFor(() => expect(service.received("removeDevice")).toEqual([{ type: "removeDevice", clientId: ClientId("client-kitchen") }]));
+    await toast("Tablet da cozinha saiu.");
+    expect(names()).toEqual(["Celular", "Computador", "Notebook"]);
+  });
+
+  it("does not take a held key as two presses", async () => {
+    const { service, user } = await open();
+    await user.click(row("Tablet da cozinha"));
+    button("Remover").focus();
+    await user.keyboard("{Enter}");
+    await shown();
+    for (let i = 0; i < 5; i++) expect(fireEvent.keyDown(button("Confirmar: remover"), { key: "Enter", repeat: true }), "the browser makes no click of it").toBe(false);
+    expect(service.received("removeDevice")).toEqual([]);
+  });
+
+  it("is taken back by the button, by Escape and by the other order, and the device stays open", async () => {
+    const { service, user } = await open();
+    await user.click(row("Tablet da cozinha"));
+    for (const takeBack of [() => user.click(button("Cancelar")), () => user.keyboard("{Escape}")]) {
+      await user.click(button("Remover"));
+      expect(screen.getByText("Toque de novo no mesmo botão para confirmar.").getAttribute("role")).toBe("status");
+      await takeBack();
+      expect(document.activeElement).toBe(button("Remover"));
+    }
+    await user.click(button("Remover"));
+    await user.click(button("Quem deixou entrar"));
+    expect(within(item("Tablet da cozinha")).getByRole("button", { name: "Remover" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Cancelar" })).toBeNull();
+    expect(service.received("removeDevice")).toEqual([]);
+  });
+
+  it("shows whom the device had let in, away from the list, and asks nothing about them again once kept", async () => {
+    const { service, user } = await open({ set: "twelve", me: "note" });
+    await remove(user, "Celular do escritório");
+    await cardSays("2 aparelhos entraram por Celular do escritório.");
+    expect(cardHead()).toBe("Celular do escritório saiu");
+    expect(within(card()).getByText("Eles continuam dentro. Remova os que você não reconhecer.")).toBeTruthy();
+    expect(document.activeElement).toBe(card());
+    expect(within(card()).getAllByRole("listitem").map((li) => plain(li.querySelector("b")?.textContent))).toEqual(["Tablet da mostra", "Celular reserva da equipe de montagem"]);
+    expect(screen.getByRole("heading", { level: 2, name: "Os outros" })).toBeTruthy();
+    for (const name of ["Tablet da mostra", "Celular reserva da equipe de montagem"]) expect(names()).not.toContain(name);
+    await user.click(button("Manter os 2"));
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(names()).toContain("Tablet da mostra");
+    expect(service.received("removeDevice")).toHaveLength(1);
+  });
+
+  it("goes on from the card, one by one, to whom each had let in", async () => {
+    const { user } = await open({ set: "twelve", me: "note" });
+    await remove(user, "Notebook do escritório");
+    await cardSays("2 aparelhos entraram por Notebook do escritório.");
+    await user.click(within(card()).getByRole("button", { name: "Remover Celular do escritório" }));
+    await shown();
+    await user.click(within(card()).getByRole("button", { name: "Confirmar Celular do escritório" }));
+    await cardSays("3 aparelhos entraram por quem você removeu.");
+    expect(cardHead()).toBe("2 aparelhos saíram");
+    expect([...card().querySelectorAll(".after-hint")].map((hint) => plain(hint.textContent).split(", ")[0]).sort()).toEqual(["Por Celular do escritório", "Por Celular do escritório", "Por Notebook do escritório"]);
+  });
+
+  it("marks this device in the list, and never puts it in the card", async () => {
+    const { user } = await open();
+    await remove(user, "Notebook");
+    await toast("Notebook saiu.");
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(end("Celular")).toContain("Este aparelho");
+  });
+
+  it("says that nothing left when the service does not answer, and tries again", async () => {
+    const { service, user } = await open();
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    await remove(user, "Tablet da cozinha");
+    expect(plain((await screen.findByText(/^Nada foi removido/)).textContent)).toBe("Nada foi removido. O computador do FoldBots não respondeu.");
+    expect(within(item("Tablet da cozinha")).getByRole("alert")).toBeTruthy();
+    expect(button("Tentar de novo: remover")).toBeTruthy();
+    expect(names()).toContain("Tablet da cozinha");
+  });
+
+  it("of this device leaves nothing of the space on screen", async () => {
+    const { user } = await open();
+    await remove(user, "Celular");
+    await vi.waitFor(() => expect(h1()).toEqual(["FoldBots"]));
+    expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Este aparelho foi removido.");
+    expect(window.location.hash).toBe("#/");
+    expect(document.body.textContent).not.toMatch(/Notebook|Tablet da cozinha/);
+  });
+
+  it("made on another device takes the row away, without a card here", async () => {
+    const { service, user } = await open();
+    await user.click(row("Computador"));
+    act(() => service.removeDevice(ClientId("client-pc")));
+    await vi.waitFor(() => expect(names()).not.toContain("Computador"));
+    expect(screen.queryByRole("article")).toBeNull();
+    expect(document.querySelector(".toast")).toBeNull();
+  });
+});
+
+describe("the link for another device", () => {
+  const link = () => screen.getByText(/^lume\.example\/pair#/).textContent;
+  const add = async (user: User) => {
+    await user.click(button("Adicionar aparelho"));
+    await screen.findByRole("img", { name: "Código com o link para o outro aparelho" });
+  };
+
+  it("is made when the owner asks, to point a camera at or to copy whole", async () => {
+    const { service, user } = await open();
+    expect(service.received("makeDeviceLink")).toEqual([]);
+    await add(user);
+    expect(h1()).toEqual(["Adicionar aparelho"]);
+    expect(cardHead()).toMatch(/^Link para um aparelhoVale por (5:00|4:5\d)$/);
+    await cardSays("Aponte a câmera do outro aparelho para o código.");
+    await user.click(button("Copiar"));
+    expect(copied.mock.calls).toEqual([[`https://${link()}`]]);
+    await toast("Link copiado. Abra no outro aparelho.");
+    expect(button("Copiado")).toBeTruthy();
+    expect(service.received("makeDeviceLink")).toHaveLength(1);
+  });
+
+  it("says so when the browser does not copy", async () => {
+    copied.mockImplementation(() => Promise.reject(new DOMException("no", "NotAllowedError")));
+    const { user } = await open();
+    await add(user);
+    await user.click(button("Copiar"));
+    await toast("Não deu para copiar. Selecione o texto e copie.");
+  });
+
+  it("has its code nowhere but on screen: not in the address, the history, what the browser keeps, nor a log", async () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
+    const went = [vi.spyOn(window.history, "pushState"), vi.spyOn(window.history, "replaceState")];
+    const { client, user } = await open();
+    await add(user);
+    const code = link().split("#")[1] ?? "";
+    expect(code).toMatch(/^[\w-]{22}$/);
+    const elsewhere = () => JSON.stringify([window.location.href, window.history.state, [...kept], document.title, [...logs, ...went].map((spy) => spy.mock.calls)]);
+    expect(elsewhere()).not.toContain(code);
+    await user.click(button("Voltar aos aparelhos"));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    expect(document.documentElement.outerHTML).not.toContain(code);
+    await user.click(await screen.findByRole("button", { name: /^Ver o link aberto/ }));
+    await user.click(await screen.findByRole("button", { name: "Cancelar o link" }));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    expect(JSON.stringify(client.getState().link)).not.toContain(code);
+    expect(document.documentElement.outerHTML).not.toContain(code);
+    expect(elsewhere()).not.toContain(code);
+    for (const spy of [...logs, ...went]) spy.mockRestore();
+  });
+
+  it("stays open while the owner goes back, and is the same one on return", async () => {
+    const { service, user } = await open();
+    await add(user);
+    const first = link();
+    await user.click(button("Voltar aos aparelhos"));
+    const see = await screen.findByRole("button", { name: /^Ver o link aberto, [45]:\d\d$/ });
+    expect(service.received("endDeviceLink")).toEqual([]);
+    await user.click(see);
+    expect(link()).toBe(first);
+    expect(service.received("makeDeviceLink")).toHaveLength(1);
+  });
+
+  it("ends when the owner cancels it", async () => {
+    const { service, user } = await open();
+    await add(user);
+    await user.click(button("Cancelar o link"));
+    await toast("Link cancelado");
+    expect(service.received("endDeviceLink")).toHaveLength(1);
+    await vi.waitFor(() => expect(button("Adicionar aparelho")).toBeTruthy());
+  });
+
+  it("counts down, tells a screen reader once at the last minute, and is over at the end", async () => {
+    let now = 0;
+    const { client, user } = await open({ client: { now: () => now } });
+    await add(user);
+    const ends = client.getState().link;
+    if (ends?.step !== "open") throw new Error("no link is open");
+    const lastMinute = () => screen.queryByText("Falta um minuto para o link vencer.");
+    now = ends.endsAt - 61_000;
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 1:01$/));
+    expect(lastMinute()).toBeNull();
+    now = ends.endsAt - 60_000;
+    const said = await screen.findByText("Falta um minuto para o link vencer.");
+    now = ends.endsAt - 30_000;
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 0:30$/));
+    expect(lastMinute(), "the same words are not said again").toBe(said);
+  });
+
+  it("is over at the end of its time, with nobody in, and another is one press away", async () => {
+    let expire = () => {};
+    const { service, user } = await open({ service: { schedule: (run) => (expire = run) } });
+    await add(user);
+    act(() => expire());
+    await vi.waitFor(() => expect(cardHead()).toBe("Link vencido"));
+    expect(within(card()).getByText("Ninguém entrou com ele. Faça outro quando estiver com o aparelho na mão.")).toBeTruthy();
+    await cardSays("O link venceu.");
+    expect(screen.queryByRole("img", { name: /^Código/ })).toBeNull();
+    await user.click(button("Fazer outro link"));
+    await vi.waitFor(() => expect(service.received("makeDeviceLink")).toHaveLength(2));
+  });
+
+  it("says who came in by it, there and not in the strip too", async () => {
+    const { service, user } = await open();
+    await add(user);
+    act(() => void service.letIn("Tablet da Lia"));
+    await cardSays("Tablet da Lia entrou.");
+    expect(cardHead()).toBe("Link usadoagora");
+    expect(screen.queryByRole("region", { name: "Aparelho novo" })).toBeNull();
+    await user.click(button("Fui eu"));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    await vi.waitFor(() => expect(service.received("noticeDevice")).toHaveLength(1));
+    expect(end("Tablet da Lia")).not.toContain("Novo");
+  });
+
+  it("leads to the device that came in when it was not the owner", async () => {
+    const { service, user } = await open();
+    await add(user);
+    act(() => void service.letIn("Tablet da Lia"));
+    await user.click(await screen.findByRole("button", { name: "Não fui eu" }));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    expect(within(item("Tablet da Lia")).getByRole("button", { name: "Remover" })).toBeTruthy();
+    expect(service.received("noticeDevice")).toEqual([]);
+  });
+
+  it("gives way to a newer one made elsewhere", async () => {
+    const { service, user } = await open();
+    await add(user);
+    act(() => service.linkElsewhere(ClientId("client-pc")));
+    await cardSays("Este link não vale mais.");
+    expect(cardHead()).toMatch(/^Link trocado\d\d:\d\d$/);
+    expect(screen.queryByText(/^lume\.example/)).toBeNull();
+    await user.click(button("Deixar como está"));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    expect(service.received("makeDeviceLink")).toHaveLength(1);
+  });
+
+  it("is not made for one more than the space takes", async () => {
+    const [first] = devicesOf("one", "pc");
+    const devices = Array.from({ length: DEVICES_MAX }, (_, i) => ({ ...first, clientId: i === 0 ? THIS_CLIENT : ClientId(`client-${i}`), name: `Aparelho ${i}` }) as Device);
+    const { user } = await open({ devices });
+    await user.click(button("Adicionar aparelho"));
+    await cardSays("Já são 32 aparelhos, o máximo.");
+    await user.click(button("Ver os aparelhos"));
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+  });
+
+  it("is not made with no answer, and is tried again", async () => {
+    const { service, user } = await open();
+    act(() => {
+      service.refuseConnections(true);
+      service.dropConnections();
+    });
+    await user.click(button("Adicionar aparelho"));
+    await cardSays("Não deu para fazer o link.");
+    expect(within(card()).getByText("O computador do FoldBots não respondeu. Veja se ele está ligado.")).toBeTruthy();
+    expect(button("Tentar de novo")).toBeTruthy();
+  });
+
+  it("warns that an address of this computer opens on no other device", async () => {
+    const { user } = await open({ address: null, client: { origin: "http://localhost:4000" } });
+    await add(user);
+    expect(screen.getByText("Este endereço só abre neste computador. Para outro aparelho entrar, o FoldBots precisa de um endereço na sua rede.")).toBeTruthy();
+    expect(screen.getByText(/^http:\/\/localhost:4000\/pair#/)).toBeTruthy();
+  });
+
+  it("is not made by an address alone: it leads to the devices", async () => {
+    const { service } = await open({ at: ADD });
+    await vi.waitFor(() => expect(h1()).toEqual(["Aparelhos"]));
+    expect(service.received("makeDeviceLink")).toEqual([]);
+  });
+});
+
+describe("the notice of a new device", () => {
+  const strip = () => screen.queryByRole("region", { name: "Aparelho novo" });
+  const says = () => plain(strip()?.querySelector(".strip-text")?.textContent);
+
+  it("stays over the list until the owner knows each device, the oldest first", async () => {
+    const { service, user } = await open({ set: "threeNew", at: "#/" });
+    expect(says()).toBe("Celular novo entrou1 de 3. Às 10:26, por Computador");
+    expect(document.querySelector('[data-place="bots"] .place-count')?.textContent, "what waits for the owner is of bots").toBe(document.querySelector(".group-count")?.textContent);
+    await user.click(button("Fui eu"));
+    await vi.waitFor(() => expect(says()).toBe("Tablet emprestado entrou1 de 2. Às 10:41, por Notebook"));
+    await user.click(button("Fui eu"));
+    await vi.waitFor(() => expect(says()).toBe("TV do quarto entrouÀs 11:03, por Computador"));
+    await user.click(button("Fui eu"));
+    await vi.waitFor(() => expect(strip()).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+    expect(service.received("noticeDevice")).toHaveLength(3);
+  });
+
+  it("opens the device when the owner does not know it, and does not count as knowing it", async () => {
+    const { service, user } = await open({ set: "new", at: "#/" });
+    await user.click(button("Não fui eu"));
+    expect(h1()).toEqual(["Aparelhos"]);
+    expect(end("Celular novo")).toBe("Novoem uso agora");
+    expect(within(item("Celular novo")).getByRole("button", { name: "Remover" })).toBeTruthy();
+    expect(strip()).toBeNull();
+    expect(service.received("noticeDevice")).toEqual([]);
+  });
+
+  it("is over the conversation on a phone, and once, over the list, beside it", async () => {
+    await open({ set: "new", at: `#/c/${channelOf(MUSGO)}` });
+    expect(within(screen.getByRole("main")).getByRole("region", { name: "Aparelho novo" })).toBeTruthy();
+    cleanup();
+    await open({ set: "new", at: `#/c/${channelOf(MUSGO)}`, px: 1440 });
+    expect(screen.getAllByRole("region", { name: "Aparelho novo" })).toHaveLength(1);
+    expect(within(screen.getByRole("main")).queryByRole("region", { name: "Aparelho novo" })).toBeNull();
+  });
+
+  it("goes when another device answers it, or removes the device", async () => {
+    const { service } = await open({ set: "new", at: "#/" });
+    act(() => service.noticeDevice(ClientId("client-new")));
+    await vi.waitFor(() => expect(strip()).toBeNull());
+    act(() => void service.letIn("Outro", ClientId("client-pc")));
+    await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/));
+    act(() => service.removeDevice(service.devices.find((d) => d.name === "Outro")?.clientId ?? ClientId("client-none")));
+    await vi.waitFor(() => expect(strip()).toBeNull());
+  });
+});
+
+describe("the way back", () => {
+  it("is Escape, one step at a time: the question, the open device, the devices, the settings", async () => {
+    const { user } = await open({ at: "#/" });
+    await user.click(button("Ajustes"));
+    await user.click(button(/^Aparelhos/));
+    await user.click(row("Tablet da cozinha"));
+    await user.click(button("Remover"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Cancelar" })).toBeNull();
+    expect(document.querySelector(".device-detail")).not.toBeNull();
+    await user.keyboard("{Escape}");
+    expect(document.querySelector(".device-detail")).toBeNull();
+    expect(document.activeElement).toBe(row("Tablet da cozinha"));
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(h1()).toEqual(["Ajustes"]));
+    expect(document.activeElement).toBe(button(/^Aparelhos/));
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(h1()).toEqual(["Lume"]));
+  });
+
+  it("leaves the focus where the owner pressed, and on the row when what had it went away", async () => {
+    const { user } = await open({ px: 720 });
+    await user.click(button("Ajustes"));
+    expect(h1()).toEqual(["Ajustes"]);
+    expect(document.activeElement).toBe(button("Ajustes"));
+    await user.click(button(/^Aparelhos/));
+    await user.keyboard("{Escape}");
+    expect(h1()).toEqual(["Lume"]);
+    expect(document.activeElement).toBe(button("Ajustes"));
+  });
+
+  it("is the device's own back, one page at a time", async () => {
+    const { user } = await open({ at: "#/" });
+    await user.click(button("Ajustes"));
+    await user.click(button(/^Aparelhos/));
+    await user.click(button("Adicionar aparelho"));
+    expect(h1()).toEqual(["Adicionar aparelho"]);
+    for (const at of ["Aparelhos", "Ajustes", "Lume"]) {
+      await back();
+      expect(h1()).toEqual([at]);
+    }
+  });
+});
+
+it("keeps names in their own direction in every sentence of the app", async () => {
+  const { user } = await open({ set: "twelve", me: "note" });
+  await user.click(row("Celular do escritório"));
+  expect([...item("Celular do escritório").querySelectorAll("dd")].map((dd) => dd.textContent)).toContain(`${isolate("Tablet da mostra")}, ${isolate("Celular reserva da equipe de montagem")}`);
+  expect(item("Celular do escritório").querySelector(".device-hint")?.textContent).toContain(isolate("Notebook do escritório"));
+});

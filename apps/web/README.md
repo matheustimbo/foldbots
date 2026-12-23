@@ -12,8 +12,8 @@ mise run web-capture /abs/out/dir # the visual check in headless Chromium (defau
 
 | Path | What it holds |
 |---|---|
-| `src/core/` | The client core, free of React, on version 4 of the client contract, of which it does not show the devices yet, nor make a link. It also works with a service on version 3, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
-| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
+| `src/core/` | The client core, free of React, on version 4 of the client contract. It also works with a service on version 3, and with one on version 2, which says less (below). `model.ts` is the pure state: it takes each command sent and each frame received, and replays `crates/client-contract/sequences/` to their recorded ends. `client.ts` connects, sends, and reads again: hello, the state, then the events, with a bounded number of reads after a loss. It gives up a service that says nothing within the contract's bound. `entry.ts` is how this device gets in: it reads the link out of the address, asks the service's door, and judges what it answers. `devices.ts` orders the owner's devices, notes one before it leaves, and says what kind of device a name names. `qr.ts` draws the code of a link. `transport.ts` is the seam: the text of one frame at a time. `socket.ts` is the transport to a real service, `address.ts` where that service is, `key.ts` who this client is to it |
+| `src/ui/` | The screens. `App.tsx` is the shell and the layout of each width, `Home.tsx` the list in its groups (`groups.ts`), `Conversation.tsx` the log and the field, `Letter.tsx` what a bot needs of the owner, `Panel.tsx` the third column, `EmptySide.tsx` what stands beside the list with nothing open. `Settings.tsx`, `Devices.tsx` and `AddDevice.tsx` are the fifth place, `Newcomer.tsx` the notice of a device that came in, and `EntryPage.tsx` the door of a device that is not in: all but the first are made of the cards in `Card.tsx`. `route.ts` is where the page is, in the address. `removing.ts` is the removal of a device in two presses, and `left.ts` counts a time down. `memory.ts` is what the page remembers while it is open. `draft.ts` is the text in the field and where it goes. `seen.ts` knows whether the whole of a request was on screen, `device.ts` is the name this device gives itself, `fonts.ts` holds its text back until its fonts are here, `confirming.ts` is the rule for what cannot be taken back, and `Confirm.tsx` the button that follows it. `lock.ts` is the second in which no letter answers, and `scroll.ts` tells the owner's scroll from the app's. A bot's face is a Foldie from `packages/foldies`: `face.ts` turns the contract's look and activity into it, `reactions.ts` holds what its faces react to. `RequestDetail.tsx` and `Questions.tsx` show the whole of a request, by kind. `words.ts` has a sentence for each activity, refusal, way a request ends and reason a message stopped, and the question of each kind of request. `text.tsx` holds what makes chosen text safe to show: cleaned names, bidi isolation, wrapping, and characters written out |
 | `src/i18n/` | Every string, in one catalogue per language |
 | `src/theme/` | `tokens.css` is generated from `design/tokens.json` by `design/tokens2css.mjs`, with the bots' colours from `packages/foldies/data/geometry.json`: do not edit it. `app.css` is the layout. `theme.ts` follows the device and keeps which dark the owner chose |
 | `mock/` | The in-memory service, its door (`door.ts`) and its scenarios, behind the same seams and the same decoders as the socket, and a WebSocket server in Node (`socket-server.mjs`) for the tests that need a real one. Tests and `--mode mock` only: a production build fails when a module of it ships (`vite.config.ts`), and `scripts/check-bundle.mjs` fails on any of its strings in the build |
@@ -27,7 +27,9 @@ answer (`busy`, `invalid`, ...). `?entry=<name>` is how the device stands at the
 `deviceRemoved`, `deviceExpired`, `removedLater`, `older` and `unreachable`, and at `/pair?entry=<name>#` with 22 times
 the letter C after it, `link`, `linkPending`, `alreadyIn`, `linkUsed`, `linkExpired`, `linkUnknown`,
 `tooManyDevices`, `tooManyAttempts` and `notKept`. The page has the service at `window.mock.service`, its door at `window.mock.door`, and `window.mock.request`
-to build one: `scripts/moving.mjs` makes requests arrive and end with them while it clicks.
+to build one: `scripts/moving.mjs` makes requests arrive and end with them while it clicks. `?devices=<set>` is a list of the owner's
+devices (`one`, `four`, `twelve`, `deep`, `new`, `threeNew`), `?this=<key>` which of them this browser is (`mock/devices.ts`), and
+`?lasts=<seconds>` how long a link is open. `scripts/designed.mjs` has the address of each state of the devices' design.
 
 ## Layout and themes
 
@@ -42,7 +44,7 @@ A window that changes size keeps the open conversation and the text in its field
 under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
 
 There are three themes: dark, blue and light. The app is light or dark as the device is, and changes with it at
-once. The owner chooses which of the two darks, at the end of the list; the choice is kept in
+once. The owner chooses which of the two darks, in "Ajustes", under "Aparência"; the choice is kept in
 `localStorage` (`foldbots.dark`). The page says `color-scheme: only light` or `only dark`, in a `meta` and in the
 stylesheet, so a browser that darkens pages by itself leaves it alone.
 
@@ -138,6 +140,27 @@ its lines elsewhere, and would have to be read again, so a request shows once it
 3 seconds without them. A kind of
 request this build does not know can only be refused.
 
+## The owner's devices
+
+"Ajustes" is the fifth place, at `#/ajustes`. Its devices are at `#/ajustes/aparelhos`, and the link for another one at
+`#/ajustes/aparelhos/adicionar`. A service older than version 4 tells no devices, and then there is no row for them.
+
+- **Two orders.** By last use, this device first, or each under the one that let it in. The choice stays in `localStorage`
+  (`foldbots.deviceOrder`). From the fifth in a chain on, a row moves no further right and says in words who let it in.
+- **The contract does not say what kind of device one is.** The name does, by its first word that names a kind. With none, the icon is neutral.
+- **A removal takes two presses on the same button**, the second at least half a second after the question was on screen.
+  It says before the first what happens to the devices that came in by that one. Escape, "Cancelar" and the other order take the
+  question back. It never waits for a connection: with none it fails at once and says that nothing was removed.
+- **The service passes the devices that one let in to its author, so the app notes them before it removes it**, and shows
+  them in a card afterwards. This device is never in it. The note is in `localStorage` (`foldbots.removedDevices`) until
+  the owner keeps or removes them all, so a reload does not lose the question.
+- **The code of a link is a secret.** It is in the client's memory while the link is open, and is drawn and copied from there. It is in no
+  address of the app, in nothing the browser keeps, and in no log. The owner may leave the page and come back to the
+  same link while it is open. It is forgotten when the link ends, is cancelled, or runs out by this client's clock. No
+  link is made by an address: only by the button.
+- **A device that came in** is said over the list, and over the conversation on a phone, until the owner says that they
+  know it, on any device. "Não fui eu" opens that device in the list.
+
 ## The service's address
 
 Nothing is built in. The app takes the first that says something:
@@ -177,7 +200,8 @@ again after a connection that failed before it opened. A browser says nothing of
 
 An address `/pair#<code>` is a link that authorises one device, once. The page takes the code out of the address
 and of the history entry before it does anything else, and holds it in memory until the service answered. The code is sent
-in the body of one request, `POST /pair`, and again only when no answer came, or one that says nothing of the link, or when the browser was left without a good credential (below). A browser that is in already does not use the link. While
+in the body of one request, `POST /pair`, and again only when no answer came, or one that says nothing of the link, or when the browser was left without a good credential (below). A browser that is in already does not use the link, and says so until the owner goes on. Before a link is used, the owner names the device: the page suggests
+the browser and the system, and nothing is sent until "Entrar". While
 the page cannot tell whether it is, it waits and keeps the link. Tabs that open links at once take turns, by the
 browser's own lock (`navigator.locks`), which a browser gives only on `https:` and on the computer itself.
 

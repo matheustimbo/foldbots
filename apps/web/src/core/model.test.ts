@@ -9,6 +9,8 @@ import {
   ClientId,
   CommandId,
   CommandLine,
+  DeviceLinkCode,
+  DeviceLinkId,
   MessageId,
   PersonId,
   Timestamp,
@@ -19,6 +21,8 @@ import {
   type BotRequest,
   type Channel,
   type Command,
+  type Device,
+  type DeviceLinkEnding,
   type Event,
   type Message,
   type Reply,
@@ -26,8 +30,9 @@ import {
   type StateRead,
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { recorded, sequences } from "../../mock/sequences.ts";
-import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, received, refused, sent, shownHistory, type ClientState } from "./model.ts";
+import { noteLink, recorded, sequences } from "../../mock/sequences.ts";
+import { aftermath } from "./devices.ts";
+import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
 
 const outcome = (reply: Reply): string =>
   reply.type === "commandAccepted" ? (reply.alreadyApplied ? "alreadyApplied" : "accepted") : reply.type === "commandRejected" ? `rejected ${encodeCommandRejection(reply.reason)}` : "answered";
@@ -51,6 +56,7 @@ describe("the recorded sequences", () => {
     let state = initialState;
     let ignored = 0;
     const commands: Record<string, string> = {};
+    const links: Record<string, string> = {};
     for (const { step, envelope } of steps) {
       if (step === "send") state = sent(state, decodeCommandEnvelope(JSON.stringify(envelope)));
       else if (step === "disconnect") state = disconnected(state);
@@ -61,11 +67,11 @@ describe("the recorded sequences", () => {
         else if (next === state) ignored++;
         state = next;
       }
+      noteLink(links, state);
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    // The devices and their links are of version 4, and this app holds none of them yet.
-    const { liveness, devices, links } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, devices, links }).toEqual(expected);
+    const { liveness } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, links }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });
@@ -427,5 +433,161 @@ describe("a lost connection", () => {
     const state = event(page(live(), []), { type: "messageCreated", message: message("m-1") }, 15n);
     const back = disconnected(state);
     expect(event(back, { type: "messageCreated", message: message("m-1") }, 15n)).toBe(back);
+  });
+});
+
+describe("the owner's devices", () => {
+  const me = ClientId("me");
+  const device = (clientId: string, addedBy?: string, noticed = true): Device => ({
+    clientId: ClientId(clientId),
+    name: clientId.toUpperCase(),
+    addedAt: Timestamp("2026-12-01T10:00:00Z"),
+    lastSeenAt: Timestamp("2026-12-01T10:00:00Z"),
+    way: "network",
+    noticed,
+    ...(addedBy === undefined ? {} : { addedBy: ClientId(addedBy) }),
+  });
+  const LIST = [device("me"), device("a"), device("b", "a"), device("c", "a")];
+  const at = Timestamp("2026-12-01T12:00:00Z");
+  let made = 0;
+  const order = (state: ClientState, command: Command) => {
+    const commandId = CommandId(`device-command-${String(++made).padStart(8, "0")}`);
+    return { commandId, state: sent(state, { commandId, command }) };
+  };
+  const reply = (state: ClientState, commandId: CommandId, said: Reply, clock = 0) => received(state, { commandId, at, reply: said }, clock);
+  const read = (state: ClientState, devices: readonly Device[] | undefined, openLinkId?: string): ClientState => {
+    const { commandId, state: asking } = order(state, { type: "readState" });
+    return reply(asking, commandId, {
+      type: "stateRead", position: (state.position ?? 0n) + 1n, space: { name: "Lume" }, owner: PersonId("p"), bots: [], channels: [], requests: [], away: null,
+      ...(devices === undefined ? {} : { devices }), ...(openLinkId === undefined ? {} : { openLinkId: DeviceLinkId(openLinkId) }),
+    });
+  };
+  const happens = (state: ClientState, event: Event) => received(state, { seq: (state.position ?? 0n) + 1n, at, event });
+  const changed = (state: ClientState, devices: readonly Device[]) => happens(state, { type: "devicesChanged", devices });
+  const start = (devices: readonly Device[] = LIST) => read({ ...initialState, clientId: me }, devices);
+  const older = () => read({ ...initialState, clientId: me }, undefined);
+  const remove = (state: ClientState, id: string) => order(state, { type: "removeDevice", clientId: ClientId(id) });
+
+  it("are none when the service is older than them", () => {
+    expect(older().devices).toBeNull();
+    expect(newcomers(older())).toEqual([]);
+  });
+
+  it("that came in and were not seen are new, this one apart, and one the owner just dismissed", () => {
+    const state = start([device("me", undefined, false), device("a", "me", false), device("b", "me", false), device("c")]);
+    expect(newcomers(state).map((d) => d.clientId)).toEqual(["a", "b"]);
+    const { commandId, state: noticing } = order(state, { type: "noticeDevice", clientId: ClientId("a") });
+    expect(newcomers(noticing).map((d) => d.clientId)).toEqual(["b"]);
+    expect(newcomers(reply(noticing, commandId, { type: "commandRejected", reason: "invalid" })).map((d) => d.clientId)).toEqual(["a", "b"]);
+  });
+
+  describe("a removal", () => {
+    it("notes who came in by the device before it leaves, and shows them once it left", () => {
+      const { commandId, state: asked } = remove(start(), "a");
+      expect(asked.removals.get(ClientId("a"))).toEqual({ status: "sending" });
+      expect(asked.removed).toEqual([{ clientId: "a", name: "A", letIn: ["b", "c"] }]);
+      const answered = reply(asked, commandId, { type: "devicesRemoved", clientIds: [ClientId("a")] });
+      expect(answered.removals.get(ClientId("a"))).toEqual({ status: "accepted" });
+      const left = changed(answered, [device("me"), device("b"), device("c")]);
+      expect([left.removals.size, aftermath(left.devices ?? [], left.removed)?.left.map((l) => l.device.clientId)]).toEqual([0, ["b", "c"]]);
+      // One leaves by another device, and the other too: nobody is left to look at.
+      expect(changed(left, [device("me"), device("c")]).removed).toHaveLength(1);
+      expect(changed(left, [device("me")]).removed).toEqual([]);
+    });
+
+    it("notes nothing that stays when the event comes before the answer", () => {
+      const { commandId, state: asked } = remove(start(), "a");
+      const left = changed(asked, [device("me"), device("b"), device("c")]);
+      expect(left.removals.size).toBe(0);
+      expect(reply(left, commandId, { type: "devicesRemoved", clientIds: [ClientId("a")] })).toMatchObject({ removals: new Map(), removed: [{ clientId: "a" }] });
+    });
+
+    it("that the service refuses says so, and forgets what it noted", () => {
+      const { commandId, state: asked } = remove(start(), "a");
+      const failed = reply(asked, commandId, { type: "commandRejected", reason: "invalid" });
+      expect([failed.removals.get(ClientId("a")), failed.removed]).toEqual([{ status: "failed", refusal: "invalid" }, []]);
+    });
+
+    it("whose answer never came is never sent again, and is told by the next list", () => {
+      const asked = disconnected(remove(start(), "a").state);
+      expect([asked.pending.size, asked.removals.get(ClientId("a"))]).toEqual([0, { status: "unsure" }]);
+      const still = read(asked, LIST);
+      expect([still.removals.get(ClientId("a")), still.removed]).toEqual([{ status: "failed", refusal: "noAnswer" }, []]);
+      const gone = read(asked, [device("me"), device("b"), device("c")]);
+      expect([gone.removals.size, gone.removed.length]).toEqual([0, 1]);
+    });
+
+    it("noted before the app closed is told by the first list", () => {
+      const noted = { ...initialState, clientId: me, removed: [{ clientId: ClientId("a"), name: "A", letIn: [ClientId("b")] }] };
+      expect(read(noted, LIST).removed).toEqual([]);
+      expect(read(noted, [device("me"), device("b")]).removed).toHaveLength(1);
+    });
+  });
+
+  describe("a link", () => {
+    const CODE = "SECRETSECRETSECRETSECR";
+    const link = { type: "deviceLinkMade", linkId: DeviceLinkId("link"), code: DeviceLinkCode(CODE), endsAt: Timestamp("2026-12-01T12:05:00Z") } as const;
+    const open = (state = start()) => {
+      const { commandId, state: asked } = order(state, { type: "makeDeviceLink" });
+      expect(asked.link).toEqual({ step: "making", commandId });
+      return reply(asked, commandId, { ...link, address: "https://home.example" }, 1000);
+    };
+    const ended = (state: ClientState, ending: DeviceLinkEnding, linkId = "link") => happens(state, { type: "deviceLinkEnded", linkId: DeviceLinkId(linkId), ending });
+    const holdsCode = (state: ClientState) => JSON.stringify(state.link).includes(CODE);
+
+    it("is open for as long as the service says, by the client's clock", () => {
+      expect(open().link).toMatchObject({ step: "open", linkId: "link", code: CODE, address: "https://home.example", endsAt: 1000 + 5 * 60_000 });
+    });
+
+    it("that nobody waits for any more is not kept", () => {
+      const { commandId, state: asked } = order(start(), { type: "makeDeviceLink" });
+      expect(reply({ ...asked, link: null }, commandId, link).link).toBeNull();
+    });
+
+    it.each<[DeviceLinkEnding, LinkEnding]>([
+      [{ how: "used", clientId: ClientId("new") }, { how: "used", clientId: ClientId("new"), again: false }],
+      [{ how: "used", clientId: ClientId("b") }, { how: "used", clientId: ClientId("b"), again: true }],
+      [{ how: "expired" }, { how: "expired" }],
+      [{ how: "cancelled" }, { how: "cancelled" }],
+      [{ how: "replaced" }, { how: "replaced" }],
+      [{ how: "$unknown", raw: { how: "later" } }, { how: "over" }],
+    ])("that ends as %j drops its code, and says how", (said, ending) => {
+      const state = ended(open(), said);
+      expect(state.link).toEqual({ step: "ended", linkId: "link", ending, at });
+      expect([holdsCode(open()), holdsCode(state)]).toEqual([true, false]);
+    });
+
+    it("of another device ends nothing here", () => {
+      expect(ended(open(), { how: "expired" }, "other").link).toMatchObject({ step: "open" });
+    });
+
+    it("whose time is over by this clock is of no use, and how it ended is told later", () => {
+      const late = linkTimeOver(open());
+      expect([late.link, holdsCode(late)]).toEqual([{ step: "ended", linkId: "link", ending: { how: "timeOver" }, at: null }, false]);
+      expect(ended(late, { how: "expired" }).link).toMatchObject({ ending: { how: "expired" } });
+    });
+
+    it("that a state read does not name is over, and no more is said of it", () => {
+      const away = disconnected(open());
+      expect(away.link).toMatchObject({ step: "open" });
+      expect(read(away, LIST, "link").link).toMatchObject({ step: "open" });
+      expect(read(away, [...LIST, device("new", "me")]).link).toEqual({ step: "ended", linkId: "link", ending: { how: "over" }, at: null });
+    });
+
+    it("the owner ends drops its code at once", () => {
+      const { state } = order(open(), { type: "endDeviceLink", linkId: DeviceLinkId("link") });
+      expect([state.link, holdsCode(state)]).toEqual([{ step: "ending", linkId: "link" }, false]);
+      expect(disconnected(state).pending.size).toBe(1); // it is ended when the service is back
+    });
+
+    it("that could not be made says why", () => {
+      const { commandId, state: asked } = order(start(), { type: "makeDeviceLink" });
+      expect(reply(asked, commandId, { type: "commandRejected", reason: "tooManyDevices" }).link).toEqual({ step: "failed", refusal: "tooManyDevices" });
+      expect(disconnected(asked)).toMatchObject({ link: { step: "failed", refusal: "noAnswer" }, pending: new Map() });
+    });
+
+    it("goes with everything else when this device is shut out", () => {
+      expect(shutOut("deviceRemoved", false)).toMatchObject({ link: null, devices: null, removed: [] });
+    });
   });
 });

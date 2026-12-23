@@ -16,6 +16,11 @@ import {
   type CommandEnvelope,
   type CommandId,
   type CommandRejection,
+  type Device,
+  type DeviceLinkCode,
+  type DeviceLinkEnding,
+  type DeviceLinkId,
+  type DeviceLinkMade,
   type EndedRequest as EndedAsRead,
   type EndedRequestsRead,
   type Event,
@@ -33,6 +38,7 @@ import {
   type StateRead,
   type Timestamp,
 } from "@foldbots/client-contract";
+import { aftermath, letInBy, type RemovedDevice } from "./devices.ts";
 import type { Barred } from "./entry.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
@@ -105,14 +111,47 @@ export interface Owed {
   readonly pages: ReadonlySet<ChannelId>;
 }
 
+/** A removal the owner asked for. `unsure`: the connection ended before the answer, and the next list of devices tells. */
+export type Removal =
+  | { readonly status: "sending" | "accepted" | "unsure" }
+  /** The device is still in. `noAnswer`: the service did not take it. */
+  | { readonly status: "failed"; readonly refusal: Refusal | "noAnswer" };
+
+/** How a link ended. `timeOver`: its time is over by this client's clock, and the service did not say yet. `over`: no more is known. */
+export type LinkEnding =
+  /** `again`: the device was in the list when the link was made, and was authorised once more. */
+  { readonly how: "used"; readonly clientId: ClientId; readonly again: boolean } | { readonly how: "expired" | "cancelled" | "replaced" | "timeOver" | "over" };
+
+/** The link this client made for another device. */
+export type DeviceLink =
+  | { readonly step: "making"; readonly commandId: CommandId }
+  | {
+      readonly step: "open";
+      readonly linkId: DeviceLinkId;
+      /** Whoever has it gets in. It is here while the link is open, and nowhere else. */
+      readonly code: DeviceLinkCode;
+      /** Where the other device opens it. Null: the service names no address. */
+      readonly address: string | null;
+      /** By the client's clock, in ms. */
+      readonly endsAt: number;
+      /** The devices in the list when it was made. */
+      readonly known: ReadonlySet<ClientId>;
+    }
+  /** The owner ended it, and the service did not say so yet. */
+  | { readonly step: "ending"; readonly linkId: DeviceLinkId }
+  | { readonly step: "ended"; readonly linkId: DeviceLinkId; readonly ending: LinkEnding; /** When, by the service. Null when it did not say. */ readonly at: Timestamp | null }
+  | { readonly step: "failed"; readonly refusal: Refusal | "noAnswer" };
+
 /** What the page has to say of this device at the service's door, in place of the space. */
 export type Entry =
-  | { readonly step: "pairing" }
+  /** It has a link, and waits for the owner to say what the device is called. `name`: what it would call itself. */
+  | { readonly step: "naming"; readonly name: string }
+  | { readonly step: "pairing"; readonly name: string }
   /** A link let it in just now, by this name. */
   | { readonly step: "paired"; readonly name: string }
-  /** It was authorised already when it opened a link, which it did not use. Another may have. */
+  /** It was authorised already when it opened a link, which it did not use. Said until the owner goes on. */
   | { readonly step: "alreadyIn" }
-  /** Nothing more is asked until the page loads again. `lostText`: the owner had written something that was not sent. */
+  /** Nothing more is asked until the page loads again, or the owner tries the same link again. `lostText`: the owner had written something that was not sent. */
   | { readonly step: "refused"; readonly why: Barred; readonly lostText: boolean };
 
 export interface ClientState {
@@ -149,6 +188,12 @@ export interface ClientState {
   /** The requests of each channel that no longer wait, as the service keeps them. */
   readonly endedPages: ReadonlyMap<ChannelId, EndedPage>;
   readonly away: AwayNotice | null;
+  /** The owner's devices, the one added first first. Null when the service tells none: it is older than version 4. */
+  readonly devices: readonly Device[] | null;
+  readonly removals: ReadonlyMap<ClientId, Removal>;
+  /** The devices this client removed, or is removing, while someone they let in is left to look at. */
+  readonly removed: readonly RemovedDevice[];
+  readonly link: DeviceLink | null;
   /** Commands with no final answer yet, in the order they were made. */
   readonly pending: ReadonlyMap<CommandId, Command>;
   readonly outgoing: readonly Outgoing[];
@@ -188,6 +233,10 @@ export const initialState: ClientState = {
   ended: [],
   endedPages: new Map(),
   away: null,
+  devices: null,
+  removals: new Map(),
+  removed: [],
+  link: null,
   pending: new Map(),
   outgoing: [],
   answers: new Map(),
@@ -238,12 +287,24 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
-    case "removeDevice":
     case "noticeDevice":
-    case "makeDeviceLink":
-    case "endDeviceLink":
     case "$unknown":
       return next;
+    case "removeDevice": {
+      const { clientId } = command;
+      const devices = state.devices ?? [];
+      const name = devices.find((d) => d.clientId === clientId)?.name ?? "";
+      const note: RemovedDevice = { clientId, name, letIn: letInBy(devices, clientId, state.clientId).map((d) => d.clientId) };
+      return {
+        ...next,
+        removals: withEntry(state.removals, clientId, { status: "sending" }),
+        removed: [...state.removed.filter((r) => r.clientId !== clientId), note],
+      };
+    }
+    case "makeDeviceLink":
+      return { ...next, link: { step: "making", commandId } };
+    case "endDeviceLink":
+      return state.link?.step === "open" && state.link.linkId === command.linkId ? { ...next, link: { step: "ending", linkId: command.linkId } } : next;
   }
 }
 
@@ -252,7 +313,13 @@ const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readS
 const isRead = (command: Command) => readKinds.has(command.type);
 
 /**
- * The connection ended. The owner's commands stay pending: the next connection sends them again.
+ * What is not sent again on the next connection. A removal that waited would happen long after the owner asked, out of
+ * their sight, and the answer with a link's code comes once.
+ */
+const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "makeDeviceLink";
+
+/**
+ * The connection ended. The owner's other commands stay pending: the next connection sends them again.
  * The whole requests read stay on screen, but an approval needs one read on the connection it goes on.
  */
 export const disconnected = (state: ClientState, closed: CloseReason | null = null): ClientState => ({
@@ -261,7 +328,9 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
   details: new Map(),
   fadedDetails: new Map([...state.fadedDetails, ...state.details]),
   status: state.status === "outdated" ? "outdated" : "offline",
-  pending: only(state.pending, (_, command) => !isRead(command)),
+  pending: only(state.pending, (_, command) => !isRead(command) && !nowOrNever(command)),
+  removals: new Map([...state.removals].map(([id, r]) => [id, r.status === "sending" ? { status: "unsure" } : r])),
+  link: state.link?.step === "making" ? { step: "failed", refusal: "noAnswer" } : state.link,
 });
 
 /** This device is not authorised: nothing of the space stays. */
@@ -309,14 +378,26 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
-    case "removeDevice":
     case "noticeDevice":
-    case "makeDeviceLink":
     case "endDeviceLink":
     case "$unknown":
       return next;
+    case "removeDevice":
+      return refusal === "notFound" ? applied(state, commandId, command) : removalFailed(next, command.clientId, refusal);
+    case "makeDeviceLink":
+      return isMaking(state, commandId) ? { ...next, link: { step: "failed", refusal } } : next;
   }
 }
+
+/** The device is still in: what was noted of it is of no use. */
+export const removalFailed = (state: ClientState, clientId: ClientId, refusal: Refusal | "noAnswer"): ClientState => ({
+  ...state,
+  removals: withEntry(state.removals, clientId, { status: "failed", refusal }),
+  removed: state.removed.filter((r) => r.clientId !== clientId),
+});
+
+/** The owner still waits for the link this command asked for. */
+export const isMaking = ({ link }: ClientState, commandId: CommandId): boolean => link?.step === "making" && link.commandId === commandId;
 
 /** A command took effect, now or when it was first sent. */
 function applied(state: ClientState, commandId: CommandId, command: Command): ClientState {
@@ -347,25 +428,54 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "dismissAway":
     case "renameBot":
     case "answerAuthorization":
-    case "removeDevice":
     case "noticeDevice":
-    case "makeDeviceLink":
+    case "makeDeviceLink": // the client asks for another: the code of this one reached no one
     case "endDeviceLink":
     case "$unknown":
       return next;
+    case "removeDevice": // the list says when it left, and it may have said so already
+      return state.removals.has(command.clientId) ? { ...next, removals: withEntry(state.removals, command.clientId, { status: "accepted" }) } : next;
   }
 }
 
 // Frames
 
-/** Applies one frame from the service. An ignored frame returns the same `state`. */
-export function received(state: ClientState, frame: ServiceFrame): ClientState {
+/** Applies one frame from the service. An ignored frame returns the same `state`. `clock`: the client's, as the frame arrived. */
+export function received(state: ClientState, frame: ServiceFrame, clock = 0): ClientState {
   if ("commandId" in frame) {
-    const command = state.pending.get(frame.commandId);
-    return command === undefined ? state : withReply(state, frame.commandId, command, frame.reply);
+    const { commandId, at, reply } = frame;
+    const command = state.pending.get(commandId);
+    if (command === undefined) return state;
+    if (reply.type === "deviceLinkMade" && command.type === "makeDeviceLink") return withLink(state, commandId, reply, clock - milliseconds(at));
+    return withReply(state, commandId, command, reply);
   }
   if (state.position !== null && frame.seq <= state.position) return state;
-  return withEvent({ ...state, position: frame.seq }, frame.event);
+  return withEvent({ ...state, position: frame.seq }, frame.event, frame.at);
+}
+
+/** `ahead`: the client's clock less the service's. */
+function withLink(state: ClientState, commandId: CommandId, { linkId, code, endsAt, address }: DeviceLinkMade, ahead: number): ClientState {
+  const next = { ...state, pending: without(state.pending, commandId) };
+  if (!isMaking(state, commandId)) return next;
+  const known = new Set(state.devices?.map((d) => d.clientId));
+  return { ...next, link: { step: "open", linkId, code, address: address ?? null, endsAt: milliseconds(endsAt) + ahead, known } };
+}
+
+/** The time of the open link is over by the client's clock. */
+export const linkTimeOver = (state: ClientState): ClientState =>
+  state.link?.step === "open" ? { ...state, link: { step: "ended", linkId: state.link.linkId, ending: { how: "timeOver" }, at: null } } : state;
+
+/** The list of devices as the service has it now. `read`: from a state read, before which nothing asked on another connection is still to happen. */
+function withDevices(state: ClientState, devices: readonly Device[], read: boolean): ClientState {
+  const isIn = (id: ClientId) => devices.some((d) => d.clientId === id);
+  const removals = new Map<ClientId, Removal>();
+  for (const [id, removal] of state.removals) {
+    if (!isIn(id) || (read && removal.status === "accepted")) continue;
+    removals.set(id, removal.status === "unsure" && read ? { status: "failed", refusal: "noAnswer" } : removal);
+  }
+  const goesOn = (id: ClientId) => isIn(id) && removals.has(id) && removals.get(id)?.status !== "failed";
+  const left = aftermath(devices, state.removed) !== null;
+  return { ...state, devices, removals, removed: state.removed.filter(({ clientId }) => goesOn(clientId) || (left && !isIn(clientId))) };
 }
 
 function withReply(state: ClientState, commandId: CommandId, command: Command, reply: Reply): ClientState {
@@ -395,7 +505,6 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       // Only a busy service takes the same command again: it stays pending until the caller gives
       // up. A ping has its answer: the service is there.
       return reply.reason === "busy" && command.type !== "ping" ? state : refused(state, commandId, reply.reason);
-    // Of version 4 this app shows neither the devices nor their links yet, and asks for none.
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
@@ -413,8 +522,13 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
   const missed = state.requests.filter((r) => !open.has(r.requestId)).map((request) => endedNow(state, request, null));
   const faded = new Map(state.faded);
   for (const channelId of state.histories.keys()) faded.set(channelId, shownHistory(state, channelId)?.messages ?? []);
+  const { link } = state;
+  // What the owner's own list says of a link that ended meanwhile is not enough to say that it was used: another tab of
+  // this browser is the same client, and the new device may have come in by its link.
+  const isOver = (link?.step === "open" || link?.step === "ending") && link.linkId !== read.openLinkId;
   return {
-    ...state,
+    ...(read.devices === undefined ? { ...state, devices: null } : withDevices(state, read.devices, true)),
+    link: isOver ? { step: "ended", linkId: link.linkId, ending: { how: "over" }, at: null } : link,
     status: "live",
     closed: null,
     position: read.position,
@@ -529,7 +643,7 @@ const owingPage = (state: ClientState, channelId: ChannelId): ClientState => ({
 });
 
 /** `state` with the event applied. An event that names what the client should hold and does not owes a state read. */
-function withEvent(state: ClientState, event: Event): ClientState {
+function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState {
   switch (event.type) {
     case "messageCreated":
       return withMessage(state, event.message);
@@ -588,16 +702,33 @@ function withEvent(state: ClientState, event: Event): ClientState {
       return state.away?.since === event.since ? { ...state, away: { ...state.away, dismissed: true } } : state;
     case "spaceFullChanged":
       return state.spaceFull === event.full ? state : { ...state, spaceFull: event.full };
-    // Version 1 kinds, which a service from version 2 on does not send, version 4 kinds, whose
-    // devices and links this app does not show yet, and kinds this build does not know.
+    case "devicesChanged":
+      return withDevices(state, event.devices, false);
+    case "deviceLinkEnded": {
+      const { link } = state;
+      if (link === null || !("linkId" in link) || link.linkId !== event.linkId) return state;
+      return { ...state, link: { step: "ended", linkId: link.linkId, ending: endingOf(event.ending, link.step === "open" ? link.known : null), at } };
+    }
+    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
     case "authorizationPending":
-    case "devicesChanged":
-    case "deviceLinkEnded":
     case "$unknown":
       return state;
+  }
+}
+
+function endingOf(ending: DeviceLinkEnding, known: ReadonlySet<ClientId> | null): LinkEnding {
+  switch (ending.how) {
+    case "used":
+      return { how: "used", clientId: ending.clientId, again: known?.has(ending.clientId) === true };
+    case "expired":
+    case "cancelled":
+    case "replaced":
+      return { how: ending.how };
+    case "$unknown":
+      return { how: "over" };
   }
 }
 
@@ -673,6 +804,12 @@ export function offeredAnswers({ detail, approvals, refusals }: BotRequest): { a
 export const botById = (state: ClientState, botId: BotId): Bot | undefined => state.bots.find((b) => b.botId === botId);
 
 export const channelById = (state: ClientState, channelId: ChannelId): Channel | undefined => state.channels.find((c) => c.channelId === channelId);
+
+/** The devices that came in and that the owner did not dismiss yet, the one that came first first. */
+export function newcomers({ devices, clientId, pending }: ClientState): readonly Device[] {
+  const dismissed = new Set([...pending.values()].flatMap((c) => (c.type === "noticeDevice" ? [c.clientId] : [])));
+  return (devices ?? []).filter((d) => !d.noticed && d.clientId !== clientId && !dismissed.has(d.clientId));
+}
 
 /** The owner's texts on their way to a channel, oldest first. One part that stopped is the state of its text. */
 export function outgoingTexts(state: ClientState, channelId: ChannelId): OutgoingText[] {

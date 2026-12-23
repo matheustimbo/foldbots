@@ -368,13 +368,13 @@ button:disabled {
 
 .places ul {
   flex: 1;
+  align-self: flex-start;
   display: flex;
-  min-width: 0;
 }
 
+/* Equal, and none narrower than its name. */
 .places li {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
 }
 
 .place {
@@ -383,7 +383,7 @@ button:disabled {
   align-items: center;
   gap: 3px;
   width: 100%;
-  padding: 8px 2px 0;
+  padding: 8px 1px 3px;
   border-radius: var(--fb-size-place-radius);
   color: var(--fb-color-place);
   text-align: center;
@@ -429,6 +429,27 @@ button:disabled {
   --paper: var(--fb-bot-mint);
 }
 
+[data-place="settings"] {
+  --paper: var(--fb-bot-grape);
+}
+
+.paper-edge {
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.paper.paper-edge {
+  stroke: var(--paper);
+}
+
+.paper-dark.paper-edge {
+  stroke: color-mix(in srgb, var(--paper) 72%, var(--fb-sign-ink));
+}
+
+.place-name {
+  white-space: nowrap;
+}
+
 .paper {
   fill: var(--paper);
 }
@@ -467,7 +488,7 @@ button:disabled {
 .app:is([data-width="side"], [data-width="three"]) .places {
   grid-area: 2 / 1;
   align-items: flex-start;
-  padding: 8px 8px 0;
+  padding: 6px 8px 0;
   overflow-y: auto;
   scrollbar-width: none;
   border-top: 0;
@@ -481,8 +502,8 @@ button:disabled {
 }
 
 .app:is([data-width="side"], [data-width="three"]) .place {
-  min-height: var(--fb-size-place-height);
-  padding-bottom: 3px;
+  height: var(--fb-size-place-height);
+  padding-bottom: 0;
 }
 
 .app:is([data-width="side"], [data-width="three"]) .place-icon {
@@ -498,6 +519,43 @@ button:disabled {
   content: none;
 }
 
+/* Five places in half of a device that opened, or on the smallest phones. */
+.app[data-width="halves"] .place {
+  padding-inline: 0;
+}
+
+.app[data-width="halves"] .place[aria-current] .place-figure::before {
+  inset-inline: -8px;
+}
+
+@media (600px <= width < 720px) {
+  .places {
+    gap: 4px;
+    padding-right: 8px;
+    padding-left: 2px;
+  }
+
+  .places .new-request {
+    width: 46px;
+  }
+}
+
+@media (width < 360px) {
+  .app[data-width="phone"] .places {
+    gap: 4px;
+    padding-right: 8px;
+    padding-left: 2px;
+  }
+
+  .app[data-width="phone"] .place[aria-current] .place-figure::before {
+    inset-inline: -9px;
+  }
+
+  .places .new-request {
+    width: 46px;
+  }
+}
+
 /* The same little room at the foot: the places keep their pictures, and their names for a screen reader. */
 @container home (width < 18rem) {
   .app:is([data-width="phone"], [data-width="halves"]) .fb-text-place {
@@ -510,6 +568,11 @@ button:disabled {
 
   .place {
     padding-block: 8px;
+  }
+
+  .places ul,
+  .places li {
+    min-width: 0;
   }
 
   .place[aria-current] .place-figure::before {
@@ -803,21 +866,19 @@ button:disabled {
 }
 
 .toast {
-  position: absolute;
-  bottom: calc(var(--fb-size-menu) + env(safe-area-inset-bottom) + 12px);
+  position: fixed;
+  bottom: calc(84px + env(safe-area-inset-bottom));
   left: 50%;
-  z-index: 4;
+  z-index: 9;
   width: max-content;
-  max-width: calc(100% - 32px);
-  padding: 10px 16px;
+  max-width: calc(100vw - 32px);
+  padding: 11px 16px;
   border-radius: 12px;
-  background: var(--fb-color-text);
-  color: var(--fb-color-list-background);
+  background: var(--fb-color-toast);
+  color: var(--fb-color-toast-text);
+  text-align: center;
   transform: translateX(-50%);
-}
-
-.app:is([data-width="side"], [data-width="three"]) .toast {
-  bottom: 16px;
+  pointer-events: none;
 }
 
 .theme-choice {
@@ -825,9 +886,7 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  margin: 14px var(--fb-size-group-head-margin) 0;
-  padding-top: 14px;
-  border-top: var(--fb-size-border) solid var(--fb-color-divider);
+  padding: 4px 12px 14px 64px;
   color: var(--fb-color-hint);
 }
 
@@ -850,7 +909,7 @@ button:disabled {
 }
 
 .theme-option:has(:checked) {
-  background: var(--fb-color-sheet);
+  background: var(--fb-color-hover);
   color: var(--fb-color-text);
 }
 
@@ -872,6 +931,791 @@ button:disabled {
 
 .theme-choice p {
   flex-basis: 100%;
+}
+
+/* ---- Settings */
+
+.settings > .rows:first-child {
+  margin-top: 8px;
+}
+
+.plate {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--fb-color-plate);
+  color: var(--fb-color-text);
+}
+
+[data-talk] .plate {
+  color: var(--fb-talk-answer-text);
+}
+
+.row[aria-current] .plate {
+  background: var(--fb-color-sheet);
+}
+
+.setting-arrow {
+  margin-left: 10px;
+  color: var(--fb-color-faint);
+}
+
+/* ---- A page over the settings, or beside them */
+
+.page {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--fb-talk-background);
+}
+
+.app[data-width="phone"] .page {
+  animation: page-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+@keyframes page-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+.app:not([data-width="phone"]) .page {
+  border-left: var(--fb-size-border) solid var(--fb-color-border);
+}
+
+.page-header {
+  border-bottom-color: var(--fb-color-border);
+}
+
+.app:not([data-width="phone"]) .page-header {
+  padding-right: 16px;
+}
+
+.app:not([data-width="phone"]) .page-header > .icon-button {
+  margin-left: -12px;
+}
+
+.page-header > .icon-button {
+  width: 46px;
+}
+
+.page-under {
+  color: var(--fb-talk-support);
+}
+
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 0 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.app:not([data-width="phone"]) .page-scroll {
+  padding-top: 18px;
+}
+
+.page-column {
+  container: page / inline-size;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.page-hint {
+  padding: 0 22px 11px;
+  color: var(--fb-talk-support);
+}
+
+.page-foot {
+  flex: none;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
+  border-top: var(--fb-size-border) solid var(--fb-color-border);
+}
+
+.add-device {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 18px;
+  border-radius: 12px;
+  background: var(--fb-talk-strong);
+  color: var(--fb-talk-strong-text);
+  text-align: center;
+}
+
+.page-header .add-device {
+  flex: none;
+  width: auto;
+  min-height: var(--fb-size-touch);
+}
+
+:is(.add-device, .enter, .page-foot button):focus-visible {
+  outline-offset: 2px;
+}
+
+/* A number that counts keeps its place. */
+.ticks {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- The devices */
+
+.choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  margin: 2px 10px 10px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+}
+
+.choice button {
+  min-height: var(--fb-size-touch);
+  padding: 0 4px;
+  border-radius: 11px;
+  color: var(--fb-talk-support);
+  text-align: center;
+}
+
+.choice [aria-pressed="true"] {
+  background: var(--fb-talk-answer);
+  box-shadow: inset 0 0 0 1.5px var(--fb-color-line);
+  color: var(--fb-talk-answer-text);
+}
+
+.app:is([data-width="side"], [data-width="three"]) .choice {
+  grid-template-columns: repeat(2, 176px);
+  width: max-content;
+}
+
+.device {
+  position: relative;
+  display: flow-root;
+}
+
+.device-row {
+  grid-template-columns: 54px minmax(0, 1fr) auto;
+  padding: 7px 12px 7px calc(8px + var(--in));
+}
+
+.rows .device + .device .device-row::before {
+  left: calc(62px + var(--in));
+}
+
+.device-row .row-face {
+  align-self: start;
+  width: 42px;
+  margin: 0;
+}
+
+.device-hint {
+  color: var(--fb-color-hint);
+}
+
+.device-row .row-end {
+  align-self: start;
+  justify-content: flex-end;
+  height: 44px;
+}
+
+.row-end b {
+  font-weight: 600;
+}
+
+.row-end b:not([class]) {
+  color: var(--fb-color-text);
+}
+
+.fresh {
+  color: var(--fb-color-question);
+}
+
+[data-goes] .plate {
+  box-shadow: inset 0 0 0 1.5px var(--fb-color-stopped-talk);
+  color: var(--fb-color-stopped-talk);
+}
+
+.line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 0;
+  border-left: 1.5px solid var(--fb-color-line);
+  pointer-events: none;
+}
+
+.line-turn {
+  bottom: auto;
+  width: 8px;
+  height: 30px;
+  border-bottom: 1.5px solid var(--fb-color-line);
+  border-radius: 0 0 0 7px;
+}
+
+.line-down {
+  top: 47px;
+}
+
+.device-detail {
+  position: relative;
+  z-index: 2;
+  margin: 0 10px 12px;
+  padding: 12px 14px 14px;
+  border-radius: 12px;
+  background: var(--fb-color-hover);
+}
+
+.app:is([data-width="side"], [data-width="three"]) .device-detail {
+  margin-right: 12px;
+  margin-left: calc(62px + var(--in));
+}
+
+.device-detail dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 3px 0;
+}
+
+.device-detail dt {
+  flex: none;
+  color: var(--fb-talk-support);
+}
+
+.device-detail dd {
+  text-align: right;
+}
+
+.device-effect {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--fb-color-line);
+}
+
+.device-actions {
+  display: grid;
+  gap: 4px;
+  margin-top: 13px;
+}
+
+.device-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--fb-color-remove-button);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+.device-actions [data-asks] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+  color: var(--fb-color-stopped-talk);
+}
+
+.device-actions .take-back {
+  background: none;
+}
+
+.wrong {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--fb-color-stopped-talk);
+}
+
+.wrong .icon {
+  margin-top: 2px;
+}
+
+.device-effect .wrong {
+  margin-top: 11px;
+}
+
+/* Little room beside the name: when it was last seen goes under it, so no word is broken. */
+@container page (width <= 340px) {
+  .device-row {
+    grid-template-columns: 54px minmax(0, 1fr);
+  }
+
+  .device-row .row-end {
+    grid-column: 2;
+    align-items: flex-start;
+    height: auto;
+    min-height: 0;
+    padding-left: 0;
+  }
+
+  .choice {
+    grid-template-columns: 1fr 1.2fr;
+  }
+}
+
+/* ---- A card: a letter of the app's own */
+
+.page-cards {
+  padding: 4px 16px 0;
+}
+
+.page-cards > .notice {
+  margin: 0 0 12px;
+}
+
+.card.letter {
+  max-height: none;
+  margin: 0 auto;
+  overflow-y: visible;
+}
+
+.card .letter-head {
+  line-height: 1.4;
+}
+
+.card b {
+  font-weight: 600;
+}
+
+.card-aside {
+  flex: none;
+  margin-left: auto;
+  color: var(--fb-talk-support);
+}
+
+.card .answer {
+  padding: 10px 16px;
+}
+
+.card .answer[aria-disabled] {
+  background: var(--fb-talk-answer);
+  color: var(--fb-talk-answer-text);
+  cursor: default;
+}
+
+.aside-text {
+  color: var(--fb-talk-support);
+}
+
+.card .aside-text {
+  line-height: 1.375rem;
+}
+
+.trying {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.trying .dots {
+  height: 18px;
+}
+
+.trying .dots i {
+  width: 5px;
+  height: 5px;
+}
+
+/* After a removal: who had come in by the one that left. */
+.after ul {
+  margin-top: 10px;
+}
+
+.after li {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 11px;
+  padding: 11px 0;
+}
+
+.after li + li {
+  border-top: 1px solid var(--fb-talk-border);
+}
+
+.after .plate {
+  margin-top: 4px;
+}
+
+.after b {
+  display: block;
+}
+
+.after-hint {
+  display: block;
+  color: var(--fb-talk-support);
+}
+
+.after .device-actions {
+  min-width: 104px;
+  margin: 0;
+}
+
+.after .device-actions button {
+  min-height: var(--fb-size-touch);
+}
+
+.after .device-actions button:not([data-asks], .take-back) {
+  background: var(--fb-talk-answer);
+}
+
+.after .wrong {
+  grid-column: 2 / 4;
+  margin-top: 6px;
+}
+
+.after .answers {
+  margin-top: 6px;
+}
+
+.others {
+  padding: 18px 22px 10px;
+}
+
+/* The link for another device. */
+.lasts {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.qr {
+  display: block;
+  width: 216px;
+  height: 216px;
+  margin: 16px auto 0;
+  border-radius: 14px;
+  background: #fff; /* a camera reads it in every theme */
+}
+
+@media (prefers-color-scheme: light) {
+  .qr {
+    box-shadow: 0 0 0 1px var(--fb-talk-border);
+  }
+}
+
+.link-then {
+  margin-top: 12px;
+}
+
+.link-then .aside-text,
+.link-or .aside-text {
+  margin-top: 6px;
+}
+
+.link-or {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--fb-talk-border);
+}
+
+.link-or .copy-box + .aside-text {
+  margin-top: 9px;
+}
+
+.link-or .answers {
+  margin-top: 12px;
+}
+
+.app:is([data-width="side"], [data-width="three"]) .link-card {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  align-content: start;
+  column-gap: 24px;
+  max-width: 660px;
+}
+
+.app:is([data-width="side"], [data-width="three"]) .link-card {
+  & .letter-head,
+  & .link-or {
+    grid-column: 1 / 3;
+  }
+
+  & .qr {
+    grid-area: 2 / 1 / 5 / 2;
+    width: 232px;
+    height: 232px;
+    margin: 18px 0 0;
+  }
+
+  & .letter-question {
+    grid-area: 2 / 2;
+  }
+
+  & .link-then {
+    grid-area: 3 / 2;
+  }
+
+  & .link-or {
+    margin-top: 20px;
+  }
+}
+
+.copy-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 4px 4px 4px 14px;
+  border-radius: 12px;
+  background: var(--fb-talk-background);
+}
+
+.copy-box > :first-child {
+  flex: 1;
+}
+
+.copy {
+  flex: none;
+  min-width: 86px;
+  min-height: var(--fb-size-touch);
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--fb-talk-answer);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+/* ---- The door: this device is not in */
+
+.door {
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--fb-talk-background);
+}
+
+.door-in {
+  display: flex;
+  flex-direction: column;
+  max-width: 522px;
+  min-height: 100%;
+  margin: 0 auto;
+  padding: calc(26px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+@media (width >= 600px) {
+  .door-in {
+    justify-content: center;
+  }
+}
+
+@media (width >= 840px) {
+  .door {
+    padding-top: 18px;
+  }
+}
+
+.door-mark {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin: 0 2px 20px;
+}
+
+.name-field {
+  display: block;
+  width: 100%;
+  height: 54px;
+  margin-top: 16px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  outline: 0;
+  background: var(--fb-talk-background);
+  box-shadow: inset 0 0 0 1px var(--fb-color-line);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.name-field:focus {
+  box-shadow: inset 0 0 0 2px var(--fb-talk-strong);
+}
+
+.name-field[aria-invalid] {
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+}
+
+.name-field:read-only {
+  color: var(--fb-talk-support);
+}
+
+.card form .wrong {
+  margin-top: 9px;
+}
+
+.enter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 50px;
+  margin-top: 12px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--fb-talk-strong);
+  color: var(--fb-talk-strong-text);
+  text-align: center;
+}
+
+:is(.enter, .device-actions) .dots i {
+  background: currentColor;
+}
+
+.way {
+  margin-top: 15px;
+  padding: 12px 14px 13px;
+  border-radius: 12px;
+  background: var(--fb-talk-background);
+}
+
+.way b {
+  display: block;
+}
+
+.trail {
+  display: block;
+  margin-top: 3px;
+  color: var(--fb-talk-support);
+  font-size: 0.9375rem;
+}
+
+.trail i {
+  padding: 0 2px;
+  font-style: normal;
+}
+
+.command {
+  margin-top: 6px;
+}
+
+.command[open] {
+  margin-bottom: 2px;
+}
+
+.command summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 46px;
+  margin-bottom: -6px;
+  padding: 0 14px 0 2px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.command summary::-webkit-details-marker {
+  display: none;
+}
+
+.command[open] summary .icon {
+  transform: rotate(180deg);
+}
+
+.command p {
+  margin: 4px 2px 0;
+}
+
+/* ---- A device that came in */
+
+.strip {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin: 10px 10px 2px;
+  padding: 9px 10px 9px 14px;
+  border-radius: 14px 0 14px 5px;
+  background: var(--fb-talk-balloon);
+  box-shadow: inset 0 0 0 1px var(--fb-talk-border);
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+}
+
+.strip::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 0 0 0 4px;
+  background: var(--fb-sign-question);
+}
+
+.conversation > .strip {
+  margin: 8px 10px 0;
+}
+
+.strip-text {
+  flex: 1000 1 150px;
+  min-width: 0;
+}
+
+.strip-text > * {
+  display: block;
+}
+
+.strip-text > span {
+  color: var(--fb-color-hint);
+}
+
+.strip-answers {
+  flex: 1 0 auto;
+  display: flex;
+  gap: 6px;
+}
+
+.strip-answers button {
+  flex: 1 0 auto;
+  min-height: var(--fb-size-touch);
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+  white-space: nowrap;
+}
+
+@media (width < 360px) {
+  .strip-text {
+    flex-basis: 100%;
+  }
+
+  .strip-answers {
+    flex: 1 1 100%;
+  }
+}
+
+.app:is([data-width="side"], [data-width="three"]) .home:has(> .strip) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+
+  & > .strip {
+    grid-area: 2 / 2;
+  }
+
+  & > .list {
+    grid-area: 3 / 2;
+  }
+
+  & > .places {
+    grid-area: 2 / 1 / 4 / 2;
+  }
 }
 
 /* ---- Beside the list, nothing open */
@@ -1874,9 +2718,17 @@ button.panel-row:active {
     filter: brightness(1.08);
   }
 
+  :is(.add-device, .enter, .copy, .device-actions button, .strip-answers button):hover {
+    filter: brightness(1.1);
+  }
+
   @media (prefers-color-scheme: light) {
     .answer:enabled:hover,
     .send:enabled:hover {
+      filter: brightness(0.95);
+    }
+
+    :is(.copy, .device-actions button, .strip-answers button):hover {
       filter: brightness(0.95);
     }
   }
