@@ -36,6 +36,8 @@ hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 # aws-lc-rs the client uses; rcgen adds pem, yasna and time.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# The process's CPU time, which a busy machine does not move.
+rustix = { version = "1.1.6", features = ["time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "io-util", "time", "test-util"] }

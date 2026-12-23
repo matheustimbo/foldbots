@@ -47,6 +47,7 @@ each part of one takes: `?update=offer&pace=4000` is a whole update, in which th
 | 840 to 1199 px | the places at the side, the list, and the conversation |
 | from 1200 px | the same, and a third column on who the owner talks to |
 
+The conversation open beside the list always has its row there, also under the name of a closed group.
 A window that changes size keeps the open conversation and the text in its field. Where the log is
 under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
 
@@ -146,6 +147,48 @@ same, as two equal names do. The list is `src/ui/invisible.ts`, which `scripts/i
 from the table `mise run unicode-tables` checks. An emoji keeps its joiners. A name with nothing
 visible left shows as "Bot sem nome". A message keeps its text as sent, isolated in its own
 direction.
+
+What a bot writes in a conversation is read as Markdown, by `src/ui/marks.ts`, and drawn by
+`src/ui/BotText.tsx`. What the owner writes stays as typed. A bot is confined and the owner's browser is
+not, so this text gets no way out and no way to pass for the app:
+
+- Showing a message fetches nothing. A picture is its words and its address. The page also asks the browser
+  not to look up the hosts of links (`x-dns-prefetch-control`, in `index.html`). A browser with no window does
+  no such lookup, so no test here can show that this last guard works, only that it is there.
+- No HTML passes: the reader gives data, and React draws it. A tag is its characters.
+- A link has no `href`. With one, a browser connects to the host the bot chose as soon as the owner presses the
+  link, or scrolls with a finger on it. It is a link to a screen reader and to the keyboard, and opens on a click,
+  a tap or Enter, in a tab that knows nothing of the app. What the owner loses: the middle click, dragging it to
+  another tab, and "copy link address" or "open in a new window" in the browser's menu. The address is text, so it
+  can be selected and copied.
+- A link leads to `http:` or `https:` and shows the whole address the browser goes to beside its words. An address
+  with a name before its host (`https://bank.example@other.example`) or in IPv6 is no link. Neither is one of the
+  app's own host or of this computer (`localhost`, `127.*`, `0.0.0.0`), at any port.
+- The address stands alone when the words hold another one, read without the characters nobody sees: a scheme,
+  `www`, or a host with a path. The name of a host alone, as `bank.example`, stays, because `install.sh` looks the
+  same.
+- The address is on screen whenever the words are. A table with a link does not scroll: cells that do not fit go in
+  the line below. Words longer than 60 letters (a wide letter counts as two) are text, and only the address after
+  them is the link. A line with nothing a reader sees is a blank line, however many there are.
+- Each piece of formatted text is isolated. A U+2069 with nothing of its own to close is left out, because it
+  would close the app's isolate. Every character that ends a paragraph for the order of text (U+000D, U+001C to
+  U+001E, U+0085, U+2029) is read as a line break, because it would end the isolates too.
+- The time, and why a message stopped, are outside the element that holds what the bot wrote.
+- The time to read a text follows its length. Quotes and lists nest four deep and a list counts to 999: past that
+  the marks are text, so the text keeps room to be read on a phone and at 200% zoom.
+- The list of conversations shows the words of a bot's last message on one line, without marks and never as a link.
+
+`mise run web-capture` is part of what proves these rules, and `mise run web-check` alone is not enough: only a
+browser can say where an address is on screen, what connects to a host, and in what order text stands
+(`scripts/formatted.mjs`).
+
+It reads bold, italic, struck text, code, lists, headings, quotes, rules, links and tables. A heading is a
+stronger paragraph, so who goes through the page by its headings finds only the app's. A single line break is a
+line break, a number in a list is the one the bot wrote, a line under a list with no indent ends it, and the name
+of a language after a fence is left out. Footnotes, titles of links, HTML entities and a heading underlined with
+`===` stay as their characters. While a message is being written, an open mark counts as closed, a mark at the
+very end waits for the next piece, a line that starts with `|` is already the head of a table, and an address is
+no link until its end is there.
 
 A command, a path, and every line a bot says of a request show whole. Each character that could hide
 or reorder the rest is written out, such as `\u{202E}`; in a command or a path, also the joiners

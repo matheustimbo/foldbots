@@ -1008,7 +1008,7 @@ type Why = Pick<CommandRejected, "folderProblem" | "botId">;
 const rejected = (reason: CommandRejection, why: Why = {}): Reply => ({ type: "commandRejected", reason, ...why });
 
 const previewOf = (message: Message | undefined): Channel["lastMessage"] =>
-  message === undefined ? null : { messageId: message.messageId, author: message.author, sentAt: message.sentAt, text: Array.from(message.text).slice(0, 120).join("") };
+  message === undefined ? null : { messageId: message.messageId, author: message.author, sentAt: message.sentAt, text: Array.from(message.text).slice(0, 200).join("") };
 
 /** One reply per question, each choosing what the question offers, and none that must be answered left empty. */
 function answersAll({ detail }: BotRequest, reply: RequestReply): boolean {
