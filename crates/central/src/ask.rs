@@ -315,6 +315,7 @@ mod tests {
             way: DeviceWay::ThisComputer,
             noticed: true,
             added_by: by.map(|by| ClientId(by.into())),
+            author_removed: None,
         };
         let all = [device("phone", None), device("tablet", Some("phone"))];
         assert!(line(&all[0], &all).contains("on this computer, under no other device\n"));

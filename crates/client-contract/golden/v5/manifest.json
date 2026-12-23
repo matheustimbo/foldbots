@@ -889,6 +889,15 @@
         "unknownEnumValue"
       ]
     },
+    "evt_devices_changed_author_removed": {
+      "envelope": "event",
+      "label": "devicesChanged device thisComputer device network device network device ?x-unknown-way",
+      "cases": [
+        "absent",
+        "enum",
+        "unknownEnumValue"
+      ]
+    },
     "rpl_state_read_devices_bounds": {
       "envelope": "reply",
       "label": "stateRead away - device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device network device ?x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",

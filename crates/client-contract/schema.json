@@ -3399,7 +3399,14 @@
               "type": "null"
             }
           ],
-          "description": "Where the device stands: its author, whose link authorised it, and once that one left the\nlist, the author's own author. Absent when the computer's own command authorised it, or when\nevery device above it left. The list does not tell a device that moved up from one its author\nlet in, so a client words this as where the device stands, not as proof of who let it in.\n\nA device leaves the list when it is removed, and when the service forgets it because it was\nnot used for 90 days. Either way the devices it authorised stay, and pass to its own author:\nthis field moves up to it, or goes absent if it had none. The service sends\n`devicesChanged` then, and never leaves a device here whose author is not in the list.\nA removal changes nothing in another device but its `addedBy`: a notice not yet dismissed\nstays.\n\nA device the list still has, let in again by a link, keeps its `addedBy`, so no list can\nloop.\n\nA client that reads an author the list does not have all the same shows the device as\nauthorised by one it does not know. A client that follows `addedBy` from device to device\nvisits each once, so that even a list that loops, which no service sends, comes to an end. It\nstill shows every device of such a list."
+          "description": "Where the device stands: its author, whose link authorised it, and once that one left the\nlist, the author's own author. Absent when the computer's own command authorised it, or when\nevery device above it left. By this alone the list does not tell a device that moved up from\none its author let in, so a client words it as where the device stands, not as proof of who let\nit in. `authorRemoved` tells, from version 5 on.\n\nA device leaves the list when it is removed, and when the service forgets it because it was\nnot used for 90 days. Either way the devices it authorised stay, and pass to its own author:\nthis field moves up to it, or goes absent if it had none. The service sends\n`devicesChanged` then, and never leaves a device here whose author is not in the list.\nA removal changes nothing in another device but its `addedBy` and its `authorRemoved`: a\nnotice not yet dismissed stays.\n\nA device the list still has, let in again by a link, keeps its `addedBy`, so no list can\nloop.\n\nA client that reads an author the list does not have all the same shows the device as\nauthorised by one it does not know. A client that follows `addedBy` from device to device\nvisits each once, so that even a list that loops, which no service sends, comes to an end. It\nstill shows every device of such a list."
+        },
+        "authorRemoved": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "The device that let this one in has since been removed, so that `addedBy` names the device\nthis one passed to, or none, and not the one that authorised it. Absent from a service older\nthan version 5, which does not tell: a client takes that for not known, and not for false."
         }
       },
       "required": [

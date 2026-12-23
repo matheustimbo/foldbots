@@ -4123,6 +4123,7 @@ final class Device {
     required this.way,
     required this.noticed,
     this.addedBy,
+    this.authorRemoved,
   });
 
   /// The id `welcome` told the device, and by which `botRequestResolved` names who answered.
@@ -4144,15 +4145,16 @@ final class Device {
 
   /// Where the device stands: its author, whose link authorised it, and once that one left the
   /// list, the author's own author. Absent when the computer's own command authorised it, or when
-  /// every device above it left. The list does not tell a device that moved up from one its author
-  /// let in, so a client words this as where the device stands, not as proof of who let it in.
+  /// every device above it left. By this alone the list does not tell a device that moved up from
+  /// one its author let in, so a client words it as where the device stands, not as proof of who let
+  /// it in. `authorRemoved` tells, from version 5 on.
   ///
   /// A device leaves the list when it is removed, and when the service forgets it because it was
   /// not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
   /// this field moves up to it, or goes absent if it had none. The service sends
   /// `devicesChanged` then, and never leaves a device here whose author is not in the list.
-  /// A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
-  /// stays.
+  /// A removal changes nothing in another device but its `addedBy` and its `authorRemoved`: a
+  /// notice not yet dismissed stays.
   ///
   /// A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
   /// loop.
@@ -4162,6 +4164,11 @@ final class Device {
   /// visits each once, so that even a list that loops, which no service sends, comes to an end. It
   /// still shows every device of such a list.
   final ClientId? addedBy;
+
+  /// The device that let this one in has since been removed, so that `addedBy` names the device
+  /// this one passed to, or none, and not the one that authorised it. Absent from a service older
+  /// than version 5, which does not tell: a client takes that for not known, and not for false.
+  final bool? authorRemoved;
   factory Device.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Device(
@@ -4185,6 +4192,10 @@ final class Device {
         null => null,
         final v => ClientId(_text(v, '$at.addedBy', 64)),
       },
+      authorRemoved: switch (o['authorRemoved']) {
+        null => null,
+        final v => _bool(v, '$at.authorRemoved'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -4195,6 +4206,7 @@ final class Device {
     'way': way.toJson(),
     'noticed': noticed,
     if (addedBy case final v?) 'addedBy': v.value,
+    if (authorRemoved case final v?) 'authorRemoved': v,
   };
 }
 

@@ -1282,6 +1282,7 @@ fn device_chain() -> Sequence {
         way: DeviceWay::ThisComputer,
         noticed: true,
         added_by: None,
+        author_removed: None,
     };
     // A second branch, as it was when the phone goes. Its desktop is not used, and is forgotten:
     // the frames of this run are of 07:45 on 21 December, 90 days and more than an hour after it was
@@ -1294,6 +1295,7 @@ fn device_chain() -> Sequence {
         way: DeviceWay::Network,
         noticed: true,
         added_by: Some(client("client_web_1")),
+        author_removed: None,
     };
     let reader = |author: &str| Device {
         client_id: client("client_reader"),
@@ -1303,6 +1305,7 @@ fn device_chain() -> Sequence {
         way: DeviceWay::Network,
         noticed: true,
         added_by: Some(client(author)),
+        author_removed: None,
     };
     let phone = |noticed| Device {
         client_id: client("client_phone"),
@@ -1312,6 +1315,7 @@ fn device_chain() -> Sequence {
         way: DeviceWay::Network,
         noticed,
         added_by: Some(client("client_web_1")),
+        author_removed: None,
     };
     let tablet = |noticed, author: &str| Device {
         client_id: client("client_tablet"),
@@ -1321,6 +1325,7 @@ fn device_chain() -> Sequence {
         way: DeviceWay::Network,
         noticed,
         added_by: Some(client(author)),
+        author_removed: None,
     };
     let state = |position, devices, open: Option<&str>| {
         let read = state_read(State {

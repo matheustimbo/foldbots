@@ -11,7 +11,8 @@ import 'dart:io';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
-/// The list after [named] is removed: without it, and what it authorised under its own author.
+/// The list after [named] is removed: without it, and what it authorised under its own author, which
+/// says so in a list that tells (version 5).
 List<Device> left(List<Device> devices, String named) {
   final author = devices.firstWhere((d) => d.clientId.value == named).addedBy;
   return [
@@ -25,6 +26,9 @@ List<Device> left(List<Device> devices, String named) {
           way: d.way,
           noticed: d.noticed,
           addedBy: d.addedBy?.value == named ? author : d.addedBy,
+          authorRemoved: d.addedBy?.value == named && d.authorRemoved != null
+              ? true
+              : d.authorRemoved,
         ),
   ];
 }

@@ -27,14 +27,18 @@ const devicesOf = (devices) =>
   decodeServiceFrame(JSON.stringify({ seq: "1", at, event: { type: "devicesChanged", devices } })).event.devices;
 const replyOf = (reply) => decodeServiceFrame(JSON.stringify({ commandId: "cmd_1", at, reply })).reply;
 
-// The list after `named` is removed: without it, and what it authorised under its own author.
+// The list after `named` is removed: without it, and what it authorised under its own author, which
+// says so in a list that tells (version 5).
 const left = (devices, named) => {
   const author = devices.find((d) => d.clientId === named)?.addedBy;
   return devices
     .filter((d) => d.clientId !== named)
-    .map(({ addedBy, ...d }) => {
-      const by = addedBy === named ? author : addedBy;
-      return by === undefined ? d : { ...d, addedBy: by };
+    .map((d) => {
+      if (d.addedBy !== named) return d;
+      const { addedBy: _, ...passed } = d;
+      if (author !== undefined) passed.addedBy = author;
+      if (d.authorRemoved !== undefined) passed.authorRemoved = true;
+      return passed;
     });
 };
 

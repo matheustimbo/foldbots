@@ -3746,15 +3746,16 @@ export interface Device {
   /**
    * Where the device stands: its author, whose link authorised it, and once that one left the
    * list, the author's own author. Absent when the computer's own command authorised it, or when
-   * every device above it left. The list does not tell a device that moved up from one its author
-   * let in, so a client words this as where the device stands, not as proof of who let it in.
+   * every device above it left. By this alone the list does not tell a device that moved up from
+   * one its author let in, so a client words it as where the device stands, not as proof of who let
+   * it in. `authorRemoved` tells, from version 5 on.
    *
    * A device leaves the list when it is removed, and when the service forgets it because it was
    * not used for 90 days. Either way the devices it authorised stay, and pass to its own author:
    * this field moves up to it, or goes absent if it had none. The service sends
    * `devicesChanged` then, and never leaves a device here whose author is not in the list.
-   * A removal changes nothing in another device but its `addedBy`: a notice not yet dismissed
-   * stays.
+   * A removal changes nothing in another device but its `addedBy` and its `authorRemoved`: a
+   * notice not yet dismissed stays.
    *
    * A device the list still has, let in again by a link, keeps its `addedBy`, so no list can
    * loop.
@@ -3765,10 +3766,17 @@ export interface Device {
    * still shows every device of such a list.
    */
   readonly addedBy?: ClientId;
+  /**
+   * The device that let this one in has since been removed, so that `addedBy` names the device
+   * this one passed to, or none, and not the one that authorised it. Absent from a service older
+   * than version 5, which does not tell: a client takes that for not known, and not for false.
+   */
+  readonly authorRemoved?: boolean;
 }
 export function decodeDevice(j: unknown, at = "$"): Device {
   const o = obj(j, at);
   const $addedBy = own(o, "addedBy");
+  const $authorRemoved = own(o, "authorRemoved");
   return {
     clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
     name: text(need(o, "name", at), `${at}.name`, 40),
@@ -3777,6 +3785,7 @@ export function decodeDevice(j: unknown, at = "$"): Device {
     way: decodeDeviceWay(need(o, "way", at), `${at}.way`),
     noticed: bool(need(o, "noticed", at), `${at}.noticed`),
     ...($addedBy === undefined || $addedBy === null ? {} : { addedBy: (text($addedBy, `${at}.addedBy`, 64) as ClientId) }),
+    ...($authorRemoved === undefined || $authorRemoved === null ? {} : { authorRemoved: bool($authorRemoved, `${at}.authorRemoved`) }),
   };
 }
 export function encodeDevice(v: Device): Record<string, unknown> {
@@ -3788,6 +3797,7 @@ export function encodeDevice(v: Device): Record<string, unknown> {
     way: encodeDeviceWay(v.way),
     noticed: v.noticed,
     ...(v.addedBy === undefined ? {} : { addedBy: v.addedBy }),
+    ...(v.authorRemoved === undefined ? {} : { authorRemoved: v.authorRemoved }),
   };
 }
 

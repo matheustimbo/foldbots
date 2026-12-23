@@ -440,6 +440,10 @@
       "envelope": "event",
       "why": "A value the reader does not know holds at most 64 characters."
     },
+    "evt_device_author_removed_as_text": {
+      "envelope": "event",
+      "why": "Whether the author was removed is a boolean, not a text."
+    },
     "evt_device_link_ended_without_how": {
       "envelope": "event",
       "why": "How a link ended carries its tag."

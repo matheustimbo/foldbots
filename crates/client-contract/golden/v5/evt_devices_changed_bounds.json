@@ -10,7 +10,8 @@
         "addedAt": "2026-12-19T09:00:00Z",
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
-        "noticed": true
+        "noticed": true,
+        "authorRemoved": false
       },
       {
         "clientId": "cl_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -19,7 +20,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -28,7 +30,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -37,7 +40,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_04_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -46,7 +50,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_05_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -55,7 +60,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_04_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_04_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_06_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -64,7 +70,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_05_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_05_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_07_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -73,7 +80,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_06_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_06_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_08_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -82,7 +90,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_07_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_07_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_09_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -91,7 +100,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_08_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_08_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_10_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -100,7 +110,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_09_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_09_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_11_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -109,7 +120,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_10_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_10_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_12_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -118,7 +130,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_11_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_11_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_13_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -127,7 +140,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_12_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_12_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_14_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -136,7 +150,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_13_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_13_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_15_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -145,7 +160,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_14_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_14_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_16_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -154,7 +170,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_15_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_15_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_17_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -163,7 +180,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_16_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_16_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_18_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -172,7 +190,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_17_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_17_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -181,7 +200,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_18_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_18_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_20_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -190,7 +210,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_19_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_21_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -199,7 +220,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_20_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_20_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_22_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -208,7 +230,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_21_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_21_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_23_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -217,7 +240,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_22_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_22_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_24_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -226,7 +250,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_23_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_23_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_25_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -235,7 +260,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_24_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_24_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_26_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -244,7 +270,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_25_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_25_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_27_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -253,7 +280,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_26_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_26_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_28_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -262,7 +290,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_27_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_27_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_29_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -271,7 +300,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_28_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_28_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_30_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -280,7 +310,8 @@
         "lastSeenAt": "2026-12-19T10:00:00Z",
         "way": "network",
         "noticed": true,
-        "addedBy": "cl_29_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_29_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       },
       {
         "clientId": "cl_31_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -289,7 +320,8 @@
         "lastSeenAt": "2026-12-19T10:00:00.123456789Z",
         "way": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         "noticed": true,
-        "addedBy": "cl_30_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        "addedBy": "cl_30_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "authorRemoved": false
       }
     ]
   }

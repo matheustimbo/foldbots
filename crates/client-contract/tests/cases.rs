@@ -64,7 +64,8 @@ fn every_close_reason_is_recorded_with_its_code() {
     }
 }
 
-/// The list after `named` is removed: without it, and what it authorised under its own author.
+/// The list after `named` is removed: without it, and what it authorised under its own author, which
+/// says so in a list that tells (version 5).
 fn left(devices: &[Device], named: &ClientId) -> Vec<Device> {
     let author = devices.iter().find(|d| d.client_id == *named);
     let author = author.and_then(|d| d.added_by.clone());
@@ -72,6 +73,7 @@ fn left(devices: &[Device], named: &ClientId) -> Vec<Device> {
     stay.map(|d| match &d.added_by {
         Some(by) if by == named => Device {
             added_by: author.clone(),
+            author_removed: d.author_removed.map(|_| true),
             ..d
         },
         _ => d,
