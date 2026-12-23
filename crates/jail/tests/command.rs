@@ -298,3 +298,24 @@ fn the_entry_outlives_every_signal_its_provider_sends_it() {
     assert!(status.success(), "the jail ended with {status}");
     assert!(out == b"survived\n", "a signal ended the entry");
 }
+
+/// With the usual setting of `kernel.core_pattern`, a program that crashes has its environment
+/// written to the host's journal, whatever its core limit but 1: a limit of 0 only leaves the
+/// memory out. So every process inside has that limit, soft and hard, and none can lower it. A
+/// program that sets it is told it did, since some end when they cannot.
+#[test]
+#[ignore = "needs bubblewrap and unprivileged user namespaces: mise run jail"]
+fn no_process_inside_can_change_its_core_limit() {
+    let mut lab = Lab::new();
+    let script = "limit() { grep '^Max core' /proc/self/limits | tr -s ' '; }; limit; \
+         prlimit --core=0:0 --pid $$; echo $?; limit; ulimit -c 0; echo $?; limit; \
+         ulimit -n 64; ulimit -n; cat /proc/1/limits | grep '^Max core' | tr -s ' '";
+    let args = lab.through_entry("/bin/bash", &["-c", script]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let jail = lab.jail(&entry(), &args, Vec::new());
+    let child = lab.start(&jail, Stdio::null(), Stdio::piped(), Stdio::inherit());
+    let seen = String::from_utf8_lossy(&output(child)).into_owned();
+    let core = "Max core file size 1 1 bytes ";
+    let lines: Vec<&str> = seen.lines().collect();
+    assert_eq!(lines, [core, "0", core, "0", core, "64", core]);
+}

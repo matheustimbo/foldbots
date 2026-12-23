@@ -12,6 +12,8 @@ publish = false
 workspace = true
 
 [dependencies]
+# The one token a bot with the owner's own login may send.
+claude-login = { path = "../claude-login" }
 bytes = "1.12.2"
 http = "1.6.0"
 http-body-util = "0.1.5"

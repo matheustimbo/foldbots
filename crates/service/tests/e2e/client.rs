@@ -288,3 +288,14 @@ pub async fn own_read(port: u16, me: &str) -> String {
         _ => "refused".into(),
     }
 }
+
+/// One model call with `headers`, through the entry at `port`: its status and its body.
+pub async fn model_call(port: u16, headers: &[(&str, String)]) -> (u16, String) {
+    let bot = Bot {
+        port,
+        me: String::new(),
+        other: String::new(),
+    };
+    let body = json!({"model": "lab-model", "max_tokens": 1, "messages": []});
+    bot.post("/v1/messages", headers, body).await
+}

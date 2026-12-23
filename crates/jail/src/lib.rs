@@ -76,6 +76,20 @@
 //!   integrity, crash dumps), from the TLS handshake's netlink family, which needs
 //!   `CAP_NET_ADMIN`, or from a privileged BPF program. `socketpair` makes no socket of the
 //!   refused families: neither has pairs (`sock_no_socketpair`), and both fail (measured).
+//! - **A crash hands nothing to a crash handler that is a program, and leaves no core file.** A
+//!   program in `kernel.core_pattern` gets a crashed process whole, outside the jail, unless its
+//!   core limit is exactly 1 byte. [`bwrap_command`] gives this process that limit, soft and hard,
+//!   so bubblewrap and everything inside inherit it, and the entry sets it again before it starts
+//!   the provider (`tests/entry.rs`). It does not hold for a crash handler on a socket, which gets
+//!   the process at any limit, nor where the hard limit was 0 already and the handler is a
+//!   program: [`crashes_leave_nothing`] says whether it holds on this host now, and a jail starts
+//!   either way.
+//!   Root inside is no root outside, so nothing raises it; the filter answers `setrlimit` and
+//!   `prlimit64` of `RLIMIT_CORE` with success and changes nothing, so nothing lowers it to 0
+//!   either, after which a program would get the crash again (measured). It says success because
+//!   programs that turn their own cores off, as gpg does, end when they cannot. Reading the limit
+//!   and setting any other pass (`no_process_inside_can_change_its_core_limit` in
+//!   `tests/command.rs`; the launcher's suite crashes programs and looks in the journal).
 //! - **No further user namespace** (`userns`), so the bot cannot unmount or remount its way
 //!   around a read-only bind.
 //! - **Only the named environment** (`env-secret`), checked in its own environment and in every
@@ -143,9 +157,15 @@
 //!   with [`ProjectSource::Folder`] a jailed bot whose project host tools touch is not
 //!   contained. Other files that make host tools run programs, such as `.envrc`, `.vscode/` or
 //!   an engine's own project settings, stay writable unless the filter protects them.
-//! - **The system call filter covers only the keyrings.** It refuses the calls above, and
-//!   `io_uring` with them. Every other call, socket family and `ioctl` is allowed, so the rest of
-//!   the kernel interface is reachable from inside, and a kernel bug is an escape.
+//! - **The system call filter covers only the keyrings and the core limit.** It refuses the calls
+//!   above, and `io_uring` with them. Every other call, socket family and `ioctl` is allowed, so
+//!   the rest of the kernel interface is reachable from inside, and a kernel bug is an escape.
+//! - **What a crashed program is called gets out.** The kernel notes a crash in its own log with
+//!   the process's ID and 15 bytes of the program's name, and nothing of its environment. The bot
+//!   chooses the name, whatever the core limit: it can write what it knows there in pieces. Who
+//!   reads the kernel's log reads it, the journal too where it keeps that log. A crash by a bad
+//!   memory access adds the name of the mapped file, and a host that audits adds the program's path
+//!   (both read in the kernel's source, not run).
 //! - **The host is not anonymous.** The kernel's command line, version and boot ID are
 //!   readable inside, and so is `/proc/self/mountinfo`, which shows for each bind the source's
 //!   device, filesystem and path within that filesystem: the project's host source shows as
@@ -197,6 +217,9 @@
 //!   descriptor that holds no filter.
 //! - Read bubblewrap's standard error: a bubblewrap that fails before the entry starts says why
 //!   there, as `bwrap: ...`.
+//! - Expect its own core limit at 1 byte once it built a command, or at 0 if its hard limit was:
+//!   [`bwrap_command`] sets it. A caller that holds a secret before that calls [`lower_core_limit`]
+//!   first, and one that gives the jail a secret asks [`crashes_leave_nothing`] before each.
 //! - Put no secret in [`Spec::args`] or [`Spec::program`]: they stay on bubblewrap's command
 //!   line, which any host process can read unless `/proc` hides it. Values go in [`Spec::env`].
 //! - Leave open only what bubblewrap may hold. Descriptors the launcher does not mark
@@ -221,6 +244,7 @@
 
 mod argv;
 mod command;
+mod core_limit;
 mod entry;
 mod error;
 mod filter;
@@ -232,6 +256,7 @@ mod test_support;
 
 pub use argv::HOSTNAME;
 pub use command::{JailCommand, bwrap_command};
+pub use core_limit::{crashes_leave_nothing, lower_core_limit};
 pub use entry::{ENTRY_FAILED, Entry, MAX_CONNECTIONS, PORT_ENV};
 pub use error::JailError;
 pub use paths::{canonical, lexically_normal};

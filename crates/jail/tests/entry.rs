@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use jail::{MAX_CONNECTIONS, PORT_ENV};
 
+const ENTRY: &str = env!("CARGO_BIN_EXE_jail-entry");
+
 /// A temporary folder with an exit socket, removed with everything in it on drop.
 struct Lab {
     root: PathBuf,
@@ -47,7 +49,12 @@ impl Lab {
     /// Starts the entry with a shell script as the provider. The script gets the port file as
     /// `$1` and the entry's standard input.
     fn start(&mut self, script: &str) -> usize {
-        let child = Command::new(env!("CARGO_BIN_EXE_jail-entry"))
+        self.start_as(Command::new(ENTRY), script)
+    }
+
+    /// The same, with `entry` as the command that becomes the entry.
+    fn start_as(&mut self, mut entry: Command, script: &str) -> usize {
+        let child = entry
             .arg(self.socket())
             .arg("0")
             .args(["/bin/sh", "-c", script, "provider"])
@@ -451,4 +458,21 @@ fn the_entry_adopts_and_reaps_what_the_provider_leaves_behind() {
     assert_ne!(state, Some("Z"), "the entry left the orphan a zombie");
     drop(lab.entry(entry).stdin.take());
     assert_eq!(lab.exit_code(entry, Duration::from_secs(10)), 7);
+}
+
+/// The entry sets the limit itself, whatever starts it: nothing but the entry does here. One whose
+/// hard limit is 0 already keeps it and goes on.
+#[test]
+fn the_provider_starts_with_the_core_limit_lowered() {
+    for (given, core) in [("2:3", "1 1"), ("0:0", "0 0")] {
+        let mut lab = Lab::new();
+        let _echo = echo(&lab.socket());
+        let mut entry = Command::new("/usr/bin/prlimit");
+        entry.arg(format!("--core={given}")).arg(ENTRY);
+        let script = r#"grep '^Max core' /proc/self/limits | tr -s ' ' >"$1.limit""#;
+        let index = lab.start_as(entry, script);
+        assert_eq!(lab.exit_code(index, Duration::from_secs(10)), 0, "{given}");
+        let seen = std::fs::read_to_string(lab.root.join("port.limit")).expect("a limit");
+        assert_eq!(seen.trim(), format!("Max core file size {core} bytes"));
+    }
 }

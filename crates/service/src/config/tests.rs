@@ -794,15 +794,122 @@ fn the_service_reads_every_field_of_the_launchers_settings() {
     assert_eq!(tools, fields::<launch::settings::Tools>());
 }
 
+/// A made-up login in `folder`, made private.
+fn sign_in(folder: &Path) -> PathBuf {
+    private(folder);
+    let login = folder.join(claude_login::FILE);
+    std::fs::write(&login, r#"{"claudeAiOauth":{"accessToken":"made-up"}}"#).unwrap();
+    std::fs::set_permissions(&login, PermissionsExt::from_mode(0o600)).unwrap();
+    login
+}
+
+/// The owner's login goes to the model API or stays on this machine: with one bot on it, another
+/// origin refuses the file.
+#[test]
+fn a_bot_on_the_login_and_another_origin_stop_the_node() {
+    let lab = Lab::new();
+    sign_in(&lab.root.join("home/.claude"));
+    let mut a = lab.bot("a");
+    a["model_credential"] = json!(CLAUDE_LOGIN);
+    let mut file = lab.file(vec![lab.bot("b"), a]);
+    lab.load(&file).expect("a loopback origin");
+    file["upstream"]["origin"] = json!("https://api.anthropic.com");
+    lab.load(&file).expect("the model API");
+    file["upstream"]["origin"] = json!("https://gateway.example");
+    let said = error(lab.load(&file));
+    for word in ["bot a", CLAUDE_LOGIN, "https://api.anthropic.com"] {
+        assert!(said.contains(word), "{word}: {said}");
+    }
+    file["bots"] = json!([lab.bot("b")]);
+    lab.load(&file).expect("no bot on the login");
+}
+
+/// A bot that is shown the owner's login could read all of it, the refresh token too, whatever
+/// pays for its own calls. The bot is refused, by its home's login or by another bot's. A folder
+/// beside the login may be shown.
+#[test]
+fn a_bot_shown_a_claude_login_is_refused() {
+    let lab = Lab::new();
+    let home = lab.root.join("home/.claude");
+    std::fs::create_dir_all(home.join("skills")).unwrap();
+    let work = lab.root.join("work-account");
+    let refused = |a: &Value, b: &Value| {
+        let config = lab.load(&lab.file(vec![a.clone(), b.clone()])).unwrap();
+        let said: Vec<(String, String)> = config
+            .refused
+            .into_iter()
+            .map(|r| (r.bot, r.reason))
+            .collect();
+        said
+    };
+    let shows = |path: &Path| {
+        let mut b = lab.bot("b");
+        b["launch"]["read_only"] = json!([path]);
+        b
+    };
+    let plain = lab.bot("a");
+    let (home_login, work_login) = (sign_in(&home), sign_in(&work));
+    for shown in [&home, &home_login] {
+        let said = refused(&plain, &shows(shown));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].0 == "b" && said[0].1.contains("a Claude Code login"),
+            "{said:?}"
+        );
+        assert!(said[0].1.contains("a folder below it"), "{said:?}");
+    }
+    assert_eq!(refused(&plain, &shows(&home.join("skills"))), []);
+    // Nothing names the other folder as a login until a bot does.
+    assert_eq!(refused(&plain, &shows(&work)), []);
+    let mut a = plain.clone();
+    a["model_credential"] = json!(CLAUDE_LOGIN);
+    a["claude_config_dir"] = json!(work);
+    assert_eq!(refused(&a, &lab.bot("b")), []);
+    for shown in [&work, &work_login] {
+        let mut bots: Vec<String> = refused(&a, &shows(shown))
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
+        bots.sort_unstable();
+        assert_eq!(bots, ["a", "b"], "{}", shown.display());
+    }
+}
+
+/// Not only a read-only path shows a login: each place the bot writes in is judged too.
+#[test]
+fn a_login_in_a_place_the_bot_writes_is_refused() {
+    let lab = Lab::new();
+    let work = lab.root.join("work-account");
+    sign_in(&work);
+    let mut a = lab.bot("a");
+    a["model_credential"] = json!(CLAUDE_LOGIN);
+    a["claude_config_dir"] = json!(work);
+    for (field, name) in [("project", "project"), ("state", "state folder")] {
+        let mut b = lab.bot("b");
+        b["launch"][field] = json!(work);
+        let config = lab.load(&lab.file(vec![a.clone(), b])).unwrap();
+        let said = |bot: &str| {
+            let refused = config.refused.iter().find(|r| r.bot == bot);
+            refused.map(|r| r.reason.clone()).unwrap_or_default()
+        };
+        let why = said("b");
+        assert!(
+            why.starts_with(&format!("its {name} ")) && why.contains("a Claude Code login"),
+            "{field}: {why}"
+        );
+    }
+}
+
 /// The settings the service writes carry every field of the launcher's settings, each from the
-/// checked value, when the owner sets every optional one; and the launcher's own checks of the
-/// settings, `protect` among them, pass.
+/// checked value, when the owner sets every optional one, the login's aside for a bot that is not
+/// on it; and the launcher's own checks of the settings, `protect` among them, pass.
 #[test]
 fn the_written_settings_carry_every_field_checked() {
     let lab = Lab::new();
     let mut a = lab.bot("a");
     let shown = lab.root.join("shown");
     std::fs::create_dir(&shown).unwrap();
+    let login = sign_in(&lab.root.join("home/.claude"));
     a["launch"]["inside"] = json!("/work/a");
     a["launch"]["read_only"] = json!([shown]);
     a["launch"]["env"] = json!([["TZ", "UTC"]]);
@@ -810,17 +917,23 @@ fn the_written_settings_carry_every_field_checked() {
     a["launch"]["path"] = json!(["/usr/bin", "/bin"]);
     a["launch"]["label"] = json!("lab-a");
     a["launch"]["tools"]["fusermount"] = json!("/usr/bin/true");
-    let config = lab.load(&lab.file(vec![a])).unwrap();
-    let bot = &config.bots[0];
-    let written = crate::bot::written(&bot.launch, &bot.socket_dir);
-    let mut keys: Vec<&str> = written
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    keys.sort_unstable();
-    assert_eq!(keys, fields::<launch::settings::Settings>());
+    let written = |a: &Value| {
+        let config = lab.load(&lab.file(vec![a.clone()])).unwrap();
+        let bot = &config.bots[0];
+        crate::bot::written(&bot.launch, &bot.socket_dir, &bot.credential)
+    };
+    let keys = |written: &Value| {
+        let mut keys: Vec<String> = written.as_object().unwrap().keys().cloned().collect();
+        keys.sort_unstable();
+        keys
+    };
+    let mut every = fields::<launch::settings::Settings>();
+    let on_the_host = keys(&written(&a));
+    a["model_credential"] = json!(CLAUDE_LOGIN);
+    let written = written(&a);
+    assert_eq!(keys(&written), every);
+    every.retain(|field| *field != "claude_login");
+    assert_eq!(on_the_host, every);
     let tools: Vec<&str> = written["tools"]
         .as_object()
         .unwrap()
@@ -830,6 +943,7 @@ fn the_written_settings_carry_every_field_checked() {
     assert_eq!(tools.len(), TOOLS.len(), "{tools:?}");
     assert_eq!(written["home"], json!(lab.root.join("home")));
     assert_eq!(written["label"], json!("lab-a"));
+    assert_eq!(written["claude_login"], json!(login));
 }
 
 /// A bot's home at, below or bound from a place of any bot, its own included, refuses that bot:
@@ -1134,5 +1248,20 @@ fn a_mount_in_the_engines_base_that_touches_a_work_tree_is_found() {
     ] {
         let said = judged(&base.join(point), shown).expect_err(point);
         assert!(said.contains("a mount at"), "{point}: {said}");
+    }
+}
+
+/// A mode that is no text is not one bot's mistake: the whole file does not read.
+#[test]
+fn a_mode_that_is_not_text_refuses_the_whole_file() {
+    let lab = Lab::new();
+    for mode in [json!(1), json!(true), json!([CLAUDE_LOGIN])] {
+        let mut a = lab.bot("a");
+        a["model_credential"] = mode.clone();
+        let error = lab.load(&lab.file(vec![a, lab.bot("b")])).unwrap_err();
+        assert!(
+            error.to_string().contains("is not valid"),
+            "{mode}: {error}"
+        );
     }
 }
