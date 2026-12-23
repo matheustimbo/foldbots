@@ -1,0 +1,317 @@
+//! What is asked of the node about the bots from the app, and what it answers, over the socket
+//! [`SOCKET_NAME`].
+//!
+//! # On the wire
+//!
+//! A caller sends one line of JSON, a [`Question`], and reads one line, its [`Answer`]. It may then
+//! send the next on the same connection. It may also leave the connection open and idle: its end
+//! says that the node went. Questions of different connections are answered as they come. The node
+//! does one step at a time, in the order they reached it, and lists folders meanwhile.
+//!
+//! - A question is at most [`QUESTION_MAX`] bytes with its line end, and an answer
+//!   [`ANSWER_MAX`]. A question that is longer, or whose line does not end within
+//!   [`QUESTION_WITHIN`], closes the connection.
+//! - A line that is no question of this page is answered [`No::NotUnderstood`].
+//! - Every question is answered within [`ANSWER_WITHIN`] of its line, the wait for its turn
+//!   included.
+//! - A caller that leaves does not end what it asked for. It asks again to learn how it went.
+//!
+//! # The questions
+//!
+//! | Question | What it does | Answers besides [`Answer::No`] |
+//! |---|---|---|
+//! | [`forbid`](Question::Forbid) | Says which places of the caller's own no bot may touch | `done` |
+//! | [`list`](Question::List) | | `bots` |
+//! | [`folders`](Question::Folders) | Lists one folder of the owner's home | `folders` |
+//! | [`make`](Question::Make) | Makes a bot, starts it, and holds it | `placed` |
+//! | [`change`](Question::Change) | Changes a kept bot, and holds the change | `placed` |
+//! | [`stop`](Question::Stop) | Ends a kept bot's work. It can come back | `done` |
+//! | [`keep`](Question::Keep) | What was made or changed is for good | `done` |
+//! | [`takeBack`](Question::TakeBack) | Undoes the last `make`, `change` or `stop` | `done` |
+//! | [`forget`](Question::Forget) | Removes a stopped bot for good, and not the folder it worked in | `done` |
+//!
+//! Each names the bot and its generation, and is safe to repeat: what is done already is answered as
+//! done. `forbid` comes first: until one came since the node started, `folders`, `make` and `change`
+//! are answered [`No::ForbidFirst`].
+//!
+//! # What a step does in each state
+//!
+//! | The node has the bot | `make` | `keep` | `takeBack` | `stop` | `change` | `forget` |
+//! |---|---|---|---|---|---|---|
+//! | Not at all | `held` | `noSuchBot` | done | `noSuchBot` | `noSuchBot` | done |
+//! | `held` | done | `kept` | goes | refused | refused | refused |
+//! | `kept` | done if it runs, else refused | done | done, **and it stays** | `leaving` | `changing` | refused |
+//! | `changing` | refused | `kept`, as changed | `kept`, as before | refused | refused, but the same change is done | refused |
+//! | `leaving` | refused | refused | `kept` | done | refused | goes |
+//! | `forgetting` | refused | refused | refused | done | refused | goes |
+//! | `undoing` | refused | refused | goes | refused | refused | refused |
+//!
+//! "Refused" is [`No::InState`] with that state, and the bot stays as it is. For a `kept` bot that
+//! does not run, `list` says why. What the node has begun to remove (`forgetting`, `undoing`) it
+//! goes on with by itself.
+//!
+//! # What no answer holds
+//!
+//! No real path of the computer, no credential, and no words of the node's: a refusal is one of
+//! [`No`], and the sentence that names places is on the node's own terminal. A folder is named from
+//! the owner's home on, with `/` between: `Projetos/cartazes`.
+
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// The socket's file name, in the folder `node` of the node's home for the bots from the app.
+pub const SOCKET_NAME: &str = "bots.sock";
+
+/// The most bytes of a question's line.
+pub const QUESTION_MAX: usize = 64 * 1024;
+
+/// The most bytes of an answer's line.
+pub const ANSWER_MAX: usize = 1024 * 1024;
+
+/// How long the line of a question may take, from its first byte.
+pub const QUESTION_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long the node takes to answer, at most.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(18);
+
+/// The most folders in one answer.
+pub const FOLDERS_MAX: usize = 96;
+
+/// The most characters of a folder's path from the home on.
+pub const FOLDER_PATH_MAX: usize = 1024;
+
+/// The most places one [`Question::Forbid`] names.
+pub const FORBIDDEN_MAX: usize = 16;
+
+/// What the node is asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ask", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Question {
+    /// Absolute paths of the caller's own that no bot may work in, below or above. It only
+    /// forbids: they join those told before, and none is ever taken off while the node runs. A bot
+    /// from the app that works in one stops running, and stays. With nothing to forbid, the list is
+    /// empty.
+    Forbid {
+        places: Vec<String>,
+    },
+    List,
+    /// The folders inside `path`, or of the home itself without one, after the name `after`.
+    Folders {
+        path: Option<String>,
+        after: Option<String>,
+    },
+    Make {
+        #[serde(flatten)]
+        at: BotAt,
+        folder: Choice,
+        publishes: Publishes,
+    },
+    /// What is absent stays as it is. No node changes a folder yet: it answers [`No::NotOffered`].
+    Change {
+        #[serde(flatten)]
+        at: BotAt,
+        folder: Option<Choice>,
+        publishes: Option<Publishes>,
+    },
+    Stop(BotAt),
+    Keep(BotAt),
+    TakeBack(BotAt),
+    Forget(BotAt),
+}
+
+/// A bot, and which of its places are meant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotAt {
+    /// Up to 32 lower case letters, digits, `-` and `_`.
+    pub bot: String,
+    /// 1 to 9999.
+    pub generation: u32,
+}
+
+/// Where a bot is to work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Choice {
+    /// A new, empty folder in the owner's `FoldBots`, named after `name`: in lower case, without
+    /// accents, and with a number when there is one of that name.
+    Fresh { name: String },
+    /// A new, empty folder. It must not be there, and the one that is to hold it must.
+    Make { path: String },
+    /// A folder that is there.
+    Use { path: String },
+}
+
+/// The owner's choice of what one bot may publish.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Publishes {
+    AsksAlways,
+    AsksToSend,
+    OnItsOwn,
+}
+
+/// What the node answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "camelCase")]
+pub enum Answer {
+    Done,
+    /// Every bot from the app.
+    Bots {
+        bots: Vec<Standing>,
+    },
+    /// Sorted by name, letter case set aside, with `FoldBots` first in the home. `more` when others
+    /// follow the last one.
+    Folders {
+        folders: Vec<Folder>,
+        more: bool,
+    },
+    Placed(Placed),
+    No {
+        why: No,
+    },
+}
+
+/// Where a bot works, for the owner to be told of a folder that was there before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placed {
+    /// From the home on. Its last name is the one a notice shows.
+    pub folder: String,
+    /// It was there before the bot, with whatever is in it.
+    pub existed: bool,
+    /// It is a git project.
+    pub git: bool,
+}
+
+/// One bot from the app, as the node has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Standing {
+    pub bot: String,
+    /// Absent when the node cannot read its record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<Recorded>,
+    /// Why it does not run. Absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stands: Option<No>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recorded {
+    pub generation: u32,
+    pub state: State,
+    /// Absent when it is in no folder of the home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    pub publishes: Publishes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum State {
+    /// Made, and not kept yet.
+    Held,
+    /// For good.
+    Kept,
+    /// Changed, and not kept yet.
+    Changing,
+    /// Stopped. It can come back.
+    Leaving,
+    /// Being removed for good.
+    Forgetting,
+    /// Its making is being undone.
+    Undoing,
+}
+
+/// One folder in a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub name: String,
+    #[serde(flatten)]
+    pub is: FolderIs,
+    /// It is a git project.
+    pub git: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum FolderIs {
+    /// It can be opened, and chosen for a bot.
+    Free,
+    /// It can be opened and not chosen: a bot works inside it.
+    HoldsBot,
+    /// It can be opened and not chosen, for any other reason.
+    OpenOnly,
+    /// `bot` works in it. It can be neither opened nor chosen.
+    TakenByBot { bot: String },
+}
+
+/// Why the node did not do what it was asked. Nothing changed, unless the variant says so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "no", rename_all = "camelCase")]
+pub enum No {
+    /// The line is no question the node knows, or names a bot, a generation or a place that cannot
+    /// be.
+    NotUnderstood,
+    /// The node takes no bot from the app.
+    NoApp,
+    /// The caller has not said yet which places are its own.
+    ForbidFirst,
+    /// The node cannot do that yet.
+    NotOffered,
+    /// The node has no such bot.
+    NoSuchBot,
+    /// The owner's own file has a bot of this name, and that one stays.
+    InFile,
+    /// It cannot read the bot's record.
+    Unreadable,
+    /// It has the bot in this other generation.
+    OtherGeneration { generation: u32 },
+    /// `make` for a bot that is there with another folder or publishing rule.
+    OtherSettings,
+    /// It has the bot in this state, and the step does not follow from there.
+    InState { state: State },
+    /// The folder will not do. `bot` is the one in the way, with
+    /// [`TakenByBot`](FolderProblem::TakenByBot).
+    Folder {
+        problem: FolderProblem,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bot: Option<String>,
+    },
+    /// The bots are on the owner's own login, and one that is may not publish by itself.
+    LoginMayNotPublish,
+    /// `takeBack` of a change from a rule the bot may no longer have. `keep` is the way out.
+    CannotGoBack,
+    /// No memory, or no open files, for one bot more.
+    Full,
+    /// It passed, or something of the computer's stands in its way, and it did not start.
+    NotStarted,
+    /// It did not end in time. A bot that was to be made is `undoing`, or gone. Anything else is as
+    /// `list` says. Ask again.
+    TooLong,
+    /// Something of it could not be removed or written yet. The bot is as `list` says. Ask again.
+    Unfinished,
+}
+
+/// Why a folder will not do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderProblem {
+    /// It is not there, or the one that is to hold it is not.
+    Missing,
+    /// It is there, and a new one was asked for.
+    Exists,
+    /// It is a folder of the first level of the home.
+    TopFolder,
+    /// A bot has it, or has one inside it or around it.
+    TakenByBot,
+    /// The node gives it to no bot. A hidden name gets this whether it is there or not.
+    NotAllowed,
+    /// It, or one around it, is another user's or can be written by one.
+    OthersCanWrite,
+    /// No bot can work in it, for any other reason.
+    CannotWork,
+}
+
+#[cfg(test)]
+mod tests;
