@@ -123,7 +123,8 @@ export const ptBR = {
       nobodyIn: "Nenhum aparelho entrou ainda?",
       nobodyNear: "Nenhum aparelho por perto?",
       hint: "No computador onde o FoldBots está instalado, rode este comando. Ele mostra um link e um código para este aparelho.",
-      line: "foldbots-central pair",
+      /** Where `docs/install.md` puts the program: no shell finds it by its name alone. */
+      line: "~/.foldbots/foldbots-central pair",
       copied: "Comando copiado",
     },
   },

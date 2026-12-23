@@ -16,7 +16,7 @@ import { isolate } from "./text.tsx";
 const KEY = "k".repeat(22);
 const NAME = "Chrome no Android";
 const TRAIL = "Ajustes › Aparelhos › Adicionar aparelho";
-const COMMAND = "foldbots-central pair";
+const COMMAND = "~/.foldbots/foldbots-central pair";
 const LOST = "A mensagem que você ainda não tinha enviado se perdeu.";
 
 const clients: FoldClient[] = [];

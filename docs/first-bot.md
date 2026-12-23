@@ -123,7 +123,7 @@ If the link was used or is too old, the page says so after you press `Entrar`. M
 scripts/first-bot.sh link
 ```
 
-The page then also names two other ways to a new link: `Adicionar aparelho`, on a device that is in, and the command `foldbots-central pair`. In this test, use the line above instead.
+The page then also names two other ways to a new link: `Adicionar aparelho`, on a device that is in, and the command `~/.foldbots/foldbots-central pair`. That command is for a FoldBots that was installed, and never finds this test. Here, use the line above instead.
 
 **If you let a second device in**, the first one shows a strip with its name, such as `Chrome no Android entrou`, and two buttons:
 

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request as ask } from "node:http";
 import { connect, createServer as createTcpServer } from "node:net";
 import { extname, join } from "node:path";
@@ -121,6 +121,9 @@ class Service {
     this.store = join(this.folder, "store", "central.db");
     this.settings = { store: this.store, listen: "127.0.0.1:0", web, space: "Casa", machine: "torre" };
     mkdirSync(this.folder, { mode: 0o700 });
+    // The owner's home, with the program where `docs/install.md` puts it.
+    mkdirSync(join(this.folder, ".foldbots"), { mode: 0o700 });
+    symlinkSync(binary, join(this.folder, ".foldbots", "foldbots-central"));
     this.configure({});
   }
 
@@ -131,7 +134,7 @@ class Service {
   }
 
   async start() {
-    this.child = spawn(binary, ["--config", this.config, ...this.args], { env: {}, stdio: ["ignore", "pipe", "inherit"] });
+    this.child = spawn(binary, ["--config", this.config, ...this.args], { env: { HOME: this.folder }, stdio: ["ignore", "pipe", "inherit"] });
     this.ended = once(this.child, "exit");
     stops.push(() => this.end("SIGKILL"));
     const lines = createInterface({ input: this.child.stdout });
@@ -146,7 +149,11 @@ class Service {
 
   /** One of the commands of the computer, as the owner gives it: what starts the service, with more words at the end. */
   #command(...words) {
-    const child = spawn(binary, ["--config", this.config, ...words], { env: {}, stdio: ["ignore", "pipe", "inherit"] });
+    return this.#spawn(binary, ["--config", this.config, ...words]);
+  }
+
+  #spawn(program, args) {
+    const child = spawn(program, args, { env: { HOME: this.folder, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "inherit"] });
     stops.push(() => child.kill("SIGKILL"));
     return child;
   }
@@ -161,9 +168,12 @@ class Service {
     return said;
   }
 
-  /** The code of a new link, and the link for another device when there is one. `used` ends when a device got in with it. */
-  async link() {
-    const child = this.#command("pair");
+  /**
+   * The code of a new link, and the link for another device when there is one. `used` ends when a device got in with it.
+   * With `typed`, the link is of that line, typed in the owner's shell.
+   */
+  async link(typed) {
+    const child = typed === undefined ? this.#command("pair") : this.#spawn("/bin/sh", ["-c", typed]);
     const used = once(child, "exit").then(([code]) => assert.equal(code, 0, "pair"));
     used.catch(() => {}); // a link that no one uses is no failure
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -1250,10 +1260,10 @@ const flows = {
     await wait(1000); // longer than the second press has to wait
     await page.getByRole("button", { name: "Confirmar: remover este aparelho" }).click();
     await page.getByText("Para voltar, rode este comando no computador onde o FoldBots está instalado.").waitFor();
-    await page.getByText("foldbots-central pair", { exact: true }).waitFor();
+    const told = await page.locator(".copy-box code").innerText();
     assert.doesNotMatch(await page.content(), /outros aparelhos|que já entrou|Nenhum aparelho/);
     assert.deepEqual(await service.devices(), []);
-    await letIn(page);
+    await letIn(page, origin, told);
     await page.reload();
     await page.locator(".app").waitFor();
   },
@@ -1579,8 +1589,8 @@ async function run(browser, name, flow, folder) {
   };
   const origin = `http://127.0.0.1:${wire.port}`;
   /** Authorises the browser of `page`, as the owner does: the computer's command, and its link in another tab. */
-  const letIn = async (page, at = origin) => {
-    const { code, used } = await service.link();
+  const letIn = async (page, at = origin, typed = undefined) => {
+    const { code, used } = await service.link(typed);
     const tab = refusable(await newPage(page.context()));
     await tab.goto(`${at}/pair#${code}`);
     await getIn(tab);
