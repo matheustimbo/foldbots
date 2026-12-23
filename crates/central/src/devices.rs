@@ -82,8 +82,7 @@ pub(crate) fn list(tx: &Tx<'_>) -> Sql<List<Device, DEVICES_MAX>> {
                 way: named(&r.get::<_, String>("way")?)?,
                 noticed: r.get("noticed")?,
                 added_by: r.get::<_, Option<String>>("added_by")?.map(ClientId),
-                // Not kept, and absent says so.
-                author_removed: None,
+                author_removed: r.get("author_removed")?,
             })
         })?
         .collect::<Sql<Vec<_>>>()?;
@@ -297,8 +296,9 @@ pub(crate) fn pair(
         tx.sql
             .execute("DELETE FROM devices WHERE client_id = ?1", [&client.0])?;
         tx.sql.execute(
-            "INSERT INTO devices (client_id, name, token, added_at, seen_at, seen, way, noticed, added_by)
-             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO devices
+               (client_id, name, token, added_at, seen_at, seen, way, noticed, added_by, author_removed)
+             VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, FALSE)",
             params![
                 client.0,
                 asks.name.as_str(),
@@ -324,12 +324,13 @@ pub(crate) fn pair(
 }
 
 /// Takes these devices out of the list, and no other. What each let in stays, and passes to its own
-/// author, so the list never names an author it does not have.
+/// author, so the list never names an author it does not have. Each says from then on that its own left.
 fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> Sql<()> {
     settle(tx, limits)?;
     for ClientId(client) in devices {
         tx.sql.execute(
-            "UPDATE devices SET added_by = (SELECT added_by FROM devices WHERE client_id = ?1)
+            "UPDATE devices SET author_removed = TRUE,
+               added_by = (SELECT added_by FROM devices WHERE client_id = ?1)
              WHERE added_by = ?1",
             [client],
         )?;

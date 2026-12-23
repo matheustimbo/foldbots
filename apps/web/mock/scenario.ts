@@ -28,7 +28,7 @@ import { OWNER, type MockSeed } from "./service.ts";
  * hostile text. `pair`: one bot with two requests, one above the other. `busy`: many conversations of
  * every kind, bots with a job, channels of two to six bots, one question with a recommended answer.
  */
-export const scenarioNames = ["away", "ordinary", "requests", "hostile", "pair", "busy"] as const;
+export const scenarioNames = ["away", "ordinary", "requests", "hostile", "pair", "busy", "empty"] as const;
 export type ScenarioName = (typeof scenarioNames)[number];
 
 export const BENTO = BotId("bot-bento");
@@ -112,6 +112,8 @@ export function scenario(name: ScenarioName, now: Date = new Date()): MockSeed {
       return hostile(at);
     case "busy":
       return busy(at);
+    case "empty":
+      return { space: { name: "Lume" }, bots: [], channels: [], messages: [], requests: [], away: null, hadBots: false, replies };
     case "pair": {
       const seed = returnHome(true, at);
       const second = request(SECOND, BENTO, at(3), { kind: "runCommand", command: CommandLine("git push --tags"), directory: null, destination: [] }, { summary: ClaimedSummary("Posso enviar as tags?") });
@@ -431,5 +433,6 @@ function busy(at: Ago): MockSeed {
     ],
     away: null,
     replies,
+    folders: { [PIPA]: "Projetos/convites-da-mostra", [IRIS]: "Documentos/Textos das salas", [VEGA]: "Projetos/legendas", [JADE]: "Documentos/Exposição de inverno/Áudios da visita" },
   };
 }

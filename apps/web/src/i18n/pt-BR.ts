@@ -1,4 +1,4 @@
-import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReason, RequestAnswer, RequestKind } from "@foldbots/client-contract";
+import type { AwayKind, BotActivity, CommandRejection, EntryRefusal, FailureReason, FolderProblem, RequestAnswer, RequestKind } from "@foldbots/client-contract";
 
 const plural = (n: number, one: string, other: string) => (n === 1 ? one : other);
 const count = (n: number, one: string, other: string) => `${n} ${plural(n, one, other)}`;
@@ -282,6 +282,7 @@ export const ptBR = {
     onDay: (day: string) => `em\u00a0${day}`,
     onDate: (date: string) => `Em ${date}`,
     atClock: (time: string) => `Às ${time}`,
+    dayAt: (day: string, time: string) => `${day} às ${time}`,
     hour: (hour: string) => `${Number(hour)}h`,
   },
   names: {
@@ -299,8 +300,293 @@ export const ptBR = {
     waiting: (n: number) => `${n} ${plural(n, "precisa", "precisam")} de você`,
     notYet: (place: string) => `${place}: ainda não existe nesta versão.`,
   },
+  /** The plus button, and what it opens. */
+  create: {
+    label: "Criar",
+    open: "Novo pedido, bot ou canal",
+    close: "Fechar",
+    request: { name: "Novo pedido", says: "Para um bot ou um canal" },
+    bot: { name: "Novo bot", says: "Um nome e uma função bastam" },
+    channel: { name: "Novo canal", says: "Uma conversa com vários bots" },
+  },
+  /** A bot the owner makes. A `name` arrives isolated, and is absent while there is none or it is too long for a sentence. */
+  newBot: {
+    title: "Novo bot",
+    firstTitle: "Seu primeiro bot",
+    back: "Voltar",
+    making: "Criando",
+    kept: "O que você preencheu ficou guardado.",
+    resumed: "Continuando de onde você parou.",
+    dropped: "Pronto, do começo.",
+    othersAreTold: "Seus outros aparelhos vão mostrar um aviso sobre esta pasta.",
+    ideas: "Ideias",
+    /** The home of who never had a bot. */
+    first: {
+      head: "Primeiro bot",
+      says: "Este vai ser o seu primeiro bot.",
+      what: "Um bot trabalha no seu computador enquanto você faz outra coisa. Você pede por aqui, e a resposta chega aqui.",
+      start: "Escolher o rosto",
+      noneYet: "Nenhum bot ainda.",
+      waits: (name: string | null) => `${name ?? "Seu primeiro bot"} está esperando você.`,
+      missing: (things: string, n: number) => `${plural(n, "Falta", "Faltam")} ${things}. O que você respondeu está guardado.`,
+      onlyToCheck: "Só falta conferir e criar.",
+      goOn: "Continuar",
+      again: "Começar de novo",
+    },
+    /** The home with no bot yet, while one is being made. */
+    onItsWay: { head: "Criando o bot", says: (name: string | null) => `${name ?? "O bot"} está sendo criado.`, what: "Isso pode levar um momento. Quando terminar, o bot aparece aqui.", follow: "Acompanhar" },
+    /** The home of an owner who had a bot, and has none now. */
+    emptySpace: { head: "Novo bot", says: "Este espaço está vazio.", what: "Um nome e uma função bastam.", start: "Criar um bot" },
+    /** Each question of the first bot, and what stands under it. */
+    look: {
+      asks: "Que rosto o bot vai ter?",
+      hint: "É por ele que você acha o bot nas listas. Mude o que quiser, ou siga assim.",
+      asksAgain: (name: string | null) => `Este é o rosto ${name === null ? "do bot" : `de ${name}`}.`,
+      hintAgain: "Mude o que quiser, ou siga assim.",
+      draw: "Sortear",
+      more: "Olhos e temperamento",
+      change: "Mudar o rosto",
+    },
+    name: { asks: "Que nome o bot vai ter?", hint: "É assim que você vai chamar por ele nas conversas.", ideas: ["Nuno", "Mel", "Zeca", "Lina"], other: "Outro nome", label: "Nome" },
+    job: {
+      asks: (name: string | null) => `O que ${name ?? "este bot"} vai fazer?`,
+      hint: "Escolha uma ideia, ou escreva a sua em uma ou duas palavras.",
+      other: "Outra coisa",
+      label: "Função",
+      /** `does` goes to the service as what the bot is for, in the words the owner saw. `requests` are the first ones to make. */
+      ideas: [
+        { name: "Textos", does: "Escreve, revisa e resume.", requests: ["Escreva um convite para um almoço", "Faça um modelo de carta", "Resuma um texto que eu vou colar"] },
+        { name: "Contas", does: "Soma gastos, monta planilhas e organiza recibos.", requests: ["Monte uma planilha de gastos do mês", "Faça um modelo de recibo", "Some os valores que eu vou mandar"] },
+        { name: "Site", does: "Cria páginas e cuida delas.", requests: ["Crie uma página com o meu contato", "Faça uma página de convite", "Diga o que um site precisa ter"] },
+        { name: "Agenda", does: "Organiza datas, prazos e listas.", requests: ["Monte uma lista para a semana", "Planeje uma festa para 20 pessoas", "Faça uma lista de compras"] },
+        { name: "Fotos", does: "Separa, renomeia e organiza imagens.", requests: ["Crie uma pasta para cada mês", "Diga como organizar minhas fotos", "Sugira nomes para os arquivos"] },
+        { name: "Pesquisa", does: "Procura, compara e resume.", requests: ["Compare três jeitos de guardar fotos", "Resuma uma página que eu vou mandar", "Monte um roteiro de três dias"] },
+      ],
+    },
+    folder: {
+      asks: (name: string | null) => `Onde ${name ?? "o bot"} vai trabalhar?`,
+      hint: "Cada bot tem uma pasta no seu computador. O trabalho fica guardado nela.",
+      fresh: "Em uma pasta nova",
+      existing: "Em uma que já existe",
+      existingHint: "Melhor se os arquivos já estão no computador.",
+      choose: "Escolher a pasta",
+      label: "Pasta",
+      chosen: (path: string) => `Pasta: ${path}`,
+      notNamed: "Uma pasta nova",
+      useFresh: "Usar uma pasta nova",
+      touches: "O bot vai mexer direto nos arquivos desta pasta.",
+      noWayBack: "O que ele mudar ou apagar não volta sozinho. Guarde uma cópia.",
+      git: "Esta pasta é um projeto com git. Antes de usar o git nela, veja o que o bot mudou.",
+    },
+    rest: {
+      asks: (name: string | null) => `${name ?? "O bot"} já pode começar.`,
+      hint: "Isto já vem escolhido. Mude agora, ou depois, no lápis da conversa.",
+      make: (name: string | null) => `Criar ${name ?? "o bot"}`,
+    },
+    goOn: "Continuar",
+    make: "Criar bot",
+    again: "Tentar de novo",
+    answered: "O que você já respondeu",
+    change: "Mudar",
+    then: (things: string) => `Depois: ${things}.`,
+    thenOnlyCheck: "Depois é só conferir e criar.",
+    /** Inside a sentence, as what is still to come or missing. */
+    things: { look: "o rosto", name: "o nome", job: "a função", folder: "a pasta" },
+    parts: { look: "Rosto", name: "Nome", job: "Função", folder: "Pasta" },
+    missing: (things: string, n: number) => `${plural(n, "Falta", "Faltam")} ${things}.`,
+    list: (things: readonly string[]) => (things.length < 2 ? things.join("") : `${things.slice(0, -1).join(", ")} e ${things.at(-1) ?? ""}`),
+    counted: (n: number, max: number) => `${n} de ${max}`,
+    wrong: {
+      name: { first: "Escolha uma ideia ou escreva um nome.", quick: "Escreva um nome." },
+      job: { first: "Escolha uma ideia ou escreva a sua.", quick: "Escreva a função em uma ou duas palavras." },
+      folder: "Escolha a pasta do bot.",
+      taken: {
+        bot: (name: string) => `Já existe um bot chamado ${name}. Escolha outro nome.`,
+        channel: (name: string) => `Já existe um canal chamado ${name}. Escolha outro nome.`,
+        space: (name: string) => `Já existe um espaço chamado ${name}. Escolha outro nome.`,
+      },
+    },
+    /** The service made no bot. `why`: what stopped it. */
+    failed: {
+      noContact: { first: "O computador não respondeu.", quick: "O computador do FoldBots não respondeu." },
+      noRoom: "Não há lugar para mais um bot.",
+      notOffered: "Este serviço não cria mais um bot assim.",
+      noSpace: "O espaço deste bot não existe mais.",
+      /** Where no other folder can be chosen: the new one has the name of what the bot does. */
+      onlyFolder: "Um bot não pode começar nesta pasta agora. Com outra função, a pasta é outra.",
+      kept: { first: "O bot não foi criado, e suas respostas continuam aqui.", quick: "O bot não foi criado. O que você preencheu continua aqui." },
+      keptToo: "O bot não foi criado, e o que você preencheu continua aqui.",
+      isItOn: { first: "Veja se o computador está ligado.", quick: "Veja se o computador está ligado e tente de novo." },
+      full: "Feche programas no computador ou remova um bot que você não usa. Depois, tente de novo.",
+      noRoomDo: "Remova um que você não usa mais para dar lugar a outro.",
+    },
+    limit: {
+      head: "Sem lugar",
+      bots: { says: "Já são 50 bots, o máximo.", what: "Contam os de todos os espaços. Remova um que você não usa mais para dar lugar a outro. A conversa fica, só para leitura.", go: "Ver os bots" },
+      conversations: { says: "Bots e canais já somam 100, o máximo.", what: "Contam os de todos os espaços. Remova um bot ou apague um canal que você não usa mais.", go: "Ver o início" },
+    },
+    /** Its conversation, with nothing in it yet. */
+    arrived: {
+      says: (name: string) => `${name} chegou.`,
+      hint: "Peça uma coisa pequena, para ver como funciona.",
+      ideas: "Ideias de primeiro pedido",
+      requests: ["Diga como você pode me ajudar", "Faça uma lista do que você precisa", "Sugira por onde começar"],
+      whatIsThere: "Conte o que há nesta pasta",
+      /** Its folder and a full stop come after it, and then `askFirst`. */
+      worksIn: (name: string) => `${name} trabalha em`,
+      askFirst: "Peça a primeira coisa.",
+      canLeave: "Pode sair daqui. O trabalho continua no computador, e a resposta chega nesta conversa.",
+    },
+  },
+  face: {
+    title: "Rosto",
+    done: "Pronto",
+    parts: "Partes do rosto",
+    tempers: { calm: "Mexe pouco", shy: "Desvia o olhar", lively: "Pula mais", curious: "Olha o que você escreve" },
+    /** "Menta, curioso". */
+    both: (paint: string, temper: string) => `${paint}, ${temper.toLowerCase()}`,
+  },
+  /** How a bot works. */
+  work: {
+    title: "Como trabalha",
+    /** "Mais forte, age direto, pergunta só para enviar". */
+    all: (strength: string, acts: string, publishes: string) => `${strength}, ${acts.toLowerCase()}, ${publishes.toLowerCase()}`,
+    strength: {
+      name: "Modelo",
+      choices: {
+        strongest: { name: "Mais forte", says: "Opus 5.6. Acerta mais em tarefas longas ou difíceis, e demora mais." },
+        fastest: { name: "Mais rápido", says: "Sonnet 5.6. Responde antes e gasta menos do seu plano." },
+      },
+      note: "Usa o Claude Code que já está neste computador, com a sua conta. Não há nada para digitar.",
+      phrases: {
+        strongest: { name: "Usa o modelo mais forte", says: "Acerta mais em tarefas difíceis, e demora mais." },
+        fastest: { name: "Usa o modelo mais rápido", says: "Responde antes, e gasta menos do seu plano." },
+      },
+    },
+    acts: {
+      name: "Como age",
+      choices: {
+        directly: { name: "Age direto", says: "Muda arquivos e roda comandos na pasta, sem parar para perguntar." },
+        asksFirst: { name: "Pergunta antes", says: "Cada arquivo que muda e cada comando esperam o seu sim." },
+      },
+      locked: "Ainda não dá para escolher: o app ainda não mostra os pedidos deste bot.",
+      phrases: {
+        directly: { name: "Age direto na pasta", says: "Muda arquivos e roda comandos sem parar para perguntar." },
+        asksFirst: { name: "Pergunta antes de agir", says: "Cada mudança na pasta espera o seu sim." },
+      },
+    },
+    publishes: {
+      name: "Para publicar",
+      choices: {
+        asksAlways: { name: "Pergunta sempre", says: "Antes de guardar uma versão no seu projeto e antes de enviar para fora." },
+        asksToSend: { name: "Pergunta só para enviar", says: "Guarda versões no seu projeto. Antes de enviar ao repositório que você divide com outras pessoas, pergunta." },
+        onItsOwn: {
+          name: "Envia o que é dele",
+          says: "Envia sozinho para uma parte separada do repositório, só com o trabalho dele (um “branch”). A versão principal não muda.",
+        },
+      },
+      locked: "Não dá para escolher: este bot usa o seu acesso ao Claude e poderia publicá-lo sem você ver.",
+      phrases: {
+        asksAlways: { name: "Pergunta antes de publicar", says: "Até para guardar uma versão no seu projeto." },
+        asksToSend: { name: "Pergunta antes de enviar", says: "Só manda o trabalho para fora com o seu sim." },
+        onItsOwn: { name: "Envia o que é dele", says: "Só para uma parte separada do repositório. A versão principal não muda." },
+      },
+    },
+  },
+  folders: {
+    title: "Escolher a pasta",
+    where: "No computador do FoldBots",
+    write: "Escreva o caminho ou escolha abaixo",
+    example: "Projetos/cartazes",
+    home: "Sua pasta pessoal",
+    up: (to: string | null) => `Subir para ${to ?? "sua pasta pessoal"}`,
+    /** While the list is on its way. */
+    reading: "As pastas ficam no computador do FoldBots.",
+    openOnly: "Só para abrir",
+    holdsBot: "Um bot trabalha aqui dentro",
+    worksHere: (bot: string) => `${bot} trabalha aqui`,
+    aBotWorksHere: "Um bot trabalha aqui",
+    worksHereAlready: (bot: string) => `${bot} já trabalha nesta pasta.`,
+    aBotWorksHereAlready: "Um bot já trabalha nesta pasta.",
+    inHoldsBot: "Um bot já trabalha aqui dentro. Escolha outra pasta.",
+    inOpenOnly: "Um bot não pode trabalhar nesta pasta. Escolha uma dentro dela.",
+    make: "Criar uma pasta aqui",
+    makeName: "Nome da pasta nova",
+    makeIt: "Criar",
+    makeWritten: (name: string) => `Criar “${name}”`,
+    named: {
+      empty: "Escreva o nome da pasta.",
+      hidden: "O nome não pode começar com ponto.",
+      exists: "Já existe uma pasta com esse nome.",
+      impossible: "Uma pasta não pode ter esse nome.",
+    },
+    isNew: "Esta pasta ainda não existe. Ela será criada junto com o bot.",
+    noneInside: "Não há outras pastas aqui dentro.",
+    notShown: "Não aparecem: pastas ocultas, de programas e as que outras pessoas podem mudar.",
+    use: (name: string) => `Usar “${name}”`,
+    /** At the foot, while the open folder cannot be used. */
+    then: {
+      start: "Abra uma pasta para começar.",
+      open: "Abra a pasta em que o bot vai trabalhar.",
+      another: "Abra outra pasta.",
+      makeOrOpen: "Crie esta pasta ou abra outra.",
+      above: "Abra uma das pastas acima.",
+    },
+    noContact: { head: "Sem contato", says: "O computador não respondeu.", what: "As pastas ficam nele. Veja se está ligado e tente de novo. O que você já preencheu continua guardado.", again: "Tentar de novo" },
+    wrong: {
+      missing: "Esta pasta não existe no computador.",
+      exists: "Já existe uma pasta com esse nome.",
+      topFolder: "Escolha uma pasta dentro desta.",
+      takenByBot: "Um bot já trabalha nesta pasta. Escolha outra.",
+      notAllowed: "Um bot não pode trabalhar nesta pasta. Escolha outra.",
+      othersCanWrite: "Outras pessoas deste computador podem mudar esta pasta. Escolha outra.",
+      cannotWork: "Um bot não pode começar nesta pasta agora. Escolha outra.",
+    } satisfies Record<Known<FolderProblem>, string>,
+    takenBy: (bot: string) => `${bot} já trabalha nesta pasta. Escolha outra.`,
+  },
+  /** A device put a bot in a folder that already existed. */
+  folderNotice: {
+    label: "Bot em uma pasta sua",
+    works: (bot: string, folder: string) => `${bot} trabalha na sua pasta ${folder}`,
+    worked: (bot: string, folder: string) => `${bot} trabalhou na sua pasta ${folder}`,
+    several: (n: number) => `${n} bots trabalham em pastas suas`,
+    gone: "Já foi removido.",
+    /** This device put the same bot in a folder before, and cannot dismiss what waits behind that. */
+    onAnother: "Só outro aparelho seu pode dispensar este aviso.",
+    /** Those of the same bots that wait behind the ones shown. */
+    waiting: (n: number) => `Mais ${n} ${plural(n, "pasta", "pastas")}`,
+    /** `by`: "Às 14:20, por Telefone azul". */
+    waits: (bot: string, folder: string, by: string) => `${bot} na pasta ${folder}. ${by}.`,
+    reading: "Lendo os avisos",
+    page: {
+      back: "Voltar",
+      head: "Não foi você",
+      works: (bot: string, folder: string) => `${bot} trabalha direto na sua pasta ${folder}.`,
+      worked: (bot: string, folder: string) => `${bot} trabalhou direto na sua pasta ${folder}.`,
+      several: (n: number) => `${n} bots trabalham direto em pastas suas.`,
+      /** `when`: "hoje às 14:20". */
+      by: (device: string, when: string) => `Isso foi feito no aparelho ${device}, ${when}. Se ele não está com você, faça isto agora:`,
+      removeDevice: "Remover o aparelho",
+      stopsAtOnce: (device: string) => `${device} para de entrar na hora.`,
+      deviceLeft: (device: string) => `${device} já saiu`,
+      cannotEnter: "Ele não entra mais no FoldBots.",
+      botLeft: (bot: string) => `${bot} já saiu`,
+      stayed: "A pasta e a conversa ficaram.",
+      read: "Ler o que foi pedido",
+      readOf: (bot: string) => `Ler a conversa de ${bot}`,
+      inTalk: (bot: string) => `Na conversa de ${bot}.`,
+      look: "Olhe o que mudou na pasta antes de abrir ou rodar algo dela. O FoldBots não traz arquivos de volta: só uma cópia sua traz.",
+      stolen: "Se o aparelho foi roubado, saia da sua conta do Claude em todos os lugares e entre de novo.",
+      solved: "Já resolvi, tirar o aviso",
+      dismissed: "Aviso dispensado em todos os aparelhos.",
+      refused: "O serviço não dispensou o aviso. Ele continua aqui.",
+      noContact: "Sem conexão com o FoldBots. O aviso continua aqui.",
+    },
+  },
   home: {
     waiting: "Precisam de você",
+    /** The line of a bot nobody has written to. */
+    ready: "Pronto para o primeiro pedido.",
     noneWaiting: "Ninguém precisa de você agora.",
     working: "Trabalhando",
     talks: "Conversas",

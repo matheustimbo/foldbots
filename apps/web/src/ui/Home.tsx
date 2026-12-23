@@ -2,6 +2,7 @@
 // what a bot asks is answered in its conversation.
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { canMakeBots } from "../core/bots.ts";
 import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -13,7 +14,6 @@ import { useConfirm } from "./confirming.ts";
 import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
-import { NewRequest } from "./Places.tsx";
 import { Ring, Sign } from "./Sign.tsx";
 import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
 import { agoTime, shortTime, useNow } from "./time.ts";
@@ -36,8 +36,8 @@ const PAST_SLACK = 4;
 
 export interface HomeProps {
   state: ClientState;
-  /** The new request is at the top, not at the foot. */
-  side: boolean;
+  /** The plus button, when it is at the top. */
+  plus: ReactNode;
   /** Beside the list. Null when nothing is open there, or when there is no room for it. */
   openChannel: ChannelId | null;
   memory: HomeMemory;
@@ -45,11 +45,13 @@ export interface HomeProps {
   onOpen: (channelId: ChannelId) => void;
   /** What the app says above everything, such as a lost connection. */
   notice: ReactNode;
-  /** A device that came in, over the list. */
+  /** What another device did, over the list. */
   strip: ReactNode;
+  /** In place of the groups, while there is no bot. */
+  empty: ReactNode;
 }
 
-export function Home({ state, side, openChannel, memory, onMemory, onOpen, notice, strip }: HomeProps) {
+export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notice, strip, empty }: HomeProps) {
   const client = useClient();
   const now = useNow();
   const [query, setQuery] = useState<string | null>(null);
@@ -146,7 +148,7 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             </button>
           </search>
         )}
-        {side && <NewRequest />}
+        {plus}
       </header>
 
       {strip}
@@ -167,7 +169,8 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
           />
         )}
 
-        {all.waiting.length === 0 && wanted === "" && <p className="none-waiting fb-text-hint">{t.home.noneWaiting}</p>}
+        {empty}
+        {!empty && all.waiting.length === 0 && wanted === "" && <p className="none-waiting fb-text-hint">{t.home.noneWaiting}</p>}
         {waiting.length > 0 &&
           section(
             "waiting",
@@ -348,10 +351,10 @@ function When({ at, now, ago = false }: { at: Timestamp; now: Date; ago?: boolea
   return <time dateTime={at}>{ago ? agoTime(at, now) : shortTime(at, now)}</time>;
 }
 
-/** The newest message as the row says it: who wrote it, when that is not the row's own bot. */
+/** The newest message as the row says it: who wrote it, when that is not the row's own bot. With none yet, that the bot is ready. */
 function lastWords(state: ClientState, channel: Channel): string {
   const last = channel.lastMessage;
-  if (!last) return "";
+  if (!last) return canMakeBots(state) && directBot(state, channel) !== undefined ? t.home.ready : "";
   if (last.author.kind === "person") return last.author.personId === state.owner ? t.home.you(last.text) : last.text;
   if (directBot(state, channel) !== undefined || last.author.kind !== "bot") return last.text;
   const author = botById(state, last.author.botId);

@@ -232,6 +232,7 @@ button:disabled {
 }
 
 .app {
+  position: relative;
   height: 100dvh;
 }
 
@@ -1007,7 +1008,9 @@ button:disabled {
   color: var(--fb-talk-support);
 }
 
+/* What is only for a screen reader is placed in it, and scrolls with it. */
 .page-scroll {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 12px 0 20px;
@@ -1719,6 +1722,7 @@ button:disabled {
 
   .strip-answers {
     flex: 1 1 100%;
+    flex-wrap: wrap;
   }
 }
 

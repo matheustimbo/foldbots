@@ -9,6 +9,8 @@ import { GuardContext } from "./lock.ts";
 afterEach(() => {
   cleanup();
   fireEvent.blur(window); // a key that is held does not go on into the next test
+  // Nor does a finger that is down: one from a test whose clock was ahead would lend its time to the next one's press.
+  for (const pointerId of [0, 1, 2, 3]) window.dispatchEvent(new PointerEvent("pointercancel", { pointerId }));
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
