@@ -2,9 +2,9 @@
 //!
 //! ```text
 //! foldbots-central --config <absolute path> [--lab [--lab-kill-at <step>]]
-//! foldbots-central pair --config <absolute path>
-//! foldbots-central devices --config <absolute path>
-//! foldbots-central remove <id> | --all --config <absolute path>
+//! foldbots-central pair [--config <absolute path>]
+//! foldbots-central devices [--config <absolute path>]
+//! foldbots-central remove <id> | --all [--config <absolute path>]
 //! ```
 //!
 //! The last three ask the running service. They are of [`central::run`], so every program that calls it

@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use support::device::*;
-use support::process::Install;
+use support::process::{Install, Process, typed};
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -131,6 +131,112 @@ async fn the_owner_lets_a_device_in_sees_it_and_removes_it() {
     assert!(complaint_is(&unknown, "no device has this id"));
     let all = run(&install, &["remove", "--all"]).await;
     assert_eq!(said(&all), "There was no device.\n");
+}
+
+/// Starts the service for an owner whose home folder is `home`.
+async fn start_at(home: &Path, install: &Install) -> Process {
+    let mut command = install.command(&[]);
+    command.env("HOME", home);
+    Process::listening(command).await
+}
+
+fn a_home() -> tempfile::TempDir {
+    tempfile::tempdir().expect("a home")
+}
+
+fn running(home: &Path) -> PathBuf {
+    home.join(".local/state/foldbots/running")
+}
+
+async fn end(mut service: Process, signal: Signal) {
+    service.signal(signal);
+    soon(service.child.wait()).await.expect("ended");
+}
+
+#[tokio::test]
+async fn a_command_finds_the_running_service_by_itself() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let nobody = |output: &Output| {
+        assert_eq!(output.status.code(), Some(1));
+        complaint_is(output, "no running service was found. Start it first")
+    };
+    nobody(&typed(home, &["pair"]).await);
+
+    let service = start_at(home, &install).await;
+    let found = typed(home, &["devices"]).await;
+    assert!(said(&found).starts_with("No device is authorised yet."));
+    let addr = service.addr();
+    let phone = install.let_in(&service, "phone").await;
+    let removed = typed(home, &["remove", &phone.id.0]).await;
+    assert_eq!(said(&removed), "Removed: phone\n");
+    assert!(phone.refused(addr).await.is_some());
+
+    // One that stops leaves nothing. One that was killed does, and is not taken for one that runs.
+    end(service, Signal::TERM).await;
+    let left = || std::fs::read_dir(running(home)).expect("a list").count();
+    assert_eq!(left(), 0);
+    nobody(&typed(home, &["pair"]).await);
+    end(start_at(home, &install).await, Signal::KILL).await;
+    assert_eq!(left(), 1);
+    nobody(&typed(home, &["pair"]).await);
+    let _service = start_at(home, &install).await;
+    assert_eq!(left(), 1);
+    assert!(typed(home, &["devices"]).await.status.success());
+}
+
+/// The owner says which, by a line to copy.
+#[tokio::test]
+async fn a_command_with_two_services_to_choose_from_asks_which() {
+    let (one, two, home) = (Install::new(), Install::new(), a_home());
+    let home = home.path();
+    let _one = start_at(home, &one).await;
+    let second = start_at(home, &two).await;
+    let which = typed(home, &["remove", "--all"]).await;
+    assert_eq!(which.status.code(), Some(1));
+    for install in [&one, &two] {
+        let config = install.config();
+        let line = format!(
+            "\n  foldbots-central remove --all --config '{}'",
+            config.display()
+        );
+        complaint_is(&which, &line);
+    }
+    // Named, it is that one, and no other is asked.
+    let named = run(&two, &["devices"]).await;
+    assert!(named.status.success());
+    end(second, Signal::KILL).await;
+    assert!(typed(home, &["devices"]).await.status.success());
+}
+
+/// Someone who can change the folder, or the way to it, could lead the owner to a service of theirs. The
+/// service itself needs none of it, so it starts all the same, and says why it is not found.
+#[tokio::test]
+async fn a_list_that_others_could_change_is_neither_written_nor_read() {
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set");
+    };
+    for (open, bits) in [("", 0o755), ("..", 0o775)] {
+        let (install, home) = (Install::new(), a_home());
+        let home = home.path();
+        std::fs::create_dir_all(running(home)).expect("made");
+        mode(&running(home), 0o700);
+        mode(&running(home).join(open), bits);
+        let mut command = install.command(&[]);
+        command.env("HOME", home).stderr(Stdio::piped());
+        let mut service = Process::listening(command).await;
+        service.addr();
+        let mut stderr = service.child.stderr.take().expect("piped");
+        end(service, Signal::TERM).await;
+        let mut told = String::new();
+        soon(stderr.read_to_string(&mut told)).await.expect("read");
+        assert!(told.contains("give them `--config`"), "{told}");
+        assert!(told.contains("chmod g"), "{told}");
+
+        let refused = typed(home, &["pair"]).await;
+        assert_eq!(refused.status.code(), Some(1));
+        complaint_is(&refused, "chmod g");
+    }
 }
 
 fn complaint_is(output: &Output, part: &str) -> bool {

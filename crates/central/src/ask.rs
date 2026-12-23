@@ -4,12 +4,13 @@
 use crate::config::{Config, ConfigError};
 use crate::control::{Order, SOCKET_NAME, Told, quoted};
 use crate::private::{self, NotPrivate};
+use crate::running::{self, Unfit};
 use client_contract::{ClientId, Device, DeviceWay};
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The commands, each without the program before it and `--config` behind it.
 pub const USAGE: [&str; 3] = ["pair", "devices", "remove <id> | --all"];
@@ -19,7 +20,8 @@ pub const USAGE: [&str; 3] = ["pair", "devices", "remove <id> | --all"];
 pub struct Asked {
     /// What the owner types to run this program.
     program: String,
-    config: PathBuf,
+    /// None to find the one service that runs.
+    config: Option<PathBuf>,
     order: Order,
 }
 
@@ -35,6 +37,15 @@ pub enum AskError {
         program: String,
         config: PathBuf,
     },
+    #[error(transparent)]
+    Unfit(#[from] Unfit),
+    #[error(
+        "no running service was found. Start it first: {program} --config <absolute path>. If it runs, say which it is: {program} {order} --config <absolute path>"
+    )]
+    NoneRuns { program: String, order: String },
+    /// Each line is the command to run.
+    #[error("more than one service runs. Say which:{0}")]
+    ManyRun(String),
     #[error("the control socket: {0}")]
     Socket(io::Error),
     #[error("the service closed the call: it is stopping, or has too many callers")]
@@ -96,26 +107,31 @@ fn parse(program: &str, name: &str, given: &[OsString]) -> Option<Asked> {
     debug_assert_eq!(words[0], name);
     Some(Asked {
         program: program.to_owned(),
-        config: config?,
+        config,
         order,
     })
+}
+
+impl Order {
+    /// As the owner types it.
+    fn typed(&self) -> String {
+        match self {
+            Self::Pair => "pair".into(),
+            Self::Devices => "devices".into(),
+            Self::Remove { client_id } => format!("remove {}", shown(&client_id.0)),
+            Self::RemoveAll => "remove --all".into(),
+        }
+    }
 }
 
 impl Asked {
     /// Asks the service, and writes what it says to `out`.
     pub fn run(&self, out: &mut dyn Write) -> Result<(), AskError> {
-        let store = Config::read(&self.config)?.store;
-        let folder = store.parent().unwrap_or(&store);
-        let socket = match private::within(folder, OsStr::new(SOCKET_NAME)) {
-            Err(NotPrivate::Io(_, e)) if e.kind() == io::ErrorKind::NotFound => {
-                return Err(self.not_running(folder.join(SOCKET_NAME)));
-            }
-            found => found?,
+        let (config, mut stream) = match &self.config {
+            Some(config) => (config.clone(), self.call(config)?),
+            None => self.find()?,
         };
-        let mut stream = UnixStream::connect(&socket).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => self.not_running(socket),
-            _ => AskError::Socket(e),
-        })?;
+        let config = &config;
         let mut order = serde_json::to_vec(&self.order).map_err(|e| AskError::Socket(e.into()))?;
         order.push(b'\n');
         stream.write_all(&order).map_err(AskError::Socket)?;
@@ -128,7 +144,7 @@ impl Asked {
             life_seconds,
         } = first
         else {
-            return self.finish(first, out);
+            return self.finish(first, config, out);
         };
         let link = format!("{at}/pair#{}", code.0);
         let qr = QrCode::encode_text(&link, QrCodeEcc::Medium).ok();
@@ -148,25 +164,70 @@ impl Asked {
         .and_then(|()| out.flush())
         .map_err(AskError::Output)?;
         let last = hear(&mut answers)?.ok_or(AskError::Stopped)?;
-        self.finish(last, out)
+        self.finish(last, config, out)
     }
 
-    fn not_running(&self, socket: PathBuf) -> AskError {
+    /// Calls the service that runs with the configuration at `config`.
+    fn call(&self, config: &Path) -> Result<UnixStream, AskError> {
+        let store = Config::read(config)?.store;
+        let folder = store.parent().unwrap_or(&store);
+        let socket = match private::within(folder, OsStr::new(SOCKET_NAME)) {
+            Err(NotPrivate::Io(_, e)) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(self.not_running(folder.join(SOCKET_NAME), config));
+            }
+            found => found?,
+        };
+        UnixStream::connect(&socket).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                self.not_running(socket, config)
+            }
+            _ => AskError::Socket(e),
+        })
+    }
+
+    /// Calls the one service of this user that runs.
+    fn find(&self) -> Result<(PathBuf, UnixStream), AskError> {
+        let (mut found, mut failed) = (vec![], None);
+        for config in running::configs()? {
+            match self.call(&config) {
+                Ok(stream) => found.push((config, stream)),
+                Err(AskError::NotRunning { .. }) => {}
+                // One that was killed, and its files are gone.
+                Err(_) if !config.exists() => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        let order = self.order.typed();
+        if found.len() > 1 {
+            let line = |(config, _): &(PathBuf, _)| {
+                format!("\n  {} {order} --config {}", self.program, quoted(config))
+            };
+            return Err(AskError::ManyRun(found.iter().map(line).collect()));
+        }
+        found.pop().ok_or_else(|| {
+            failed.unwrap_or_else(|| AskError::NoneRuns {
+                program: self.program.clone(),
+                order,
+            })
+        })
+    }
+
+    fn not_running(&self, socket: PathBuf, config: &Path) -> AskError {
         AskError::NotRunning {
             socket,
             program: self.program.clone(),
-            config: self.config.clone(),
+            config: config.to_owned(),
         }
     }
 
-    fn finish(&self, told: Told, out: &mut dyn Write) -> Result<(), AskError> {
+    fn finish(&self, told: Told, config: &Path, out: &mut dyn Write) -> Result<(), AskError> {
         let program = &self.program;
         let said = match told {
             Told::Used { client_id, name } => format!(
                 "Authorised: {}. If this was not you: {program} remove {} --config {}\n",
                 shown(name.as_str()),
                 shown(&client_id.0),
-                quoted(&self.config),
+                quoted(config),
             ),
             Told::Devices { devices } if devices.is_empty() => {
                 format!("No device is authorised yet. Let one in with: {program} pair\n")
@@ -286,11 +347,12 @@ mod tests {
             "remove client_1 --config /c",
             "Remove { client_id: ClientId(\"client_1\") }",
         );
+        is("pair", "Pair");
         for wrong in [
-            "pair",
             "pair --config",
             "pair now --config /c",
             "pair --all --config /c",
+            "remove",
             "remove --config /c",
             "remove a b --config /c",
             "remove a --all --config /c",

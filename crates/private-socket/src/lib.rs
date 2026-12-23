@@ -209,7 +209,7 @@ fn open_dir(
 /// sticky directory only an entry's owner can rename or remove it, and the next step checks that
 /// owner. Checking from the root down means each directory is checked through ancestors that are
 /// already known to stay put.
-fn check_ancestors(parent: &Path) -> Result<(), SocketError> {
+pub fn check_ancestors(parent: &Path) -> Result<(), SocketError> {
     let me = rustix::process::geteuid().as_raw();
     let ancestors: Vec<&Path> = parent.ancestors().collect();
     for &ancestor in ancestors.iter().rev() {

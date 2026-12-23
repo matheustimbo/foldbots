@@ -9,7 +9,7 @@ use crate::engine::Engine;
 use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
-use crate::{Clock, Limits, Web, control};
+use crate::{Clock, Limits, Web, control, running};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
@@ -108,7 +108,7 @@ where
                 e
             }
         })?;
-        until_told(central, told).await
+        until_told(central, told, &path).await
     })
 }
 
@@ -124,6 +124,7 @@ fn usage(program: &str, has_lab: bool) -> ExitCode {
     for command in ask::USAGE {
         eprintln!("       {program} {command} --config <absolute path>");
     }
+    eprintln!("The last three find a service that runs by themselves, without `--config`");
     ExitCode::from(2)
 }
 
@@ -228,8 +229,20 @@ pub(crate) async fn start<E: Engine>(
     Ok(serve_on(socket, store, options, engine).await?)
 }
 
-/// Says where the service listens, and serves until a signal says to stop.
-pub(crate) async fn until_told(mut central: Central, mut told: Told) -> Result<(), Failure> {
+/// Says where the service listens, and serves until a signal says to stop. Meanwhile the commands find the
+/// configuration it runs with, at `config`, by themselves.
+pub(crate) async fn until_told(
+    mut central: Central,
+    mut told: Told,
+    config: &Path,
+) -> Result<(), Failure> {
+    // Off the list before the store is free: the next service with it has the same place there.
+    let _listed = running::list(config).unwrap_or_else(|e| {
+        eprintln!(
+            "foldbots-central: `pair`, `devices` and `remove` do not find this service by themselves, so give them `--config`: {e}"
+        );
+        None
+    });
     println!("listening on ws://{}", central.addr());
     tokio::select! {
         () = told.wait() => {}

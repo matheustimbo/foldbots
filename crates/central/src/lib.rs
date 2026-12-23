@@ -253,6 +253,15 @@
 //! `foldbots-central pair` prints a link and its QR code, and waits until a device uses it. The link
 //! works once, for 5 minutes. `foldbots-central devices` lists who is in, and `remove <id>` and
 //! `remove --all` take them out. Every program that calls [`run`] has these commands under its own name.
+//!
+//! They find the service by themselves. One that runs keeps a link to its configuration in
+//! `~/.local/state/foldbots/running`, whichever program started it, and takes it away when it stops. One that
+//! was killed leaves its link, and is not taken for one that runs: the command asks at its socket. When none
+//! runs, or more than one, the command says what to type. `--config` names one, and nothing is looked for.
+//! That folder is its user's alone, and no one else may be able to change a folder on the way to it: they could
+//! lead the owner to another service. A service that cannot have it so says why, and runs all the same. A
+//! service without a home folder (`HOME`) is not listed.
+//!
 //! They reach the service by a Unix socket, `control.sock` in the
 //! store's folder, which is its owner's alone. It takes 4 callers at
 //! once, each with one line of 4 KiB that has 5 seconds to come, and none of another user.
@@ -594,6 +603,7 @@ mod program;
 mod queue;
 mod reports;
 mod roll;
+mod running;
 mod server;
 mod space;
 mod store;

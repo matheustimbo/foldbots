@@ -83,6 +83,14 @@ impl Install {
     }
 }
 
+/// Runs the program as an owner whose home folder is `home` types it, with nothing of where the configuration
+/// is.
+pub async fn typed(home: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_foldbots-central"));
+    command.args(args).env_clear().env("HOME", home);
+    super::soon(command.output()).await.expect("it runs")
+}
+
 pub fn command(config: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_foldbots-central"));
     command

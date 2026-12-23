@@ -316,13 +316,13 @@ fn channel_key(channel: &ChannelId) -> String {
     format!("{}:", channel.0)
 }
 
-/// Runs the service over the configuration file at `config` with the lab as its engine, until SIGTERM
+/// Runs the service over the configuration file at `path` with the lab as its engine, until SIGTERM
 /// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the lab plays every bot
 /// a store has, one that left an earlier list included. `kill_at` ends the process with SIGKILL at that step of its work, counted
 /// from 1, and takes the pauses out of the scripts.
-pub fn run(config: &Path, kill_at: Option<u64>) -> ExitCode {
+pub fn run(path: &Path, kill_at: Option<u64>) -> ExitCode {
     program::in_runtime(async |told: Told| {
-        let config = Config::read(config)?;
+        let config = Config::read(path)?;
         let seed = config.bots.is_none().then(seed).transpose()?;
         let on_step = kill_at.map(|at| {
             let steps = AtomicU64::new(0);
@@ -337,7 +337,7 @@ pub fn run(config: &Path, kill_at: Option<u64>) -> ExitCode {
         let lab = |reports| Lab::new(reports, pace);
         let central = program::start(config, seed, on_step, lab).await?;
         Lab::wake(&central.reports()).await;
-        program::until_told(central, told).await
+        program::until_told(central, told, path).await
     })
 }
 
