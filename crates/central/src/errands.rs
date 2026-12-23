@@ -227,7 +227,8 @@ async fn settle(shared: Arc<Shared>, computer: Arc<dyn Computer>, errand: Errand
         say(&at.bot, what);
     }
     if matches!(errand, Errand::TakeBack(_)) {
-        // Also when it will not: the service then has nothing of the bot, and nobody deletes what is kept.
+        // Also when it will not. What it has is then a bot the service has nothing of: the next meeting asks
+        // again, by the state it is in, and nobody deletes one that was kept.
         let job = Job::TakenBack(at.bot.clone());
         shared.queue.push(Lane::House, job).ok();
     }

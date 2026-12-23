@@ -1331,17 +1331,18 @@ async fn a_bot_the_space_does_not_have_is_taken_back_or_stopped_and_never_delete
     for bot in ["kept", "changing", "leaving"] {
         tower.until_asked(&Question::Stop(named(bot)), 1).await;
     }
-    let undo = Question::TakeBack(named("held"));
-    tower.until_asked(&undo, 1).await;
+    for bot in ["held", "undoing"] {
+        let undo = Question::TakeBack(named(bot));
+        tower.until_asked(&undo, 1).await;
+    }
     let left = [
         ("changing", State::Leaving),
         ("kept", State::Leaving),
         ("leaving", State::Leaving),
-        ("undoing", State::Undoing),
     ];
     assert_eq!(states(&tower), left.map(|(bot, state)| (named(bot), state)));
     let asked = tower.asked();
-    assert_eq!(asked.len(), 6, "{asked:?}");
+    assert_eq!(asked.len(), 7, "{asked:?}");
     let place = |question| asked.iter().position(|q| *q == question);
     let changing = named("changing");
     let keep = place(Question::Keep(changing.clone()));
@@ -1357,10 +1358,11 @@ async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is
     let unreachable = rejected(Why::ComputerUnreachable);
     let cannot = refused(Why::FolderRefused, Some(FolderProblem::CannotWork), None);
     for (had, answer, left) in [
-        (State::Kept, cannot, State::Leaving),
-        (State::Changing, unreachable.clone(), State::Leaving),
-        (State::Leaving, unreachable.clone(), State::Leaving),
-        (State::Undoing, unreachable, State::Undoing),
+        (State::Held, cannot.clone(), None),
+        (State::Kept, cannot, Some(State::Leaving)),
+        (State::Changing, unreachable.clone(), Some(State::Leaving)),
+        (State::Leaving, unreachable.clone(), Some(State::Leaving)),
+        (State::Undoing, unreachable, None),
     ] {
         let tower = Tower::default();
         tower.makes(Makes::Mute);
@@ -1373,22 +1375,105 @@ async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is
         client.state().await;
         drop(client);
         world.stop().await;
-        tower.alter(&bot, |bot| (bot.state, bot.runs) = (had, false));
+        tower.alter(&bot, |bot| {
+            (bot.state, bot.runs) = (had, false);
+            if had == State::Held {
+                // Made for another question, so it is not the bot this one asks for.
+                bot.with = Some((uses("Projetos/notas"), Publishes::OnItsOwn));
+            }
+        });
         let before = tower.asked().len();
         starts_and_compares(&mut world, &tower).await;
         tower.makes(Makes::Says);
         let mut client = world.client("web").await;
         assert_eq!(client.ask_with(&asked).await, answer, "{had:?}");
-        if had != State::Undoing {
-            let stop = Question::Stop(bot.clone());
-            tower.until_asked(&stop, 1).await;
-        }
-        assert_eq!(states(&tower), [(bot.clone(), left)], "{had:?}");
-        let undo = Question::TakeBack(bot);
-        assert!(!tower.asked()[before..].contains(&undo), "{had:?}");
+        let (stop, undo) = (Question::Stop(bot.clone()), Question::TakeBack(bot.clone()));
+        let (asks, never) = match left {
+            Some(_) => (stop, undo),
+            None => (undo, stop),
+        };
+        tower.until_asked(&asks, 1).await;
+        let left: Vec<_> = left.map(|left| (bot, left)).into_iter().collect();
+        assert_eq!(states(&tower), left, "{had:?}");
+        assert!(!tower.asked()[before..].contains(&never), "{had:?}");
         assert!(client.state().await.bots.is_empty());
         assert!(tower.has_folder("Projetos/notas"));
     }
+}
+
+/// The computer could not undo what it did for a bot, and holds the folder. It goes on with that only when it
+/// is asked, so it is asked at each meeting until the bot is gone, and the folder is free.
+#[tokio::test]
+async fn what_the_computer_could_not_undo_is_taken_back_when_the_two_meet_again() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let folder = || uses("Projetos/cartazes");
+    tower.sticks(true);
+    tower.refuses(NotMade::Full);
+    let full = make(&mut client, "Pipa", folder()).await;
+    assert_eq!(full, rejected(Why::ComputerFull));
+    let bot = tower.until_made(1).await;
+    assert_eq!(states(&tower), [(bot.clone(), State::Undoing)]);
+    let cannot = refused(Why::FolderRefused, Some(FolderProblem::CannotWork), None);
+    assert_eq!(make(&mut client, "Pipa", folder()).await, cannot);
+    let undo = Question::TakeBack(bot);
+    for (times, sticks) in [(1, true), (2, false)] {
+        tower.sticks(sticks);
+        tower.go();
+        tower.come();
+        tower.until_asked(&undo, times).await;
+        assert_eq!(states(&tower).len(), usize::from(sticks));
+    }
+    made(make(&mut client, "Pipa", folder()).await);
+    assert!(tower.has_folder("Projetos/cartazes"));
+}
+
+/// A refusal ends the wish as a yes does: what is left is the computer's to say, by the state it then has the
+/// bot in, and takes no place among the wishes. The next meeting asks again.
+#[tokio::test]
+async fn a_take_back_that_is_refused_ends_the_wish_and_is_asked_again_at_the_next_meeting() {
+    let tower = Tower::default();
+    tower.makes(Makes::Mute);
+    tower.sticks(true);
+    let world = World::with_tower(&tower, timing(SHORT)).await;
+    let mut client = world.client("web").await;
+    let answer = make(&mut client, "Pipa", uses("Projetos/cartazes")).await;
+    assert_eq!(answer, rejected(Why::ComputerUnreachable));
+    let bot = tower.until_made(1).await;
+    let undo = Question::TakeBack(bot.clone());
+    tower.until_asked(&undo, 1).await;
+    no_wish_is_left(&world).await;
+    assert_eq!(times(&tower, &undo), 1);
+    assert_eq!(states(&tower), [(bot, State::Undoing)]);
+    tower.sticks(false);
+    tower.go();
+    tower.come();
+    tower.until_asked(&undo, 2).await;
+    assert_eq!(states(&tower), []);
+}
+
+/// A change with no way back is refused too, in a state that was kept once. The rows of "nothing" hold then.
+#[tokio::test]
+async fn a_change_that_cannot_go_back_ends_the_wish_and_the_next_meeting_stops_the_bot() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut phone = world.client("phone").await;
+    let asked = asks_for(&mut phone, "Pipa", uses("Projetos/notas")).await;
+    tower.makes(Makes::Mute);
+    phone.send(&envelope(Command::MakeBot(asked))).await;
+    let bot = tower.until_made(1).await;
+    tower.alter(&bot, |bot| {
+        (bot.state, bot.no_way_back) = (State::Changing, true);
+    });
+    removes_phone(&world).await.expect("removed");
+    tower.until_asked(&Question::TakeBack(bot.clone()), 1).await;
+    no_wish_is_left(&world).await;
+    assert_eq!(states(&tower), [(bot.clone(), State::Changing)]);
+    tower.go();
+    tower.come();
+    tower.until_asked(&Question::Stop(bot.clone()), 1).await;
+    assert_eq!(states(&tower), [(bot, State::Leaving)]);
 }
 
 async fn no_wish_is_left(world: &World) {

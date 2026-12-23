@@ -4,8 +4,9 @@
 //! What it refuses in each state is what the node refuses, written again here by hand from
 //! `crates/service/src/app.rs`, because the service does not depend on the node's crate: `Node::make`,
 //! `Node::stop`, `Node::keep` and `Node::take_back`, each a `match` on the state of the bot's record, and
-//! `Node::record`, which refuses another generation and a bot that is not there. A change there is a change
-//! here.
+//! `Node::record`, which refuses another generation and a bot that is not there. `Node::undo` writes that the
+//! bot is being undone before `Node::away` removes it, so one that `StillRuns` or `Stays` is `Undoing` from
+//! then on. A change there is a change here.
 
 use super::client::SECRET;
 use super::soon;
@@ -77,6 +78,8 @@ struct Has {
     /// `keep`, `take back`, and `stop` are not done, and not answered.
     settles: bool,
     refuses: VecDeque<NotMade>,
+    /// What it undoes does not go: a session of the bot still runs, or a file of it stays.
+    sticks: bool,
     /// Those of the owner's home.
     folders: BTreeSet<String>,
     bots: BTreeMap<String, Resident>,
@@ -97,6 +100,25 @@ pub struct Resident {
     pub runs: bool,
     /// It is `Leaving` for good, and cannot come back.
     pub forgetting: bool,
+    /// It is `Changing` from what it may no longer do (`No::CannotGoBack`).
+    pub no_way_back: bool,
+    /// What it was made with. None compares with one the test put there by hand.
+    pub with: Option<(FolderChoice, Publishes)>,
+}
+
+impl Resident {
+    fn new(make: &Make, folder: String, own: bool) -> Self {
+        Self {
+            at: make.at.clone(),
+            state: State::Held,
+            folder,
+            own,
+            runs: true,
+            forgetting: false,
+            no_way_back: false,
+            with: Some((make.folder.clone(), make.publishes.clone())),
+        }
+    }
 }
 
 impl Default for Tower {
@@ -116,6 +138,7 @@ impl Tower {
                 makes: Makes::Says,
                 settles: true,
                 refuses: VecDeque::new(),
+                sticks: false,
                 folders: folders.map(str::to_owned).into(),
                 bots: BTreeMap::new(),
                 says_folder: None,
@@ -151,6 +174,11 @@ impl Tower {
         self.has().settles = settles;
     }
 
+    /// Whether what it undoes stays, `Undoing`, and the answer is a refusal.
+    pub fn sticks(&self, sticks: bool) {
+        self.has().sticks = sticks;
+    }
+
     pub fn refuses(&self, why: NotMade) {
         self.has().refuses.push_back(why);
     }
@@ -183,6 +211,8 @@ impl Tower {
             own: true,
             runs: true,
             forgetting: false,
+            no_way_back: false,
+            with: None,
         };
         self.has().bots.insert(bot.to_owned(), new);
     }
@@ -255,10 +285,18 @@ impl Tower {
 
     fn do_make(&self, make: &Make) -> Result<Made, NotMade> {
         let mut has = self.has();
+        let id = make.at.bot.0.clone();
         if let Some(why) = has.refuses.pop_front() {
+            // It began, failed, and what it did does not go.
+            if has.sticks
+                && let FolderChoice::Use(UseFolder { path }) = &make.folder
+            {
+                let mut bot = Resident::new(make, path.0.clone(), false);
+                bot.state = State::Undoing;
+                has.bots.insert(id, bot);
+            }
             return Err(why);
         }
-        let id = make.at.bot.0.clone();
         if !has.bots.contains_key(&id) {
             let refused = |problem, bot| Err(NotMade::Folder { problem, bot });
             let (folder, own) = match &make.folder {
@@ -285,15 +323,14 @@ impl Tower {
                 return refused(FolderProblem::Missing, None);
             }
             has.folders.insert(folder.clone());
-            let bot = Resident {
-                at: make.at.clone(),
-                state: State::Held,
-                folder,
-                own,
-                runs: true,
-                forgetting: false,
-            };
-            has.bots.insert(id.clone(), bot);
+            has.bots
+                .insert(id.clone(), Resident::new(make, folder, own));
+        }
+        // `No::Exists`, which comes before the state.
+        let there = &has.bots[&id];
+        let with = (make.folder.clone(), make.publishes.clone());
+        if there.at != make.at || there.with.as_ref().is_some_and(|made| *made != with) {
+            return Err(NotMade::IsThere(there.state));
         }
         match &has.bots[&id] {
             Resident {
@@ -451,7 +488,11 @@ impl Computer for Tower {
             let bot = has.record(&at)?;
             match bot.state {
                 State::Held | State::Undoing => {
+                    bot.state = State::Undoing;
                     let gone = bot.clone();
+                    if has.sticks {
+                        return Err(Cannot);
+                    }
                     // A folder that was there before the bot is the owner's, and stays.
                     if gone.own {
                         has.folders.remove(&gone.folder);
@@ -459,6 +500,7 @@ impl Computer for Tower {
                     has.bots.remove(&at.bot.0);
                 }
                 State::Leaving if bot.forgetting => return Err(Cannot),
+                State::Changing if bot.no_way_back => return Err(Cannot),
                 // One that is kept stays, and the answer is the same as when it goes.
                 State::Kept | State::Leaving | State::Changing => bot.state = State::Kept,
             }

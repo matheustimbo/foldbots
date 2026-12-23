@@ -298,10 +298,10 @@ fn alone(at: BotAt, state: State) -> Option<Errand> {
         Some(Errand::Stop { at, changing })
     };
     match state {
-        State::Held => Some(Errand::TakeBack(at)),
+        // One that is `Undoing` holds its folder until it is gone, and the computer goes on only when asked.
+        State::Held | State::Undoing => Some(Errand::TakeBack(at)),
         State::Kept | State::Leaving => stop(false),
         State::Changing => stop(true),
-        State::Undoing => None,
     }
 }
 
@@ -652,7 +652,10 @@ mod tests {
                 "off",
                 [Some(&undo), Some(&undo), first, second, first, Some(&undo)],
             ),
-            ("nothing", [None, Some(&undo), first, second, first, None]),
+            (
+                "nothing",
+                [None, Some(&undo), first, second, first, Some(&undo)],
+            ),
             ("file", [None; 6]),
         ] {
             for (state, asks) in states.into_iter().zip(row) {

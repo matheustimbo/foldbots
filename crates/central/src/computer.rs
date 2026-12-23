@@ -12,9 +12,10 @@
 //! - A bot it made is `held` until it is told to [`keep`](Computer::keep) it. A held bot runs, and can be
 //!   taken back with nothing left behind.
 //! - It never undoes a bot it was told to keep.
-//! - A refusal to make a bot leaves nothing new behind. [`IsThere`](NotMade::IsThere) is of a bot that was
-//!   there before the question, and that one stays. What it cannot remove at once is `Undoing`, and it
-//!   finishes that by itself.
+//! - A refusal to make a bot leaves nothing new behind but what it cannot remove at once, as while a session
+//!   of the bot runs. The bot is then `Undoing`, and **has its folder until it is gone**. Nobody waits for
+//!   that to end by itself: the computer may go on with it only when it is asked to take the bot back again.
+//!   [`IsThere`](NotMade::IsThere) is of a bot that was there before the question, and that one stays.
 //! - A folder that was there before the bot is the owner's. Nothing here removes it, or anything in it.
 //!
 //! What it does with a bot depends on the state it has it in, and it refuses ([`Cannot`]) the rest:
@@ -22,11 +23,11 @@
 //! | It has the bot | `make` | `keep` | `take_back` | `stop` |
 //! |---|---|---|---|---|
 //! | Not at all | `Held` | Refused | Done | Refused |
-//! | `Held` | Done | `Kept` | Goes | Refused |
-//! | `Kept` | Done if it runs, else [`IsThere`](NotMade::IsThere) | Done | Done, **and it stays** | `Leaving` |
+//! | `Held` | Done, or [`IsThere`](NotMade::IsThere) if it is asked for another way | `Kept` | Goes, or refused while something of it stays: it is then `Undoing` | Refused |
+//! | `Kept` | Done if it runs and is asked for as it is, else [`IsThere`](NotMade::IsThere) | Done | Done, **and it stays** | `Leaving` |
 //! | `Changing` | [`IsThere`](NotMade::IsThere) | `Kept`, as changed | `Kept`, as before, or refused | Refused |
 //! | `Leaving` | [`IsThere`](NotMade::IsThere) | Refused | `Kept`, or refused once it is removed for good | Done |
-//! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes | Refused |
+//! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes, or refused while something of it stays | Refused |
 //!
 //! It refuses all of them of a bot it has in another generation.
 
@@ -126,7 +127,8 @@ pub enum NotMade {
     /// It has no memory, or no open files, for one bot more.
     Full,
     /// It has the bot already, in this state, and makes nothing of it: it is [`Kept`](State::Kept) and does
-    /// not run, or it is `Changing`, `Leaving` or `Undoing`. The bot stays as it is. Why names places of the
+    /// not run, or it is `Changing`, `Leaving` or `Undoing`, or it has another generation, folder or rule
+    /// for what it publishes than this question says. The bot stays as it is. Why names places of the
     /// owner's, so it stays with the computer, which says it on its own terminal.
     IsThere(State),
 }
@@ -152,7 +154,7 @@ pub enum State {
     Changing,
     /// Kept, and on the way out.
     Leaving,
-    /// Its making is being undone, which the computer finishes by itself.
+    /// Its making is being undone, and something of it stays. To take it back goes on with that.
     Undoing,
 }
 

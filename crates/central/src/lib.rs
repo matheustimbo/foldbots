@@ -120,15 +120,17 @@
 //! | The bot | `Leaving` | `take back`, which brings it back: the computer keeps none on the way out |
 //! | The bot | `Undoing`, or not at all | A line on the standard error. The bot stays, and cannot work |
 //! | A wish with no result | In any way, or not at all | It is asked again. A computer that has the bot and does not make it ([`computer::NotMade::IsThere`]) ends the wish, and what it has is then in the rows of "nothing" |
-//! | A wish that is off | `Held` or `Undoing`, or not at all | `take back`, and the wish is forgotten |
+//! | A wish that is off | `Held` or `Undoing`, or not at all | `take back`, and the wish is forgotten, also when the computer refuses |
 //! | A wish that is off | `Kept`, `Changing` or `Leaving` | The wish is forgotten, and the rows of "nothing" hold |
-//! | Nothing | `Held` | `take back` |
+//! | Nothing | `Held` or `Undoing` | `take back` |
 //! | Nothing | `Kept` or `Leaving` | `stop`, and a line on the standard error. **Nobody deletes it**: an old copy of the store may have come back |
 //! | Nothing | `Changing` | `keep`, and then `stop` and its line: the computer stops none with a change still open |
-//! | Nothing | `Undoing` | Nothing |
 //!
 //! The service asks for nothing that the computer refuses in that state ([`computer`] has that table). A
-//! refusal all the same is told on the standard error as one.
+//! refusal all the same is told on the standard error as one. A `take back` can be refused in any state but
+//! `Kept`: something of the bot stays, as while a session of it runs, or it cannot go back. **Nothing keeps
+//! the wish for that.** What the computer still has is then in the rows of "nothing", so the next meeting asks
+//! again, and until one succeeds the bot has its folder there.
 //!
 //! What the two have is compared by the bot's id alone. The generation goes with every question, and every bot
 //! is in its first, because none moves to another folder yet. No test holds what happens when the two have
