@@ -3,6 +3,7 @@
 import {
   ApprovalToken,
   ClientId,
+  CommandId,
   DeviceLinkCode,
   DeviceLinkId,
   MessageId,
@@ -28,20 +29,22 @@ import {
   type CloseReason,
   type Command,
   type CommandEnvelope,
-  type CommandId,
   type CommandRejected,
   type CommandRejection,
   type Device,
   type DeviceLinkEnding,
+  type EditChannel,
   type EndedRequest,
   type Event,
   type EventEnvelope,
   type FailureReason,
   type FolderNotice,
   type MakeBot,
+  type MakeChannel,
   type Message,
   type RemovedBot,
   type RemovedBotNotice,
+  type RemoveChannel,
   type Reply,
   type RequestPlace,
   type RequestReply,
@@ -52,6 +55,7 @@ import {
   type SpaceProfile,
 } from "@foldbots/client-contract";
 import { BOTS_MAX, CONVERSATIONS_MAX, sameName } from "../src/core/bots.ts";
+import { CHANNEL_BOTS_MIN } from "../src/core/channels.ts";
 import { codePoints } from "../src/core/model.ts";
 import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
 import { MockComputer } from "./computer.ts";
@@ -163,7 +167,7 @@ export class MockService {
   #abilities: readonly Ability[];
   readonly #spaces: readonly Space[];
   readonly #computer: MockComputer;
-  /** What each command that made a bot was answered with. */
+  /** What each command that made a bot or a channel was answered with. */
   readonly #made = new Map<CommandId, Reply>();
   /** Every notice that was not dismissed, oldest first. */
   readonly #notices = new Map<BotId, readonly SeedNotice[]>();
@@ -317,15 +321,20 @@ export class MockService {
     this.emit({ type: "messageCreated", message });
     this.#activity(botId, "writing");
     const { messageId } = message;
+    /** It was not stopped meanwhile, nor its channel removed. */
+    const goesOn = () => this.#messages.some((m) => m.messageId === messageId && m.state === "writing");
     const pieces = text.match(/\S+\s*/gu) ?? [];
     let offset = 0;
     pieces.forEach((piece, i) => {
       const at = offset;
       offset += codePoints(piece);
-      this.#schedule(() => this.emit({ type: "messageAppended", messageId, channelId, offset: at, text: piece }), this.#streamStepMs * (i + 1));
+      this.#schedule(() => {
+        if (goesOn()) this.emit({ type: "messageAppended", messageId, channelId, offset: at, text: piece });
+      }, this.#streamStepMs * (i + 1));
     });
     const length = offset;
     this.#schedule(() => {
+      if (!goesOn()) return;
       if (fails === null) this.emit({ type: "messageFinished", messageId, channelId, length });
       else this.fail(channelId, messageId, length, fails);
       this.#activity(botId, fails === null ? "done" : "error");
@@ -445,6 +454,59 @@ export class MockService {
     return this.#dismissed.has(noticeId);
   }
 
+  // The channels
+
+  #onChannels(command: MakeChannel | EditChannel | RemoveChannel): Reply {
+    if (!this.#abilities.includes("channels")) return rejected("notOffered");
+    if (command.type === "makeChannel") {
+      const { spaceId, name, botIds } = command;
+      const wrong = spaceId === SPACE ? this.#wrongChannel(null, name, botIds) : "notFound";
+      if (wrong !== null) return rejected(wrong);
+      if (this.#channels.length >= CONVERSATIONS_MAX) return rejected("tooMany");
+      const channelId = ChannelId(`channel-mock-${this.#nextId++}`);
+      this.emit({ type: "channelChanged", channel: { channelId, name, botIds, unread: 0, readUpTo: null, lastMessage: null, spaceId: SPACE } });
+      return { type: "channelMade", channelId };
+    }
+    const channel = this.#channels.find((c) => c.channelId === command.channelId);
+    if (channel === undefined) return rejected("notFound");
+    if (channel.name === null) return rejected("invalid");
+    if (command.type === "removeChannel") {
+      this.removeChannel(channel.channelId);
+      return accepted;
+    }
+    const { name, botIds } = command;
+    const wrong = name === undefined && botIds === undefined ? "invalid" : this.#wrongChannel(channel, name, botIds);
+    if (wrong !== null) return rejected(wrong);
+    this.#stopIn(channel, channel.botIds.filter((id) => botIds?.includes(id) === false));
+    const { lastMessage } = this.#channels.find((c) => c === channel || c.channelId === channel.channelId) ?? channel;
+    this.emit({ type: "channelChanged", channel: { ...channel, lastMessage, name: name ?? channel.name, botIds: botIds ?? channel.botIds, spaceId: SPACE } });
+    return accepted;
+  }
+
+  #wrongChannel(channel: Channel | null, name: string | undefined, botIds: readonly BotId[] | undefined): CommandRejection | null {
+    if (name !== undefined && isBlank(name)) return "invalid";
+    if (botIds !== undefined && (botIds.length < CHANNEL_BOTS_MIN || new Set(botIds).size < botIds.length)) return "invalid";
+    if (botIds?.some((id) => !this.#bots.some((b) => b.botId === id)) === true) return "notFound";
+    return name !== undefined && this.#channels.some((c) => c !== channel && c.name !== null && sameName(c.name, name)) ? "nameTaken" : null;
+  }
+
+  /** The channel goes with its history, on this device or another. */
+  removeChannel(channelId: ChannelId): void {
+    const channel = this.#channels.find((c) => c.channelId === channelId);
+    if (channel === undefined) return;
+    this.#stopIn(channel, channel.botIds);
+    this.emit({ type: "channelRemoved", channelId });
+  }
+
+  /** What these bots asked and were writing in the channel ends. */
+  #stopIn({ channelId }: Channel, botIds: readonly BotId[]): void {
+    const stops = (botId: BotId) => botIds.includes(botId);
+    for (const { requestId } of this.#requests.filter((r) => r.channelId === channelId && stops(r.botId))) this.resolve(requestId, { by: "taskCancelled" });
+    for (const { messageId, author, text } of this.#messages.filter((m) => m.channelId === channelId && m.state === "writing")) {
+      if (author.kind === "bot" && stops(author.botId)) this.fail(channelId, messageId, codePoints(text), "stopped");
+    }
+  }
+
   ask(request: BotRequest): void {
     this.#requests = [...this.#requests, request];
     this.#places.set(request.requestId, { after: this.#messages.findLast((m) => m.channelId === request.channelId)?.messageId ?? null });
@@ -550,6 +612,17 @@ export class MockService {
     return this.#applied.has(commandId);
   }
 
+  /** What it answers to a command that no client of this browser sent. */
+  asks(command: Command): Reply {
+    return this.#apply({ handlers: { frame: () => {}, closed: () => {} }, greeted: true }, CommandId(crypto.randomUUID()), command);
+  }
+
+  /** It remembers no command for ever: after this, one that is sent again is a new one. */
+  forgetAnswers(): void {
+    this.#made.clear();
+    this.#applied.clear();
+  }
+
   /** The text of every message in a channel. */
   texts(channelId: ChannelId): string[] {
     return this.#messages.filter((m) => m.channelId === channelId).map((m) => m.text);
@@ -628,7 +701,7 @@ export class MockService {
     const [refusal] = at < 0 ? [] : this.#refusals.splice(at, 1);
     if (refusal !== undefined) return rejected(refusal.reason, refusal.why);
     const reply = this.#apply(open, commandId, command);
-    if (command.type === "makeBot") this.#made.set(commandId, reply);
+    if (command.type === "makeBot" || command.type === "makeChannel") this.#made.set(commandId, reply);
     if (command.type !== "ping" && ["commandAccepted", "devicesRemoved", "deviceLinkMade"].includes(reply.type)) this.#applied.add(commandId);
     return reply;
   }
@@ -726,14 +799,15 @@ export class MockService {
       case "readFolderNotices":
       case "readRemovedBotNotices":
         return this.#version >= 5 ? this.#onBots(command) : rejected("unknownCommand");
+      case "makeChannel":
+      case "editChannel":
+      case "removeChannel":
+        return this.#version >= 5 ? this.#onChannels(command) : rejected("unknownCommand");
       case "editBot":
       case "pauseBot":
       case "resumeBot":
       case "removeBot":
       case "readRemovedBots":
-      case "makeChannel":
-      case "editChannel":
-      case "removeChannel":
       case "makeSpace":
       case "renameSpace":
       case "removeSpace":
@@ -878,6 +952,13 @@ export class MockService {
         this.#channels = this.#channels.some((c) => c.channelId === channel.channelId) ? this.#channels.map((c) => (c.channelId === channel.channelId ? channel : c)) : [...this.#channels, channel];
         return;
       }
+      case "channelRemoved": {
+        const { channelId } = event;
+        this.#channels = this.#channels.filter((c) => c.channelId !== channelId);
+        this.#messages = this.#messages.filter((m) => m.channelId !== channelId);
+        this.#ended = this.#ended.filter((e) => e.request.channelId !== channelId);
+        return;
+      }
       case "botRemoved":
         this.#bots = this.#bots.filter((b) => b.botId !== event.bot.botId);
         this.#channels = this.#channels.filter((c) => c.channelId !== event.bot.channelId);
@@ -904,7 +985,6 @@ export class MockService {
       case "deviceLinkEnded": // `#endLink` holds which one is open
       case "botRequestOpened": // `ask` holds the whole request
       case "computerChanged": // `loseComputer` holds it
-      case "channelRemoved":
       case "spacesChanged":
       case "messageAdded":
       case "messageDelta":

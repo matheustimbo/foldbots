@@ -4,12 +4,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import type { ClientId } from "@foldbots/client-contract";
 import { canMakeBots } from "../core/bots.ts";
+import { canMakeChannels, editable } from "../core/channels.ts";
 import { newcomers, offers, type ClientState } from "../core/model.ts";
 import { noticeQueue, type HeldNotice } from "../core/notices.ts";
 import { t } from "../i18n/index.ts";
 import { AddDevice } from "./AddDevice.tsx";
 import { BotFace } from "./BotFace.tsx";
 import { BotFolder } from "./BotFolder.tsx";
+import { useChannelPages } from "./channel-page.ts";
+import { ChannelPage } from "./ChannelPage.tsx";
 import { useClient, useClientPart, useClientState } from "./client-context.ts";
 import { Confirm } from "./Confirm.tsx";
 import { Conversation } from "./Conversation.tsx";
@@ -28,7 +31,7 @@ import { NotMine } from "./NotMine.tsx";
 import { Panel } from "./Panel.tsx";
 import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
-import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, LOOK, NOT_MINE, SETTINGS, goTo, goUp, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
+import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NEW_CHANNEL, LOOK, NOT_MINE, SETTINGS, goTo, goUp, isChannelPage, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
 import { Settings } from "./Settings.tsx";
 import { displayName, forDisplay, isolate } from "./text.tsx";
 import { TOAST_MS, ToastContext, useToast, type Say } from "./toast.ts";
@@ -133,6 +136,8 @@ function allowed(state: ClientState, asked: Route, notices: FolderNotices | unde
   if (isMaking(asked) && state.making?.status === "sending") return NEW_BOT;
   if (asked.at === "botFolder" && !offers(state, "existingFolders")) return NEW_BOT;
   if (asked.at === "notMine" && notices === undefined) return HOME;
+  if (asked.at === "newChannel" && !canMakeChannels(state)) return HOME;
+  if (asked.at === "editChannel" && editable(state, asked.channelId) === undefined) return HOME;
   return asked;
 }
 
@@ -221,6 +226,7 @@ function Space() {
   /** The plus button, while its menu is open. */
   const [menuOf, setMenuOf] = useState<HTMLElement | null>(null);
   useMakingPage(state, isMaking(route), memory);
+  useChannelPages(state, route, memory);
   /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[at, before], setAt] = useState<readonly [Route["at"], Route["at"] | null]>([route.at, null]);
   if (at !== route.at) setAt([route.at, at]);
@@ -340,6 +346,16 @@ function Space() {
       />
     ) : route.at === "look" ? (
       <Look key="look" onBack={beside ? null : goUp} notice={!beside && banner} />
+    ) : route.at === "newChannel" || route.at === "editChannel" ? (
+      <ChannelPage
+        key={route.at === "editChannel" ? `edit ${route.channelId}` : "newChannel"}
+        state={state}
+        channelId={route.at === "editChannel" ? route.channelId : null}
+        side={side}
+        onBack={goUp}
+        onNewBot={() => goTo(NEW_BOT, true)}
+        notice={!beside && banner}
+      />
     ) : null;
 
   /** Escape goes back, as far as it goes: beside the list, from a conversation first to the open row. What is open in a page closes before it. */
@@ -352,7 +368,7 @@ function Space() {
       else goUp();
       return;
     }
-    if (isMaking(route) || route.at === "notMine") {
+    if (isMaking(route) || isChannelPage(route) || route.at === "notMine") {
       goUp();
       return;
     }
@@ -382,7 +398,7 @@ function Space() {
               <Home
                 state={state}
                 plus={side && plus}
-                openChannel={beside && channel ? channel.channelId : null}
+                openChannel={beside && (route.at === "talk" || route.at === "editChannel") ? route.channelId : null}
                 memory={home}
                 onMemory={setHome}
                 onOpen={(channelId) => go({ at: "talk", channelId })}
@@ -422,6 +438,14 @@ function Space() {
               setMenuOf(null);
               go(NEW_BOT);
             }}
+            onChannel={
+              canMakeChannels(state)
+                ? () => {
+                    setMenuOf(null);
+                    go(NEW_CHANNEL);
+                  }
+                : null
+            }
           />
         )}
       </div>

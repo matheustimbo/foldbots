@@ -852,6 +852,79 @@ export const ptBR = {
     answers: "O que cada resposta faz",
     channels: "Nos canais",
   },
+  /** The page of a channel. A channel's name arrives with its mark, isolated; the names of bots arrive isolated. */
+  channelPage: {
+    title: "Novo canal",
+    edit: (channel: string) => `Editar ${channel}`,
+    make: "Criar canal",
+    making: "Criando",
+    save: "Salvar",
+    saving: "Salvando",
+    saved: "Canal salvo.",
+    reset: "Descartar",
+    wasReset: "Voltou ao que era.",
+    lost: "As mudanças não foram salvas.",
+    removing: "Apagando",
+    removed: (channel: string) => `${channel} foi apagado.`,
+    preview: "Como aparece no início",
+    name: "Nome",
+    placeholder: "#nome",
+    nobody: "Ninguém ainda",
+    more: (n: number) => `mais ${n}`,
+    members: {
+      title: "Quem participa",
+      count: (n: number, max: number) => `${n} de ${max}`,
+      full: "São oito bots, o máximo. Para colocar outro, tire um.",
+    },
+    missing: {
+      both: "Falta o nome e pelo menos dois bots.",
+      name: "Falta o nome.",
+      bots: (n: number) => (n === 1 ? "Escolha mais um bot." : "Escolha pelo menos dois bots."),
+    },
+    taken: (channel: string) => `Já existe um canal chamado ${channel}. Escolha outro nome.`,
+    /** Fewer than two bots in the space. `only`: the one that is there. */
+    few: {
+      head: "Canal",
+      says: "Um canal junta dois bots ou mais.",
+      what: (only: string | null) => (only === null ? "Por enquanto nenhum bot está aqui. Crie dois e volte." : `Por enquanto só ${only} está aqui. Crie outro bot e volte.`),
+    },
+    limit: {
+      head: "Sem lugar",
+      says: "Bots e canais já somam 100, o máximo.",
+      what: "Contam os de todos os espaços. Apague um canal ou remova um bot que você não usa mais.",
+      go: "Ver o início",
+    },
+    /** The service did not do what was asked. */
+    failed: {
+      notMade: "O canal não foi criado, e o que você preencheu continua aqui.",
+      notSaved: "As mudanças não foram salvas, e continuam aqui.",
+      makeRoom: "Apague um canal ou remova um bot que você não usa mais. Depois, tente de novo.",
+      gone: "Um destes bots não está mais aqui.",
+      notOffered: "Este serviço não cria nem muda canais agora.",
+    },
+    /** The same, after the owner left the page. */
+    away: {
+      notMade: (channel: string, why: string) => `${channel} não foi criado. ${why}`,
+      notSaved: (channel: string, why: string) => `As mudanças de ${channel} não foram salvas. ${why}`,
+      notRemoved: (channel: string, why: string) => `${channel} não foi apagado. ${why}`,
+    },
+    removal: {
+      title: "Este canal",
+      name: "Apagar o canal",
+      says: "A conversa some. Os bots ficam.",
+      goes: "Sai",
+      goesWhat: "O canal e toda a conversa dele. Não dá para trazer de volta.",
+      stays: "Fica",
+      staysWhat: (n: number) => (n === 1 ? "O bot, com a pasta e a conversa dele com você." : `Os ${n} bots, com as pastas e as conversas deles com você.`),
+      remove: (channel: string) => `Apagar ${channel}`,
+      confirm: "Confirmar: apagar",
+      again: "Tentar de novo: apagar",
+      cancel: "Cancelar",
+      failed: (why: string) => `O canal não foi apagado. ${why}`,
+    },
+    /** In a channel where nothing was said yet. */
+    reads: (names: string, n: number) => `${names} ${plural(n, "lê", "leem")} o que você escrever aqui.`,
+  },
 };
 
 export type Catalog = typeof ptBR;

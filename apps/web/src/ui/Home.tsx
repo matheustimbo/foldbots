@@ -3,6 +3,7 @@
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { canMakeBots } from "../core/bots.ts";
+import { canMakeChannels } from "../core/channels.ts";
 import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -354,7 +355,10 @@ function When({ at, now, ago = false }: { at: Timestamp; now: Date; ago?: boolea
 /** The newest message as the row says it: who wrote it, when that is not the row's own bot. With none yet, that the bot is ready. */
 function lastWords(state: ClientState, channel: Channel): string {
   const last = channel.lastMessage;
-  if (!last) return canMakeBots(state) && directBot(state, channel) !== undefined ? t.home.ready : "";
+  if (!last) {
+    if (directBot(state, channel) !== undefined) return canMakeBots(state) ? t.home.ready : "";
+    return canMakeChannels(state) ? t.conversation.empty : "";
+  }
   if (last.author.kind === "person") return last.author.personId === state.owner ? t.home.you(last.text) : last.text;
   if (directBot(state, channel) !== undefined || last.author.kind !== "bot") return last.text;
   const author = botById(state, last.author.botId);
