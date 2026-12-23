@@ -1958,22 +1958,35 @@ stop_ends_the_fetch_of_a_killed_update() {
   local silent=$!
   until_true test -s "$at/silent"
   sed -i "s#^address=.*#address=https://127.0.0.1:$(cat "$at/silent")/a/b.git#" "$test/update/from"
-  # HUP is what an SSH connection that drops sends.
-  for signal in KILL HUP; do
+  # HUP is what an SSH connection that drops sends, and it ends the update by itself.
+  local typed
+  for typed in "KILL stop" "HUP stop" "KILL start" "KILL update"; do
+    signal="${typed% *}"
     rm -f "$at/silent.asked"
     (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
     one=$!
     until_true test -e "$at/silent.asked"
     kill "-$signal" "$one"
     wait "$one" 2>/dev/null || true
-    (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+    [ "$signal" = KILL ] || grep -q "ended before it changed anything" "$at/said" || die "it does not say what it did: $(cat "$at/said")"
+    # An update would wait for the server itself, so this one has no address.
+    [ "$typed" != "KILL update" ] || sed -i 's#^address=.*#address=none#' "$test/update/from"
+    (as_owner "$script" "${typed#* }") </dev/null >"$at/stopped" 2>&1 &
     one=$!
     over() { ! runs "$one"; }
     patience=40
     until_true over
     patience=120
-    wait "$one" || die "$signal: stop failed: $(cat "$at/stopped")"
-    [ -z "$(pieces; naming "FOLDBOTS_FETCH=$test")" ] || die "$signal: something still runs"
+    code=0
+    wait "$one" || code=$?
+    said="$(cat "$at/stopped")"
+    [ -z "$(naming "FOLDBOTS_FETCH=$test")" ] || die "$typed: the fetch still runs"
+    case "$typed" in
+      *start) is 1; says "running already"; continue ;;
+      *update) is 1; says "There is no address"; continue ;;
+    esac
+    is 0
+    [ -z "$(pieces)" ] || die "$typed: something still runs"
     run start
     is 0
     page_says "{\"version\":\"1\",$all_of_it"
@@ -2055,6 +2068,13 @@ update_leaves_a_version_when_the_disk_is_full() {
 # `back` left here.
 start_finds_the_version_when_current_is_lost() {
   talked
+  # One that only `start` ever started.
+  run stop
+  is 0
+  rm "$test/current"
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
   publish 2
   run update --yes
   is 0
@@ -2264,6 +2284,28 @@ END
   is 0
   page_says "{\"version\":\"2\",$all_of_it"
   [ ! -e "$test/update/source.old" ] || die "what was left of the clone is still there"
+  run stop
+  is 0
+}
+
+# Only the scripts are killed when the new version has the name, and T3 Code and the node service run on.
+update_first_stops_what_a_killed_one_left_running() {
+  talked
+  publish 2
+  hold=renamed
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  hold=
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL $(naming "FOLDBOTS_TEST=$test")
+  rm "$test/update/held"
+  [ -n "$(pieces)" ] || die "nothing runs on, so this proves nothing"
+  run update --yes
+  is 0
+  hides "Going back"
+  says "It runs"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
 }
