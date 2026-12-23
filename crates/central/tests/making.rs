@@ -615,6 +615,19 @@ async fn asks_and_stops(
     (asked, bot)
 }
 
+/// Starts the service. The computer says what comes of a bot only after the two compared what each has, which
+/// would else hide what the answer itself leads to.
+async fn starts_and_compares(world: &mut World, tower: &Tower) {
+    let made = tower.asked().into_iter();
+    let made = made.filter(|q| matches!(q, Question::Make(_))).count();
+    tower.makes(Makes::Late);
+    tower.put("stray", State::Held);
+    world.start().await;
+    let stray = Question::TakeBack(BotId("stray".into()));
+    tower.until_asked(&stray, 1).await;
+    tower.until_made(made + 1).await;
+}
+
 /// The next service hears that the bot is made, refuses it with `answer`, and has it taken back.
 async fn refused_late(
     world: &mut World,
@@ -623,8 +636,8 @@ async fn refused_late(
     bot: BotId,
     answer: Reply,
 ) {
+    starts_and_compares(world, tower).await;
     tower.makes(Makes::Says);
-    world.start().await;
     let mut client = world.client("web").await;
     assert_eq!(client.ask_with(asked).await, answer);
     tower.until_asked(&Question::TakeBack(bot.clone()), 1).await;
@@ -1174,6 +1187,13 @@ async fn a_bot_asked_for_by_a_device_that_is_then_removed_is_taken_back() {
     assert_eq!(told["told"], "removed");
     assert_removed(&mut phone).await;
     tower.until_asked(&Question::TakeBack(bot.clone()), 1).await;
+    // Nobody waits for its answer any more. The other's is awaited still.
+    soon(async {
+        while tower.open() > 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
 
     // The answers come now. The computer goes and comes too, after which what is still wished is asked again.
     tower.makes(Makes::Says);
@@ -1361,9 +1381,9 @@ async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is
         drop(client);
         world.stop().await;
         tower.alter(&bot, |bot| (bot.state, bot.runs) = (had, false));
-        tower.makes(Makes::Says);
         let before = tower.asked().len();
-        world.start().await;
+        starts_and_compares(&mut world, &tower).await;
+        tower.makes(Makes::Says);
         let mut client = world.client("web").await;
         assert_eq!(client.ask_with(&asked).await, answer, "{had:?}");
         if had != State::Undoing {

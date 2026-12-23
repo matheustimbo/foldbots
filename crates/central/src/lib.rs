@@ -312,7 +312,7 @@
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
 //! | A new name | A blank one is `invalid`, and one that another bot has, or is about to have, is `nameTaken`. Capitals, accents and extra spaces make no other name. The same one is accepted, without an event. That of a bot of the file lasts until the service starts again, when the name in the file takes its place |
-//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for another space, `nameTaken`, `tooMany`, `busy` when its id cannot be remembered, and then what the computer says |
+//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for another space, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
 //! | A folder in which the program does not run | `folderRefused` with `cannotWork`. The computer's own words stay on it |
 //! | A dismissal of several notices | All or none. One that names nothing, a bot twice, or one that the device left itself is `invalid` |
 //! | A bot that was removed | None is yet. One that is gone is known by the notices it left, and is `notFound` without any |

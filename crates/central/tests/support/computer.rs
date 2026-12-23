@@ -414,6 +414,7 @@ impl Computer for Tower {
             if !self.is_near() {
                 return Err(Away);
             }
+            let _open = Open::new(&self.0.open);
             let makes = self.has().makes;
             let made = (makes != Makes::Deaf).then(|| self.do_make(&make));
             self.note(Question::Make(make.at.bot.clone()));
