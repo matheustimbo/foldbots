@@ -110,8 +110,8 @@ impl Total {
     /// bytes, up to the [`usual`] size, squared, times how long it has not taken a whole frame. So
     /// one that asks for little is not cut for those that ask for much, and one that asks for more
     /// than the others is judged by its time alone. A connection that took no byte for `takes_within`
-    /// goes before one that did, when it counts for as many bytes. Which client it is of plays no
-    /// part: a program draws a key for each, and only an honest client's share one. What a cut
+    /// goes before one that did, when it counts for as many bytes. Which device it is of plays no
+    /// part: the tabs of a browser are one device, and none goes for what the others hold. What a cut
     /// connection still holds is on its way out, and counts against no one else.
     fn keep(&self) {
         if self.bytes() <= self.max {

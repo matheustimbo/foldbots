@@ -287,9 +287,37 @@
 //! prints one for this computer and one for another device, with the same code, and the QR code is the
 //! second. A device that asks for a link hears the address beside the code. A link works once, for 5 minutes.
 //! `foldbots-central devices` lists who is in, and `remove <id>` and `remove --all` take them out. Every
-//! program that calls [`run`] has these commands under its own name. They reach the service by a Unix socket,
-//! `control.sock` in the store's folder, which is its owner's alone. It takes 4 callers at once, each with
-//! one line of 4 KiB that has 5 seconds to come, and none of another user.
+//! program that calls [`run`] has these commands under its own name.
+//!
+//! They find the service by themselves, and say on the standard error which configuration it was started with
+//! and where its store is. One that runs keeps a link to its configuration in
+//! `~/.local/state/foldbots/running`, whichever program started it, and takes it away when it stops. The link
+//! says where its store is too, so one whose configuration changed since it started is found all the same. One
+//! whose store's folder was moved while it runs is not: the list has the old place. One that was killed leaves
+//! its link, and is not taken for one that runs: the command asks at its socket. When none runs, or more than
+//! one, or one in the list cannot be asked, the command does nothing and says what to type.
+//!
+//! `--store <folder>` names a service by the folder its store is in now, and nothing is looked for. The
+//! commands name it so themselves, since that is where the service listens. `--config <file>` names the one
+//! whose store that file names today. When another that was started with the same file still runs, the
+//! command does nothing and names each by its store: a device the owner takes for removed could else stay in.
+//! Nor does it when the list is there and cannot be read.
+//!
+//! **Known, and not cured: a file reached by a link that leads elsewhere since.** The list keeps where the link
+//! led when the service started. With `current` leading to `v1`, a service started with `current/central.json`,
+//! `current` then turned to `v2`, whose file names another store, and a second service started with the same
+//! words, `remove --all --config current/central.json` asks the second alone. It says "There was no device."
+//! and ends with 0, while the device stays in the first. Without an option the command names both, and
+//! `--store` asks the one that is meant.
+//!
+//! The list is there whatever `XDG_STATE_HOME` says: the service and the terminal may have different ones. That
+//! folder is its user's alone, and no one else may be able to change a folder on the way to it: they could lead
+//! the owner to another service. A service that cannot have it so, or has no home folder (`HOME`), says why when
+//! it starts, and runs all the same. The commands do not see it: when another is in the list, they ask that one.
+//!
+//! They reach the service by a Unix socket, `control.sock` in the
+//! store's folder, which is its owner's alone. It takes 4 callers at
+//! once, each with one line of 4 KiB that has 5 seconds to come, and none of another user.
 //!
 //! **The service does not start when it cannot have that socket.** Two stores that a build before it opened
 //! are refused for this, and the error says what to do:
@@ -312,7 +340,9 @@
 //!   counts only in a request with an `Origin`, `Authorization` only in one without.
 //! - **A removal takes the device it names and no other.** What that one had let in stays, and passes to
 //!   its author, or to none. The door forgets the credential first, and then its connections end, one that
-//!   did not say `hello` yet too. What it had asked and got no reply to is not done.
+//!   did not say `hello` yet too. A command of its that got no reply may have been done or not: what waited
+//!   for it was dropped, replies too. If it is let in again it is the client it was, and sending the command
+//!   again under the same id tells, by `alreadyApplied`.
 //! - **A device not used for 90 days is forgotten**, the same way. One is used by a connection, a command, or a
 //!   `/session`. The days are those the service ran, and an hour more, since the last use is
 //!   written down once an hour.
@@ -320,9 +350,12 @@
 //! - A device the list has, let in again, gets a new credential, the same id, its old author, and a new
 //!   notice. The old credential opens nothing from then on, and the connections it opened end with
 //!   `goingAway`: a tab of the same browser then comes back by itself, with the new cookie.
-//! - A `/session` that waited while a link gave its browser a new credential gets 503 and sets no cookie, so
-//!   the old one does not come back over the new. An answer that left before the link was used may still
-//!   reach the browser after it: the page takes turns for that (`apps/web`).
+//! - A `/session` that brings a credential replaced while it waited, or in the 20 seconds before it came
+//!   (`replaced_for`), gets 503 and sets no cookie: the browser has the new one by the time it asks again, and
+//!   the old one does not come back over it. Only who the old one let in hears that: with its key, or by the
+//!   outside name with a cookie given there. It is remembered in memory alone, and opens nothing. An answer
+//!   that left before the link was used may still reach the browser after it, with the old cookie: the page
+//!   takes turns for that (`apps/web`).
 //! - A device that left and is let in again is the client it was, by its key. So its row stays in the store.
 //!   One comes only with a link the owner made.
 //! - Ten wrong codes in a minute, from all callers together, are looked up. The next hears
@@ -372,8 +405,11 @@
 //!   than 100 kB: with 2 seconds in place of the 60, a file of 1.5 MB came whole at 50 kB a second. So a line
 //!   of 2 kB a second is enough for a file, as long as no pause is longer than 30 seconds (`takes_within`).
 //! - Once this build opened a store, the build before refuses it: "schema version 5, newer than this
-//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that is no
-//!   authorised device, with what was remembered of its commands. No message goes with them.
+//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that never was a
+//!   device, or is remembered as one no more, with what was remembered of its commands. No message goes with
+//!   them.
+//! - A signal to stop that comes between two steps of the library that takes it, in the first instant of the
+//!   program, may be lost. The program then goes on, and stops at the next one.
 //!
 //! # How it closes a connection
 //!
@@ -388,7 +424,7 @@
 //! | 1008 | `deviceRemoved` | The device it belongs to was removed, or forgotten. What waited may not reach it |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. At a stop the replies already made go first, for 2 seconds. For an old credential what waits is dropped, replies too. Either way a command without a reply may have been applied: its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the
@@ -411,8 +447,9 @@
 //! pauses for longer, loses the rest and the reason, and sends again what got no reply.
 //!
 //! The other endings have 2 seconds (`close_hurried`): the client left, is `silent`, is a
-//! `slowReader`, or was removed, and would only keep its seat. So has every connection when the service stops, one
-//! that was closing already included: a client on a slow line can then lose a reply that was made.
+//! `slowReader`, or was removed, and would only keep its seat. So has every connection when the service
+//! stops, and those of a device when it is removed, one that was closing already included: a client on a
+//! slow line can then lose a reply that was made.
 //!
 //! The service keeps the socket, and the seat, until the client took everything and ended its side, in
 //! whichever order, or its time is up, and then has the kernel drop what the client did not take (a
@@ -455,7 +492,8 @@
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
 //! closed after 15 seconds (`asks_within`). A request has 5 seconds to arrive, from its first byte on
-//! (`request_within`), however steadily its bytes come. An upgrade leaves its place at once.
+//! (`request_within`), however steadily its bytes come. One that came whole then waits for its answer for as
+//! long as the service needs, 60 seconds at most (`answered_within`). An upgrade leaves its place at once.
 //!
 //! When all 256 are taken, the connection that has been there longest is reset, and the next takes its
 //! place, whatever the one was doing. A client that asks at once spends less than a millisecond there. So
@@ -647,6 +685,7 @@ mod program;
 mod queue;
 mod reports;
 mod roll;
+mod running;
 mod server;
 mod space;
 mod store;
