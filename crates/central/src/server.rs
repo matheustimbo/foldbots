@@ -374,6 +374,13 @@ impl Door {
         let known = || self.shared.roll.best(&carried, &key);
         let device = match known() {
             Ok((device, _)) => device,
+            // Another tab of its browser got a new credential since this one left. "Never authorised" would
+            // have the page stop. Asked again, the browser brings the new one.
+            Err(EntryRefusal::NotPaired)
+                if (self.shared.roll).was_replaced(&carried, &key, self.clock.steady()) =>
+            {
+                return Ok(entry::busy());
+            }
             Err(why) => return Ok(entry::refuse(why)),
         };
         if self.ask(|answer| Job::Seen(device, answer)).await.is_none() {
@@ -388,8 +395,8 @@ impl Door {
                 }
                 Ok(answer)
             }
-            // It was known a moment ago, so another tab of its browser got a new credential. The one it
-            // brought is not to go back over that. Asked again, the browser brings the new one.
+            // It was known when it came, so it was replaced while it waited, however long that was. It is
+            // not to go back over the new one.
             Err(EntryRefusal::NotPaired) => Ok(entry::busy()),
             Err(why) => Ok(entry::refuse(why)),
         }

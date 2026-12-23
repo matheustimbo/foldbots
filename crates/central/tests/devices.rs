@@ -280,7 +280,8 @@ async fn a_device_that_lost_its_answer_asks_again_while_it_is_authorised() {
     let second = paired(&pair(addr, &code, "phone").await, "phone");
     assert_eq!(first.id, second.id);
     // The new credential takes the place of the first.
-    assert_eq!(first.refused(addr).await, Some(EntryRefusal::NotPaired));
+    let stranger = (401, Some(EntryRefusal::NotPaired));
+    assert_eq!(knock(addr, "phone", &opens(&first.token)).await, stranger);
     assert_eq!(second.refused(addr).await, None);
     let mut client = second.client(addr).await;
     assert_eq!(devices(&mut client).await.len(), 1);
@@ -839,7 +840,8 @@ async fn a_new_device_has_a_notice_until_another_dismisses_it() {
     // Let in again, it has a new credential, and so a new notice. It keeps its author.
     let again = world.let_in("phone").await;
     assert_eq!(again.id, phone.id);
-    assert_eq!(phone.refused(addr).await, Some(EntryRefusal::NotPaired));
+    let stranger = (401, Some(EntryRefusal::NotPaired));
+    assert_eq!(knock(addr, "phone", &opens(&phone.token)).await, stranger);
     let devices = devices(&mut client).await;
     assert_eq!(
         authors(&devices),
@@ -1093,7 +1095,6 @@ async fn a_replaced_credential_opens_nothing_and_loses_what_it_had_open() {
     assert_eq!(early.closed().await, away());
     let (status, why) = knock(addr, "laptop", &opens(&laptop.token)).await;
     assert_eq!((status, why), (401, Some(EntryRefusal::NotPaired)));
-    assert_eq!(laptop.refused(addr).await, Some(EntryRefusal::NotPaired));
 
     let mut back = again.client(addr).await;
     assert_eq!(devices(&mut back).await.len(), 2);
@@ -1229,6 +1230,33 @@ async fn a_session_that_waited_behind_a_pairing_sets_no_old_cookie() {
     let again = session(addr, "browser", &page).await;
     assert_eq!(again.status, 204);
     assert!(cookie_in(&again) == Some(new), "another cookie");
+}
+
+/// The question left the browser before the link in the other tab was used, and came after. The page would take
+/// "never authorised" for its answer and stop, with the new cookie in the browser by then.
+#[tokio::test]
+async fn a_session_that_comes_with_the_cookie_just_replaced_is_to_be_asked_again() {
+    let world = World::with_web(Limits::default(), Timing::default()).await;
+    let addr = world.addr();
+    let browser = Browser::let_in(&world, "browser").await;
+    let old = browser.headers();
+    let asks = async |key: &str| {
+        let answer = session(addr, key, &old).await;
+        assert_eq!(cookie_in(&answer), None);
+        answer
+    };
+    let (_call, code) = Call::pair(&world.socket()).await;
+    let paired = post(addr, "/pair", &old, &pair_body(&code, "browser")).await;
+    assert_eq!(paired.status, 200);
+
+    assert_eq!(asks("browser").await.status, 503);
+    // Only that says so, and only to who has both halves. The old credential opens nothing.
+    assert_refused(&asks("other").await, 401, EntryRefusal::NotPaired);
+    let refused = (401, Some(EntryRefusal::NotPaired));
+    assert_eq!(knock(addr, "browser", &old).await, refused);
+
+    world.pass(Limits::default().replaced_for);
+    assert_refused(&asks("browser").await, 401, EntryRefusal::NotPaired);
 }
 
 // ---------- unused devices ----------

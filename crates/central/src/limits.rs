@@ -94,6 +94,9 @@ pub struct Limits {
     pub gone_remembered: usize,
     /// How long it remembers them, counted while the service runs.
     pub remember_gone: Duration,
+    /// How long the door remembers a credential that was just replaced, to tell its device to ask again. A page
+    /// waits 15 seconds for an answer, so what it asks after that brings the new one.
+    pub replaced_for: Duration,
     /// How long a browser keeps the cookie, from when it was last set.
     pub cookie_life: Duration,
     /// Bytes in the body of `POST /pair` and of `POST /session`.
@@ -153,6 +156,7 @@ impl Default for Limits {
             device_seen_every: HOUR,
             gone_remembered: 32,
             remember_gone: 30 * DAY,
+            replaced_for: Duration::from_secs(20),
             cookie_life: 400 * DAY,
             entry_body: 1 << 10,
             entries: 16,

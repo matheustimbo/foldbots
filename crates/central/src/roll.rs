@@ -1,7 +1,7 @@
 //! What the service holds in memory of its devices and links. The core changes it after each commit.
 //! The door reads it, so a stranger costs the core no job and the disk no read.
 
-use crate::clock::Moment;
+use crate::clock::{Moment, millis};
 use crate::entry::Carried;
 use crate::limits::Limits;
 use crate::links::{Fate, Hash, Links, Verdict};
@@ -51,6 +51,9 @@ pub(crate) struct Roll {
 struct Inner {
     links: Links,
     credentials: Credentials,
+    /// The token and the key of a credential whose device just got another, and until when on the steady
+    /// clock they are remembered.
+    replaced: Vec<(Hash, Hash, i64)>,
     /// When a wrong code came in the last minute, on the steady clock.
     wrong: VecDeque<i64>,
 }
@@ -64,11 +67,26 @@ impl Roll {
         self.lock().links.clone()
     }
 
-    /// Takes what a commit changed.
-    pub fn publish(&self, links: Option<Links>, credentials: Option<Credentials>) {
+    /// Takes what a commit changed, at `now` on the steady clock.
+    pub fn publish(
+        &self,
+        links: Option<Links>,
+        credentials: Option<Credentials>,
+        now: i64,
+        limits: &Limits,
+    ) {
         let mut inner = self.lock();
         if let Some(credentials) = credentials {
-            inner.credentials = credentials;
+            let before = std::mem::replace(&mut inner.credentials, credentials);
+            inner.replaced.retain(|(.., until)| now < *until);
+            for (token, known) in before {
+                if let Standing::In(device) = known.standing
+                    && inner.ends(&device) == Some(CloseReason::GoingAway)
+                {
+                    let until = now.saturating_add(millis(limits.replaced_for));
+                    inner.replaced.push((token, known.key, until));
+                }
+            }
         }
         if let Some(links) = links {
             inner.links = links;
@@ -105,6 +123,15 @@ impl Roll {
             }
         }
         Err(why)
+    }
+
+    /// Whether one of these, with this key, was good until its device got another a moment before `now`.
+    pub fn was_replaced(&self, carried: &[Carried<'_>], key: &Hash, now: i64) -> bool {
+        let inner = self.lock();
+        let mut replaced = inner.replaced.iter();
+        replaced.any(|(token, its_key, until)| {
+            now < *until && its_key == key && carried.iter().any(|one| one.hash == *token)
+        })
     }
 
     /// Why a connection opened with this credential is to end, or none while it is good.

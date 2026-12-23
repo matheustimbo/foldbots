@@ -204,7 +204,10 @@ impl Core {
         // No client is connected yet, so only the door has to hear of what this did.
         let (started, done) = started?;
         let (served, left) = started?;
-        facts.roll.publish(done.links, done.credentials);
+        let now = store.clock.steady();
+        facts
+            .roll
+            .publish(done.links, done.credentials, now, &limits);
         if left > 0 {
             eprintln!(
                 "foldbots-central: bots of the space that the configuration does not name: {left}. They are paused, and keep their history"
@@ -502,7 +505,8 @@ impl Core {
         let (links, credentials) = (done.links.take(), done.credentials.take());
         if links.is_some() || credentials.is_some() {
             let roll = &self.shared.roll;
-            roll.publish(links, credentials);
+            let now = self.store.clock.steady();
+            roll.publish(links, credentials, now, &self.shared.limits);
             for conn in self.conns.values() {
                 if let Some(why) = roll.ends(&conn.seat.device) {
                     conn.out.cut(Ending::Closed(why));

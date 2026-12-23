@@ -285,9 +285,11 @@
 //! - A device the list has, let in again, gets a new credential, the same id, its old author, and a new
 //!   notice. The old credential opens nothing from then on, and the connections it opened end with
 //!   `goingAway`: a tab of the same browser then comes back by itself, with the new cookie.
-//! - A `/session` that waited while a link gave its browser a new credential gets 503 and sets no cookie, so
-//!   the old one does not come back over the new. An answer that left before the link was used may still
-//!   reach the browser after it: the page takes turns for that (`apps/web`).
+//! - A `/session` that brings a credential replaced while it waited, or in the 20 seconds before it came
+//!   (`replaced_for`), gets 503 and sets no cookie: the browser has the new one by the time it asks again, and
+//!   the old one does not come back over it. Only who has both halves of the old one hears that. It is
+//!   remembered in memory alone, and opens nothing. An answer that left before the link was used may still
+//!   reach the browser after it, with the old cookie: the page takes turns for that (`apps/web`).
 //! - A device that left and is let in again is the client it was, by its key. So its row stays in the store.
 //!   One comes only with a link the owner made.
 //! - Ten wrong codes in a minute, from all callers together, are looked up. The next hears
