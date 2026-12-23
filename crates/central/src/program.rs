@@ -220,6 +220,7 @@ pub(crate) async fn start<E: Engine>(
     }
     let mut options = Options::new(config.listen);
     options.web = web;
+    options.address = config.address;
     options.bots = config.bots;
     options.on_step = on_step;
     if let Some(most) = config.stored_bytes {
