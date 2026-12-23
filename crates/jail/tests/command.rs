@@ -220,7 +220,7 @@ fn bubblewraps_command_line_on_the_host_names_no_value_and_no_project_path() {
     let (value, project) = (lab.value.clone(), lab.path("project"));
     let child = lab.start(&jail, Stdio::piped(), Stdio::null(), Stdio::null());
     // The kernel shows a new program's arguments a moment after `spawn` hears that it began: an
-    // early look finds none, or still those of this test. So it looks until they are bubblewrap's.
+    // early look finds none. So it looks until they are bubblewrap's.
     let began = std::time::Instant::now();
     let (cmdline, names_options) = loop {
         let cmdline = std::fs::read(format!("/proc/{}/cmdline", child.id())).expect("its cmdline");
