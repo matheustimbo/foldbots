@@ -219,7 +219,7 @@ fn write(crate_dir: &Path) -> Result<(), String> {
 /// any frame from the service, as a [`ServiceFrame`], and must be the envelope recorded.
 #[derive(PartialEq, Debug)]
 enum Decoded {
-    Command(CommandEnvelope),
+    Command(Box<CommandEnvelope>),
     Event(Box<EventEnvelope>),
     Reply(Box<ReplyEnvelope>),
     PairRequest(PairRequest),
@@ -248,7 +248,7 @@ impl Decoded {
         let error = |e: client_contract::FrameError| e.to_string();
         match envelope {
             "command" => CommandEnvelope::from_text(text)
-                .map(Decoded::Command)
+                .map(|c| Decoded::Command(Box::new(c)))
                 .map_err(error),
             "event" | "reply" => match (envelope, ServiceFrame::from_text(text).map_err(error)?) {
                 ("event", ServiceFrame::Event(e)) => Ok(Decoded::Event(Box::new(e))),
@@ -635,7 +635,7 @@ mod tests {
                 let envelope = match step["step"].as_str() {
                     Some("send") => "command",
                     Some("receive") => step["envelope"].get("seq").map_or("reply", |_| "event"),
-                    Some("connect" | "disconnect") => continue,
+                    Some("connect" | "disconnect" | "holds") => continue,
                     Some("silence") if step["ms"].is_u64() => continue,
                     other => panic!("{}: unknown step {other:?}", sequence.name),
                 };
@@ -711,6 +711,19 @@ mod tests {
             }),
         };
         assert_eq!(bytes("unreadChanged"), Some(written(&unread)));
+        // The name of a folder is held to a shape, and still holds control characters.
+        let folders = CommandEnvelope {
+            command_id: client_contract::CommandId(at_bound(client_contract::bounds::ID_MAX)),
+            command: client_contract::Command::ReadFolders(client_contract::ReadFolders {
+                path: Some(client_contract::FolderPath(at_bound(
+                    client_contract::bounds::FOLDER_PATH_MAX,
+                ))),
+                after: Some(client_contract::FolderName(at_bound(
+                    client_contract::bounds::FOLDER_NAME_MAX,
+                ))),
+            }),
+        };
+        assert_eq!(bytes("readFolders"), Some(written(&folders)));
     }
 
     #[test]

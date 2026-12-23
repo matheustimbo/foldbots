@@ -14,11 +14,13 @@
 )]
 
 use client_contract::{
-    Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest, Channel, Cheek,
-    Command, CommandEnvelope, CommandRejection, Decision, Device, DeviceLinkEnding, DeviceWay,
-    EntryRefusal, EntryRefused, Event, EventEnvelope, Eyes, FailureReason, Look, Message,
-    MessageState, Mouth, Refusal, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
-    RequestReply, RequestSummary, Resolution, Shape, SuspendReason, TaskState, Temperament,
+    Ability, Acts, Approval, Author, AwayKind, AwayNotice, Bot, BotActivity, BotColor, BotRequest,
+    BotTrouble, Channel, Cheek, Command, CommandEnvelope, CommandRejection, ComputerState,
+    Decision, Device, DeviceLinkEnding, DeviceWay, EntryRefusal, EntryRefused, Event,
+    EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
+    Look, Message, MessageState, Mouth, Publishes, Refusal, RemovedBot, RemovedBotNotice, Reply,
+    ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary,
+    Resolution, Shape, Strength, SuspendReason, TaskState, Temperament,
 };
 use serde_json::{Map, Value};
 
@@ -44,6 +46,42 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::NoticeDevice(_) => "noticeDevice".into(),
         Command::MakeDeviceLink => "makeDeviceLink".into(),
         Command::EndDeviceLink(_) => "endDeviceLink".into(),
+        Command::ReadFolders(_) => "readFolders".into(),
+        Command::MakeBot(make) => format!(
+            "makeBot {} {} {}",
+            look(&make.look),
+            folder_choice(&make.folder),
+            settings(
+                Some(&make.acts),
+                Some(&make.publishes),
+                Some(&make.strength)
+            )
+        ),
+        Command::ReadBotSettings(_) => "readBotSettings".into(),
+        Command::EditBot(edit) => {
+            let mut words = vec!["editBot".to_string()];
+            words.extend(edit.look.as_ref().map(look));
+            words.extend(edit.folder.as_ref().map(folder_choice));
+            words.push(settings(
+                edit.acts.as_ref(),
+                edit.publishes.as_ref(),
+                edit.strength.as_ref(),
+            ));
+            words.join(" ")
+        }
+        Command::NoticeBots(_) => "noticeBots".into(),
+        Command::ReadFolderNotices(_) => "readFolderNotices".into(),
+        Command::PauseBot(_) => "pauseBot".into(),
+        Command::ResumeBot(_) => "resumeBot".into(),
+        Command::RemoveBot(_) => "removeBot".into(),
+        Command::ReadRemovedBots(_) => "readRemovedBots".into(),
+        Command::ReadRemovedBotNotices(_) => "readRemovedBotNotices".into(),
+        Command::MakeChannel(_) => "makeChannel".into(),
+        Command::EditChannel(_) => "editChannel".into(),
+        Command::RemoveChannel(_) => "removeChannel".into(),
+        Command::MakeSpace(_) => "makeSpace".into(),
+        Command::RenameSpace(_) => "renameSpace".into(),
+        Command::RemoveSpace(_) => "removeSpace".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -81,6 +119,13 @@ pub fn event(envelope: &EventEnvelope) -> String {
             words.join(" ")
         }
         Event::DeviceLinkEnded(ended) => format!("deviceLinkEnded {}", ending(&ended.ending)),
+        Event::ChannelChanged(changed) => format!("channelChanged {}", channel(&changed.channel)),
+        Event::ChannelRemoved(_) => "channelRemoved".into(),
+        Event::BotRemoved(removed) => format!("botRemoved {}", removed_bot(&removed.bot)),
+        Event::SpacesChanged(_) => "spacesChanged".into(),
+        Event::ComputerChanged(changed) => {
+            format!("computerChanged {}", computer(&changed.computer))
+        }
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -95,11 +140,19 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(state.requests.iter().map(|r| with_kind("request", r)));
             words.push(away(state.away.as_ref()));
             words.extend(state.devices.iter().flat_map(|d| d.iter()).map(device));
+            let removed = state.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(removed_bot));
+            let notices = state.removed_bot_notices.iter().flat_map(|n| n.iter());
+            words.extend(notices.map(removed_bot_notice));
+            words.extend(state.computer.as_ref().map(computer));
+            words.extend(state.abilities.iter().flat_map(|a| a.iter()).map(ability));
             words.join(" ")
         }
         Reply::MessagesRead(read) => {
             let mut words = vec!["messagesRead".to_string()];
             words.extend(read.messages.iter().map(message));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
             words.join(" ")
         }
         Reply::RequestRead(read) => format!(
@@ -113,6 +166,8 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
                 let request = with_kind("request", &ended.request);
                 format!("{request} {}", resolution(&ended.resolution))
             }));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
             words.join(" ")
         }
         Reply::DevicesRemoved(_) => "devicesRemoved".into(),
@@ -120,8 +175,37 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         Reply::DeviceLinkMade(_) => "deviceLinkMade".into(),
         Reply::CommandAccepted(_) => "commandAccepted".into(),
         Reply::CommandRejected(rejected) => {
-            format!("commandRejected {}", rejection(&rejected.reason))
+            let mut words = vec![format!("commandRejected {}", rejection(&rejected.reason))];
+            words.extend(rejected.folder_problem.as_ref().map(folder_problem));
+            words.join(" ")
         }
+        // Never the name of a folder, for the same reason.
+        Reply::FoldersRead(read) => {
+            let mut words = vec!["foldersRead".to_string()];
+            words.extend(read.folders.iter().map(folder));
+            words.join(" ")
+        }
+        Reply::BotMade(_) => "botMade".into(),
+        Reply::BotSettingsRead(read) => {
+            let of = &read.settings;
+            format!(
+                "botSettingsRead {}",
+                settings(Some(&of.acts), Some(&of.publishes), Some(&of.strength))
+            )
+        }
+        Reply::RemovedBotsRead(read) => {
+            let mut words = vec!["removedBotsRead".to_string()];
+            words.extend(read.removed_bots.iter().map(removed_bot));
+            words.join(" ")
+        }
+        Reply::FolderNoticesRead(_) => "folderNoticesRead".into(),
+        Reply::RemovedBotNoticesRead(read) => {
+            let mut words = vec!["removedBotNoticesRead".to_string()];
+            words.extend(read.notices.iter().map(removed_bot_notice));
+            words.join(" ")
+        }
+        Reply::ChannelMade(_) => "channelMade".into(),
+        Reply::SpaceMade(_) => "spaceMade".into(),
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -180,13 +264,115 @@ fn task_state(state: &TaskState) -> String {
 }
 
 fn bot(bot: &Bot) -> String {
-    let job = bot.job.as_ref().map(|job| format!(" for {}", job.as_str()));
-    format!(
-        "bot {} {}{}",
+    let mut words = vec![format!(
+        "bot {} {}",
         look(&bot.look),
-        activity(&bot.activity),
-        job.unwrap_or_default()
-    )
+        activity(&bot.activity)
+    )];
+    words.extend(bot.job.as_ref().map(|job| format!("for {}", job.as_str())));
+    words.extend(bot.trouble.as_ref().map(|trouble| match trouble {
+        BotTrouble::FolderGone => "folderGone".into(),
+        BotTrouble::CannotStart => "cannotStart".into(),
+        BotTrouble::Unknown(value) => format!("?{}", value.as_str()),
+    }));
+    words.join(" ")
+}
+
+fn removed_bot(bot: &RemovedBot) -> String {
+    let last = match &bot.last_message {
+        Some(last) => author(&last.author),
+        None => "-".into(),
+    };
+    format!("removed {} {last}", look(&bot.look))
+}
+
+fn removed_bot_notice(of: &RemovedBotNotice) -> String {
+    format!("notice {}", look(&of.bot.look))
+}
+
+fn folder_choice(choice: &FolderChoice) -> String {
+    match choice {
+        FolderChoice::Fresh(_) => "fresh".into(),
+        FolderChoice::Make(_) => "make".into(),
+        FolderChoice::Use(_) => "use".into(),
+        FolderChoice::Unknown(raw) => unknown(raw, "kind"),
+    }
+}
+
+/// How a bot works, `-` for what an edit leaves as it is.
+fn settings(
+    acts: Option<&Acts>,
+    publishes: Option<&Publishes>,
+    strength: Option<&Strength>,
+) -> String {
+    let acts = acts.map(|acts| match acts {
+        Acts::Directly => "directly".into(),
+        Acts::AsksFirst => "asksFirst".into(),
+        Acts::Unknown(value) => format!("?{}", value.as_str()),
+    });
+    let publishes = publishes.map(|publishes| match publishes {
+        Publishes::AsksAlways => "asksAlways".into(),
+        Publishes::AsksToSend => "asksToSend".into(),
+        Publishes::OnItsOwn => "onItsOwn".into(),
+        Publishes::Unknown(value) => format!("?{}", value.as_str()),
+    });
+    let strength = strength.map(|strength| match strength {
+        Strength::Strongest => "strongest".into(),
+        Strength::Fastest => "fastest".into(),
+        Strength::Unknown(value) => format!("?{}", value.as_str()),
+    });
+    [acts, publishes, strength]
+        .map(|word| word.unwrap_or_else(|| "-".into()))
+        .join(" ")
+}
+
+/// Its state, with `+git` after it for a git project.
+fn folder(folder: &FolderEntry) -> String {
+    let state = match &folder.state {
+        FolderState::Free => "free".into(),
+        FolderState::HoldsBot => "holdsBot".into(),
+        FolderState::OpenOnly => "openOnly".into(),
+        FolderState::TakenByBot => "takenByBot".into(),
+        FolderState::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    format!("{state}{}", if folder.git { "+git" } else { "" })
+}
+
+fn folder_problem(problem: &FolderProblem) -> String {
+    match problem {
+        FolderProblem::Missing => "missing".into(),
+        FolderProblem::Exists => "exists".into(),
+        FolderProblem::TopFolder => "topFolder".into(),
+        FolderProblem::TakenByBot => "takenByBot".into(),
+        FolderProblem::NotAllowed => "notAllowed".into(),
+        FolderProblem::OthersCanWrite => "othersCanWrite".into(),
+        FolderProblem::CannotWork => "cannotWork".into(),
+        FolderProblem::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn computer(state: &ComputerState) -> String {
+    match state {
+        ComputerState::Reachable => "reachable".into(),
+        ComputerState::Unreachable => "unreachable".into(),
+        ComputerState::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn ability(ability: &Ability) -> String {
+    match ability {
+        Ability::MakeBots => "makeBots".into(),
+        Ability::ExistingFolders => "existingFolders".into(),
+        Ability::EditBots => "editBots".into(),
+        Ability::ChangeFolder => "changeFolder".into(),
+        Ability::PauseBots => "pauseBots".into(),
+        Ability::RemoveBots => "removeBots".into(),
+        Ability::Channels => "channels".into(),
+        Ability::Spaces => "spaces".into(),
+        Ability::AsksFirst => "asksFirst".into(),
+        Ability::PublishOnItsOwn => "publishOnItsOwn".into(),
+        Ability::Unknown(value) => format!("?{}", value.as_str()),
+    }
 }
 
 fn look(look: &Look) -> String {
@@ -436,6 +622,17 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::Invalid => "invalid".into(),
         CommandRejection::SpaceFull => "spaceFull".into(),
         CommandRejection::TooManyDevices => "tooManyDevices".into(),
+        CommandRejection::NameTaken => "nameTaken".into(),
+        CommandRejection::FolderRefused => "folderRefused".into(),
+        CommandRejection::ComputerUnreachable => "computerUnreachable".into(),
+        CommandRejection::ComputerFull => "computerFull".into(),
+        CommandRejection::BotWorking => "botWorking".into(),
+        CommandRejection::LoginMayNotPublish => "loginMayNotPublish".into(),
+        CommandRejection::MadeInFile => "madeInFile".into(),
+        CommandRejection::TooMany => "tooMany".into(),
+        CommandRejection::WaitingFull => "waitingFull".into(),
+        CommandRejection::NoticesFull => "noticesFull".into(),
+        CommandRejection::SpaceNotEmpty => "spaceNotEmpty".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }

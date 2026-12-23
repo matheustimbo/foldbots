@@ -1,0 +1,33 @@
+{
+  "seq": "18446744073709551615",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "messageAdded",
+    "messageId": "m_1",
+    "channelId": "ch_1",
+    "author": {
+      "kind": "person",
+      "personId": "p_1"
+    },
+    "text": "see attached ✓ \"quoted\"",
+    "attachments": [
+      {
+        "attachmentId": "att_a",
+        "mediaType": "image/png",
+        "sizeBytes": "9007199254740993",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "editedAt": null,
+    "reactions": {
+      "eyes": {
+        "count": 1,
+        "byMe": false
+      },
+      "👍": {
+        "count": 3,
+        "byMe": true
+      }
+    }
+  }
+}

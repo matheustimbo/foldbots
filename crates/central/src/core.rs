@@ -427,6 +427,8 @@ impl Core {
         let refused = answered.reply
             == Reply::CommandRejected(CommandRejected {
                 reason: CommandRejection::UnsupportedVersion,
+                folder_problem: None,
+                bot_id: None,
             });
         conn.out.push(reply_frame(
             &self.store.clock,
@@ -613,6 +615,8 @@ fn log(error: &rusqlite::Error) {
 pub(crate) fn busy() -> Reply {
     Reply::CommandRejected(CommandRejected {
         reason: CommandRejection::Busy,
+        folder_problem: None,
+        bot_id: None,
     })
 }
 

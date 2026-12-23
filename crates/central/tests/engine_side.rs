@@ -344,6 +344,8 @@ fn told_full(client: &Client) -> Vec<bool> {
 
 const FULL: Reply = Reply::CommandRejected(CommandRejected {
     reason: CommandRejection::SpaceFull,
+    folder_problem: None,
+    bot_id: None,
 });
 
 #[tokio::test]

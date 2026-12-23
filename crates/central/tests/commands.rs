@@ -1090,6 +1090,48 @@ async fn a_version_two_client_is_served_as_before() {
     assert_eq!(old.ask(post("ch_bento", "hi")).await, ACCEPTED);
 }
 
+/// Nobody is told version 5 yet. A device whose client is built from it hears 4, reads a state that
+/// says nothing of what version 5 adds, and has an answer to every command of it, on a connection
+/// that stays.
+#[tokio::test]
+async fn a_client_of_version_five_hears_that_nothing_of_it_works() {
+    let world = World::new().await;
+    let mut client = world.stranger("new").await;
+    let Reply::Welcome(w) = client.ask(hello(5)).await else {
+        panic!("not welcomed");
+    };
+    assert_eq!(w.contract_version, 4);
+    let state = serde_json::to_value(client.state().await).expect("json");
+    for member in [
+        "spaces",
+        "removedBots",
+        "olderRemovedBots",
+        "removedBotNotices",
+        "olderRemovedBotNotices",
+        "hadBots",
+        "computer",
+        "abilities",
+    ] {
+        assert_eq!(state.get(member), None, "{member}");
+    }
+    let before = client.state().await.position;
+    for command in commands_of_version_five() {
+        let shown = format!("{command:?}");
+        let refused = client.ask(command).await;
+        assert_eq!(refused, rejected(Why::UnknownCommand), "{shown}");
+    }
+    assert_eq!(client.state().await.position, before);
+    // The name of a bot is ignored, as an older service does with a field it does not know.
+    let Command::PostMessage(message) = post("ch_bento", "hi") else {
+        panic!("not a message");
+    };
+    let named = Command::PostMessage(PostMessage {
+        to: Some(List::new(vec![BotId("bot_lola".into())]).expect("one bot")),
+        ..message
+    });
+    assert_eq!(client.ask(named).await, ACCEPTED);
+}
+
 #[tokio::test]
 async fn commands_of_other_versions_get_an_answer() {
     let world = World::new().await;
