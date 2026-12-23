@@ -30,7 +30,8 @@ import {
 } from "@foldbots/client-contract";
 import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
-import { ABILITIES_SINCE, TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
+import { canSave, changesOf, editCommand, editedOf, hasEditPage, isChanged, mayPause, mayRemove, removedIn, type Changes, type Edited } from "./edit-bot.ts";
+import { ABILITIES_SINCE, TEXT_MAX, botById, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, offers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
@@ -123,7 +124,9 @@ const defaultTimer = (run: () => void, ms: number): Cancel => {
 };
 
 /** The service could not take it now, and may later. */
-export const retryable = (refusal: unknown): boolean => refusal === "busy" || refusal === "spaceFull";
+export const retryable = (refusal: unknown): boolean => refusal === "busy" || isKept(refusal);
+/** It keeps this answer under the id, whatever changes since. */
+const isKept = (refusal: unknown): boolean => refusal === "spaceFull" || refusal === "waitingFull";
 
 export class FoldClient {
   readonly #transport: Transport;
@@ -592,11 +595,11 @@ export class FoldClient {
 
   /**
    * Sends again what the service did not take of a text, in order. A busy one recorded nothing, so
-   * the same envelopes go, with the same ids. A full space was its answer to those ids, and stays
-   * so: the text goes as a new one.
+   * the same envelopes go, with the same ids. A full space, or a bot with too many messages waiting,
+   * was its answer to those ids, and stays so: the text goes as a new one.
    */
   retry(textId: CommandId): void {
-    const refusedFull = this.#state.outgoing.filter((o) => o.textId === textId && o.status === "failed" && o.refusal === "spaceFull");
+    const refusedFull = this.#state.outgoing.filter((o) => o.textId === textId && o.status === "failed" && isKept(o.refusal));
     if (refusedFull.length > 0) {
       this.dismiss(textId);
       this.#make(...refusedFull.map(({ channelId, text }): Command => ({ type: "postMessage", channelId, text, attachments: [] })));
@@ -616,6 +619,138 @@ export class FoldClient {
     const dropped = (o: Outgoing) => o.textId === textId && o.status === "failed";
     for (const o of this.#state.outgoing) if (dropped(o)) this.#forget(o.commandId);
     this.#set({ ...this.#state, outgoing: this.#state.outgoing.filter((o) => !dropped(o)) });
+  }
+
+  /** The owner has a text back that was not sent. Returns what was left of it. */
+  takeBack(textId: CommandId): string {
+    const text = this.#state.outgoing.flatMap((o) => (o.textId === textId && o.status === "failed" ? [o.text] : [])).join("");
+    this.dismiss(textId);
+    return text;
+  }
+
+  // A bot the owner changes, pauses or removes. None of it waits for a connection: see `nowOrNever` in model.ts.
+
+  /** The page that edits a bot opens, on the bot as it is. */
+  openEdit(botId: BotId): void {
+    const state = this.#state;
+    const bot = botById(state, botId);
+    if (state.edit?.botId === botId || bot === undefined || !hasEditPage(state, bot)) return;
+    const read = state.settings.get(botId);
+    this.#set({
+      ...state,
+      edit: { botId, changes: {} },
+      saving: this.#isSaving() ? state.saving : null,
+      // Another device may have changed how it works, and no event says so.
+      settings: read === undefined ? state.settings : new Map(state.settings).set(botId, { ...read, stale: true, refusal: null }),
+    });
+    this.#pump();
+  }
+
+  /** The owner changes the bot on the page. What the last try came to is over with it. While it is being saved it stays as it was asked for. */
+  changeEdit(change: (edited: Edited, random: () => number) => Changes): void {
+    const { edit } = this.#state;
+    const edited = edit && editedOf(this.#state, edit);
+    if (edit === null || edited === null || this.#isSaving()) return;
+    const { bot } = edited;
+    const changes = { ...edit.changes, ...change(edited, this.#random) };
+    const { name, job } = changes;
+    // A text that is again as it was is no change, whatever another device does to it next. A space at its end stays: more may follow.
+    const texts = { ...(name === undefined || name === bot.name ? {} : { name }), ...(job === undefined || job === (bot.job ?? "") ? {} : { job }) };
+    this.#set({ ...this.#state, edit: { botId: edit.botId, changes: { ...changesOf(this.#state, { botId: edit.botId, changes }), ...texts } }, saving: null });
+  }
+
+  /** The bot keeps the folder it has. */
+  keepFolder(): void {
+    const { edit } = this.#state;
+    if (edit === null || this.#isSaving()) return;
+    const changes: Changes = Object.fromEntries(Object.entries(edit.changes).filter(([part]) => part !== "folder"));
+    this.#set({ ...this.#state, edit: { botId: edit.botId, changes }, saving: null });
+  }
+
+  /** The bot goes back to what it is. */
+  dropEdit(): void {
+    const { edit } = this.#state;
+    if (edit !== null && !this.#isSaving()) this.#set({ ...this.#state, edit: { botId: edit.botId, changes: {} }, saving: null });
+  }
+
+  /** The owner leaves the page. Returns whether changes were lost: what is being saved is not. */
+  leaveEdit(): boolean {
+    const { edit, saving } = this.#state;
+    if (edit === null) return false;
+    const lost = !this.#isSaving() && isChanged(changesOf(this.#state, edit));
+    this.#set({ ...this.#state, edit: null, saving: saving?.status === "failed" ? null : saving });
+    return lost;
+  }
+
+  /** How it works is asked for again, after a read that failed. */
+  readSettings(botId: BotId): void {
+    const read = this.#state.settings.get(botId);
+    if (read?.refusal == null) return;
+    this.#set({ ...this.#state, settings: new Map(this.#state.settings).set(botId, { ...read, refusal: null }) });
+    this.#pump();
+  }
+
+  /** Saves all that changed, in one command. Returns whether it was tried: false when something on the page stops it. */
+  saveEdit(): boolean {
+    const { edit, status } = this.#state;
+    const command = edit && editCommand(this.#state, edit);
+    if (command === null || this.#isSaving()) return false;
+    const refusal = status !== "live" ? "noAnswer" : canSave(this.#state, command) ? null : "notOffered";
+    if (refusal === null) this.#make(command);
+    else this.#set({ ...this.#state, saving: { commandId: this.#newCommandId(), command, status: "failed", refusal } });
+    return true;
+  }
+
+  /** The page said that the changes were saved, or that they were not to who had left it. */
+  heardSaving(): void {
+    if (!this.#isSaving() && this.#state.saving !== null) this.#set({ ...this.#state, saving: null });
+  }
+
+  #isSaving(): boolean {
+    const status = this.#state.saving?.status;
+    return status === "sending" || status === "unsure";
+  }
+
+  /** Pauses the bot, or ends its pause. Does nothing while the last one is on its way. */
+  setPaused(botId: BotId, paused: boolean): void {
+    const { pauses, status } = this.#state;
+    const asked = pauses.get(botId);
+    if (botById(this.#state, botId) === undefined || !mayPause(this.#state) || (asked !== undefined && asked.status !== "failed" && asked.status !== "done")) return;
+    if (status === "live") this.#make({ type: paused ? "pauseBot" : "resumeBot", botId });
+    else this.#set({ ...this.#state, pauses: new Map(pauses).set(botId, { paused, status: "failed", refusal: "noAnswer" }) });
+  }
+
+  /** The page said what came of the pause. */
+  heardPause(botId: BotId): void {
+    const { pauses } = this.#state;
+    const status = pauses.get(botId)?.status;
+    if (status === "done" || status === "failed") this.#set({ ...this.#state, pauses: new Map([...pauses].filter(([id]) => id !== botId)) });
+  }
+
+  /** Removes the bot, for good. Does nothing while that is on its way. */
+  removeBot(botId: BotId): void {
+    const { botRemovals, status } = this.#state;
+    const bot = botById(this.#state, botId);
+    const removal = botRemovals.get(botId);
+    if (bot === undefined || !mayRemove(this.#state, bot) || (removal !== undefined && removal.status !== "failed")) return;
+    if (status === "live") this.#make({ type: "removeBot", botId });
+    else this.#set({ ...this.#state, botRemovals: new Map(botRemovals).set(botId, { status: "failed", refusal: "noAnswer" }) });
+  }
+
+  /** The page said that the bot left, or the owner goes on from a removal that failed. */
+  heardRemoval(botId: BotId): void {
+    const { botRemovals } = this.#state;
+    const removal = botRemovals.get(botId);
+    if (removal === undefined || (removal.status !== "failed" && botById(this.#state, botId) !== undefined)) return;
+    this.#set({ ...this.#state, botRemovals: new Map([...botRemovals].filter(([id]) => id !== botId)) });
+  }
+
+  /** Reads the bots that were removed before those held. */
+  readOlderRemoved(): void {
+    const { olderRemoved, removedBots } = this.#state;
+    const before = removedBots?.[0]?.botId;
+    if (!olderRemoved || !offers(this.#state, "removeBots") || this.#reading((c) => c.type === "readRemovedBots")) return;
+    this.#make({ type: "readRemovedBots", ...(before === undefined ? {} : { before }) });
   }
 
   // The queue
@@ -686,7 +821,7 @@ export class FoldClient {
         const reads = commands.flatMap((c) => (c.type === "readMessages" && c.channelId === channelId ? [c] : []));
         // An older page on its way holds back another older one, not the newest.
         const newest = reads.some((c) => c.before === undefined);
-        if (newest || pageRefusals.has(channelId) || !this.#state.channels.some((c) => c.channelId === channelId)) continue;
+        if (newest || pageRefusals.has(channelId) || !(this.#state.channels.some((c) => c.channelId === channelId) || removedIn(this.#state, channelId) !== undefined)) continue;
         const history = histories.get(channelId);
         const before = history?.messages[0]?.messageId;
         if (history === undefined) wanted.push({ type: "readMessages", channelId });
@@ -726,7 +861,7 @@ export class FoldClient {
 
   /** The reads of version 5: folders, how a bot works, and notices. */
   #wantOfBots(commands: readonly Command[]): Command[] {
-    const { draft, folders, folderNotices, noticesBefore } = this.#state;
+    const { draft, edit, saving, settings, folders, folderNotices, noticesBefore } = this.#state;
     const wanted: Command[] = [];
     if (noticesBefore !== null && !commands.some((c) => c.type === "readRemovedBotNotices")) wanted.push({ type: "readRemovedBotNotices", before: noticesBefore });
     for (const botId of this.#shownNotices.keys()) {
@@ -736,7 +871,15 @@ export class FoldClient {
     }
     if (!canMakeBots(this.#state)) return wanted;
     const follows = draft?.follows ?? null;
-    if (follows !== null && !commands.some((c) => c.type === "readBotSettings")) wanted.push({ type: "readBotSettings", botId: follows });
+    const isUnread = (botId: BotId) => {
+      const read = settings.get(botId);
+      return read === undefined || (read.stale && read.refusal === null);
+    };
+    const shown = [edit?.botId, saving?.status === "unsure" ? saving.command.botId : undefined].filter((id) => id !== undefined && isUnread(id));
+    for (const botId of new Set([follows, ...shown])) {
+      if (botId == null || commands.some((c) => c.type === "readBotSettings" && c.botId === botId)) continue;
+      wanted.push({ type: "readBotSettings", botId });
+    }
     for (const path of this.#shownFolders.keys()) {
       const list = folders.get(path);
       if (list !== undefined && (!list.more || list.refused !== null)) continue;
