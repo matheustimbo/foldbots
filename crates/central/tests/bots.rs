@@ -85,9 +85,9 @@ async fn a_bot_of_the_file_is_there_idle_with_one_empty_channel() {
         },
         pinned: false,
         activity: BotActivity::Idle,
-        space_id: None,
-        paused: None,
-        made_in_file: None,
+        space_id: Some(state.spaces.as_ref().expect("spaces")[0].space_id.clone()),
+        paused: Some(false),
+        made_in_file: Some(true),
         trouble: None,
         folder_notice: None,
     };
@@ -100,8 +100,8 @@ async fn a_bot_of_the_file_is_there_idle_with_one_empty_channel() {
     assert_eq!(channel.last_message, None);
     // The engine finds the same channel, before anyone wrote in it.
     let reports = world.reports();
-    let served: Vec<_> = reports.bots().collect();
-    assert_eq!(served, [(&id("lia"), &[channel.channel_id.clone()][..])]);
+    let served = reports.bots();
+    assert_eq!(served, [(id("lia"), vec![channel.channel_id.clone()])]);
 }
 
 #[tokio::test]
@@ -169,7 +169,7 @@ async fn a_bot_is_added_changed_and_gone_across_restarts_and_keeps_its_history()
     let asked = world.reports().message(&id("lia"), &key("a")).await;
     assert_eq!(asked, Err(Refused::Unknown));
     let reports = world.reports();
-    assert!(reports.bots().all(|(bot, _)| *bot == id("max")));
+    assert!(reports.bots().iter().all(|(bot, _)| *bot == id("max")));
 
     // She is back, in the same channel, and gets what waited.
     restart(&mut world, json!([line("lia", "Lia"), line("max", "Max")])).await;
@@ -233,12 +233,11 @@ async fn the_engine_finds_every_channel_of_a_bot() {
     });
     let world = World::with(seed, Default::default(), Default::default()).await;
     let reports = world.reports();
-    let served: Vec<_> = reports.bots().collect();
     let expected = [
-        (&bento(), &[ch("ch_bento"), ch("ch_both")][..]),
-        (&lola(), &[ch("ch_lola"), ch("ch_both")][..]),
+        (bento(), vec![ch("ch_bento"), ch("ch_both")]),
+        (lola(), vec![ch("ch_lola"), ch("ch_both")]),
     ];
-    assert_eq!(served, expected);
+    assert_eq!(reports.bots(), expected);
 }
 
 #[tokio::test]

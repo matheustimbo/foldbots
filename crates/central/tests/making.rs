@@ -1,0 +1,1016 @@
+//! A bot made from the app: the four steps between the service and the computer, what is left when either
+//! stops at one of them, and what a client hears.
+
+mod support;
+
+use central::computer::{NotMade, State};
+use central::engine::{Report, Written};
+use central::{Limits, Step, Timing};
+use client_contract::CommandRejection as Why;
+use client_contract::*;
+use std::time::Duration;
+use support::client::*;
+use support::computer::{Makes, Question, Tower};
+use support::*;
+
+/// How long the computer has in a test that means it not to answer.
+const SHORT: Duration = Duration::from_millis(400);
+
+fn timing(computer: Duration) -> Timing {
+    Timing {
+        computer,
+        retry: Duration::from_millis(5),
+        ..Timing::default()
+    }
+}
+
+/// A service with a computer to ask, whose time is longer than any test waits.
+async fn world(tower: &Tower) -> World {
+    World::with_tower(tower, timing(HANG * 2)).await
+}
+
+fn fresh(name: &str) -> FolderChoice {
+    FolderChoice::Fresh(FreshFolder {
+        name: NewFolderName(name.into()),
+    })
+}
+
+fn uses(path: &str) -> FolderChoice {
+    FolderChoice::Use(UseFolder {
+        path: FolderPath(path.into()),
+    })
+}
+
+fn made_at(path: &str) -> FolderChoice {
+    FolderChoice::Make(MakeFolder {
+        path: FolderPath(path.into()),
+    })
+}
+
+/// A command to make a bot in the client's first space.
+async fn asks_for(client: &mut Client, name: &str, folder: FolderChoice) -> MakeBot {
+    let spaces = client.state().await.spaces.expect("spaces");
+    MakeBot {
+        space_id: spaces[0].space_id.clone(),
+        name: text(name),
+        job: text("Convites"),
+        look: a_bot("b", "b", BotActivity::Idle).look,
+        folder,
+        acts: Acts::Directly,
+        publishes: Publishes::AsksToSend,
+        strength: Strength::Fastest,
+        role: None,
+    }
+}
+
+async fn make(client: &mut Client, name: &str, folder: FolderChoice) -> Reply {
+    let make = asks_for(client, name, folder).await;
+    client.ask(Command::MakeBot(make)).await
+}
+
+fn made(reply: Reply) -> BotMade {
+    match reply {
+        Reply::BotMade(made) => made,
+        other => panic!("no bot: {other:?}"),
+    }
+}
+
+fn refused(reason: Why, problem: Option<FolderProblem>, bot: Option<&BotId>) -> Reply {
+    Reply::CommandRejected(CommandRejected {
+        reason,
+        folder_problem: problem,
+        bot_id: bot.cloned(),
+    })
+}
+
+fn states(tower: &Tower) -> Vec<(BotId, State)> {
+    let bots = tower.bots().into_iter();
+    bots.map(|bot| (bot.at.bot, bot.state)).collect()
+}
+
+fn times(tower: &Tower, question: &Question) -> usize {
+    tower.asked().iter().filter(|q| *q == question).count()
+}
+
+// ---------- a bot is made ----------
+
+#[tokio::test]
+async fn the_owner_makes_a_bot_and_talks_to_it() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut phone = world.client("phone").await;
+    phone.state().await;
+    let mut client = world.client("web").await;
+    let before = client.state().await;
+    assert_eq!(before.had_bots, Some(false));
+    assert_eq!(before.computer, Some(ComputerState::Reachable));
+    let abilities = [Ability::MakeBots, Ability::ExistingFolders];
+    assert_eq!(before.abilities, Some(list(abilities.into())));
+
+    let at = client.frames.len();
+    let BotMade {
+        bot_id,
+        channel_id,
+        folder,
+    } = made(make(&mut client, "Pipa", fresh("convites")).await);
+    assert_eq!(folder.0, "FoldBots/convites");
+    assert_eq!(bot_id.0.len(), 26);
+    assert!(
+        bot_id
+            .0
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    );
+
+    // The two events come before the reply, in this order, to every client.
+    let new: Vec<_> = client.frames[at..]
+        .iter()
+        .filter_map(|frame| match frame {
+            ServiceFrame::Event(e) => Some(e.event.clone()),
+            ServiceFrame::Reply(_) => None,
+        })
+        .collect();
+    let [
+        Event::BotChanged(BotChanged { bot }),
+        Event::ChannelChanged(ChannelChanged { channel }),
+    ] = &new[..]
+    else {
+        panic!("other events: {new:?}");
+    };
+    assert_eq!((bot.name.as_str(), bot.role.as_str()), ("Pipa", "Convites"));
+    assert_eq!(bot.job, Some(text("Convites")));
+    assert_eq!((&bot.bot_id, bot.made_in_file), (&bot_id, Some(false)));
+    assert_eq!(bot.folder_notice, None);
+    assert_eq!(channel.channel_id, channel_id);
+    assert_eq!(channel.bot_ids[..], *std::slice::from_ref(&bot_id));
+    let heard = phone.event(|e| Some(e.clone())).await;
+    assert_eq!(heard, new[0]);
+
+    let state = client.state().await;
+    assert_eq!((&state.bots[0], &state.channels[0]), (bot, channel));
+    assert_eq!(state.had_bots, Some(true));
+    let space = state.spaces.expect("spaces")[0].space_id.clone();
+    assert_eq!(bot.space_id, Some(space.clone()));
+    assert_eq!(channel.space_id, Some(space));
+
+    // The computer is told to keep it, and the engine hears of it with no restart.
+    tower.until_asked(&Question::Keep(bot_id.clone()), 1).await;
+    assert_eq!(states(&tower), [(bot_id.clone(), State::Kept)]);
+    assert_eq!(client.ask(post(&channel_id.0, "oi")).await, ACCEPTED);
+    assert_eq!(world.hand.wait(1).await[0].bot, bot_id);
+    let reports = world.reports();
+    let wrote = Report::Wrote {
+        channel: channel_id,
+        message: key("m"),
+        offset: 0,
+        text: "Oi!".into(),
+    };
+    soon(reports.report(&bot_id, wrote)).await.expect("taken");
+    let written = soon(reports.message(&bot_id, &key("m"))).await;
+    assert!(
+        matches!(written, Ok(Written::Writing { .. })),
+        "{written:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_owners_words_are_the_role_and_without_them_the_job_is() {
+    let world = world(&Tower::default()).await;
+    let mut client = world.client("web").await;
+    let mut asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    asked.role = Some(text("Cuida dos convites da festa"));
+    made(client.ask(Command::MakeBot(asked)).await);
+    let bots = client.state().await.bots;
+    assert_eq!(bots[0].role.as_str(), "Cuida dos convites da festa");
+}
+
+#[tokio::test]
+async fn how_a_bot_works_is_read_from_the_service_alone() {
+    let tower = Tower::default();
+    let mut world = World::empty();
+    world.timing = timing(HANG * 2);
+    let lia = serde_json::json!([{
+        "id": "lia", "name": "Lia", "role": "Lab",
+        "look": a_bot("b", "b", BotActivity::Idle).look,
+    }]);
+    world.bots = Some(serde_json::from_value(lia).expect("bots"));
+    world.tower = Some(tower.clone());
+    world.start().await;
+    let mut client = world.client("web").await;
+    let bot = made(make(&mut client, "Pipa", made_at("Projetos/novo")).await).bot_id;
+    tower.go();
+    let read = |bot: &str| {
+        Command::ReadBotSettings(ReadBotSettings {
+            bot_id: BotId(bot.into()),
+        })
+    };
+    let settings = Reply::BotSettingsRead(BotSettingsRead {
+        bot_id: bot.clone(),
+        settings: BotSettings {
+            folder: FolderPath("Projetos/novo".into()),
+            acts: Acts::Directly,
+            publishes: Publishes::AsksToSend,
+            strength: Strength::Fastest,
+        },
+    });
+    assert_eq!(client.ask(read(&bot.0)).await, settings);
+    assert_eq!(client.ask(read("lia")).await, rejected(Why::MadeInFile));
+    assert_eq!(client.ask(read("max")).await, rejected(Why::NotFound));
+}
+
+// ---------- what the service refuses by itself ----------
+
+#[tokio::test]
+async fn a_name_a_bot_has_is_taken_whatever_its_capitals_accents_and_spaces() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let pipa = made(make(&mut client, "Pipa Luz", fresh("a")).await).bot_id;
+    let taken = refused(Why::NameTaken, None, Some(&pipa));
+    let mut asked = asks_for(&mut client, " PÍPA  luz", fresh("b")).await;
+    let again = envelope(Command::MakeBot(asked.clone()));
+    assert_eq!(client.ask_with(&again).await, taken);
+    // Sent again, it is answered whole, the bot in the way included.
+    assert_eq!(client.ask_with(&again).await, taken);
+    asked.name = text("Bento");
+    let bento = made(client.ask(Command::MakeBot(asked)).await).bot_id;
+    let rename = |name: &str| {
+        Command::RenameBot(RenameBot {
+            bot_id: bento.clone(),
+            name: text(name),
+        })
+    };
+    assert_eq!(client.ask(rename("pipa luz")).await, taken);
+    assert_eq!(client.ask(rename("BENTO")).await, ACCEPTED);
+    assert_eq!(client.state().await.bots.len(), 2);
+    assert_eq!(tower.bots().len(), 2);
+}
+
+#[tokio::test]
+async fn what_a_bot_cannot_be_is_refused_and_the_computer_is_not_asked() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let good = asks_for(&mut client, "Pipa", fresh("a")).await;
+    let unknown = || Text::new("shiny").expect("short");
+    let folder = serde_json::from_value(serde_json::json!({ "kind": "cloud" }));
+    let with = |change: &dyn Fn(&mut MakeBot)| {
+        let mut bad = good.clone();
+        change(&mut bad);
+        bad
+    };
+    for (bad, why) in [
+        (with(&|b| b.name = text(" \u{a0}")), Why::Invalid),
+        (with(&|b| b.job = text(" ")), Why::Invalid),
+        (with(&|b| b.job = text("two\nlines")), Why::Invalid),
+        (with(&|b| b.role = Some(text("  "))), Why::Invalid),
+        (
+            with(&|b| b.space_id = SpaceId("sp_other".into())),
+            Why::NotFound,
+        ),
+        (with(&|b| b.acts = Acts::AsksFirst), Why::NotOffered),
+        (
+            with(&|b| b.publishes = Publishes::OnItsOwn),
+            Why::NotOffered,
+        ),
+        (
+            with(&|b| b.acts = Acts::Unknown(unknown())),
+            Why::UnknownCommand,
+        ),
+        (
+            with(&|b| b.publishes = Publishes::Unknown(unknown())),
+            Why::UnknownCommand,
+        ),
+        (
+            with(&|b| b.strength = Strength::Unknown(unknown())),
+            Why::UnknownCommand,
+        ),
+        (
+            with(&|b| b.look.shape = Shape::Unknown(unknown())),
+            Why::UnknownCommand,
+        ),
+        (
+            with(&|b| b.folder = folder.as_ref().cloned().expect("a folder")),
+            Why::UnknownCommand,
+        ),
+    ] {
+        let shown = format!("{bad:?}");
+        let answer = client.ask(Command::MakeBot(bad)).await;
+        assert_eq!(answer, rejected(why), "{shown}");
+    }
+    assert_eq!(tower.asked(), [Question::List]);
+}
+
+#[tokio::test]
+async fn a_folder_that_exists_takes_an_ability_of_its_own() {
+    let tower = Tower::with(&[Ability::MakeBots]);
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert_eq!(state.abilities, Some(list(vec![Ability::MakeBots])));
+    let refused = make(&mut client, "Pipa", uses("Projetos/cartazes")).await;
+    assert_eq!(refused, rejected(Why::NotOffered));
+    made(make(&mut client, "Pipa", fresh("a")).await);
+}
+
+/// The one of a folder that exists cannot be alone: the pages that use it begin with those of the other. Nor
+/// does the service list what it does not do, whatever the computer can.
+#[tokio::test]
+async fn the_service_lists_only_what_works_whole() {
+    for (can, lists) in [
+        (&[Ability::ExistingFolders][..], vec![]),
+        (
+            &[Ability::RemoveBots, Ability::AsksFirst, Ability::MakeBots],
+            vec![Ability::MakeBots],
+        ),
+    ] {
+        let world = world(&Tower::with(can)).await;
+        let mut client = world.client("web").await;
+        assert_eq!(client.state().await.abilities, Some(list(lists)));
+    }
+}
+
+#[tokio::test]
+async fn the_fifty_first_bot_is_one_too_many_and_one_on_the_way_counts() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let mut asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    for n in 1..bounds::BOTS_MAX {
+        asked.name = text(&format!("Pipa {n}"));
+        made(client.ask(Command::MakeBot(asked.clone())).await);
+    }
+    tower.makes(Makes::Mute);
+    asked.name = text("the fiftieth");
+    client
+        .send(&envelope(Command::MakeBot(asked.clone())))
+        .await;
+    tower.until_made(bounds::BOTS_MAX).await;
+    asked.name = text("one more");
+    let answer = client.ask(Command::MakeBot(asked)).await;
+    assert_eq!(answer, rejected(Why::TooMany));
+}
+
+/// A client whose memory is full could have made the bot before and be asking again: no bot is made that a
+/// resend would make twice.
+#[tokio::test]
+async fn no_bot_is_made_that_the_service_could_not_remember() {
+    let tower = Tower::default();
+    let mut world = World::empty();
+    world.limits = Limits {
+        commands_remembered: 1,
+        ..Limits::default()
+    };
+    world.tower = Some(tower.clone());
+    world.start().await;
+    let mut client = world.client("web").await;
+    let first = made(make(&mut client, "Pipa", fresh("a")).await);
+    let again = asks_for(&mut client, "Bento", fresh("b")).await;
+    let again = envelope(Command::MakeBot(again));
+    assert_eq!(client.ask_with(&again).await, rejected(Why::Busy));
+    assert_eq!(states(&tower).len(), 1);
+    assert_eq!(client.state().await.bots[0].bot_id, first.bot_id);
+}
+
+// ---------- what the computer refuses ----------
+
+#[tokio::test]
+async fn a_refusal_of_the_computer_is_told_whole_and_nothing_is_made() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let first = made(make(&mut client, "Bento", uses("Projetos/notas")).await).bot_id;
+    let folder = |problem, bot| refused(Why::FolderRefused, Some(problem), bot);
+    for (choice, answer) in [
+        (uses("Projetos/none"), folder(FolderProblem::Missing, None)),
+        (
+            made_at("Projetos/cartazes"),
+            folder(FolderProblem::Exists, None),
+        ),
+        (
+            uses("Projetos/notas"),
+            folder(FolderProblem::TakenByBot, Some(&first)),
+        ),
+    ] {
+        let asked = asks_for(&mut client, "Pipa", choice).await;
+        let asked = envelope(Command::MakeBot(asked));
+        assert_eq!(client.ask_with(&asked).await, answer);
+        // The same to a resend, and the computer is not asked again.
+        let questions = tower.asked().len();
+        assert_eq!(client.ask_with(&asked).await, answer);
+        assert_eq!(tower.asked().len(), questions);
+    }
+    for (why, answer) in [
+        (
+            NotMade::LoginMayNotPublish,
+            rejected(Why::LoginMayNotPublish),
+        ),
+        (NotMade::Full, rejected(Why::ComputerFull)),
+        (NotMade::DoesNotRun, folder(FolderProblem::CannotWork, None)),
+    ] {
+        tower.refuses(why);
+        assert_eq!(make(&mut client, "Pipa", fresh("a")).await, answer);
+    }
+    // The name is free again, and so is its place among the bots.
+    made(make(&mut client, "Pipa", fresh("a")).await);
+    assert_eq!(client.state().await.bots.len(), 2);
+}
+
+/// A folder's real path in place of the one to show is no answer: no client could read it, and it says
+/// where the owner has things.
+#[tokio::test]
+async fn an_answer_with_a_real_path_reaches_no_client() {
+    let tower = Tower::default();
+    let world = World::with_tower(&tower, timing(SHORT)).await;
+    let mut client = world.client("web").await;
+    tower.says_folder(&format!("/home/{}/FoldBots/a", SECRET));
+    let unreachable = rejected(Why::ComputerUnreachable);
+    assert_eq!(make(&mut client, "Pipa", fresh("a")).await, unreachable);
+    let read = Command::ReadFolders(ReadFolders {
+        path: None,
+        after: None,
+    });
+    assert_eq!(client.ask(read).await, unreachable);
+    assert!(client.state().await.bots.is_empty());
+}
+
+// ---------- two at once ----------
+
+#[tokio::test]
+async fn of_two_devices_that_make_a_bot_of_one_name_one_does() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let first = envelope(Command::MakeBot(
+        asks_for(&mut web, "Pipa", fresh("a")).await,
+    ));
+    let second = asks_for(&mut phone, "pipa", fresh("b")).await;
+    // Both are there before the service takes either.
+    world.gate.freeze();
+    web.send(&first).await;
+    let second = envelope(Command::MakeBot(second));
+    phone.send(&second).await;
+    world.gate.thaw();
+    let (one, other) = tokio::join!(
+        web.reply_to(&first.command_id),
+        phone.reply_to(&second.command_id)
+    );
+    let (won, lost) = match one {
+        Reply::BotMade(_) => (made(one), other),
+        _ => (made(other), one),
+    };
+    assert_eq!(lost, refused(Why::NameTaken, None, Some(&won.bot_id)));
+    assert_eq!(web.state().await.bots.len(), 1);
+    assert_eq!(tower.bots().len(), 1);
+}
+
+#[tokio::test]
+async fn of_two_devices_that_give_a_bot_one_folder_one_does() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let folder = || uses("Projetos/cartazes");
+    let first = envelope(Command::MakeBot(asks_for(&mut web, "Pipa", folder()).await));
+    let second = asks_for(&mut phone, "Bento", folder()).await;
+    let second = envelope(Command::MakeBot(second));
+    world.gate.freeze();
+    web.send(&first).await;
+    phone.send(&second).await;
+    world.gate.thaw();
+    let (one, other) = tokio::join!(
+        web.reply_to(&first.command_id),
+        phone.reply_to(&second.command_id)
+    );
+    let (won, lost) = match one {
+        Reply::BotMade(_) => (made(one), other),
+        _ => (made(other), one),
+    };
+    let by = Some(&won.bot_id);
+    let taken = refused(Why::FolderRefused, Some(FolderProblem::TakenByBot), by);
+    assert_eq!(lost, taken);
+    assert_eq!(web.state().await.bots.len(), 1);
+}
+
+/// The same command again while the first is under way, on the same connection and on another, makes one bot
+/// and hears the same. The service serves its clients meanwhile.
+#[tokio::test]
+async fn one_command_sent_three_times_at_once_makes_one_bot() {
+    let tower = Tower::default();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let mut other = world.client("web").await;
+    let asked = envelope(Command::MakeBot(
+        asks_for(&mut client, "Pipa", fresh("a")).await,
+    ));
+    tower.makes(Makes::Mute);
+    client.send(&asked).await;
+    client.send(&asked).await;
+    other.send(&asked).await;
+    let bot = tower.until_made(1).await;
+    // Everything else is answered, and the bot is not there yet.
+    assert!(client.state().await.bots.is_empty());
+    assert!(other.state().await.bots.is_empty());
+    let mut reused = asked.clone();
+    reused.command = Command::Ping;
+    assert_eq!(client.ask_with(&reused).await, rejected(Why::IdReused));
+    // The answer was lost on the way. The service asks again, and hears that it is done.
+    tower.makes(Makes::Says);
+    tower.go();
+    tower.come();
+    let first = client.reply_to(&asked.command_id).await;
+    let answer = made(first.clone());
+    assert_eq!(answer.bot_id, bot);
+    assert_eq!(client.reply_to(&asked.command_id).await, first);
+    assert_eq!(other.reply_to(&asked.command_id).await, first);
+    assert_eq!(states(&tower).len(), 1);
+    // And after all of it, also by a service that started again.
+    world.stop().await;
+    world.start().await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask_with(&asked).await, first);
+    assert_eq!(client.state().await.bots.len(), 1);
+}
+
+/// A connection that ended waits for no answer: what it asked goes on, and its place is free.
+#[tokio::test]
+async fn a_bot_is_made_after_its_client_left() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let asked = envelope(Command::MakeBot(
+        asks_for(&mut client, "Pipa", fresh("a")).await,
+    ));
+    tower.makes(Makes::Mute);
+    client.send(&asked).await;
+    tower.until_made(1).await;
+    drop(client);
+    world.gone().await;
+    tower.makes(Makes::Says);
+    tower.go();
+    tower.come();
+    let mut client = world.client("web").await;
+    let bot = made(client.ask_with(&asked).await).bot_id;
+    assert_eq!(client.state().await.bots[0].bot_id, bot);
+}
+
+// ---------- a computer that does not answer ----------
+
+#[tokio::test]
+async fn a_computer_that_does_not_answer_in_its_time_is_unreachable_and_undoes_its_half() {
+    let tower = Tower::default();
+    let mut world = World::with_tower(&tower, timing(SHORT)).await;
+    let mut client = world.client("web").await;
+    tower.makes(Makes::Mute);
+    tower.settles(false);
+    let asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    let unreachable = rejected(Why::ComputerUnreachable);
+    let before = std::time::Instant::now();
+    assert_eq!(client.ask_with(&asked).await, unreachable);
+    assert!(before.elapsed() >= SHORT, "it did not have its time");
+    let bot = tower.until_made(1).await;
+    // It has the bot, and the owner was told that nothing changed.
+    assert_eq!(states(&tower), [(bot.clone(), State::Held)]);
+    assert!(client.state().await.bots.is_empty());
+    let undo = Question::TakeBack(bot.clone());
+    tower.until_asked(&undo, 1).await;
+    // It never answered that either, and left. The service stops too, and still knows.
+    tower.go();
+    world.stop().await;
+    tower.settles(true);
+    world.start().await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask_with(&asked).await, unreachable);
+    let undone = times(&tower, &undo);
+    tower.come();
+    tower.until_asked(&undo, undone + 1).await;
+    assert_eq!(states(&tower), []);
+    assert!(!tower.has_folder("FoldBots/a"), "a folder was left");
+    // The answer stands, and the name is free.
+    assert_eq!(client.ask_with(&asked).await, unreachable);
+    tower.makes(Makes::Says);
+    let new = made(make(&mut client, "Pipa", fresh("a")).await);
+    assert_ne!(new.bot_id, bot);
+    assert_eq!(new.folder.0, "FoldBots/a");
+    // Once taken back, it is not asked about again.
+    let undone = times(&tower, &undo);
+    let lists = times(&tower, &Question::List);
+    tower.go();
+    tower.come();
+    tower.until_asked(&Question::List, lists + 1).await;
+    made(make(&mut client, "Bento", fresh("b")).await);
+    assert_eq!(times(&tower, &undo), undone);
+}
+
+/// A computer that is out of reach when it is asked has the same time to come.
+#[tokio::test]
+async fn a_computer_that_comes_in_time_makes_the_bot() {
+    let tower = Tower::default();
+    tower.go();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert_eq!(state.computer, Some(ComputerState::Unreachable));
+    let asked = asks_for(&mut client, "Pipa", fresh("a")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    client.send(&asked).await;
+    assert!(client.state().await.bots.is_empty());
+    tower.come();
+    made(client.reply_to(&asked.command_id).await);
+    let state = client.state().await;
+    assert_eq!(state.computer, Some(ComputerState::Reachable));
+}
+
+#[tokio::test]
+async fn every_client_hears_that_the_computer_came_and_went() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let heard = async |client: &mut Client| {
+        let computer = |e: &Event| match e {
+            Event::ComputerChanged(e) => Some(e.computer.clone()),
+            _ => None,
+        };
+        client.event(computer).await
+    };
+    tower.go();
+    assert_eq!(heard(&mut client).await, ComputerState::Unreachable);
+    let state = client.state().await;
+    assert_eq!(state.computer, Some(ComputerState::Unreachable));
+    tower.come();
+    assert_eq!(heard(&mut client).await, ComputerState::Reachable);
+}
+
+// ---------- killed at each step ----------
+
+/// Where the service is killed.
+#[derive(Clone, Copy, Debug)]
+enum Kill {
+    /// At this step of the unit of work that writes the wish.
+    Wish(Step),
+    /// The computer did not do its part, or did it and its answer is lost.
+    Asked(Makes),
+    /// At this step of the unit of work that writes the bot.
+    Bot(Step),
+    /// The bot is there. The computer did not keep it yet, or did.
+    Keep(bool),
+}
+
+/// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
+/// now leaves.
+fn as_killed(world: &World) -> World {
+    let mut new = World::empty();
+    for end in ["", "-wal", "-shm"] {
+        let named = |world: &World| {
+            let mut name = world.path().into_os_string();
+            name.push(end);
+            std::path::PathBuf::from(name)
+        };
+        std::fs::remove_file(named(&new)).ok();
+        // The index of the log is made again from the log.
+        if end != "-shm" && named(world).exists() {
+            std::fs::copy(named(world), named(&new)).expect("copied");
+        }
+    }
+    new.timing = world.timing.clone();
+    new.tower = world.tower.clone();
+    new
+}
+
+/// Plays one kill, and gives what the next process finds of the wish and of the bot.
+async fn killed_at(kill: Kill) -> (i64, i64) {
+    let tower = Tower::default();
+    // Once the service asked for this one to stop, it has nothing left to do of its start.
+    tower.put("stray", State::Changing);
+    let world = world(&tower).await;
+    let stray = BotId("stray".into());
+    tower.until_asked(&Question::Stop(stray.clone()), 1).await;
+    tower.lose(&stray);
+    let mut client = world.client("web").await;
+    let asked = asks_for(&mut client, "Pipa", uses("Projetos/cartazes")).await;
+    let asked = envelope(Command::MakeBot(asked));
+    let held = async || {
+        soon(async {
+            while !world.gate.holds() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    };
+    match kill {
+        Kill::Wish(step) => {
+            world.gate.freeze_at(step);
+            client.send(&asked).await;
+            held().await;
+        }
+        Kill::Asked(makes) => {
+            tower.makes(makes);
+            client.send(&asked).await;
+            tower.until_made(1).await;
+            client.state().await;
+        }
+        Kill::Bot(step) => {
+            tower.makes(Makes::Late);
+            client.send(&asked).await;
+            tower.until_made(1).await;
+            client.state().await;
+            world.gate.freeze_at(step);
+            tower.makes(Makes::Says);
+            held().await;
+        }
+        Kill::Keep(kept) => {
+            tower.settles(kept);
+            let bot = made(client.ask_with(&asked).await).bot_id;
+            tower.until_asked(&Question::Keep(bot), 1).await;
+            client.state().await;
+        }
+    }
+    let mut next = as_killed(&world);
+    let left = (
+        next.count("SELECT count(*) FROM wishes"),
+        next.count("SELECT count(*) FROM app_bots"),
+    );
+    // What the dead one was still to do is never done.
+    world.gate.freeze();
+    tower.makes(Makes::Says);
+    tower.settles(true);
+    next.start().await;
+    let mut client = next.client("web").await;
+    let answer = client.ask_with(&asked).await;
+    let bot = made(answer.clone()).bot_id;
+    assert_eq!(client.ask_with(&asked).await, answer, "{kill:?}");
+    let kept = [(bot.clone(), State::Kept)];
+    tower.until(|_| states(&tower) == kept).await;
+    let state = client.state().await;
+    assert_eq!(state.bots.len(), 1, "{kill:?}");
+    assert_eq!(state.bots[0].bot_id, bot, "{kill:?}");
+    let notice = state.bots[0].folder_notice.as_ref();
+    assert_eq!(notice.map(|n| n.waiting), Some(0), "{kill:?}");
+    assert_eq!(state.channels.len(), 1, "{kill:?}");
+    world.gate.thaw();
+    left
+}
+
+/// The outcome of each kill, by the table of what each side has. In every one the same command, sent again
+/// to the next process, is answered with one bot, and the computer keeps that one alone.
+#[tokio::test]
+async fn a_kill_at_any_step_of_making_a_bot_leaves_one_bot() {
+    use Step::{Applied, Begun, Committed, Told};
+    let (nothing, a_wish, a_bot) = ((0, 0), (1, 0), (0, 1));
+    for (kill, left) in [
+        (Kill::Wish(Begun), nothing),
+        (Kill::Wish(Applied), nothing),
+        (Kill::Wish(Committed), a_wish),
+        (Kill::Wish(Told), a_wish),
+        (Kill::Asked(Makes::Deaf), a_wish),
+        (Kill::Asked(Makes::Mute), a_wish),
+        (Kill::Bot(Begun), a_wish),
+        (Kill::Bot(Applied), a_wish),
+        (Kill::Bot(Committed), a_bot),
+        (Kill::Bot(Told), a_bot),
+        (Kill::Keep(false), a_bot),
+        (Kill::Keep(true), a_bot),
+    ] {
+        assert_eq!(killed_at(kill).await, left, "{kill:?}");
+    }
+}
+
+// ---------- when the two meet again ----------
+
+/// The rows of the table with a bot in the space.
+#[tokio::test]
+async fn a_bot_of_the_space_is_kept_whatever_state_the_computer_has_it_in() {
+    for state in [State::Held, State::Changing, State::Leaving] {
+        let tower = Tower::default();
+        let world = world(&tower).await;
+        let mut client = world.client("web").await;
+        let bot = made(make(&mut client, "Pipa", fresh("a")).await).bot_id;
+        let keep = Question::Keep(bot.clone());
+        tower.until_asked(&keep, 1).await;
+        tower.go();
+        tower.put(&bot.0, state);
+        tower.come();
+        tower.until_asked(&keep, 2).await;
+        assert_eq!(states(&tower), [(bot, State::Kept)], "{state:?}");
+    }
+}
+
+/// The rows with nothing in the space. What the computer keeps is stopped, and nobody deletes it.
+#[tokio::test]
+async fn a_bot_the_space_does_not_have_is_taken_back_or_stopped_and_never_deleted() {
+    let tower = Tower::default();
+    for (bot, state) in [
+        ("held", State::Held),
+        ("kept", State::Kept),
+        ("changing", State::Changing),
+        ("leaving", State::Leaving),
+        ("undoing", State::Undoing),
+    ] {
+        tower.put(bot, state);
+    }
+    let world = world(&tower).await;
+    let named = |bot: &str| BotId(bot.into());
+    for bot in ["kept", "changing", "leaving"] {
+        tower.until_asked(&Question::Stop(named(bot)), 1).await;
+    }
+    let undo = Question::TakeBack(named("held"));
+    tower.until_asked(&undo, 1).await;
+    let left: Vec<_> = states(&tower).into_iter().map(|(bot, _)| bot.0).collect();
+    assert_eq!(left, ["changing", "kept", "leaving", "undoing"]);
+    let asked = tower.asked().len();
+    assert_eq!(asked, 5, "{:?}", tower.asked());
+    let mut client = world.client("web").await;
+    assert!(client.state().await.bots.is_empty());
+}
+
+/// The computer lost the bot, as when its disk was put back. The space keeps it, and takes it out by itself
+/// for no reason.
+#[tokio::test]
+async fn a_bot_the_computer_does_not_have_stays_in_the_space() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = made(make(&mut client, "Pipa", fresh("a")).await).bot_id;
+    tower.until_asked(&Question::Keep(bot.clone()), 1).await;
+    tower.go();
+    tower.lose(&bot);
+    let lists = times(&tower, &Question::List);
+    tower.come();
+    tower.until_asked(&Question::List, lists + 1).await;
+    assert_eq!(client.state().await.bots[0].bot_id, bot);
+}
+
+// ---------- beside the bots of the file ----------
+
+#[tokio::test]
+async fn a_bot_of_the_app_stays_beside_those_of_the_file_which_win_its_name_and_its_id() {
+    let tower = Tower::default();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let first = made(make(&mut client, "Pipa", fresh("a")).await);
+    let second = made(make(&mut client, "Bento", fresh("b")).await).bot_id;
+    drop(client);
+    world.stop().await;
+    let look = a_bot("b", "b", BotActivity::Idle).look;
+    let of_file = |id: &str, name: &str| {
+        let bot = serde_json::json!([{ "id": id, "name": name, "role": "Lab", "look": look }]);
+        Some(serde_json::from_value(bot).expect("bots"))
+    };
+    // The file brings a bot of the first one's name.
+    world.bots = of_file("lia", "PIPA");
+    world.start().await;
+    let mut client = world.client("web").await;
+    let named = |state: &StateRead| -> Vec<_> {
+        let bots = state.bots.iter();
+        bots.map(|b| (b.name.as_str().to_owned(), b.made_in_file))
+            .collect()
+    };
+    let shown = |name: &str, in_file| (name.to_owned(), Some(in_file));
+    let state = client.state().await;
+    let all = [
+        shown("Pipa 2", false),
+        shown("Bento", false),
+        shown("PIPA", true),
+    ];
+    assert_eq!(named(&state), all);
+    // Both still work, with no pause for not being in the file.
+    assert!(state.bots.iter().all(|b| b.activity == BotActivity::Idle));
+    assert_eq!(client.ask(post(&first.channel_id.0, "oi")).await, ACCEPTED);
+    assert_eq!(world.hand.wait(1).await[0].bot, first.bot_id);
+    drop(client);
+    world.stop().await;
+    // It takes the second one's id.
+    world.bots = of_file(&second.0, "Lia");
+    world.start().await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    let of = |id: &BotId| state.bots.iter().find(|b| b.bot_id == *id).expect("there");
+    assert_eq!(of(&second).name.as_str(), "Lia");
+    assert_eq!(of(&second).made_in_file, Some(true));
+    let read = Command::ReadBotSettings(ReadBotSettings { bot_id: second });
+    assert_eq!(client.ask(read).await, rejected(Why::MadeInFile));
+}
+
+// ---------- folders ----------
+
+fn read_folders(path: Option<&str>) -> Command {
+    Command::ReadFolders(ReadFolders {
+        path: path.map(|path| FolderPath(path.into())),
+        after: None,
+    })
+}
+
+#[tokio::test]
+async fn the_owner_looks_at_the_folders_of_the_computer() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = made(make(&mut client, "Pipa", uses("Projetos/notas")).await).bot_id;
+    let answer = client.ask(read_folders(Some("Projetos"))).await;
+    let Reply::FoldersRead(FoldersRead { folders, more }) = answer else {
+        panic!("no folders: {answer:?}");
+    };
+    let seen: Vec<_> = folders
+        .iter()
+        .map(|f| (f.name.0.as_str(), f.state.clone(), f.bot_id.clone()))
+        .collect();
+    let cartazes = ("cartazes", FolderState::Free, None);
+    let notas = ("notas", FolderState::TakenByBot, Some(bot));
+    assert_eq!((seen, more), (vec![cartazes, notas], false));
+    let none = refused(Why::FolderRefused, Some(FolderProblem::Missing), None);
+    assert_eq!(client.ask(read_folders(Some("none"))).await, none);
+}
+
+/// A read holds a place until it is answered, and those of one client hold no more than there are.
+#[tokio::test]
+async fn reads_of_folders_wait_their_time_and_a_client_past_them_is_told_to_try_later() {
+    let tower = Tower::default();
+    tower.makes(Makes::Deaf);
+    let mut world = World::empty();
+    world.timing = timing(SHORT);
+    world.limits.folder_reads = 1;
+    world.tower = Some(tower);
+    world.start().await;
+    let mut client = world.client("web").await;
+    let first = envelope(read_folders(None));
+    client.send(&first).await;
+    let second = client.ask(read_folders(None)).await;
+    assert_eq!(second, rejected(Why::Busy));
+    let unreachable = rejected(Why::ComputerUnreachable);
+    assert_eq!(client.reply_to(&first.command_id).await, unreachable);
+    // Its place is free again.
+    assert_eq!(client.ask(read_folders(None)).await, unreachable);
+}
+
+// ---------- versions ----------
+
+/// What the program is today: it has no computer to ask, so it says nothing it cannot keep.
+#[tokio::test]
+async fn a_service_with_no_computer_offers_none_of_it() {
+    let world = World::new().await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert_eq!(state.abilities, Some(list(vec![])));
+    assert_eq!(state.computer, None);
+    let no = rejected(Why::NotOffered);
+    assert_eq!(make(&mut client, "Pipa", fresh("a")).await, no);
+    assert_eq!(client.ask(read_folders(None)).await, no);
+    let settings = ReadBotSettings { bot_id: bento() };
+    assert_eq!(client.ask(Command::ReadBotSettings(settings)).await, no);
+}
+
+/// An older client keeps what it does not know as unknown, up to 40,000 characters. Everything else it is
+/// sent is of a kind it has.
+#[tokio::test]
+async fn a_client_of_version_four_sees_the_bot_a_newer_one_made() {
+    let tower = Tower::default();
+    let world = world(&tower).await;
+    let mut old = world.stranger("old").await;
+    let hello = Hello {
+        contract_version: 4,
+    };
+    let welcome = old.ask(Command::Hello(hello)).await;
+    assert!(matches!(welcome, Reply::Welcome(_)), "{welcome:?}");
+    old.state().await;
+    let mut new = world.client("new").await;
+    let bot = made(make(&mut new, "Pipa", uses("Projetos/notas")).await);
+    tower.go();
+    // Its message says nothing of who answers, and reaches the bot.
+    let state = old.state().await;
+    assert_eq!(state.bots[0].name.as_str(), "Pipa");
+    assert_eq!(state.channels[0].channel_id, bot.channel_id);
+    assert_eq!(old.ask(post(&bot.channel_id.0, "oi")).await, ACCEPTED);
+    assert_eq!(world.hand.wait(1).await[0].bot, bot.bot_id);
+    let gone = |e: &Event| matches!(e, Event::ComputerChanged(_)).then_some(());
+    if !old.frames.iter().any(|frame| match frame {
+        ServiceFrame::Event(e) => gone(&e.event).is_some(),
+        ServiceFrame::Reply(_) => false,
+    }) {
+        old.event(gone).await;
+    }
+    let golden = concat!(env!("CARGO_MANIFEST_DIR"), "/../client-contract/golden/v4");
+    let kinds: std::collections::BTreeSet<String> = std::fs::read_dir(golden)
+        .expect("the fixtures")
+        .filter_map(|file| {
+            let text = std::fs::read_to_string(file.expect("a fixture").path()).ok()?;
+            let frame: serde_json::Value = serde_json::from_str(&text).ok()?;
+            Some(frame["event"]["type"].as_str()?.to_owned())
+        })
+        .collect();
+    let mut unknown = std::collections::BTreeSet::new();
+    for frame in &old.frames {
+        let ServiceFrame::Event(event) = frame else {
+            continue;
+        };
+        let frame = serde_json::to_value(&event.event).expect("json");
+        let kind = frame["type"].as_str().expect("a kind").to_owned();
+        if !kinds.contains(&kind) {
+            assert!(frame.to_string().len() < 40_000);
+            unknown.insert(kind);
+        }
+    }
+    let new = ["channelChanged", "computerChanged"].map(str::to_owned);
+    assert_eq!(unknown, new.into());
+}

@@ -8,10 +8,13 @@
 
 use crate::bots::Bots;
 use crate::clock::millis;
-use crate::commands::{self, Answered, Sender};
+use crate::commands::{self, Answer, Answered, Sender, refused, rejected};
+use crate::computer::Standing;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
-use crate::limits::{Limits, Timing};
+use crate::errands::Errand;
+use crate::limits::{Bucket, Limits, Timing};
+use crate::making::{self, Came};
 use crate::origin::Address;
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
@@ -21,15 +24,15 @@ use crate::server::Seat;
 use crate::space::{Done, Facts, Tx, fits, is_full, parse};
 use crate::store::{Store, StoreError};
 use client_contract::{
-    BotActivity, BotId, ChannelId, ClientId, CloseReason, CommandEnvelope, CommandId,
-    CommandRejected, CommandRejection, Device, DeviceLinkId, EntryRefusal, List, Reply,
-    ReplyEnvelope, ServiceFrame, bounds::DEVICES_MAX,
+    Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, CommandEnvelope, CommandId,
+    CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId, EntryRefusal, Event,
+    FolderProblem, FoldersRead, List, Reply, ReplyEnvelope, ServiceFrame, bounds::DEVICES_MAX,
 };
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use tokio::sync::{Notify, OwnedSemaphorePermit, oneshot};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Utf8Bytes;
 
 /// Where the service is in one unit of work. A test stops the process at each.
@@ -105,6 +108,16 @@ pub(crate) enum Job {
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
     Tick,
+    /// The computer came within reach, or went out of it.
+    Near(bool),
+    /// The two met again, and the computer said what it has.
+    Met(Vec<Standing>),
+    /// What the computer said of a bot it was asked to make.
+    Made(BotId, Came),
+    /// The computer took back what it did for a bot.
+    TakenBack(BotId),
+    /// What the computer said to a read of folders, by its number. `None` when it said nothing in time.
+    Folders(u64, Option<Result<FoldersRead, FolderProblem>>),
     /// A device asks to be let in with a code the door took for a right one. No answer when the store
     /// fails.
     Pair(Box<Asks>, oneshot::Sender<Result<Paired, EntryRefusal>>),
@@ -126,8 +139,16 @@ pub(crate) struct Shared {
     pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
-    /// The bots the engine hears of. Neither they nor their channels change while the store is open.
-    pub served: BTreeMap<BotId, Served>,
+    /// The bots the engine hears of. One the owner makes joins them. None leaves, and the channels of each
+    /// stay the same, while the store is open.
+    pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
+}
+
+impl Shared {
+    pub fn served(&self, bot: &BotId) -> Option<Arc<Served>> {
+        let served = self.served.read().unwrap_or_else(PoisonError::into_inner);
+        served.get(bot).cloned()
+    }
 }
 
 /// A bot the engine hears of.
@@ -135,6 +156,43 @@ pub(crate) struct Served {
     pub channels: Vec<ChannelId>,
     /// Told when it has a new delivery.
     pub waiting: Notify,
+    /// The places of its reports in flight. A bot past them waits, and no other does. It keeps no order:
+    /// of several reports in flight, the rate may hold back one that came first.
+    pub room: Arc<Semaphore>,
+    /// Not tokio's lock: that one is handed to whoever waited longest, and a caller that left its
+    /// future unpolled would keep it from every other for good.
+    pub rate: Mutex<Bucket>,
+}
+
+impl Served {
+    pub fn new(channels: Vec<ChannelId>, limits: &Limits) -> Arc<Self> {
+        Arc::new(Self {
+            channels,
+            waiting: Notify::new(),
+            room: Arc::new(Semaphore::new(limits.reports_in_flight)),
+            rate: Mutex::new(Bucket::new(limits.reports_per_second)),
+        })
+    }
+}
+
+/// Where the core sends what the tasks around it do.
+pub(crate) struct Around {
+    pub errands: mpsc::UnboundedSender<Errand>,
+    /// The bots that joined those the engine hears of.
+    pub joined: mpsc::UnboundedSender<BotId>,
+}
+
+/// A command answered once the computer has.
+struct Waits {
+    conn: Arc<Conn>,
+    command: CommandId,
+    on: On,
+}
+
+#[derive(Clone, PartialEq)]
+enum On {
+    Bot(BotId),
+    Folders(u64),
 }
 
 pub(crate) struct Core {
@@ -143,6 +201,10 @@ pub(crate) struct Core {
     pub shared: Arc<Shared>,
     /// The connections that were welcomed.
     conns: HashMap<u64, Arc<Conn>>,
+    around: Around,
+    waits: Vec<Waits>,
+    /// The number of the last read of folders.
+    last_read: u64,
     on_step: Option<OnStep>,
     /// The space's age when the store last noted that the owner is here.
     last_here: i64,
@@ -163,13 +225,15 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
+        abilities: Vec<Ability>,
         address: Option<Address>,
-        limits: Limits,
-        timing: Timing,
+        (limits, timing): (Limits, Timing),
+        around: Around,
         on_step: Option<OnStep>,
     ) -> Result<Self, StoreError> {
         let mut facts = store.facts()?;
         facts.address.clone_from(&address);
+        facts.abilities = abilities;
         let mut full = false;
         let started = unit(
             &mut store,
@@ -195,21 +259,24 @@ impl Core {
                     if at_work {
                         reports::set_activity(tx, &bot, &BotActivity::Paused)?;
                     }
-                    if bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot)) {
+                    if bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot))
+                        || making::is_app_bot(tx, &bot)?
+                    {
                         let channels = tx.channels_of(&bot)?;
-                        let waiting = Notify::new();
-                        served.insert(bot, Served { channels, waiting });
+                        served.insert(bot, Served::new(channels, limits));
                     }
                 }
+                making::go_on(tx)?;
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
                 tx.credentials = Some(devices::credentials(tx)?);
                 Ok((Ok((served, left)), true))
             },
         );
-        // No client is connected yet, so only the door has to hear of what this did.
+        // No client is connected yet, so only the door and the computer have to hear of what this did.
         let (started, done) = started?;
         let (served, left) = started?;
         facts.roll.publish(done.links, done.credentials);
+        around.send(done.errands);
         if left > 0 {
             eprintln!(
                 "foldbots-central: bots of the space that the configuration does not name: {left}. They are paused, and keep their history"
@@ -223,13 +290,16 @@ impl Core {
             welcomed: AtomicUsize::new(0),
             address,
             roll: facts.roll.clone(),
-            served,
+            served: RwLock::new(served),
         });
         Ok(Self {
             store,
             facts,
             shared,
             conns: HashMap::new(),
+            around,
+            waits: vec![],
+            last_read: 0,
             on_step,
             last_here: i64::MIN,
             full,
@@ -263,13 +333,14 @@ impl Core {
                 // The one rule for a connection that is ending, whoever ends it: what it still had
                 // queued is dropped, and nothing of it applies. Nothing it sent now could be
                 // answered, so its client sends it again on its next connection.
-                if !conn.out.is_ending() {
-                    self.command(&conn, &envelope);
+                if conn.out.is_ending() || self.command(&conn, &envelope) {
+                    conn.in_flight.fetch_sub(1, Ordering::Relaxed);
                 }
-                conn.in_flight.fetch_sub(1, Ordering::Relaxed);
             }
             Job::End(conn, why) => {
                 conn.out.end(why);
+                // It would hear no answer, and its seat is another's now.
+                self.waits.retain(|waits| waits.conn.id != conn.id);
                 if self.conns.remove(&conn.id).is_some() && self.conns.is_empty() {
                     self.note_here();
                 }
@@ -316,6 +387,21 @@ impl Core {
                 answer.send(forgotten.is_ok()).ok();
             }
             Job::Tick => self.tick(),
+            Job::Near(near) => self.near(near),
+            Job::Met(standing) => {
+                let errands = self.run_tx(|tx, _| Ok((making::compare(tx, &standing)?, false)));
+                // A failure is logged. The next meeting compares again.
+                self.around.send(errands.unwrap_or_default());
+                self.step(Step::Told);
+            }
+            Job::Made(bot, came) => self.made(bot, came),
+            Job::TakenBack(bot) => {
+                // A failure is logged, and the next meeting asks for it again.
+                self.run_tx(|tx, _| Ok(((), making::forget(tx, &bot)?)))
+                    .ok();
+                self.step(Step::Told);
+            }
+            Job::Folders(number, came) => self.answer_waiting(&On::Folders(number), &folders(came)),
             Job::Pair(asks, answer) => {
                 let paired =
                     self.run_tx(|tx, limits| Ok((devices::pair(tx, &asks, limits)?, true)));
@@ -383,9 +469,63 @@ impl Core {
         }
     }
 
-    fn command(&mut self, conn: &Arc<Conn>, envelope: &CommandEnvelope) {
+    fn near(&mut self, near: bool) {
+        // One there is no computer behind has nothing to say of it.
+        if self.facts.abilities.is_empty() {
+            return;
+        }
+        self.facts.near = near;
+        let computer = if near {
+            ComputerState::Reachable
+        } else {
+            ComputerState::Unreachable
+        };
+        // A failure is logged. A client then hears of it with its next state.
+        self.run_tx(|tx, _| {
+            tx.emit(Event::ComputerChanged(ComputerChanged { computer }))?;
+            Ok(((), true))
+        })
+        .ok();
+        self.step(Step::Told);
+    }
+
+    fn made(&mut self, bot: BotId, came: Came) {
+        let reply = match self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true))) {
+            Ok(reply) => reply,
+            Err(_) => {
+                // The wish stands, so whoever waits may send it again, and the computer is asked again.
+                self.run_tx(|tx, _| {
+                    making::go_on(tx)?;
+                    Ok(((), true))
+                })
+                .ok();
+                Some(busy())
+            }
+        };
+        if let Some(reply) = reply {
+            self.answer_waiting(&On::Bot(bot), &reply);
+        }
+        self.step(Step::Told);
+    }
+
+    /// Answers every command that waits for this.
+    fn answer_waiting(&mut self, on: &On, reply: &Reply) {
+        let clock = &self.store.clock;
+        self.waits.retain(|waits| {
+            let is_due = waits.on == *on;
+            if is_due {
+                let frame = reply_frame(clock, &waits.command, reply.clone());
+                waits.conn.out.push(frame);
+                waits.conn.in_flight.fetch_sub(1, Ordering::Relaxed);
+            }
+            !is_due
+        });
+    }
+
+    /// Whether the client has its answer. Otherwise it waits for the computer's.
+    fn command(&mut self, conn: &Arc<Conn>, envelope: &CommandEnvelope) -> bool {
         let busy = Answered {
-            reply: busy(),
+            reply: Answer::Now(Box::new(busy())),
             welcomed: false,
         };
         let answered = if conn.out.waiting() > self.shared.limits.busy_past_bytes {
@@ -405,7 +545,7 @@ impl Core {
                     }
                     tx.here()?;
                 }
-                let keep = answered.reply != self::busy();
+                let keep = answered.reply != Answer::Now(Box::new(self::busy()));
                 Ok((answered, keep))
             })
             .unwrap_or(busy)
@@ -415,22 +555,40 @@ impl Core {
             conn.greeted.store(true, Ordering::Relaxed);
             self.count();
         }
-        let refused = answered.reply
-            == Reply::CommandRejected(CommandRejected {
-                reason: CommandRejection::UnsupportedVersion,
-                folder_problem: None,
-                bot_id: None,
-            });
-        conn.out.push(reply_frame(
-            &self.store.clock,
-            &envelope.command_id,
-            answered.reply,
-        ));
+        let reply = match answered.reply {
+            Answer::Now(reply) => *reply,
+            Answer::WithBot(bot) => return self.wait(conn, envelope, On::Bot(bot)),
+            Answer::WithFolders(read) => {
+                let is_folders = |waits: &&Waits| matches!(waits.on, On::Folders(_));
+                let waiting = self.waits.iter().filter(is_folders).count();
+                if waiting < self.shared.limits.folder_reads {
+                    self.last_read += 1;
+                    self.around
+                        .send(vec![Errand::Folders(self.last_read, read)]);
+                    return self.wait(conn, envelope, On::Folders(self.last_read));
+                }
+                self::busy()
+            }
+        };
+        let refused = reply == rejected(CommandRejection::UnsupportedVersion);
+        conn.out
+            .push(reply_frame(&self.store.clock, &envelope.command_id, reply));
         if refused {
             conn.out
                 .end(Ending::Closed(CloseReason::UnsupportedVersion));
         }
         self.step(Step::Told);
+        true
+    }
+
+    fn wait(&mut self, conn: &Arc<Conn>, envelope: &CommandEnvelope, on: On) -> bool {
+        self.waits.push(Waits {
+            conn: conn.clone(),
+            command: envelope.command_id.clone(),
+            on,
+        });
+        self.step(Step::Told);
+        false
     }
 
     fn count(&self) {
@@ -522,6 +680,16 @@ impl Core {
     }
 
     fn tell(&self, done: Done) {
+        for (bot, channels) in done.joined {
+            let served = Served::new(channels, &self.shared.limits);
+            let all = &self.shared.served;
+            all.write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(bot.clone(), served);
+            // Refused only when the service is stopping.
+            self.around.joined.send(bot).ok();
+        }
+        self.around.send(done.errands);
         for event in done.events {
             let frame = frame(ServiceFrame::Event(event));
             for conn in self.conns.values() {
@@ -529,7 +697,7 @@ impl Core {
             }
         }
         for bot in done.wake {
-            if let Some(served) = self.shared.served.get(&bot) {
+            if let Some(served) = self.shared.served(&bot) {
                 served.waiting.notify_one();
             }
         }
@@ -596,12 +764,32 @@ fn log(error: &rusqlite::Error) {
     eprintln!("foldbots-central: the store failed: {error}");
 }
 
+impl Around {
+    fn send(&self, errands: Vec<Errand>) {
+        for errand in errands {
+            // Refused only when the service is stopping, and the next one compares what is left.
+            self.errands.send(errand).ok();
+        }
+    }
+}
+
+/// What the computer said to a read of folders, as the client hears it.
+fn folders(came: Option<Result<FoldersRead, FolderProblem>>) -> Reply {
+    match came {
+        Some(Ok(read)) if is_readable(&read) => Reply::FoldersRead(read),
+        Some(Err(problem)) => refused(CommandRejection::FolderRefused, Some(problem), None),
+        // One with a name that no client reads is no answer.
+        _ => rejected(CommandRejection::ComputerUnreachable),
+    }
+}
+
+fn is_readable(read: &FoldersRead) -> bool {
+    let text = serde_json::to_string(read).unwrap_or_default();
+    serde_json::from_str::<FoldersRead>(&text).is_ok()
+}
+
 pub(crate) fn busy() -> Reply {
-    Reply::CommandRejected(CommandRejected {
-        reason: CommandRejection::Busy,
-        folder_problem: None,
-        bot_id: None,
-    })
+    rejected(CommandRejection::Busy)
 }
 
 pub(crate) fn reply_frame(clock: &crate::Clock, id: &CommandId, reply: Reply) -> Utf8Bytes {

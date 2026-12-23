@@ -1,7 +1,8 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 4, and from 2 up) to the owner's devices over a WebSocket. It can
+//! (`crates/client-contract`, version 5, and from 2 up) to the owner's devices over a WebSocket. It can
 //! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
-//! behind a port ([`engine`]), so this crate names none.
+//! behind a port ([`engine`]), so this crate names none, and so does the computer they work on
+//! ([`computer`]).
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
@@ -11,7 +12,8 @@
 //!
 //! # The bots
 //!
-//! The owner declares them in the configuration, and [`Config`] says what else it holds:
+//! The owner declares them in the configuration, or [makes them from the app](#a-bot-made-from-the-app).
+//! [`Config`] says what else the configuration holds:
 //!
 //! ```json
 //! {
@@ -36,7 +38,8 @@
 //! ```
 //!
 //! `job` may be left out. The service reads the file when it starts, and the file is the truth: in
-//! one transaction, before any client connects, the bots of the space become those of the list.
+//! one transaction, before any client connects, the bots of the space become those of the list, beside those
+//! made from the app.
 //!
 //! - A new `id` is a new bot, `idle`, with a channel of its own.
 //! - An `id` the space has gets the name, role, job and look of the file, over a name it got in the
@@ -48,6 +51,9 @@
 //! - A bot whose `id` comes back stays `paused` until an engine reports what it does. `foldbots-central`
 //!   alone has none: there the owner sees it paused for good, can write to it, and what they write
 //!   waits. A new bot is `idle` there, and does not answer either.
+//! - A bot made from the app stays as it is when the file does not name it. Where the two clash, the file
+//!   wins: an `id` of the file makes the bot the file's, with its history, and a name of the file gives the
+//!   bot of the app the first free one of `Pipa 2`, `Pipa 3`, and so on.
 //!
 //! The service refuses to start, and changes nothing of the space, in two cases that are more likely a
 //! mistake: when an `id` differs from one the space has only in its capitals, and when the file has no
@@ -76,6 +82,58 @@
 //!   comes back all of them are delivered, however old.
 //!
 //! `engine` is for the engine alone. The service hands it over unread ([`EngineSection`]).
+//!
+//! # A bot made from the app
+//!
+//! The service owns what a bot is: its name, job, role, look, space, settings and conversation. The computer
+//! owns the folder and the program. Neither can write in the other, so `makeBot` goes in four steps, and the
+//! thread that serves the clients waits for none of them:
+//!
+//! 1. The service writes a **wish**, with the bot's new id, its generation, and the command. From here on the
+//!    name and a place among the 50 bots are taken.
+//! 2. It asks the computer to make the bot, again and again for up to 20 seconds (`computer` of [`Timing`]),
+//!    also when the computer is out of reach at first. The computer makes the folder and holds the bot.
+//! 3. It writes the bot, its conversation, the notice of the folder, and the answer to the command, in one
+//!    transaction. **This is the moment it happened.** Every client hears `botChanged` and `channelChanged`,
+//!    then the one that asked hears `botMade`.
+//! 4. It tells the computer to keep the bot.
+//!
+//! A computer that says nothing in its time is `computerUnreachable`: the bot is not there, and the wish
+//! stays, marked as off, until the computer took back what it did. A service that starts again asks again for
+//! each wish with no result. The same command sent again, meanwhile or later, hears the one answer.
+//!
+//! When the two meet, at a start and each time the computer comes back within reach, the service compares
+//! what each has ([`computer::Standing`]):
+//!
+//! | The service has | The computer has it | What happens |
+//! |---|---|---|
+//! | The bot | `Held`, `Changing` or `Leaving` | `keep` |
+//! | The bot | `Kept` | Nothing |
+//! | The bot | `Undoing`, or not at all | A line on the standard error. The bot stays, and cannot work |
+//! | A wish with no result | In any way, or not at all | It is asked again |
+//! | A wish that is off | In any way, or not at all | `take back` |
+//! | Nothing | `Held` | `take back` |
+//! | Nothing | `Kept`, `Changing` or `Leaving` | `stop`, and a line on the standard error. **Nobody deletes it**: an old copy of the store may have come back |
+//! | Nothing | `Undoing` | Nothing |
+//!
+//! No frame and no line of this service holds a folder's real path. The computer gives the one from the
+//! owner's home on, and an answer with another is no answer.
+//!
+//! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
+//! can and this service does its part: `makeBots`, and `existingFolders` with it. The others are not:
+//!
+//! - `asksFirst`: nothing tells a bot to ask first yet, so the choice would be a promise nobody keeps.
+//! - `publishOnItsOwn`: the rule has no effect on the computer yet.
+//! - `editBots`, `changeFolder`, `pauseBots`, `removeBots`, `channels` and `spaces`: their commands are
+//!   `notOffered`.
+//!
+//! `foldbots-central` and every program of today have no computer to ask ([`computer::OutOfReach`]). The state
+//! then lists nothing and says nothing of a computer, because the bots of the file work, and "out of reach"
+//! would say that they do not.
+//!
+//! **The notice of a folder.** A bot made in a folder that existed carries one, on every device. Whoever holds
+//! a device could do that to read the folder. So a newer notice waits behind the older, the device that left
+//! one cannot dismiss it, and it stays when the bot or the device goes. A bot holds 20.
 //!
 //! # The order of a start
 //!
@@ -217,23 +275,27 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | A device the owner let in. The service stores the SHA-256 of its key and of its credential. On the loopback neither opens anything alone: 401. By the outside name the credential does. A device let in again with the same key keeps its `clientId` |
 //! | Which origins connect | With `web`, that of the service's own page by the name it was called, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
-//! | Versions served | From 2 up. A newer client, one of version 5 too, is welcomed, and told the service speaks 4. Nobody is told 5 yet: what version 5 adds gets `unknownCommand`, no state lists an ability, and the `to` of a message is ignored, as version 5 says of an older service. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. Every client is told the service speaks 5, also when no computer can be asked: what is closed is said by `abilities`, which changes with the computer, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post and a new name are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post, a new name and a new bot are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
 //! | A `ping` | `commandAccepted`, from the core, so the answer says that commands are served. It counts in the connection's limits like any command, changes nothing, and is not remembered |
 //! | What is blank | What the contract's `is_blank` says, for a post, a name, and the owner's own words |
-//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to every bot of the channel |
+//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
 //! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails as `tooLong`. One with no new piece for 10 minutes fails as `silent` |
 //! | Why a message failed | `stopped` when the engine says so, `unreadable` for a piece that is not text or is over 256 KiB, `tooLong`, `spaceFull`, `silent`, and `serviceRestarted`. One that failed under version 2 of the service has no reason |
 //! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
-//! | A new name | A blank one is `invalid`. The same one is accepted, without an event. It lasts until the service starts again, when the name in the file takes its place |
+//! | A new name | A blank one is `invalid`, and one that another bot has, or is about to have, is `nameTaken`. Capitals, accents and extra spaces make no other name. The same one is accepted, without an event. That of a bot of the file lasts until the service starts again, when the name in the file takes its place |
+//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for another space, `nameTaken`, `tooMany`, `busy` when its id cannot be remembered, and then what the computer says |
+//! | A folder in which the program does not run | `folderRefused` with `cannotWork`. The computer's own words stay on it |
+//! | A dismissal of several notices | All or none. One that names nothing, a bot twice, or one that the device left itself is `invalid` |
+//! | A bot that was removed | None is yet. One that is gone is known by the notices it left, and is `notFound` without any |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
 //! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
@@ -371,8 +433,8 @@
 //! - The end of a file has 60 seconds (`close_within`) once the kernel has it. Behind the proxy that was less
 //!   than 100 kB: with 2 seconds in place of the 60, a file of 1.5 MB came whole at 50 kB a second. So a line
 //!   of 2 kB a second is enough for a file, as long as no pause is longer than 30 seconds (`takes_within`).
-//! - Once this build opened a store, the build before refuses it: "schema version 5, newer than this
-//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that is no
+//! - Once this build opened a store, the build before refuses it: "schema version 6, newer than this
+//!   build's 5". There is no way back but a copy made before. Moving up deletes every client that is no
 //!   authorised device, with what was remembered of its commands. No message goes with them.
 //!
 //! # How it closes a connection
@@ -450,7 +512,7 @@
 //! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
 //! connections, 8 of them for one device, 256 more before a seat, and 64 MiB waiting to be
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
-//! open.
+//! open. For the computer: 32 reads of folders waiting (`folder_reads`), of all clients.
 //!
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is
@@ -612,9 +674,11 @@
 //!
 //! # What it does not do yet
 //!
-//! - It has no adapter to a real engine and no link to the node service: [`engine`] is the port
-//!   they will use, and [`run`] is where the program that has one starts.
-//! - It does not add, change or remove a bot while it runs: that takes the file and a restart.
+//! - It has no adapter to a real engine and no link to the node service: [`engine`] and [`computer`] are the
+//!   ports they will use, and [`run`] is where the program that has an engine starts.
+//! - It does not change or remove a bot while it runs. A bot of the file takes the file and a restart.
+//! - It tells the engine of a bot made from the app only by handing it what the owner writes.
+//! - A message to one bot of a channel is not told to the others.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, and no push notifications.
@@ -627,6 +691,7 @@ mod bots;
 mod called;
 mod clock;
 mod commands;
+pub mod computer;
 mod config;
 mod control;
 mod core;
@@ -634,10 +699,14 @@ mod courier;
 mod devices;
 pub mod engine;
 mod entry;
+mod errands;
 mod http;
 pub mod lab;
 mod limits;
 mod links;
+mod making;
+mod names;
+mod notices;
 mod origin;
 mod outbox;
 mod pace;

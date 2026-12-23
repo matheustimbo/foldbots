@@ -81,7 +81,7 @@ pub(crate) fn list(tx: &Tx<'_>) -> Sql<List<Device, DEVICES_MAX>> {
                 way: named(&r.get::<_, String>("way")?)?,
                 noticed: r.get("noticed")?,
                 added_by: r.get::<_, Option<String>>("added_by")?.map(ClientId),
-                // Version 5, which this service does not serve.
+                // Not kept, and absent says so.
                 author_removed: None,
             })
         })?

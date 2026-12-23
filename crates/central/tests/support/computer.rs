@@ -1,0 +1,396 @@
+//! A computer the test plays: it makes bots in folders that are only names in memory, keeps what it has
+//! while the service stops and starts, and does as the test says when it is asked.
+
+use super::client::SECRET;
+use super::soon;
+use central::computer::{
+    Asked, Away, BotAt, Cannot, Computer, Made, Make, NotMade, Standing, State,
+};
+use client_contract::*;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{Notify, watch};
+
+/// What the service asked, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Question {
+    List,
+    Folders,
+    Make(BotId),
+    Keep(BotId),
+    TakeBack(BotId),
+    Stop(BotId),
+}
+
+/// How it answers `make`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Makes {
+    /// Does it, and says so.
+    Says,
+    /// Does it, and says so once the test makes it say.
+    Late,
+    /// Does it, and never says so.
+    Mute,
+    /// Never does it, and never answers.
+    Deaf,
+}
+
+#[derive(Clone)]
+pub struct Tower(Arc<Inner>);
+
+struct Inner {
+    abilities: Vec<Ability>,
+    near: watch::Sender<bool>,
+    state: Mutex<Has>,
+    asked: Notify,
+}
+
+struct Has {
+    asked: Vec<Question>,
+    makes: Makes,
+    /// `keep`, `take back`, and `stop` are not done, and not answered.
+    settles: bool,
+    refuses: VecDeque<NotMade>,
+    /// Those of the owner's home.
+    folders: BTreeSet<String>,
+    bots: BTreeMap<String, Resident>,
+    /// In place of the folder it made, what it says in the answer.
+    says_folder: Option<String>,
+}
+
+/// One bot it has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Resident {
+    pub at: BotAt,
+    pub state: State,
+    pub folder: String,
+    /// The folder was made for the bot.
+    pub own: bool,
+}
+
+impl Default for Tower {
+    fn default() -> Self {
+        Self::with(&[Ability::MakeBots, Ability::ExistingFolders])
+    }
+}
+
+impl Tower {
+    pub fn with(abilities: &[Ability]) -> Self {
+        let folders = ["Projetos", "Projetos/cartazes", "Projetos/notas"];
+        Self(Arc::new(Inner {
+            abilities: abilities.to_vec(),
+            near: watch::Sender::new(true),
+            state: Mutex::new(Has {
+                asked: vec![],
+                makes: Makes::Says,
+                settles: true,
+                refuses: VecDeque::new(),
+                folders: folders.map(str::to_owned).into(),
+                bots: BTreeMap::new(),
+                says_folder: None,
+            }),
+            asked: Notify::new(),
+        }))
+    }
+
+    fn has(&self) -> MutexGuard<'_, Has> {
+        self.0.state.lock().unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    pub fn is_near(&self) -> bool {
+        *self.0.near.borrow()
+    }
+
+    pub fn go(&self) {
+        self.0.near.send_replace(false);
+    }
+
+    pub fn come(&self) {
+        self.0.near.send_replace(true);
+    }
+
+    pub fn makes(&self, makes: Makes) {
+        self.has().makes = makes;
+        self.0.asked.notify_waiters();
+    }
+
+    pub fn settles(&self, settles: bool) {
+        self.has().settles = settles;
+    }
+
+    pub fn refuses(&self, why: NotMade) {
+        self.has().refuses.push_back(why);
+    }
+
+    pub fn says_folder(&self, folder: &str) {
+        self.has().says_folder = Some(folder.to_owned());
+    }
+
+    /// The bots it has.
+    pub fn bots(&self) -> Vec<Resident> {
+        self.has().bots.values().cloned().collect()
+    }
+
+    /// Gives it a bot the service did not ask for, or another state to one.
+    pub fn put(&self, bot: &str, state: State) {
+        let at = BotAt {
+            bot: BotId(bot.into()),
+            generation: 1,
+        };
+        let known = self.has().bots.get(bot).cloned();
+        let folder = known.map_or(format!("FoldBots/{bot}"), |known| known.folder);
+        let own = true;
+        let new = Resident {
+            at,
+            state,
+            folder,
+            own,
+        };
+        self.has().bots.insert(bot.to_owned(), new);
+    }
+
+    /// Loses a bot.
+    pub fn lose(&self, bot: &BotId) {
+        self.has().bots.remove(&bot.0);
+    }
+
+    pub fn has_folder(&self, folder: &str) -> bool {
+        self.has().folders.contains(folder)
+    }
+
+    pub fn asked(&self) -> Vec<Question> {
+        self.has().asked.clone()
+    }
+
+    /// Waits until what the service asked is as the test means it.
+    pub async fn until(&self, there: impl Fn(&[Question]) -> bool) -> Vec<Question> {
+        soon(async {
+            loop {
+                let asked = self.0.asked.notified();
+                let so_far = self.asked();
+                if there(&so_far) {
+                    return so_far;
+                }
+                asked.await;
+            }
+        })
+        .await
+    }
+
+    /// Waits until it was asked this so many times.
+    pub async fn until_asked(&self, question: &Question, times: usize) {
+        let count = |asked: &[Question]| asked.iter().filter(|q| *q == question).count();
+        self.until(|asked| count(asked) >= times).await;
+    }
+
+    /// Waits until it was asked to make a bot, `times` times in all, and gives the last one's id.
+    pub async fn until_made(&self, times: usize) -> BotId {
+        let made = |asked: &[Question]| -> Vec<BotId> {
+            let made = asked.iter().filter_map(|q| match q {
+                Question::Make(bot) => Some(bot.clone()),
+                _ => None,
+            });
+            made.collect()
+        };
+        let asked = self.until(|asked| made(asked).len() >= times).await;
+        made(&asked).pop().expect("one")
+    }
+
+    fn note(&self, question: Question) {
+        self.has().asked.push(question);
+        self.0.asked.notify_waiters();
+    }
+
+    fn real(folder: &str) -> PathBuf {
+        PathBuf::from(format!("/home/{SECRET}/{folder}"))
+    }
+
+    fn do_make(&self, make: &Make) -> Result<Made, NotMade> {
+        let mut has = self.has();
+        if let Some(why) = has.refuses.pop_front() {
+            return Err(why);
+        }
+        let id = make.at.bot.0.clone();
+        if !has.bots.contains_key(&id) {
+            let refused = |problem, bot| Err(NotMade::Folder { problem, bot });
+            let (folder, own) = match &make.folder {
+                FolderChoice::Fresh(fresh) => {
+                    let first = format!("FoldBots/{}", fresh.name.0);
+                    let next = (2..).map(|n| format!("{first}-{n}"));
+                    let free = std::iter::once(first.clone())
+                        .chain(next)
+                        .find(|folder| !has.folders.contains(folder));
+                    (free.expect("one is free"), true)
+                }
+                FolderChoice::Make(MakeFolder { path }) if has.folders.contains(&path.0) => {
+                    return refused(FolderProblem::Exists, None);
+                }
+                FolderChoice::Make(MakeFolder { path }) => (path.0.clone(), true),
+                FolderChoice::Use(UseFolder { path }) => (path.0.clone(), false),
+                FolderChoice::Unknown(_) => return refused(FolderProblem::CannotWork, None),
+            };
+            let by = has.bots.values().find(|bot| bot.folder == folder);
+            if let Some(by) = by.map(|bot| bot.at.bot.clone()) {
+                return refused(FolderProblem::TakenByBot, Some(by));
+            }
+            if !own && !has.folders.contains(&folder) {
+                return refused(FolderProblem::Missing, None);
+            }
+            has.folders.insert(folder.clone());
+            let bot = Resident {
+                at: make.at.clone(),
+                state: State::Held,
+                folder,
+                own,
+            };
+            has.bots.insert(id.clone(), bot);
+        }
+        let folder = has.bots[&id].folder.clone();
+        Ok(Made {
+            project: Self::real(&folder),
+            program: Self::real(&format!(".foldbots/bots/{id}")),
+            folder: FolderPath(has.says_folder.clone().unwrap_or(folder)),
+        })
+    }
+
+    fn settle(
+        &self,
+        question: Question,
+        does: impl FnOnce(&mut Has) -> Result<(), Cannot> + Send + 'static,
+    ) -> Asked<'_, Result<(), Cannot>> {
+        Box::pin(async move {
+            if !self.is_near() {
+                return Err(Away);
+            }
+            // What it does comes before the word that it was asked, so a test that waited for one sees both.
+            let done = {
+                let mut has = self.has();
+                has.settles.then(|| does(&mut has))
+            };
+            self.note(question);
+            match done {
+                Some(done) => Ok(done),
+                None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+impl Computer for Tower {
+    fn abilities(&self) -> Vec<Ability> {
+        self.0.abilities.clone()
+    }
+
+    fn near(&self) -> watch::Receiver<bool> {
+        self.0.near.subscribe()
+    }
+
+    fn list(&self) -> Asked<'_, Vec<Standing>> {
+        Box::pin(async move {
+            if !self.is_near() {
+                return Err(Away);
+            }
+            self.note(Question::List);
+            let has = self.has();
+            let standing = |bot: &Resident| Standing {
+                at: bot.at.clone(),
+                state: bot.state,
+            };
+            Ok(has.bots.values().map(standing).collect())
+        })
+    }
+
+    fn folders(&self, read: ReadFolders) -> Asked<'_, Result<FoldersRead, FolderProblem>> {
+        Box::pin(async move {
+            if !self.is_near() {
+                return Err(Away);
+            }
+            self.note(Question::Folders);
+            if self.has().makes == Makes::Deaf {
+                std::future::pending::<()>().await;
+            }
+            let has = self.has();
+            let inside = match &read.path {
+                None => String::new(),
+                Some(path) if has.folders.contains(&path.0) => format!("{}/", path.0),
+                Some(_) => return Ok(Err(FolderProblem::Missing)),
+            };
+            let said = has.says_folder.iter().cloned();
+            let names = has.folders.iter().filter_map(|folder| {
+                let name = folder.strip_prefix(&inside)?;
+                (!name.contains('/')).then(|| name.to_owned())
+            });
+            let after = read.after.map(|after| after.0).unwrap_or_default();
+            let entries = names.chain(said).filter(|name| *name > after);
+            let entries = entries.map(|name| {
+                let path = format!("{inside}{name}");
+                let by = has.bots.values().find(|bot| bot.folder == path);
+                FolderEntry {
+                    name: FolderName(name),
+                    state: match (by, inside.is_empty()) {
+                        (Some(_), _) => FolderState::TakenByBot,
+                        (None, true) => FolderState::OpenOnly,
+                        (None, false) => FolderState::Free,
+                    },
+                    git: false,
+                    bot_id: by.map(|bot| bot.at.bot.clone()),
+                }
+            });
+            Ok(Ok(FoldersRead {
+                folders: super::list(entries.collect()),
+                more: false,
+            }))
+        })
+    }
+
+    fn make(&self, make: Make) -> Asked<'_, Result<Made, NotMade>> {
+        Box::pin(async move {
+            if !self.is_near() {
+                return Err(Away);
+            }
+            let makes = self.has().makes;
+            let made = (makes != Makes::Deaf).then(|| self.do_make(&make));
+            self.note(Question::Make(make.at.bot.clone()));
+            match made {
+                Some(made) if makes == Makes::Says => Ok(made),
+                Some(made) if makes == Makes::Late => loop {
+                    let changed = self.0.asked.notified();
+                    if self.has().makes == Makes::Says {
+                        return Ok(made);
+                    }
+                    changed.await;
+                },
+                _ => std::future::pending().await,
+            }
+        })
+    }
+
+    fn keep(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        self.settle(Question::Keep(at.bot.clone()), move |has| {
+            let bot = has.bots.get_mut(&at.bot.0).ok_or(Cannot)?;
+            bot.state = State::Kept;
+            Ok(())
+        })
+    }
+
+    fn take_back(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        self.settle(Question::TakeBack(at.bot.clone()), move |has| {
+            match has.bots.get(&at.bot.0).cloned() {
+                Some(bot) if bot.state != State::Held => Err(Cannot),
+                Some(bot) => {
+                    if bot.own {
+                        has.folders.remove(&bot.folder);
+                    }
+                    has.bots.remove(&at.bot.0);
+                    Ok(())
+                }
+                None => Ok(()),
+            }
+        })
+    }
+
+    fn stop(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        self.settle(Question::Stop(at.bot), |_| Ok(()))
+    }
+}

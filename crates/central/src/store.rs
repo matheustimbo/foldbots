@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/003.sql"),
     include_str!("schema/004.sql"),
     include_str!("schema/005.sql"),
+    include_str!("schema/006.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -216,9 +217,10 @@ impl Store {
             > 0)
     }
 
-    /// Whether the space has a bot.
+    /// Whether the space has a bot written by hand.
     pub(crate) fn has_bots(&self) -> Result<bool, StoreError> {
-        let has = "SELECT EXISTS (SELECT 1 FROM bots)";
+        let has =
+            "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id NOT IN (SELECT bot_id FROM app_bots))";
         Ok(self.sql.query_row(has, [], |r| r.get(0))?)
     }
 }
@@ -608,6 +610,13 @@ mod tests {
         };
         assert_eq!(waits.kind, Some(RequestKind::Questions));
         assert_eq!(waits.place, after("question"));
+
+        // What a client asks a bot into, and which bots it may not change.
+        let [space] = state.spaces.as_deref().expect("spaces") else {
+            panic!("not one space: {state:?}");
+        };
+        assert_eq!(space.space_id.0.len(), "sp_".len() + 32);
+        assert!(state.bots.iter().all(|bot| bot.made_in_file == Some(true)));
     }
 
     #[test]
@@ -737,6 +746,7 @@ mod tests {
             for (step, made) in [
                 (3, "SELECT failure FROM messages"),
                 (4, "SELECT name FROM devices"),
+                (6, "SELECT folder FROM app_bots"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -754,7 +764,8 @@ mod tests {
         let at = |version| versions.iter().filter(|v| **v == version).count();
         assert!(versions.is_sorted(), "{versions:?}");
         assert!(at(2) >= 7 && at(3) >= 3 && at(4) >= 4, "{versions:?}");
-        assert_eq!(at(5), 1, "{versions:?}");
+        assert!(at(5) >= 7, "{versions:?}");
+        assert_eq!(at(6), 1, "{versions:?}");
     }
 
     #[test]

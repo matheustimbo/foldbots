@@ -385,7 +385,7 @@ mod tests {
         });
         let service = service.await.expect("served");
         let reports = reports.get().expect("given");
-        let (bot, channels) = reports.bots().next().expect("a bot");
+        let (bot, channels) = reports.bots().into_iter().next().expect("a bot");
         let channel = channels.first().expect("a channel");
         let selection = ModelSelection {
             instance_id: ProviderInstanceId::new("i"),
@@ -409,7 +409,7 @@ mod tests {
         let story = Story::new(place.selection.instance_id.clone());
         teller.tell(&story).await;
         let key = ids::link(&ids::text(&MessageId::new("m"), 0), 1).expect("a key");
-        let held = || async { reports.message(bot, &key).await.expect("asked") };
+        let held = || async { reports.message(&bot, &key).await.expect("asked") };
         let ticks = || tokio::time::sleep(Duration::from_millis(200));
         assert_eq!(held().await, Written::Writing { have: 4 });
         tokio::time::pause();

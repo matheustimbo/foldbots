@@ -1,7 +1,9 @@
 //! The bots the owner declares in the configuration, and what the list does to the space.
 
+use crate::making::{self, NewBot};
+use crate::names;
 use crate::reports::set_activity;
-use crate::space::{Tx, is_one_line, json, new_id};
+use crate::space::{Tx, is_one_line, json};
 use crate::store::StoreError;
 use client_contract::bounds::{BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
@@ -208,11 +210,22 @@ impl Bots {
     pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<usize, StoreError> {
         for (at, declared) in (1..).zip(&self.0) {
             match tx.bot(&declared.id)? {
-                Some(held) => change(tx, declared, held)?,
+                Some(held) => {
+                    // A bot of the app with this id is the file's from here on.
+                    let own = "DELETE FROM app_bots WHERE bot_id = ?1";
+                    tx.sql.execute(own, [&declared.id.0])?;
+                    change(tx, declared, held)?;
+                }
                 None if has_in_other_capitals(tx, &declared.id)? => {
                     return Err(StoreError::OtherCapitals(at));
                 }
-                None => add(tx, declared)?,
+                None => drop(tx.add_bot(&NewBot {
+                    id: &declared.id,
+                    name: &declared.name,
+                    role: &declared.role,
+                    job: declared.job.as_ref().map(|job| job.as_str()),
+                    look: &declared.look,
+                })?),
             }
         }
         for (what, table, most) in [
@@ -226,13 +239,59 @@ impl Bots {
                 return Err(StoreError::TooMany { what, found, most });
             }
         }
+        self.win_names(tx)?;
         let mut left = tx.bot_ids()?;
         left.retain(|bot| self.iter().all(|declared| declared.id != *bot));
+        let from_file = |bot: &BotId| making::is_app_bot(tx, bot).map(|app| !app);
+        let left = left
+            .into_iter()
+            .filter_map(|bot| {
+                from_file(&bot)
+                    .map(|stays| stays.then_some(bot))
+                    .transpose()
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         for bot in &left {
             set_activity(tx, bot, &BotActivity::Paused)?;
         }
         Ok(left.len())
     }
+
+    /// Gives a bot made from the app another name when the file gives its own to one of the list: the first
+    /// that is free of `Pipa 2`, `Pipa 3`, and so on.
+    fn win_names(&self, tx: &mut Tx<'_>) -> rusqlite::Result<()> {
+        let taken: Vec<_> = self.iter().map(|bot| names::key(&bot.name)).collect();
+        for id in tx.bot_ids()? {
+            let Some(bot) = tx.bot(&id)? else { continue };
+            if bot.made_in_file == Some(true) || !taken.contains(&names::key(&bot.name)) {
+                continue;
+            }
+            let mut names = (2..).map(|n| numbered(&bot.name, n));
+            let name = loop {
+                let Some(name) = names.next() else { break None };
+                if making::has_name(tx, &name, Some(&id))?.is_none() {
+                    break Some(name);
+                }
+            };
+            let Some(name) = name else { continue };
+            tx.sql.execute(
+                "UPDATE bots SET name = ?2 WHERE bot_id = ?1",
+                [&id.0, name.as_str()],
+            )?;
+            tx.emit(Event::BotChanged(BotChanged {
+                bot: Bot { name, ..bot },
+            }))?;
+        }
+        Ok(())
+    }
+}
+
+/// `name` with a number after it, cut where the two would pass the contract's bound.
+fn numbered(name: &str, n: usize) -> Text<BOT_NAME_MAX> {
+    let number = format!(" {n}");
+    let start: String = name.chars().take(BOT_NAME_MAX - number.len()).collect();
+    Text::new(start.trim_end().to_owned() + &number)
+        .unwrap_or_else(|_| unreachable!("it was cut to the bound"))
 }
 
 fn has_in_other_capitals(tx: &Tx<'_>, id: &BotId) -> rusqlite::Result<bool> {
@@ -270,29 +329,4 @@ fn change(tx: &mut Tx<'_>, declared: &DeclaredBot, held: Bot) -> rusqlite::Resul
         ],
     )?;
     tx.emit(Event::BotChanged(BotChanged { bot })).map(drop)
-}
-
-/// No event says that a bot is new: the contract has none, and no client is connected yet. Each
-/// reads the state when it connects.
-fn add(tx: &Tx<'_>, bot: &DeclaredBot) -> rusqlite::Result<()> {
-    tx.sql.execute(
-        "INSERT INTO bots (bot_id, name, role, job, look, pinned, activity)
-         VALUES (?1, ?2, ?3, ?4, ?5, FALSE, ?6)",
-        params![
-            bot.id.0,
-            bot.name.as_str(),
-            bot.role.as_str(),
-            bot.job.as_ref().map(|job| job.as_str()),
-            json(&bot.look)?,
-            json(&BotActivity::Idle)?
-        ],
-    )?;
-    let channel = new_id("ch");
-    tx.sql
-        .execute("INSERT INTO channels (channel_id) VALUES (?1)", [&channel])?;
-    tx.sql.execute(
-        "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES (?1, 0, ?2)",
-        [&channel, &bot.id.0],
-    )?;
-    Ok(())
 }

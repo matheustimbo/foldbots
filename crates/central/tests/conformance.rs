@@ -14,13 +14,14 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
-use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
+use central::{Limits, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use support::client::*;
+use support::computer::Tower;
 use support::device::{Machine, key_of, paired};
 use support::held::Held;
 use support::*;
@@ -62,6 +63,9 @@ fn names(key: &str) -> Option<&'static str> {
         "clientId" | "clientIds" | "addedBy" => "client",
         "linkId" | "openLinkId" => "link",
         "code" => "code",
+        "botId" => "bot",
+        "channelId" => "channel",
+        "spaceId" => "space",
         "approvalToken" => "token",
         "since" => "since",
         "seq" | "position" => "seq",
@@ -103,10 +107,12 @@ impl Names {
                 None => self.actual("message", recorded),
             };
         }
-        self.0
-            .get(&(kind, recorded.to_owned()))
-            .cloned()
-            .unwrap_or_else(|| panic!("no {kind} known as {recorded}"))
+        let known = self.0.get(&(kind, recorded.to_owned())).cloned();
+        // The seed gives a bot and a channel the recorded name.
+        if ["bot", "channel"].contains(&kind) {
+            return known.unwrap_or(recorded.to_owned());
+        }
+        known.unwrap_or_else(|| panic!("no {kind} known as {recorded}"))
     }
 
     /// A recorded value with the service's names in it.
@@ -118,6 +124,11 @@ impl Names {
                     let value = match (names(key), value) {
                         (Some(kind), Value::String(name)) => self.actual(kind, name).into(),
                         (None, Value::Object(links)) if key == "links" => self.links(links),
+                        (None, Value::Object(bots)) if key == "bots" => self.keyed("bot", bots),
+                        (None, Value::Object(channels)) if key == "channels" => {
+                            self.keyed("channel", channels)
+                        }
+                        (None, Value::Object(made)) if key == "made" => self.made(made),
                         _ => self.translate(value),
                     };
                     (key.clone(), value)
@@ -126,6 +137,26 @@ impl Names {
             Value::Array(items) => items.iter().map(|v| self.translate(v)).collect(),
             other => other.clone(),
         }
+    }
+
+    /// Members under the names of things.
+    fn keyed(&self, kind: &'static str, recorded: &serde_json::Map<String, Value>) -> Value {
+        let member =
+            |(id, value): (&String, &Value)| (self.actual(kind, id), self.translate(value));
+        recorded.iter().map(member).collect()
+    }
+
+    /// The bot and the channel that each command made.
+    fn made(&self, recorded: &serde_json::Map<String, Value>) -> Value {
+        let made = |(command, made): (&String, &Value)| {
+            let (bot, channel) = made
+                .as_str()
+                .and_then(|made| made.split_once(' '))
+                .expect("two ids");
+            let made = [self.actual("bot", bot), self.actual("channel", channel)];
+            (command.clone(), Value::from(made.join(" ")))
+        };
+        recorded.iter().map(made).collect()
     }
 
     /// How each link ended, by its id: `used` says by whom.
@@ -210,6 +241,8 @@ impl Names {
                     match (item(r, n), item(a, n)) {
                         (Some(Value::String(r)), Some(Value::String(a)))
                             if at.ends_with("/clientIds") && self.is("client", &r, &a) => {}
+                        (Some(Value::String(r)), Some(Value::String(a)))
+                            if at.ends_with("/botIds") && self.is("bot", &r, &a) => {}
                         (Some(r), Some(a)) => self.compare(&place, &r, &a, differ),
                         (_, a) => differ.push((place, self.back(&a.unwrap_or(Value::Null)))),
                     }
@@ -711,7 +744,10 @@ impl Run {
         let actual = match self.before(&format!("receive {name}")).await {
             Arrives::Sent => {
                 let actual = self.sent(&recorded).await;
-                let wire = serde_json::to_value(&actual).expect("json");
+                let mut wire = serde_json::to_value(&actual).expect("json");
+                if self.name != "bot_made_again" {
+                    as_before_version_five(&mut wire);
+                }
                 let mut differ = vec![];
                 self.names.compare(&name, envelope, &wire, &mut differ);
                 self.differ.extend(differ);
@@ -733,6 +769,44 @@ impl Run {
     }
 }
 
+/// Takes out what version 5 adds to a frame, which the older recordings do not have, and checks that it is
+/// what a service with no computer and one space says.
+fn as_before_version_five(frame: &mut Value) {
+    fn of_one_space(thing: &mut Value) {
+        let thing = thing.as_object_mut().expect("a bot or a channel");
+        let space = thing.remove("spaceId").expect("a space");
+        assert!(space.as_str().is_some_and(|id| id.starts_with("sp_")));
+        if thing.contains_key("activity") {
+            assert_eq!(thing.remove("paused"), Some(json!(false)));
+            assert_eq!(thing.remove("madeInFile"), Some(json!(true)));
+        }
+    }
+    if let Some(bot) = frame.pointer_mut("/event/bot") {
+        of_one_space(bot);
+    }
+    if frame["reply"]["type"] != "stateRead" {
+        return;
+    }
+    let state = frame["reply"].as_object_mut().expect("a state");
+    for things in ["bots", "channels"] {
+        let things = state[things].as_array_mut().expect("a list");
+        things.iter_mut().for_each(of_one_space);
+    }
+    let spaces = state.remove("spaces").expect("the spaces");
+    assert_eq!(spaces.as_array().expect("a list").len(), 1);
+    assert_eq!(spaces[0]["name"], state["space"]["name"]);
+    for (member, value) in [
+        ("removedBots", json!([])),
+        ("olderRemovedBots", json!(false)),
+        ("removedBotNotices", json!([])),
+        ("olderRemovedBotNotices", json!(false)),
+        ("hadBots", json!(true)),
+        ("abilities", json!([])),
+    ] {
+        assert_eq!(state.remove(member), Some(value), "{member}");
+    }
+}
+
 /// What this service does otherwise than the one the recording imagines, and why that is right.
 struct Known {
     /// Where the service's frames differ, as `<step>/<member>`, and what it has there, in the
@@ -747,7 +821,10 @@ struct Known {
 
 fn known(sequence: &str) -> Known {
     // Lola is in this space from the start; no event of version 2 adds a bot unseen.
-    let lola = json!(a_bot("bot_lola", "Lola", BotActivity::Idle));
+    let mut lola = json!(a_bot("bot_lola", "Lola", BotActivity::Idle));
+    for of_version_five in ["paused", "madeInFile"] {
+        lola.as_object_mut().expect("a bot").remove(of_version_five);
+    }
     match sequence {
         "reconnect_mid_stream" => Known {
             differs: vec![
@@ -842,6 +919,20 @@ fn known(sequence: &str) -> Known {
                 ),
             ],
         },
+        // The recorded service removes bots too. Its bot has a role that no command gave it, and lacks the
+        // job that one did.
+        "bot_made_again" => Known {
+            differs: vec![
+                ("state-1/reply/abilities/1", Value::Null),
+                ("901/event/bot/job", json!("Invitations")),
+                ("901/event/bot/role", json!("Invitations")),
+                ("state-2/reply/abilities/1", Value::Null),
+                ("state-2/reply/bots/0/job", json!("Invitations")),
+                ("state-2/reply/bots/0/role", json!("Invitations")),
+            ],
+            lost: &[],
+            ends: vec![],
+        },
         "device_chain" | "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
@@ -912,6 +1003,9 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
             read_up_to: None,
         });
     }
+    if sequence == "bot_made_again" {
+        channels.clear();
+    }
     let seed = Seed {
         bots,
         channels,
@@ -928,7 +1022,7 @@ async fn play(path: &Path) -> (Value, Value) {
     assert_eq!(recorded["contractVersion"], CONTRACT_VERSION);
     let (seed, limits) = space(&name, &recorded);
     let mut names = Names::default();
-    for message in &seed.channels[0].history {
+    for message in seed.channels.iter().flat_map(|c| &c.history) {
         let id = &message.message_id.0;
         assert!(names.is("message", id, id));
     }
@@ -943,6 +1037,13 @@ async fn play(path: &Path) -> (Value, Value) {
     };
     let world = match name.as_str() {
         "device_chain" => World::alone(seed, limits, timing).await,
+        "bot_made_again" => {
+            let mut world = World::with(seed, limits, timing).await;
+            world.stop().await;
+            world.tower = Some(Tower::with(&[Ability::MakeBots]));
+            world.start().await;
+            world
+        }
         _ => World::with(seed, limits, timing).await,
     };
     let mut run = Run {
@@ -971,19 +1072,8 @@ async fn play(path: &Path) -> (Value, Value) {
         .into_iter()
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
-    // The recording is of a service that speaks the contract's own version. This one says at each
-    // `hello` that it speaks the one before.
-    let (versions, others): (Differences, Differences) = run
-        .differ
-        .into_iter()
-        .partition(|(place, _)| place.ends_with("/reply/contractVersion"));
     let steps = recorded["steps"].as_array().expect("steps");
-    let hellos = steps
-        .iter()
-        .filter(|step| step["envelope"]["command"]["type"] == "hello")
-        .count();
-    let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
-    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    let others = run.differ;
     // The recorded service has an outside address, which this one does not have yet.
     let (outside, others): (Differences, Differences) = others
         .into_iter()
@@ -1023,6 +1113,11 @@ async fn play(path: &Path) -> (Value, Value) {
         }
     }
     let mut expected = run.names.translate(&expected);
+    if name != "bot_made_again" {
+        // The older recordings are of a service that told of no removed bot.
+        assert_eq!(expected["removedBots"].take(), Value::Null, "{name}");
+        expected["removedBots"] = json!([]);
+    }
     if name != "device_chain" {
         expected["devices"] = run.held.recorded()["devices"].clone();
     }
@@ -1039,10 +1134,9 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
-/// Runs of a service that makes and removes bots, which this one does not do yet: it answers those
-/// commands with `unknownCommand`. The slice that serves version 5 plays them, and empties the list.
-const NOT_SERVED: [&str; 4] = [
-    "bot_made_again",
+/// Runs of a service that removes bots, or moves one to another folder, which this one does not do yet: it
+/// answers those commands with `notOffered`. The slices that do play them, and empty the list.
+const NOT_SERVED: [&str; 3] = [
     "bot_removed_while_read",
     "notice_seen_late",
     "notices_of_removed_bots",
@@ -1064,7 +1158,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
         play(path).await;
     }
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 9);
+    assert_eq!(sequences.len(), 10);
 }
 
 /// The same frames, to the contract's own TypeScript client.

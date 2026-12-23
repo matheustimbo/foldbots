@@ -3,6 +3,7 @@
 #![allow(dead_code)] // Each test binary uses its own part.
 
 pub mod client;
+pub mod computer;
 pub mod device;
 pub mod held;
 pub mod http;
@@ -15,6 +16,7 @@ use central::{
     Timing, Web, serve,
 };
 use client_contract::*;
+use computer::{Question, Tower};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -216,6 +218,8 @@ pub struct World {
     pub address: Option<Address>,
     /// The bots of the configuration, read at each start.
     pub bots: Option<Bots>,
+    /// The computer it asks, at each start. Without one it has none, as the program has.
+    pub tower: Option<Tower>,
     central: Option<Central>,
 }
 
@@ -271,9 +275,19 @@ impl World {
             web: None,
             address: None,
             bots: None,
+            tower: None,
             central: None,
         };
         world.store().seed(&seed).expect("seeded");
+        world
+    }
+
+    /// A service that has a computer to ask, over a space with no bots.
+    pub async fn with_tower(tower: &Tower, timing: Timing) -> Self {
+        let mut world = Self::empty();
+        world.timing = timing;
+        world.tower = Some(tower.clone());
+        world.start().await;
         world
     }
 
@@ -383,16 +397,33 @@ impl World {
         options.web = web.map(|web| Web::read(web, &self.limits).expect("a build"));
         options.address = self.address.clone();
         options.bots = self.bots.clone();
+        if let Some(tower) = &self.tower {
+            options.computer = Arc::new(tower.clone());
+        }
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();
         options.on_step = Some(Box::new(move |step| gate.pass(step)));
         let hand = self.hand.clone();
+        let asked = |tower: &Tower| {
+            tower
+                .asked()
+                .iter()
+                .filter(|q| **q == Question::List)
+                .count()
+        };
+        let before = self.tower.as_ref().map(asked);
         self.central = Some(
             serve(self.store(), options, |_| hand)
                 .await
                 .expect("it starts"),
         );
+        // No test means to be there before the service met a computer that is near.
+        if let (Some(tower), Some(before)) = (&self.tower, before)
+            && tower.is_near()
+        {
+            tower.until_asked(&Question::List, before + 1).await;
+        }
     }
 
     pub async fn stop(&mut self) {
@@ -539,8 +570,8 @@ pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
         pinned: false,
         activity,
         space_id: None,
-        paused: None,
-        made_in_file: None,
+        paused: Some(false),
+        made_in_file: Some(true),
         trouble: None,
         folder_notice: None,
     }

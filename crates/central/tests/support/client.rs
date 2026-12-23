@@ -24,6 +24,9 @@ pub struct Client {
     floor: u64,
 }
 
+/// Every real path of the computer a test plays holds this word, and no frame may.
+pub const SECRET: &str = "made-up-owner-7f3a";
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A command id no other call gives, with the length the service asks for.
@@ -157,6 +160,8 @@ impl Client {
         loop {
             match soon(self.socket.next()).await {
                 Some(Ok(Ws::Text(text))) => {
+                    // On every connection of every test: where the computer has things is its own.
+                    assert!(!text.contains(SECRET), "a real path is in a frame");
                     let frame = ServiceFrame::from_text(&text)
                         .unwrap_or_else(|e| panic!("a frame no client reads: {e}"));
                     self.check_order(&frame);
@@ -191,6 +196,7 @@ impl Client {
                     Reply::StateRead(s) => s.position.0,
                     Reply::MessagesRead(p) => p.position.0,
                     Reply::EndedRequestsRead(p) => p.position.0,
+                    Reply::RemovedBotNoticesRead(p) => p.position.0,
                     _ => return,
                 };
                 assert!(
