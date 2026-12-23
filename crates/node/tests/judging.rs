@@ -31,8 +31,17 @@ fn small() -> Vec<u8> {
     br#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#.to_vec()
 }
 
+/// The CPU time this process has taken, on every thread. While the machine gives the process no
+/// time, it stands still.
+fn worked() -> Duration {
+    let time = rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+    Duration::try_from(time).expect("a time since the process began")
+}
+
 /// While an exit judges a large body, a task on the same single-threaded runtime still runs:
-/// the judge works on the blocking pool, not on the thread that serves connections.
+/// the judge works on the blocking pool, not on the thread that serves connections. How long the
+/// task was kept from running is counted in the work the process did meanwhile, so a judge that
+/// holds the thread shows, on it or on another it waits for, and a busy machine does not.
 #[tokio::test]
 async fn judging_holds_no_thread_that_serves_connections() {
     let lab = Lab::new();
@@ -45,22 +54,22 @@ async fn judging_holds_no_thread_that_serves_connections() {
         let ticking = ticking.clone();
         async move {
             let mut longest = Duration::ZERO;
-            let mut last = Instant::now();
+            let mut last = worked();
             while ticking.load(std::sync::atomic::Ordering::Relaxed) {
                 tokio::time::sleep(Duration::from_millis(1)).await;
-                longest = longest.max(last.elapsed());
-                last = Instant::now();
+                longest = longest.max(worked() - last);
+                last = worked();
             }
             longest
         }
     });
-    let start = Instant::now();
+    let start = worked();
     let answer = send_large(exit.socket(), post("/v1/messages", heavy(8 << 20))).await;
-    let call = start.elapsed();
+    let call = worked() - start;
     ticking.store(false, std::sync::atomic::Ordering::Relaxed);
     let longest = ticker.await.expect("ticker");
     assert_eq!(answer.status(), http::StatusCode::FORBIDDEN);
-    eprintln!("call {call:?}, longest stall of the runtime's thread {longest:?}");
+    eprintln!("call {call:?}, longest stall of the runtime's thread {longest:?}, in CPU time");
     assert!(
         longest < call / 4,
         "the runtime's only thread stalled {longest:?} of a {call:?} call"

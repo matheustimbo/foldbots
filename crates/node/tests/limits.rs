@@ -1,8 +1,9 @@
 //! What one bot can take from the host through its exit, and where it stops. Tests whose deadlines
 //! run on the exit's own constants use Tokio's paused clock: they talk to the exit over a Unix
 //! socket only, which delivers in the same call, so the clock moves only when the exit has
-//! nothing left to do. Tests that need a TCP upstream run on the real clock, with a silence
-//! deadline twenty times the gaps they mean to stay under.
+//! nothing left to do. Tests of the upstream's silence need a TCP upstream, whose bytes may still
+//! be on their way when the runtime has nothing to do: they hold the paused clock ([`Held`]) and
+//! let it move only once what they wait for has arrived.
 
 mod support;
 
@@ -288,22 +289,25 @@ async fn a_head_over_the_buffer_gets_431_and_one_well_under_it_goes_through() {
     assert_eq!(tools.calls().len(), 1);
 }
 
-/// A model upstream on loopback that reads each request and never answers.
-async fn mute_upstream() -> (String, Background) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let origin = format!("http://{}", listener.local_addr().expect("addr"));
-    let task = background(async move {
-        let mut held = Vec::new();
-        while let Ok((mut stream, _)) = listener.accept().await {
-            read_request(&mut stream).await;
-            held.push(stream);
-        }
-    });
-    (origin, task)
+/// A paused clock that stands still even when the runtime has nothing to do, until this is dropped:
+/// Tokio does not advance a paused clock while a blocking task runs (`tokio::time::pause`). Without
+/// an end of its own, a wait for something that never comes would never end, so past [`HUNG`] of
+/// real time the clock runs again, and that wait's limit ends it.
+struct Held {
+    _until_dropped: std::sync::mpsc::Sender<()>,
 }
 
-/// The silence deadline for tests on the real clock. Every gap a test means to stay under it is
-/// at most a twentieth of it, so a runner that stalls for most of a second does not fail them.
+impl Held {
+    fn clock() -> Self {
+        let (until_dropped, dropped) = std::sync::mpsc::channel();
+        tokio::task::spawn_blocking(move || dropped.recv_timeout(HUNG));
+        Self {
+            _until_dropped: until_dropped,
+        }
+    }
+}
+
+/// The silence deadline for tests that meet it, on a clock they hold.
 const SILENCE: Duration = Duration::from_secs(1);
 
 fn quick_silence() -> Limits {
@@ -313,78 +317,109 @@ fn quick_silence() -> Limits {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_upstream_silent_before_its_answer_gets_504() {
-    let (origin, _upstream) = mute_upstream().await;
+    let clock = Held::clock();
+    // Reads the call and never answers.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let origin = format!("http://{}", listener.local_addr().expect("addr"));
+    let (arrived_tx, arrived) = oneshot::channel();
+    let _upstream = background(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        read_request(&mut stream).await;
+        let _ = arrived_tx.send(());
+        std::future::pending::<()>().await;
+    });
     let lab = Lab::new();
     let tools = Tools::default();
     let exit = lab.exit_with("bot-a", &origin, &tools, quick_silence());
 
-    let start = std::time::Instant::now();
+    let start = Instant::now();
+    let _runs_again = background(async move {
+        arrived.await.expect("the call reaches the upstream");
+        drop(clock);
+    });
     let (status, _) = text(send(exit.socket(), post("/v1/messages", "{}")).await).await;
     assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
     assert!(start.elapsed() >= SILENCE, "{:?}", start.elapsed());
 }
 
-#[tokio::test]
-async fn an_upstream_silent_mid_answer_ends_the_call() {
-    let open_streams = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let upstream = FakeUpstream::start({
-        let open_streams = open_streams.clone();
-        move |_| {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let _ = sender.send(Bytes::from_static(b"event: ping\n\n"));
-            // Kept open and never written to again.
-            open_streams.lock().expect("lock").push(sender);
-            Response::new(ChannelBody(receiver).boxed_unsync())
-        }
+/// An upstream whose every answer is a stream that the test writes to, with the end to write to.
+async fn dictated_upstream() -> (
+    FakeUpstream,
+    mpsc::UnboundedReceiver<mpsc::UnboundedSender<Bytes>>,
+) {
+    let (streams, opened) = mpsc::unbounded_channel();
+    let upstream = FakeUpstream::start(move |_| {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let _ = streams.send(sender);
+        Response::new(ChannelBody(receiver).boxed_unsync())
     })
     .await;
+    (upstream, opened)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upstream_silent_mid_answer_ends_the_call() {
+    let clock = Held::clock();
+    let (upstream, mut opened) = dictated_upstream().await;
     let lab = Lab::new();
     let tools = Tools::default();
     let exit = lab.exit_with("bot-a", &upstream.origin, &tools, quick_silence());
 
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let response = send(exit.socket(), post("/v1/messages", "{}")).await;
     assert_eq!(response.status(), StatusCode::OK);
+    // Kept open, and never written to again after this.
+    let stream = opened.recv().await.expect("the answer's stream");
+    stream
+        .send(Bytes::from_static(b"event: ping\n\n"))
+        .expect("send");
     let mut answer = response.into_body();
     let first = within("first chunk", answer.frame()).await.expect("frame");
     assert_eq!(
         first.expect("data").into_data().expect("data").as_ref(),
         b"event: ping\n\n"
     );
+    drop(clock);
     let rest = within("the end of the answer", answer.collect()).await;
     assert!(rest.is_err(), "a silent upstream's answer ended cleanly");
     assert!(start.elapsed() >= SILENCE, "{:?}", start.elapsed());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_answer_that_keeps_talking_runs_past_the_silence_deadline() {
     const EVENTS: u32 = 25;
-    const GAP: Duration = Duration::from_millis(50);
-    let upstream = FakeUpstream::start(|_| {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            for n in 0..EVENTS {
-                tokio::time::sleep(GAP).await;
-                let _ = sender.send(Bytes::from(format!("event {n}\n")));
-            }
-        });
-        Response::new(ChannelBody(receiver).boxed_unsync())
-    })
-    .await;
+    /// Just under the silence that would end the call.
+    const GAP: Duration = Duration::from_millis(950);
+    const { assert!(GAP.as_millis() < SILENCE.as_millis()) };
+    let _clock = Held::clock();
+    let (upstream, mut opened) = dictated_upstream().await;
     let lab = Lab::new();
     let tools = Tools::default();
     let exit = lab.exit_with("bot-a", &upstream.origin, &tools, quick_silence());
 
-    let start = std::time::Instant::now();
-    let (status, text) = text(send(exit.socket(), post("/v1/messages", "{}")).await).await;
-    assert_eq!(status, StatusCode::OK);
-    let expected: String = (0..EVENTS).map(|n| format!("event {n}\n")).collect();
-    assert_eq!(text, expected);
+    let start = Instant::now();
+    let response = send(exit.socket(), post("/v1/messages", "{}")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let stream = opened.recv().await.expect("the answer's stream");
+    let mut answer = response.into_body();
+    for n in 0..EVENTS {
+        tokio::time::advance(GAP).await;
+        let event = format!("event {n}\n");
+        stream.send(Bytes::from(event.clone())).expect("send");
+        let mut got = Vec::new();
+        while got.len() < event.len() {
+            let frame = within("an event", answer.frame()).await.expect("frame");
+            got.extend_from_slice(&frame.expect("data").into_data().expect("data"));
+        }
+        assert_eq!(got, event.as_bytes());
+    }
+    drop(stream);
+    let rest = within("the end of the answer", answer.collect()).await;
+    assert!(rest.expect("a clean end").to_bytes().is_empty());
     assert!(start.elapsed() >= GAP * EVENTS, "{:?}", start.elapsed());
     assert!(GAP * EVENTS > SILENCE);
-    assert!(GAP * 20 <= SILENCE);
 }
 
 #[tokio::test]

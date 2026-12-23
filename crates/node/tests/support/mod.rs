@@ -26,15 +26,13 @@ use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::{Barrier, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
+/// When a wait counts as hung, on the clock of [`within_for`].
 pub const LIMIT: Duration = Duration::from_secs(5);
 /// When a call whose body takes the exit long to judge counts as hung. Judging the largest body is
-/// over a second's work in a debug build, so how long the answer takes is the machine's to say. It is
-/// less than the exit's own waits of a minute, so an exit that sits one of those out still fails. It
-/// says nothing of a shorter wait, such as the silence a test configures or the ten seconds to connect
-/// upstream: a call of a small body has [`LIMIT`].
-pub const HUNG: Duration = Duration::from_secs(50);
-const _: () = assert!(HUNG.as_secs() < node::BODY_READ_TIMEOUT.as_secs());
-const _: () = assert!(HUNG.as_secs() < node::BUDGET_WAIT.as_secs());
+/// over a second's work in a debug build, and how long that takes is the machine's to say, so this
+/// is far past it. It need not be shorter than the exit's own waits of a minute: an exit that sits
+/// one of those out answers 408 or 503, and every test that waits this long asserts another status.
+pub const HUNG: Duration = Duration::from_secs(5 * 60);
 /// The host's credential in tests. It looks like no real key, and [`shown`] hides it anyway.
 pub const SECRET: &str = "host-credential-for-tests";
 
@@ -52,11 +50,21 @@ pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
     within_for(what, LIMIT, future).await
 }
 
-/// Like [`within`], with its own limit. On a paused clock the limit costs no real time.
+/// Like [`within`], with its own limit. The limit is counted in short sleeps of this runtime, not
+/// between two looks at the clock: a machine that gives this process no time for some seconds
+/// takes one of them, and what was due meanwhile still gets its turn. On a paused clock they add
+/// up to the limit and cost no real time.
 pub async fn within_for<F: Future>(what: &str, limit: Duration, future: F) -> F::Output {
-    match tokio::time::timeout(limit, future).await {
-        Ok(output) => output,
-        Err(_) => panic!("{what}: no result within {limit:?}"),
+    const SLEEPS: u32 = 500;
+    let run_out = async {
+        for _ in 0..SLEEPS {
+            tokio::time::sleep(limit / SLEEPS).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        output = future => output,
+        () = run_out => panic!("{what}: no result within {limit:?}"),
     }
 }
 
