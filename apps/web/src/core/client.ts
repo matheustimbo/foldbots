@@ -27,6 +27,8 @@ import {
   type Reply,
   type RequestReply,
   type ServiceFrame,
+  type UpdateNoticeId,
+  type UpdateOfferId,
 } from "@foldbots/client-contract";
 import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
@@ -34,6 +36,7 @@ import { ABILITIES_SINCE, TEXT_MAX, codePoints, disconnected, endedBefore, hasUn
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
+import { CHANGE_LATE_MS, START_LASTS_MS, UPDATES_SINCE, canUpdate, hasOwnEnd, lookedJustNow, noUpdate, noticesToRead, updatePresses } from "./update.ts";
 
 /** What the client gets this device in with. */
 export interface EntryOptions {
@@ -67,6 +70,13 @@ export interface ClientOptions {
   readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void; /** Tells when another tab of this browser wrote. */ readonly watch?: (changed: () => void) => void };
   /** Where this browser keeps the bot the owner is filling in, and the one it asked for while the answer is not here. */
   readonly newBot?: { readonly read: () => string | null; readonly write: (kept: string | null) => void };
+  readonly update?: {
+    /** This page loaded itself again because another version runs. */
+    readonly arrived: boolean;
+    /** Where this browser keeps the offer that this device last began to bring. */
+    readonly read: () => UpdateOfferId | null;
+    readonly write: (started: UpdateOfferId | null) => void;
+  };
 }
 
 /** The most notices that one command dismisses (the contract's bound). */
@@ -153,6 +163,8 @@ export class FoldClient {
   readonly origin: string | undefined;
   readonly #keepRemoved: (removed: readonly RemovedDevice[]) => void;
   readonly #keepNewBot: (kept: string | null) => void;
+  readonly #keepStarted: (started: UpdateOfferId | null) => void;
+  readonly #keptNewBotNow: () => string | null;
   readonly #unsent = new Set<() => boolean>();
   /** Gives up a connection still being made, or a question to the door. */
   #connecting: AbortController | null = null;
@@ -188,6 +200,14 @@ export class FoldClient {
   readonly #shownRequests = new Map<BotRequestId, number>();
   readonly #shownFolders = new Map<FolderKey, number>();
   readonly #shownNotices = new Map<BotId, number>();
+  /** The page of updates, and the notices of them. */
+  readonly #shownUpdate = new Map<"page" | "notices", number>();
+  /** The page of updates opened, and wants a look for a newer version. */
+  #looks = false;
+  /** When the owner started the update that has no answer yet. */
+  #startedAt = 0;
+  /** Runs until the change of version takes longer than it should. */
+  #changeTimer: Cancel | null = null;
 
   #rereads = REREADS;
   #refill: Cancel | null = null;
@@ -207,8 +227,10 @@ export class FoldClient {
     this.origin = options.origin;
     this.#keepRemoved = options.removed?.write ?? (() => {});
     this.#keepNewBot = options.newBot?.write ?? (() => {});
+    this.#keptNewBotNow = options.newBot?.read ?? (() => null);
+    this.#keepStarted = options.update?.write ?? (() => {});
     const { removed } = options; // `options` has the code of a link: what is called later must not hold it
-    this.#state = { ...initialState, removed: removed?.read() ?? [] };
+    this.#state = { ...initialState, removed: removed?.read() ?? [], update: { ...noUpdate, started: options.update?.read() ?? null, arrived: options.update?.arrived ?? false } };
     this.#restoreNewBot(options.newBot?.read() ?? null);
     removed?.watch?.(() => {
       // Not by `#set`, which would write it back, over what the other tab wrote since.
@@ -247,6 +269,8 @@ export class FoldClient {
     this.#saying = null;
     this.#justAnswered?.cancel();
     this.#justAnswered = null;
+    this.#changeTimer?.();
+    this.#changeTimer = null;
     this.#set({ ...this.#state, link: null }); // its code is not to outlive what shows it
   }
 
@@ -317,6 +341,24 @@ export class FoldClient {
   /** Keeps every notice of a bot read, those that wait too, while they are on screen. Returns the release. */
   showNotices(botId: BotId): () => void {
     return this.#hold(this.#shownNotices, botId);
+  }
+
+  /** The page of updates is on screen. As it opens, the computer looks for a newer version. Returns the release. */
+  showUpdate(): () => void {
+    this.#looks = true;
+    const release = this.#hold(this.#shownUpdate, "page");
+    return () => {
+      release();
+      if (this.#shownUpdate.has("page")) return;
+      this.#looks = false;
+      // What came of a press is of the page that was open. One that has no answer yet goes on.
+      if (this.#state.update.asked !== null && this.#state.update.asked.status !== "sending") this.forgetUpdateAsked();
+    };
+  }
+
+  /** Keeps every notice of an update that waits read, while they are on screen. Returns the release. */
+  showUpdateNotices(): () => void {
+    return this.#hold(this.#shownUpdate, "notices");
   }
 
   #hold<K>(shown: Map<K, number>, key: K): () => void {
@@ -463,6 +505,55 @@ export class FoldClient {
     for (let from = 0; from < held.length; from += NOTICES_MAX) {
       this.#make({ type: "noticeBots", notices: held.slice(from, from + NOTICES_MAX).map(({ bot, notice }) => ({ botId: bot.botId, noticeId: notice.noticeId })) });
     }
+  }
+
+  // Updates
+
+  /** Looks for a newer version. Returns whether the minute since the last look is over: before that nobody is asked. */
+  lookForUpdate(): boolean {
+    if (!updatePresses(this.#state).includes("look") || this.#state.status !== "live") return true;
+    if (lookedJustNow(this.#state.update, this.#now())) return false;
+    if (!this.#reading((c) => c.type === "lookForUpdate")) this.#make({ type: "lookForUpdate" });
+    return true;
+  }
+
+  /** Begins to bring the offer the owner said yes to. Does nothing when it is not the one there is. */
+  startUpdate(offerId: UpdateOfferId): void {
+    const { status, update } = this.#state;
+    if (status !== "live" || update.now?.offer?.offerId !== offerId || !updatePresses(this.#state).includes("start") || this.#reading((c) => c.type === "startUpdate")) return;
+    this.#startedAt = this.#now();
+    this.#make({ type: "startUpdate", offerId });
+  }
+
+  /** Leaves the update under way. */
+  leaveUpdate(): void {
+    const { status, update } = this.#state;
+    const offerId = update.now?.offer?.offerId;
+    if (status !== "live" || offerId === undefined || !updatePresses(this.#state).includes("leave") || this.#reading((c) => c.type === "leaveUpdate")) return;
+    this.#make({ type: "leaveUpdate", offerId });
+  }
+
+  /** The owner read what came of their last press. */
+  forgetUpdateAsked(): void {
+    if (this.#state.update.asked !== null) this.#set({ ...this.#state, update: { ...this.#state.update, asked: null } });
+  }
+
+  /** The owner was told that this page is of another version now. */
+  knowArrival(): void {
+    if (this.#state.update.arrived) this.#set({ ...this.#state, update: { ...this.#state.update, arrived: false } });
+  }
+
+  /** The owner saw the notice that another device began an update. */
+  dismissUpdateNotice(noticeId: UpdateNoticeId): void {
+    const { clientId, update } = this.#state;
+    const notice = update.now?.notice;
+    if (notice?.noticeId !== noticeId || notice.clientId === clientId || (this.#state.serviceVersion ?? 0) < UPDATES_SINCE) return;
+    if (!this.#reading((c) => c.type === "dismissUpdateNotice" && c.noticeId === noticeId)) this.#make({ type: "dismissUpdateNotice", noticeId });
+  }
+
+  /** Whether this browser could not keep the bot being filled in: a page that loads itself again would lose it. */
+  losesDraft(): boolean {
+    return this.#state.draft?.touched === true && this.#keptNewBotNow() === null;
   }
 
   // The bot the owner makes
@@ -709,7 +800,7 @@ export class FoldClient {
         wanted.push({ type: "readRequest", requestId });
         room--;
       }
-      wanted.push(...this.#wantOfBots(commands));
+      wanted.push(...this.#wantOfBots(commands), ...this.#wantOfUpdates(commands));
     }
     for (const [channelId, upTo] of this.#toMark) {
       if (commands.some((c) => c.type === "markRead" && c.channelId === channelId)) continue;
@@ -744,6 +835,26 @@ export class FoldClient {
       const after = list?.folders.at(-1)?.name;
       wanted.push({ type: "readFolders", ...(path === "" ? {} : { path }), ...(after === undefined ? {} : { after }) });
     }
+    return wanted;
+  }
+
+  /** The look that the page of updates wants as it opens, and the notices on screen. */
+  #wantOfUpdates(commands: readonly Command[]): Command[] {
+    const { update } = this.#state;
+    const wanted: Command[] = [];
+    const page = this.#shownUpdate.has("page");
+    if (page && update.now !== null) {
+      // The page says how the last update ended, or that this version is new. A look would take that away unread.
+      const tells = hasOwnEnd(update) || update.arrived;
+      if (hasOwnEnd(update)) this.#set({ ...this.#state, update: { ...update, started: null } });
+      if (tells) this.#looks = false;
+    }
+    if (page && this.#looks && canUpdate(this.#state)) {
+      this.#looks = false;
+      if (updatePresses(this.#state).includes("look") && !lookedJustNow(update, this.#now())) wanted.push({ type: "lookForUpdate" });
+    }
+    const next = this.#shownUpdate.has("notices") && (this.#state.serviceVersion ?? 0) >= UPDATES_SINCE ? noticesToRead(this.#state) : null;
+    if (next !== null && !commands.some((c) => c.type === "readUpdateNotices")) wanted.push({ type: "readUpdateNotices", ...next });
     return wanted;
   }
 
@@ -967,8 +1078,8 @@ export class FoldClient {
     }
     if (!("commandId" in frame)) {
       const before = this.#state.owed;
-      this.#set(received(this.#state, frame), "soon");
-      if (this.#state.owed !== before) this.#pump();
+      this.#set(received(this.#state, frame, this.#now()), "soon");
+      if (this.#state.owed !== before || frame.event.type === "updateChanged") this.#pump();
       return;
     }
     const { commandId, reply } = frame;
@@ -1016,8 +1127,21 @@ export class FoldClient {
         this.#set(refused(this.#state, making.commandId, "notOffered"));
         this.#forget(making.commandId);
       }
+      this.#letGoOfUpdates();
     }
     this.#pump();
+  }
+
+  /** What was asked of an update on an older connection, and is not to go on this one. */
+  #letGoOfUpdates(): void {
+    const isOld = (this.#state.serviceVersion ?? 0) < UPDATES_SINCE;
+    for (const [commandId, { type }] of this.#state.pending) {
+      const ofUpdates = type === "startUpdate" || type === "leaveUpdate" || type === "dismissUpdateNotice";
+      // An older service would close the connection over a command it cannot read.
+      if (!(ofUpdates && isOld) && !(type === "startUpdate" && this.#now() - this.#startedAt > START_LASTS_MS)) continue;
+      this.#set(refused(this.#state, commandId, "computerUnreachable"));
+      this.#forget(commandId);
+    }
   }
 
   /** The service recorded nothing: the same envelope goes again after a wait, a few times. */
@@ -1101,6 +1225,7 @@ export class FoldClient {
       timers.clear();
     }
     const before = this.#state.pending;
+    if (this.#shownUpdate.has("page") && this.#reading((c) => c.type === "lookForUpdate")) this.#looks = true;
     this.#set(disconnected(this.#state, reason));
     for (const commandId of before.keys()) if (!this.#state.pending.has(commandId)) this.#forget(commandId);
   }
@@ -1112,8 +1237,10 @@ export class FoldClient {
       // The answered request leaves, and what is below it moves up.
       if (status !== "failed" && !state.requests.some((r) => r.requestId === requestId)) this.#guard(requestId);
     }
-    const { link, removed, draft, making } = this.#state;
+    const { link, removed, draft, making, update } = this.#state;
     this.#state = state;
+    if (state.update.started !== update.started) this.#keepStarted(state.update.started);
+    if (state.update.now !== update.now) this.#timeChange();
     if (state.draft !== draft || state.making !== making) this.#keepNewBot(this.#keptNewBot(state));
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
     const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);
@@ -1126,6 +1253,14 @@ export class FoldClient {
       return;
     }
     this.#publish();
+  }
+
+  /** Tells when the change of version takes longer than it should. */
+  #timeChange(): void {
+    this.#changeTimer?.();
+    const { now, late, since } = this.#state.update;
+    if (now?.phase !== "changing" || late) this.#changeTimer = null;
+    else this.#changeTimer = this.#setTimer(() => this.#set({ ...this.#state, update: { ...this.#state.update, late: true } }), Math.max(0, since + CHANGE_LATE_MS - this.#now()));
   }
 
   #publish(): void {

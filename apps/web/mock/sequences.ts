@@ -1,25 +1,18 @@
 // The contract's recorded sequences, and what they record of a client's state. For tests.
-import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeRequestKind, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
+import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeRequestKind, encodeUpdatePhase, encodeUpdateProblem, encodeUpdateResult, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
 import type { ClientState } from "../src/core/model.ts";
 import { folderNotices } from "../src/core/notices.ts";
+import { hasNewPage, shownNotice } from "../src/core/update.ts";
 
 export interface Sequence {
-  readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number }[];
+  readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number; readonly state?: Record<string, unknown> }[];
   readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly notices: unknown; readonly made: unknown; readonly update: unknown } & Record<string, unknown>;
 }
 const all = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
 
-/** The updates of version 6. This app shows none yet, and no service it reaches sends them. */
-export const notYetPlayed: readonly string[] = [
-  "update_changes_while_away.json",
-  "update_fails_and_nothing_changed.json",
-  "update_goes_back.json",
-  "update_offer_gone.json",
-  "update_two_devices.json",
-];
 const nameOf = (path: string) => path.split("/").at(-1) ?? "";
 export const recordedNames = Object.keys(all).map(nameOf).sort();
-export const sequences = Object.fromEntries(Object.entries(all).filter(([path]) => !notYetPlayed.includes(nameOf(path))));
+export const sequences = all;
 
 const asked = ({ requestId, kind, place }: RequestSummary) => ({ requestId, kind: kind === undefined ? null : encodeRequestKind(kind), place: place ?? null });
 
@@ -50,6 +43,23 @@ export function recorded(state: ClientState) {
     notices: Object.fromEntries(
       folderNotices(state).map(({ bot, notice, behind }) => [bot.botId, { noticeId: notice.noticeId, folder: notice.folderName, waiting: notice.waiting, behind: behind?.map((n) => n.folderName) ?? null }]),
     ),
+    update: updateOf(state),
+  };
+}
+
+function updateOf(state: ClientState) {
+  const { now } = state.update;
+  if (now === null) return null;
+  const { running, phase, look, offer, last } = now;
+  const shown = shownNotice(state);
+  return {
+    version: running.versionId,
+    newPage: hasNewPage(state.update),
+    phase: encodeUpdatePhase(phase),
+    look: look === undefined ? null : look.failed ? "failed" : "answered",
+    offer: offer === undefined ? null : { offerId: offer.offerId, needsComputer: offer.needsComputer },
+    last: last === undefined ? null : [encodeUpdateResult(last.result), ...(last.problem === undefined ? [] : [encodeUpdateProblem(last.problem)])].join(" "),
+    notice: shown && { noticeId: shown.notice.noticeId, device: shown.notice.deviceName, waiting: shown.notice.waiting, behind: shown.behind?.map((n) => n.deviceName) ?? null },
   };
 }
 

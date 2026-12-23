@@ -53,6 +53,7 @@ import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
+import { noUpdate, updateNoticeKey, withAsked, withNoticesRead, withUpdate, type HeldUpdate } from "./update.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
 export type ConnectionStatus = "connecting" | "live" | "offline" | "outdated";
@@ -256,6 +257,8 @@ export interface ClientState {
   /** The devices this client removed, or is removing, while someone they let in is to be looked at, or in the list with no word of the service on its author. */
   readonly removed: readonly RemovedDevice[];
   readonly link: DeviceLink | null;
+  /** The version of FoldBots that runs, and a newer one. */
+  readonly update: HeldUpdate;
   /** Commands with no final answer yet, in the order they were made. */
   readonly pending: ReadonlyMap<CommandId, Command>;
   readonly outgoing: readonly Outgoing[];
@@ -311,6 +314,7 @@ export const initialState: ClientState = {
   removals: new Map(),
   removed: [],
   link: null,
+  update: noUpdate,
   pending: new Map(),
   outgoing: [],
   answers: new Map(),
@@ -380,11 +384,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
-    case "lookForUpdate":
-    case "startUpdate":
-    case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "removeDevice": {
@@ -408,6 +408,17 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
       return { ...next, link: { step: "making", commandId } };
     case "endDeviceLink":
       return withCancel(next, command.linkId, "asked");
+    case "lookForUpdate":
+      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" } } };
+    case "startUpdate":
+      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" }, started: command.offerId } };
+    case "leaveUpdate":
+      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" } } };
+    case "readUpdateNotices": {
+      const shown = state.update.now?.notice;
+      if (command.after !== undefined || shown === undefined) return next;
+      return { ...next, update: { ...state.update, read: { asked: updateNoticeKey(shown), notices: [], over: false } } };
+    }
   }
 }
 
@@ -418,8 +429,9 @@ const isRead = (command: Command) => readKinds.has(command.type);
 /**
  * What is not sent again on the next connection. A removal that waited would happen long after the owner asked, out of
  * their sight, and the answer with a link's code comes once. A link that is to be cancelled lets a device in while that waits.
+ * A look for a newer version is asked again by the page that wants it.
  */
-const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "makeDeviceLink" || command.type === "endDeviceLink";
+const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "makeDeviceLink" || command.type === "endDeviceLink" || command.type === "lookForUpdate";
 
 /**
  * The connection ended. The owner's other commands stay pending: the next connection sends them again.
@@ -435,6 +447,7 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
   folderNotices: only(state.folderNotices, (_, { notices }) => notices !== null),
   removals: new Map([...state.removals].map(([id, r]) => [id, r.status === "sending" ? { status: "unsure" } : r])),
   link: state.link?.step === "making" ? { step: "failed", refusal: "noAnswer" } : state.link,
+  update: { ...state.update, asked: state.update.asked?.command.type === "lookForUpdate" ? null : state.update.asked, read: state.update.read?.over === false ? null : state.update.read },
 });
 
 /** This device is not authorised: nothing of the space stays. */
@@ -497,11 +510,7 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
-    case "lookForUpdate":
-    case "startUpdate":
-    case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "makeBot": {
@@ -525,6 +534,13 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return refusal === "notFound" ? applied(state, commandId, command) : removalFailed(next, command.clientId, refusal);
     case "makeDeviceLink":
       return isMaking(state, commandId) ? { ...next, link: { step: "failed", refusal } } : next;
+    case "lookForUpdate":
+    case "leaveUpdate":
+      return { ...next, update: withAsked(state.update, commandId, (asked) => ({ ...asked, status: "failed", refusal })) };
+    case "startUpdate": // this device began nothing, so it has no end of it to tell
+      return { ...next, update: { ...withAsked(state.update, commandId, (asked) => ({ ...asked, status: "failed", refusal })), started: null } };
+    case "readUpdateNotices": // asked for again when the one shown changes
+      return { ...next, update: { ...state.update, read: state.update.read && { ...state.update.read, over: true } } };
   }
 }
 
@@ -570,6 +586,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "readFolders":
     case "readBotSettings":
     case "readRemovedBotNotices":
+    case "readUpdateNotices":
       return refused(state, commandId, "unknownReply");
     case "hello":
     case "ping":
@@ -593,15 +610,16 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
-    case "lookForUpdate":
-    case "startUpdate":
-    case "leaveUpdate":
     case "dismissUpdateNotice":
-    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "endDeviceLink":
       return state.link?.step === "open" && state.link.linkId === command.linkId ? { ...next, link: { step: "ended", linkId: command.linkId, ending: { how: "cancelledHere" }, at: null } } : next;
+    case "lookForUpdate": // the state has what came of it, or is about to
+      return { ...next, update: withAsked(state.update, commandId, () => null) };
+    case "startUpdate":
+    case "leaveUpdate":
+      return { ...next, update: withAsked(state.update, commandId, (asked) => ({ ...asked, status: "accepted" })) };
     case "removeDevice": // the list says when it left, and it may have said so already
       return state.removals.has(command.clientId) ? { ...next, removals: withEntry(state.removals, command.clientId, { status: "accepted" }) } : next;
   }
@@ -616,10 +634,13 @@ export function received(state: ClientState, frame: ServiceFrame, clock = 0): Cl
     const command = state.pending.get(commandId);
     if (command === undefined) return state;
     if (reply.type === "deviceLinkMade" && command.type === "makeDeviceLink") return withLink(state, commandId, reply, clock - milliseconds(at));
-    return withReply(state, commandId, command, reply);
+    const next = withReply(state, commandId, command, reply);
+    return reply.type === "stateRead" && command.type === "readState" ? { ...next, update: withUpdate(next.update, reply.update, at, clock) } : next;
   }
   if (state.position !== null && frame.seq <= state.position) return state;
-  return withEvent({ ...state, position: frame.seq }, frame.event, frame.at);
+  const { event, at, seq: position } = frame;
+  if (event.type === "updateChanged") return { ...state, position, update: withUpdate(state.update, event.update, at, clock) };
+  return withEvent({ ...state, position }, event, at);
 }
 
 /** `ahead`: the client's clock less the service's. */
@@ -707,12 +728,13 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       if (command.before !== state.noticesBefore) return next;
       return { ...next, noticesBefore: reply.hasOlder ? (reply.notices[0]?.bot.botId ?? null) : null };
     }
+    case "updateNoticesRead":
+      return command.type === "readUpdateNotices" ? { ...answered(), update: withNoticesRead(state.update, reply, command.after) } : applied(state, commandId, command);
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
     case "channelMade":
     case "spaceMade":
-    case "updateNoticesRead":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
@@ -985,8 +1007,8 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       return { ...state, spaces: event.spaces };
     case "computerChanged":
       return { ...state, computerAway: event.computer === "unreachable" };
-    // An update, of version 6, which this app does not show yet. Version 1 kinds, which a service from version 2 on does not send,
-    // and kinds this build does not know.
+    // An update, which `received` takes. Version 1 kinds, which a service from version 2 on does not send, and kinds this build
+    // does not know.
     case "updateChanged":
     case "messageAdded":
     case "messageDelta":
@@ -1100,6 +1122,9 @@ export function offeredAnswers({ detail, approvals, refusals }: BotRequest): { a
 }
 
 // Selectors
+
+/** The owner asked for something, and the service did not answer yet. */
+export const awaitsAnswer = ({ pending }: ClientState): boolean => [...pending.values()].some((command) => !isRead(command));
 
 export const botById = (state: ClientState, botId: BotId): Bot | undefined => state.bots.find((b) => b.botId === botId);
 

@@ -30,7 +30,7 @@ import {
   type StateRead,
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { noteLink, noteMade, notYetPlayed, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
+import { noteLink, noteMade, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { aftermath } from "./devices.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
 
@@ -59,7 +59,7 @@ describe("the recorded sequences", () => {
       "update_offer_gone.json",
       "update_two_devices.json",
     ]);
-    expect(Object.keys(sequences)).toHaveLength(recordedNames.length - notYetPlayed.length);
+    expect(Object.keys(sequences)).toHaveLength(recordedNames.length);
   });
 
   it.each(Object.entries(sequences))("%s ends in its recorded state", (_, { steps, expected }) => {
@@ -68,8 +68,9 @@ describe("the recorded sequences", () => {
     const commands: Record<string, string> = {};
     const links: Record<string, string> = {};
     const made: Record<string, string> = {};
-    for (const { step, envelope } of steps) {
-      if (step === "send") state = sent(state, decodeCommandEnvelope(JSON.stringify(envelope)));
+    for (const { step, envelope, state: held } of steps) {
+      if (step === "holds") expect(recorded(state)).toMatchObject(held ?? {});
+      else if (step === "send") state = sent(state, decodeCommandEnvelope(JSON.stringify(envelope)));
       else if (step === "disconnect") state = disconnected(state);
       else if (step === "receive") {
         const frame = decodeServiceFrame(JSON.stringify(envelope));
@@ -82,9 +83,8 @@ describe("the recorded sequences", () => {
       noteMade(made, state);
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    // The update is of version 6, and this app holds none yet.
-    const { liveness, update } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, links, made, update }).toEqual(expected);
+    const { liveness } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, links, made }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });

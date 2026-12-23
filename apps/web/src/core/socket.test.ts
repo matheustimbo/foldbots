@@ -65,7 +65,8 @@ const until = <T>(check: () => T) => vi.waitFor(check, { timeout: 4000, interval
 describe("the recorded sequences over a socket", () => {
   /**
    * Commands of the sequences this client cannot make: it checks them itself before sending. It removes no device that already
-   * left. No page of it removes a bot, changes one, or shows the bots removed before those of the state.
+   * left. No page of it removes a bot, changes one, or shows the bots removed before those of the state. It asks for nothing of an
+   * update that the state already says no to: a look within a minute, an offer that is gone, a notice of its own.
    */
   const neverMade = new Set([
     "answer-1 approve_with_token",
@@ -76,6 +77,15 @@ describe("the recorded sequences over a socket", () => {
     "removed-1 bot_removed_while_read",
     "edit-1 notice_seen_late",
     "removed-1 notices_of_removed_bots",
+    "look-2 update_changes_while_away",
+    "leave-2 update_fails_and_nothing_changed",
+    "start-1 update_goes_back",
+    "leave-1 update_offer_gone",
+    "look-1 update_two_devices",
+    "dismiss-2 update_two_devices",
+    "dismiss-3 update_two_devices",
+    "behind-3 update_two_devices",
+    "behind-4 update_two_devices",
   ]);
 
   it.each(Object.entries(sequences))("%s: the client sends each command of it, and ends in its recorded state", async (path, { steps, expected }) => {
@@ -151,14 +161,14 @@ describe("the recorded sequences over a socket", () => {
       noteMade(made, client.getState());
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored, update } = expected;
+    const { commands, ignored } = expected;
     const theirs: Record<string, string | undefined> = Object.fromEntries([...ids].flatMap(([id, own]) => (own !== null && own in made ? [[id, made[own]]] : [])));
     const ended = recorded(client.getState());
     // The page of older removed bots, which this client does not ask for, goes before the ones it holds.
     const wholeList = { removedBots: expected.removedBots };
     const readOlder = [...ids].some(([id, own]) => own === null && id.startsWith("removed-"));
     if (readOlder) expect((expected.removedBots as unknown[]).slice(-(ended.removedBots?.length ?? 0))).toEqual(ended.removedBots);
-    expect({ ...ended, liveness, commands, ignored, links, made: theirs, update, ...(readOlder ? wholeList : {}) }).toEqual(expected);
+    expect({ ...ended, liveness, commands, ignored, links, made: theirs, ...(readOlder ? wholeList : {}) }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */
@@ -207,6 +217,21 @@ describe("the recorded sequences over a socket", () => {
         return;
       case "readFolderNotices":
         client.showNotices(command.botId);
+        return;
+      case "lookForUpdate":
+        client.lookForUpdate();
+        return;
+      case "startUpdate":
+        client.startUpdate(command.offerId);
+        return;
+      case "leaveUpdate":
+        client.leaveUpdate();
+        return;
+      case "dismissUpdateNotice":
+        client.dismissUpdateNotice(command.noticeId);
+        return;
+      case "readUpdateNotices":
+        client.showUpdateNotices();
         return;
       default:
     }
