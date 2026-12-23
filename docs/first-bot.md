@@ -277,6 +277,8 @@ It looks for a newer version, says of which day it is, and asks. Type `yes`. The
 
 At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
+**If you asked the bot to ask you first (section 5), do it again now.** The new version has a `central.json` of its own, without the line `asksFirst`, so the bot acts without asking until you put the line in that file and run `restart-server`. `update` does not say so.
+
 If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
 
 **If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
