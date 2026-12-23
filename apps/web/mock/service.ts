@@ -199,7 +199,14 @@ export class MockService {
     this.#linkLastsMs = options.linkLastsMs ?? LINK_LASTS_MS;
     this.#address = options.address;
     this.#onRemoved = options.onRemoved ?? (() => {});
-    this.#devices = seed.devices ?? [{ clientId: THIS_CLIENT, name: "Este navegador", addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: true }];
+    this.#devices = seed.devices ?? [{ clientId: THIS_CLIENT, name: "Este navegador", addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: true, authorRemoved: false }];
+    if (this.#version < 5) {
+      this.#devices = this.#devices.map((d) => {
+        const older = { ...d };
+        delete older.authorRemoved;
+        return older;
+      });
+    }
     this.#replies = seed.replies ?? {};
     this.#space = seed.space;
     this.#bots = seed.bots;
@@ -226,6 +233,14 @@ export class MockService {
     const open = [...this.#open];
     this.#open.clear();
     for (const { handlers } of open) handlers.closed(reason);
+  }
+
+  /** The service starts again: its links were in its memory alone, and nobody hears how the open one ended. */
+  restart(): void {
+    this.#link = null;
+    this.#pastLinks.clear();
+    this.#linksMade = [];
+    this.dropConnections();
   }
 
   /** Refuses new connections until called with false. */
@@ -465,7 +480,7 @@ export class MockService {
   /** A device comes in by the open link, or by a link of `by`. Null is the computer's own command. Returns its id. */
   letIn(name: string, by: ClientId | null = this.#link?.by ?? null): ClientId {
     const clientId = ClientId(`client-mock-${this.#nextId++}`);
-    this.#list([...this.#devices, { clientId, name, addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: false, ...(by === null ? {} : { addedBy: by }) }]);
+    this.#list([...this.#devices, { clientId, name, addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: false, ...(by === null ? {} : { addedBy: by }), ...this.#authorLeft(false) }]);
     if (this.#link !== null && this.#link.by === by) this.#endLink({ how: "used", clientId });
     return clientId;
   }
@@ -489,11 +504,13 @@ export class MockService {
     this.#list(
       this.#devices
         .filter((d) => d !== gone)
-        .map(({ addedBy, ...d }) => {
-          const author = addedBy === clientId ? gone.addedBy : addedBy;
-          return author === undefined ? d : { ...d, addedBy: author };
+        .map((d) => {
+          const { addedBy, ...orphan } = d;
+          if (addedBy !== clientId) return d;
+          return { ...orphan, ...(gone.addedBy === undefined ? {} : { addedBy: gone.addedBy }), ...this.#authorLeft(true) };
         }),
     );
+    if (this.#link?.by === clientId) this.#endLink({ how: "cancelled" });
     if (clientId !== THIS_CLIENT) return;
     this.#onRemoved();
     queueMicrotask(() => this.dropConnections("deviceRemoved"));
@@ -501,6 +518,11 @@ export class MockService {
 
   noticeDevice(clientId: ClientId): void {
     this.#list(this.#devices.map((d) => (d.clientId === clientId ? { ...d, noticed: true } : d)));
+  }
+
+  /** Whether the device that let one in left, which a service before version 5 does not say. */
+  #authorLeft(left: boolean): Pick<Device, "authorRemoved"> {
+    return this.#version >= 5 ? { authorRemoved: left } : {};
   }
 
   #list(devices: readonly Device[]): void {

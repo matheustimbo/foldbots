@@ -5,7 +5,7 @@ import cases from "../../../../crates/client-contract/cases.json";
 import { afterLinkAsked, aftermath, authorOf, byAuthor, byLastUse, deviceKind, keptNotes, letInBy, linkAt, readRemoved, type RemovedDevice } from "./devices.ts";
 
 const id = (value: string) => ClientId(value);
-const device = (clientId: string, { by, added = 1, seen = 1, name = clientId }: { by?: string; added?: number; seen?: number; name?: string } = {}): Device => ({
+const device = (clientId: string, { by, left, added = 1, seen = 1, name = clientId }: { by?: string; /** The service says whether its author left. */ left?: boolean; added?: number; seen?: number; name?: string } = {}): Device => ({
   clientId: id(clientId),
   name,
   addedAt: Timestamp(`2026-11-${String(added).padStart(2, "0")}T10:00:00Z`),
@@ -13,6 +13,7 @@ const device = (clientId: string, { by, added = 1, seen = 1, name = clientId }: 
   way: "network",
   noticed: true,
   ...(by === undefined ? {} : { addedBy: id(by) }),
+  ...(left === undefined ? {} : { authorRemoved: left }),
 });
 const read = (devices: readonly unknown[]) => devices.map((d) => decodeDevice(d));
 
@@ -124,6 +125,24 @@ describe("what a removal leaves behind", () => {
     const authors = (notes: readonly RemovedDevice[]) => list.map((d) => authorOf(d, list, notes)).map((a) => (a === null || a === "removed" ? a : a.clientId));
     expect(authors([])).toEqual([null, "office", "office", null, null]);
     expect(authors([{ ...removed("Laptop", "phone", "alone"), looked: true }])).toEqual([null, "removed", "office", "removed", null]);
+  });
+
+  it("is told by the service when it says so, whatever this browser noted", () => {
+    const list = [device("office", { left: false }), device("phone", { by: "office", left: true }), device("direct", { by: "office", left: false }), device("top", { left: true }), device("older", { by: "office" })];
+    const authors = (notes: readonly RemovedDevice[]) => list.map((d) => authorOf(d, list, notes)).map((a) => (a === null || a === "removed" ? a : a.clientId));
+    expect(authors([])).toEqual([null, "removed", "office", "removed", "office"]);
+    // Let in again since by another, or never let in by that one: the note is of before. Of the last the service does not say.
+    expect(authors([removed("Laptop", "office", "phone", "direct", "older")])).toEqual([null, "removed", "office", "removed", "removed"]);
+    expect(letInBy(list, id("office"), []).map((d) => d.clientId)).toEqual(["direct", "older"]);
+    expect(byAuthor(list, []).map(({ device: d, depth }) => [d.clientId, depth])).toEqual([["office", 0], ["direct", 1], ["older", 1], ["phone", 0], ["top", 0]]);
+  });
+
+  it("leaves no note once the owner looked, when the service says it of each", () => {
+    const looked = { ...removed("Laptop", "phone", "tv"), looked: true };
+    const [phone, tv] = [device("phone", { left: true }), device("tv", { left: true })];
+    expect(keptNotes([phone, tv, device("me")], [looked], id("me"))).toEqual([]);
+    expect(keptNotes([phone, tv, device("me")], [{ ...looked, looked: false }], id("me")), "they are still to look at").toHaveLength(1);
+    expect(keptNotes([phone, device("tv"), device("me")], [looked], id("me")), "of one of them only the note tells").toEqual([looked]);
   });
 
   it("keeps its note while one of them is in, and shows it until the owner looked", () => {
