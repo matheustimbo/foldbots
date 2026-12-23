@@ -17,7 +17,7 @@ afterEach(() => {
 /** The least time between the two presses, in these tests. */
 const LEAST = 150;
 const wait = (ms: number) => act(() => new Promise((done) => setTimeout(done, ms)));
-/** Until a press counts: how long the screen takes to draw is the machine's to say. A test has five seconds, and this less. */
+/** Until a press counts: how long the screen takes to draw is the machine's to say. A test has five seconds: the first wait of one ends before that, and says what did not come. */
 const later = () => waitFor(() => { expect(button().dataset.asking).toBe("ready"); }, { timeout: 4000 });
 
 const done = vi.fn();
