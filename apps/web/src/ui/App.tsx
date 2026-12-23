@@ -21,13 +21,14 @@ import { NoBotYet } from "./FirstBot.tsx";
 import { groupsOf } from "./groups.ts";
 import { Home, freshHome } from "./Home.tsx";
 import { MemoryContext, hasUnsent, newMemory, type Memory } from "./memory.ts";
+import { Look } from "./Look.tsx";
 import { NewBot } from "./NewBot.tsx";
 import { Notices, NoticesAloud, type FolderNotices } from "./Notices.tsx";
 import { NotMine } from "./NotMine.tsx";
 import { Panel } from "./Panel.tsx";
 import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
-import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NOT_MINE, SETTINGS, goTo, goUp, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
+import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, LOOK, NOT_MINE, SETTINGS, goTo, goUp, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
 import { Settings } from "./Settings.tsx";
 import { displayName, forDisplay, isolate } from "./text.tsx";
 import { TOAST_MS, ToastContext, useToast, type Say } from "./toast.ts";
@@ -126,7 +127,7 @@ function Screen() {
 
 /** Where the page can be with what this service has: an address may ask for what an older one does not. */
 function allowed(state: ClientState, asked: Route, notices: FolderNotices | undefined): Route {
-  if (isSettings(asked) && state.devices === null) return SETTINGS;
+  if ((asked.at === "devices" || asked.at === "addDevice") && state.devices === null) return SETTINGS;
   if (isMaking(asked) && !canMakeBots(state)) return HOME;
   // A bot that is being made stays as it was asked for.
   if (isMaking(asked) && state.making?.status === "sending") return NEW_BOT;
@@ -220,7 +221,7 @@ function Space() {
   /** The plus button, while its menu is open. */
   const [menuOf, setMenuOf] = useState<HTMLElement | null>(null);
   useMakingPage(state, isMaking(route), memory);
-  /** Where the page was before. The settings give the focus back to the row of the devices, whatever led back. */
+  /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[at, before], setAt] = useState<readonly [Route["at"], Route["at"] | null]>([route.at, null]);
   if (at !== route.at) setAt([route.at, at]);
   useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client.getState())), [client, memory]);
@@ -337,6 +338,8 @@ function Space() {
         onTalk={(channelId) => go({ at: "talk", channelId })}
         notice={!beside && banner}
       />
+    ) : route.at === "look" ? (
+      <Look key="look" onBack={beside ? null : goUp} notice={!beside && banner} />
     ) : null;
 
   /** Escape goes back, as far as it goes: beside the list, from a conversation first to the open row. What is open in a page closes before it. */
@@ -345,7 +348,7 @@ function Space() {
     if (inSettings) {
       // The place stays on screen when the settings go, and what has the focus in them does not.
       if (route.at === "settings" || beside) e.currentTarget.querySelector<HTMLElement>(".place[aria-current]")?.focus({ preventScroll: true });
-      if (route.at === "devices" && beside) go(HOME);
+      if ((route.at === "devices" || route.at === "look") && beside) go(HOME);
       else goUp();
       return;
     }
@@ -369,9 +372,10 @@ function Space() {
                 key={route.at === "settings" ? "settings" : "beside"}
                 devices={state.devices?.length ?? null}
                 plus={side && plus}
-                open={route.at !== "settings"}
-                back={before === "devices"}
+                open={route.at === "look" ? "look" : route.at === "settings" ? null : "devices"}
+                back={before === "devices" || before === "look" ? before : null}
                 onDevices={() => toDevices(null)}
+                onLook={() => go(LOOK)}
                 notice={banner}
               />
             ) : (

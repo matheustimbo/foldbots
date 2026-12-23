@@ -169,9 +169,6 @@ const endedLetter = async (head = "Respondido", timeout = 1000) => {
 /** The owner's balloon that follows a letter, or null. */
 const answerUnder = (line: HTMLElement) => (line.nextElementSibling?.classList.contains("message-owner") ? line.nextElementSibling.textContent : null);
 
-/** A browser's storage. jsdom has none on this page. */
-const keptIn = (kept: Map<string, string>) => ({ getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) });
-
 describe("home", () => {
   it("counts what waits for the owner and the unread messages after time away", async () => {
     await mount("away");
@@ -283,27 +280,6 @@ describe("home", () => {
       await user.click(button);
       expect(screen.getByText(`${place}: ainda não existe nesta versão.`).getAttribute("role")).toBe("status");
     }
-  });
-
-  it("lets the owner choose which dark the app uses, and remembers it", async () => {
-    vi.stubGlobal("localStorage", keptIn(new Map()));
-    const look = async (user: ReturnType<typeof userEvent.setup>) => {
-      await user.click(screen.getByRole("button", { name: "Ajustes" }));
-      await user.click(screen.getByRole("button", { name: /^Aparência/ }));
-    };
-    const { user } = await mount("ordinary");
-    await look(user);
-    const dark = within(screen.getByRole("group", { name: "Tema escuro" }));
-    expect(dark.getByRole<HTMLInputElement>("radio", { name: "Escuro" }).checked).toBe(true);
-    await user.click(dark.getByRole("radio", { name: "Azul" }));
-    expect(document.documentElement.dataset.dark).toBe("blue");
-    expect(screen.getByRole("button", { name: /^Aparência/ }).textContent).toBe("AparênciaAzul");
-    cleanup();
-    const later = await mount("ordinary");
-    await look(later.user);
-    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Azul" }).checked).toBe(true);
-    await later.user.click(screen.getByRole("radio", { name: "Escuro" }));
-    expect(document.documentElement.dataset.dark).not.toBe("blue");
   });
 
   it("dismisses the away notice, and leaves the focus on the page's title", async () => {
@@ -1003,7 +979,8 @@ describe("where the owner's text goes", () => {
     await user.type(field(), "Feche as repetidas");
     await user.click(row(/^Alertas|^Notas|^Documentação/));
     act(() => service.ask(asks("request-publish", "Posso publicar agora?", CORAL)));
-    await user.click(await within(document.querySelector<HTMLElement>(".home") ?? document.body).findByRole("button", { name: /^Triagem/ }));
+    // The request takes the row to another group, as another element: the one of before would be gone under the press.
+    await user.click(await within(document.querySelector<HTMLElement>(".home") ?? document.body).findByRole("button", { name: /^Triagem.*Posso publicar agora\?/ }));
     await screen.findByRole("heading", { level: 3, name: "Posso publicar agora?" });
     await offeredField();
     expect(field().value).toBe("Feche as repetidas");

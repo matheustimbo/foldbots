@@ -13,6 +13,7 @@ export const NEW_BOT: Route = { at: "newBot" };
 export const BOT_FACE: Route = { at: "botFace" };
 export const BOT_FOLDER: Route = { at: "botFolder" };
 export const NOT_MINE: Route = { at: "notMine" };
+export const LOOK: Route = { at: "look" };
 
 const HASHES = {
   home: "#/",
@@ -23,18 +24,19 @@ const HASHES = {
   botFace: "#/novo-bot/rosto",
   botFolder: "#/novo-bot/pasta",
   notMine: "#/pasta-sua",
+  look: "#/ajustes/aparencia",
 } as const;
-const PARENTS = { talk: HOME, home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME } as const;
+const PARENTS = { talk: HOME, home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME, look: SETTINGS } as const;
 
 const hashOf = (route: Route): string => (route.at === "talk" ? `#/c/${encodeURIComponent(route.channelId)}` : HASHES[route.at]);
 
 function routeOf(hash: string): Route {
   const talk = /^#\/c\/(.+)$/.exec(hash)?.[1];
   if (talk !== undefined) return { at: "talk", channelId: ChannelId(decodeURIComponent(talk)) };
-  return [SETTINGS, DEVICES, ADD_DEVICE, NEW_BOT, BOT_FACE, BOT_FOLDER, NOT_MINE].find((route) => hashOf(route) === hash) ?? HOME;
+  return [SETTINGS, DEVICES, ADD_DEVICE, NEW_BOT, BOT_FACE, BOT_FOLDER, NOT_MINE, LOOK].find((route) => hashOf(route) === hash) ?? HOME;
 }
 
-export const isSettings = ({ at }: Route): boolean => at === "settings" || at === "devices" || at === "addDevice";
+export const isSettings = ({ at }: Route): boolean => at === "settings" || at === "devices" || at === "addDevice" || at === "look";
 
 /** The page that makes a bot, and what opens over it. */
 export const isMaking = ({ at }: Route): boolean => at === "newBot" || at === "botFace" || at === "botFolder";

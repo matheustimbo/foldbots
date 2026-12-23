@@ -5,6 +5,7 @@ import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";
 import "./theme/new-bot.css";
+import "./theme/look.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";

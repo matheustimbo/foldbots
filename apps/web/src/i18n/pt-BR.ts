@@ -136,7 +136,6 @@ export const ptBR = {
     /** What the row of the devices says under its name. */
     canOpen: (n: number) => `${n} ${plural(n, "pode", "podem")} abrir o FoldBots`,
     look: "Aparência",
-    light: "Claro",
     choose: "Escolha um ajuste na lista.",
   },
   /** Names arrive isolated. */
@@ -606,10 +605,16 @@ export const ptBR = {
     noMatch: (query: string) => `Nenhum bot ou canal com “${query}”.`,
   },
   theme: {
-    label: "Tema escuro",
+    label: "Tema",
+    /** What the row in the settings says while the theme is the device's. */
+    asDevice: "Segue o aparelho",
+    follow: "Seguir o aparelho",
+    followSays: "Fica claro ou escuro junto com ele.",
+    night: "Quando ele estiver escuro, usar",
     dark: "Escuro",
     blue: "Azul",
-    follows: "O app fica claro ou escuro junto com o aparelho. Aqui você escolhe qual escuro usar.",
+    light: "Claro",
+    onlyHere: "Vale só neste aparelho.",
   },
   /** Beside the list, with no conversation open. `names` arrive isolated. */
   empty: {

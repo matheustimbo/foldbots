@@ -8,7 +8,8 @@ export interface PageProps {
   under?: string | undefined;
   /** What the arrow says. */
   back: string;
-  onBack: () => void;
+  /** Null: what is above is beside it, and there is no arrow. */
+  onBack: (() => void) | null;
   /** At the end of the header. */
   aside?: ReactNode;
   foot?: ReactNode;
@@ -30,9 +31,11 @@ export function Page({ title, under, back, onBack, aside, foot, notice, focused 
   return (
     <section className={`page ${className}`} data-talk="channel" aria-label={title}>
       <header className="conversation-header page-header">
-        <button type="button" className="icon-button" onClick={onBack} aria-label={back}>
-          <Icon name="arrowLeft" size={23} />
-        </button>
+        {onBack !== null && (
+          <button type="button" className="icon-button" onClick={onBack} aria-label={back}>
+            <Icon name="arrowLeft" size={23} />
+          </button>
+        )}
         <span className="conversation-title">
           <h1 ref={heading} tabIndex={-1} className="fb-text-title wraps">
             {title}

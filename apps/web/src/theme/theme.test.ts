@@ -1,67 +1,148 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import page from "../../index.html?raw";
 import tokens from "../../../../design/tokens.json";
-import { TOP, chooseDark, darkChoice, followDevice } from "./theme.ts";
+import { TOP, chooseDark, chooseTheme, darkChoice, followDevice, subscribeTheme, themeChoice, themeNow } from "./theme.ts";
 
 let light = false;
-let changed: () => void = () => {};
+let watching: Set<() => void>;
 const stops: (() => void)[] = [];
+/** The device turns light or dark, with the page open. */
+const turns = (to: "light" | "dark") => {
+  light = to === "light";
+  for (const notify of watching) notify();
+};
 
 beforeEach(() => {
   light = false;
+  watching = new Set();
   document.head.innerHTML = page.slice(page.indexOf("<head>") + 6, page.indexOf("</head>"));
   vi.stubGlobal("matchMedia", (query: string) => ({
     get matches() {
       return query === "(prefers-color-scheme: light)" && light;
     },
-    addEventListener: (_: string, notify: () => void) => (changed = notify),
-    removeEventListener: () => {},
+    addEventListener: (_: string, notify: () => void) => void watching.add(notify),
+    removeEventListener: (_: string, notify: () => void) => void watching.delete(notify),
   }));
 });
 afterEach(() => {
-  vi.unstubAllGlobals();
   for (const stop of stops.splice(0)) stop();
+  vi.unstubAllGlobals();
   localStorage.clear();
-  delete document.documentElement.dataset.dark;
+  delete document.documentElement.dataset.theme;
   document.head.innerHTML = "";
 });
 
 const said = () => ["color-scheme", "theme-color"].map((name) => document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content);
+/** The theme the stylesheet gives the page, and what the browser is told of it. */
+const shown = () => [document.documentElement.dataset.theme, ...said()];
 const start = () => void stops.push(followDevice());
-
-it("tells the browser the scheme of the device, and tells it again when it changes", () => {
+/** The page loads again: only what the browser keeps is left. */
+const reload = () => {
+  for (const stop of stops.splice(0)) stop();
+  delete document.documentElement.dataset.theme;
   start();
-  expect(said()).toEqual(["only dark", "#F3EFE6"]);
-  light = true;
-  changed();
-  expect(said()).toEqual(["only light", "#EAEBEE"]);
-  light = false;
-  changed();
-  expect(said()).toEqual(["only dark", "#F3EFE6"]);
+};
+/** Another tab of this browser chose. */
+const elsewhere = (key: string, value: string) => {
+  localStorage.setItem(key, value);
+  window.dispatchEvent(new StorageEvent("storage", { key }));
+};
+const DARK = ["dark", "only dark", "#F3EFE6"];
+const BLUE = ["blue", "only dark", "#161D2B"];
+const LIGHT = ["light", "only light", "#EAEBEE"];
+
+it("follows the device from the first visit on, and changes with it while the page is open", () => {
+  start();
+  expect([themeChoice(), themeNow()]).toEqual(["device", "dark"]);
+  expect(shown()).toEqual(DARK);
+  turns("light");
+  expect(shown()).toEqual(LIGHT);
+  turns("dark");
+  expect(shown()).toEqual(DARK);
 });
 
 it("remembers which dark the owner chose, also through a light day", () => {
   start();
-  expect([darkChoice(), document.documentElement.dataset.dark]).toEqual(["dark", "dark"]);
   chooseDark("blue");
-  expect([darkChoice(), document.documentElement.dataset.dark, ...said()]).toEqual(["blue", "blue", "only dark", "#161D2B"]);
-  stops.pop()?.();
-  delete document.documentElement.dataset.dark;
+  expect([themeChoice(), darkChoice(), ...shown()]).toEqual(["device", "blue", ...BLUE]);
   light = true;
-  start();
-  expect([darkChoice(), ...said()]).toEqual(["blue", "only light", "#EAEBEE"]);
-  light = false;
-  changed();
-  expect([document.documentElement.dataset.dark, ...said()]).toEqual(["blue", "only dark", "#161D2B"]);
+  reload();
+  expect([darkChoice(), ...shown()]).toEqual(["blue", ...LIGHT]);
+  turns("dark");
+  expect(shown()).toEqual(BLUE);
 });
 
-it("works in a browser that keeps nothing, and takes no value it does not know", () => {
-  localStorage.setItem("foldbots.dark", "purple");
+it.each([["dark", DARK], ["blue", BLUE], ["light", LIGHT]] as const)("stays in the theme the owner fixed, %s, whatever the device does, and after a reload", (theme, is) => {
   start();
-  expect(darkChoice()).toBe("dark");
-  vi.stubGlobal("localStorage", { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } });
-  chooseDark("blue");
+  chooseTheme(theme);
+  expect([themeChoice(), ...shown()]).toEqual([theme, ...is]);
+  turns("light");
+  expect(shown()).toEqual(is);
+  turns("dark");
+  expect(shown()).toEqual(is);
+  reload();
+  expect([themeChoice(), ...shown()]).toEqual([theme, ...is]);
+});
+
+it("goes back to the device, with the dark that was fixed last", () => {
+  start();
+  chooseTheme("blue");
+  chooseTheme("light");
   expect(darkChoice()).toBe("blue");
+  chooseTheme("device");
+  expect([themeChoice(), ...shown()]).toEqual(["device", ...BLUE]);
+  turns("light");
+  expect(shown()).toEqual(LIGHT);
+});
+
+it("follows what another tab of this browser chose, and tells who shows it", () => {
+  start();
+  const told = vi.fn();
+  stops.push(subscribeTheme(told));
+  elsewhere("foldbots.theme", "light");
+  expect([themeChoice(), ...shown()]).toEqual(["light", ...LIGHT]);
+  expect(told).toHaveBeenCalledTimes(1);
+  elsewhere("foldbots.theme", "device");
+  elsewhere("foldbots.dark", "blue");
+  expect(shown()).toEqual(BLUE);
+  told.mockClear();
+  elsewhere("foldbots.deviceOrder", "author");
+  expect(told).not.toHaveBeenCalled();
+});
+
+it("follows another tab that cleared all the browser kept", () => {
+  start();
+  chooseTheme("light");
+  localStorage.clear();
+  window.dispatchEvent(new StorageEvent("storage", { key: null }));
+  expect([themeChoice(), ...shown()]).toEqual(["device", ...DARK]);
+});
+
+it("works for this visit in a browser that keeps nothing", () => {
+  vi.stubGlobal("localStorage", { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); }, clear: () => {} });
+  start();
+  expect(shown()).toEqual(DARK);
+  chooseTheme("light");
+  expect([themeChoice(), ...shown()]).toEqual(["light", ...LIGHT]);
+  chooseTheme("device");
+  chooseDark("blue");
+  expect([themeChoice(), darkChoice(), ...shown()]).toEqual(["device", "blue", ...BLUE]);
+});
+
+it("works for this visit in a browser that has no more room, over what it kept before", () => {
+  localStorage.setItem("foldbots.theme", "light");
+  start();
+  const full = localStorage;
+  vi.stubGlobal("localStorage", { getItem: (key: string) => full.getItem(key), setItem: () => { throw new Error("full"); }, clear: () => {} });
+  chooseTheme("blue");
+  expect([themeChoice(), ...shown()]).toEqual(["blue", ...BLUE]);
+});
+
+it("takes no value it does not know", () => {
+  localStorage.setItem("foldbots.dark", "purple");
+  localStorage.setItem("foldbots.theme", "sepia");
+  start();
+  expect([themeChoice(), darkChoice(), ...shown()]).toEqual(["device", "dark", ...DARK]);
 });
 
 it("colours the bar above the page as the top of each theme", () => {

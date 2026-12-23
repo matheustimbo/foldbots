@@ -882,58 +882,6 @@ button:disabled {
   pointer-events: none;
 }
 
-.theme-choice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 4px 12px 14px 64px;
-  color: var(--fb-color-hint);
-}
-
-.theme-choice legend {
-  float: left;
-}
-
-.theme-options {
-  display: flex;
-  margin-left: auto;
-}
-
-.theme-option {
-  display: flex;
-  align-items: center;
-  min-height: var(--fb-size-touch);
-  padding: 0 12px;
-  border-radius: 12px;
-  cursor: pointer;
-}
-
-.theme-option:has(:checked) {
-  background: var(--fb-color-hover);
-  color: var(--fb-color-text);
-}
-
-.theme-option:has(:focus-visible) {
-  outline: 2.5px solid var(--fb-color-focus);
-  outline-offset: -2.5px;
-}
-
-.theme-option input {
-  width: 16px;
-  height: 16px;
-  margin: 0 8px 0 0;
-  accent-color: var(--fb-color-text);
-}
-
-.theme-option input:focus-visible {
-  outline: none;
-}
-
-.theme-choice p {
-  flex-basis: 100%;
-}
-
 /* ---- Settings */
 
 .settings > .rows:first-child {
@@ -1415,10 +1363,8 @@ button:disabled {
   background: #fff; /* a camera reads it in every theme */
 }
 
-@media (prefers-color-scheme: light) {
-  .qr {
-    box-shadow: 0 0 0 1px var(--fb-talk-border);
-  }
+:root[data-theme="light"] .qr {
+  box-shadow: 0 0 0 1px var(--fb-talk-border);
 }
 
 .link-then {
@@ -2752,15 +2698,8 @@ button.panel-row:active {
     filter: brightness(1.1);
   }
 
-  @media (prefers-color-scheme: light) {
-    .answer:enabled:hover,
-    .send:enabled:hover {
-      filter: brightness(0.95);
-    }
-
-    :is(.copy, .device-actions button, .strip-answers button):hover {
-      filter: brightness(0.95);
-    }
+  :root[data-theme="light"] :is(.answer:enabled, .send:enabled, .copy, .device-actions button, .strip-answers button):hover {
+    filter: brightness(0.95);
   }
 }
 
