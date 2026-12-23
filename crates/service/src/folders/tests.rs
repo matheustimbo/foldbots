@@ -576,6 +576,37 @@ fn a_sample_of_a_startup_file_is_no_home() {
     home.refused_when_taken("Projetos/site", "docker has .ssh and .bashrc");
 }
 
+/// What a copy of a home has closed to this user may be a secret. By itself a closed folder is of many
+/// projects, but for a `.ssh`.
+#[test]
+fn what_cannot_be_looked_at_counts_for_a_copy_of_a_home() {
+    let home = Home::new();
+    for (closed, mark) in [
+        (".docker", ".docker/config.json"),
+        (".claude", ".claude/.credentials.json"),
+    ] {
+        let project = format!("Projetos/site{closed}");
+        let casa = format!("{project}/casa");
+        home.dir(&format!("{casa}/{closed}"));
+        home.mode(&format!("{casa}/{closed}"), 0o000);
+        home.free(&project);
+        // Chosen itself it is judged whole.
+        assert_eq!(home.ground().fit(&casa).unwrap_err().problem, CannotWork);
+        home.file(&format!("{casa}/.bashrc"), "x");
+        home.refused_when_taken(&project, &format!("casa has {mark} and .bashrc"));
+        home.mode(&format!("{casa}/{closed}"), 0o700);
+    }
+    home.dir("Projetos/dados/db");
+    home.mode("Projetos/dados/db", 0o000);
+    home.free("Projetos/dados");
+    home.mode("Projetos/dados/db", 0o700);
+    home.dir("Projetos/dados/casa/.ssh");
+    home.free("Projetos/dados");
+    home.mode("Projetos/dados/casa/.ssh", 0o000);
+    home.refused_when_taken("Projetos/dados", "casa has .ssh");
+    home.mode("Projetos/dados/casa/.ssh", 0o700);
+}
+
 /// Who has a folder already keeps it, whatever is in it by now: it may have written that itself.
 #[test]
 fn a_copy_of_a_home_is_looked_for_when_a_folder_is_taken() {

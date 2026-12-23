@@ -548,7 +548,7 @@ impl Ground {
         }
         closed_to_others(&stat)?;
         if self.seeks_copies
-            && let Some(mark) = mark_of_a_home(&into.fd)?
+            && let Some(mark) = mark_of_a_home(&into.fd, true)?
         {
             return not(&format!("it looks like a copy of a home: it has {mark}"));
         }
@@ -790,7 +790,7 @@ fn copy_in(at: &OwnedFd) -> Option<String> {
             continue;
         };
         if depth > 0
-            && let Ok(Some(mark)) = mark_of_a_home(&fd)
+            && let Ok(Some(mark)) = mark_of_a_home(&fd, false)
         {
             let path = path.strip_prefix(".").unwrap_or(&path).to_string_lossy();
             let path = broker::git::for_owner(&path, crate::MOST_SHOWN, false);
@@ -815,11 +815,19 @@ fn copy_in(at: &OwnedFd) -> Option<String> {
 }
 
 /// What of a home `at` has at its top, if that tells a copy of one: one of [`SECRETS`], or two of
-/// [`STARTUP`] and a `.ssh` without a key.
-fn mark_of_a_home(at: &OwnedFd) -> Result<Option<String>, Unfit> {
+/// [`STARTUP`], a `.ssh` without a key and a folder that is closed to this user and may have a secret in
+/// it. With `whole` that last one is an error.
+fn mark_of_a_home(at: &OwnedFd, whole: bool) -> Result<Option<String>, Unfit> {
     let mut marks = Vec::new();
     for name in SECRETS {
-        if any_of(at, &[name])? {
+        let there = match any_of(at, &[name]) {
+            Err(_) if !whole && name.contains('/') => {
+                marks.push(name);
+                continue;
+            }
+            there => there?,
+        };
+        if there {
             if name != ".ssh" || holds_a_key(at) {
                 return Ok(Some(name.into()));
             }
