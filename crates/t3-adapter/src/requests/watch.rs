@@ -9,7 +9,7 @@ use super::{
     EndedRequest, GivenAnswer, PendingRequest, RequestRecord, RequestStatus, TurnItem, one_per_id,
     pending,
 };
-use crate::ids::{RuntimeRequestId, ThreadId};
+use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 
 /// One item of `orchestration.subscribeThread`, read only for the requests it carries. Feed each
 /// one to a [`RequestWatch`].
@@ -118,6 +118,16 @@ impl RequestStreamItem {
             _ => &[],
         };
         records.iter().filter_map(RequestRecord::ended)
+    }
+
+    /// The turns of the requests this item tells of, ended ones too.
+    pub(crate) fn asked_in(&self) -> impl Iterator<Item = (&RuntimeRequestId, &RunId)> {
+        let items = match &self.0 {
+            Part::Snapshot { items, .. } => &items[..],
+            Part::Item { item, .. } => std::slice::from_ref(item),
+            _ => &[],
+        };
+        items.iter().filter_map(TurnItem::asked_in)
     }
 }
 

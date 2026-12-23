@@ -185,10 +185,15 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
             // The store could not be read. There may be a delivery, and no one will say so.
             Err(_) => {}
         }
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2)
-            .min(shared.timing.retry * 64)
-            .max(Duration::from_millis(1));
+        // What comes meanwhile does not wait for what failed before: an answer goes before a message.
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {
+                wait = (wait * 2)
+                    .min(shared.timing.retry * 64)
+                    .max(Duration::from_millis(1));
+            }
+            () = served.waiting.notified() => wait = shared.timing.retry,
+        }
     }
 }
 

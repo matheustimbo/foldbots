@@ -53,6 +53,8 @@ pub struct State {
     pub undo: HashMap<String, u32>,
     /// The commands of this type get an answer that does not read, and are not done.
     pub garbled: Option<String>,
+    /// The turn whose tool was cancelled goes on.
+    pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
     pub shows_deleted: bool,
     hold: Option<Hold>,
@@ -65,6 +67,8 @@ struct Hold {
     kind: String,
     /// Whether it took effect.
     applied: bool,
+    /// How many of them are answered before.
+    after: usize,
 }
 
 #[derive(Default)]
@@ -75,7 +79,7 @@ pub struct Thread {
     /// A command or an agent of the bot runs in the background.
     pub background: bool,
     pub requests: Vec<Value>,
-    items: Vec<Value>,
+    pub items: Vec<Value>,
     deleted: bool,
     /// The selection each queued turn moves the thread to when it begins.
     moves: HashMap<String, Value>,
@@ -197,11 +201,17 @@ impl T3 {
 
     /// The next command of `kind` is never answered, after it took effect or before.
     pub fn hold(&self, kind: &str, applied: bool) {
+        self.hold_after(0, kind, applied);
+    }
+
+    /// The same for the one after so many.
+    pub fn hold_after(&self, after: usize, kind: &str, applied: bool) {
         let mut state = self.state();
         state.holds = false;
         state.hold = Some(Hold {
             kind: kind.into(),
             applied,
+            after,
         });
     }
 
@@ -456,7 +466,11 @@ impl Shared {
             }
             "projects.mutate" | "orchestration.dispatchCommand" => {
                 let kind = payload["type"].as_str().expect("a type");
-                let hold = state.hold.take_if(|hold| hold.kind == kind);
+                let hold = state.hold.take_if(|hold| {
+                    let left = hold.after;
+                    hold.after = left.saturating_sub(usize::from(hold.kind == kind));
+                    hold.kind == kind && left == 0
+                });
                 if hold.as_ref().is_some_and(|hold| !hold.applied) {
                     state.holds = true;
                     return None;
@@ -698,7 +712,7 @@ impl Shared {
             !["user_input", "mcp-elicitation"].contains(&asked["kind"].as_str().expect("a kind"));
         let begins = !dismiss && asked["responseCapability"]["type"] == "message";
         self.tell(state, thread, "runtime-request.updated", asked);
-        if of_a_tool && command["decision"] == "cancel" {
+        if of_a_tool && command["decision"] == "cancel" && !state.goes_on {
             self.end_turn(state, thread, None);
         }
         if begins {

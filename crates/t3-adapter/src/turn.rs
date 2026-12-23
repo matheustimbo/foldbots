@@ -232,6 +232,11 @@ impl TurnStreamItem {
     pub(crate) fn ended_requests(&self) -> impl Iterator<Item = EndedRequest> {
         self.requests.ended()
     }
+
+    /// The turns of the requests this item tells of, ended ones too.
+    pub(crate) fn asked_in(&self) -> impl Iterator<Item = (&RuntimeRequestId, &RunId)> {
+        self.requests.asked_in()
+    }
 }
 
 /// What a stream item says, but for its requests.

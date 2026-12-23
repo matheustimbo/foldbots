@@ -237,6 +237,16 @@ impl Place {
         instance == Some(&self.selection.instance_id)
     }
 
+    /// Whether the next turn of the thread asks the owner first, or not, as their file says.
+    pub fn in_its_mode(&self, thread: &ThreadSummary) -> bool {
+        thread.runtime_mode == self.mode.as_str()
+    }
+
+    /// Whether the owner's file says that the bot asks before it acts.
+    pub fn asks_first(&self) -> bool {
+        matches!(self.mode, RuntimeMode::ApprovalRequired)
+    }
+
     pub fn say(&self, line: &str) {
         say(&self.line(line));
     }
@@ -365,7 +375,8 @@ impl Link {
         }))
     }
 
-    /// Whether what T3 Code begins by itself in the thread now runs as the bot, and confined.
+    /// Whether what T3 Code begins by itself in the thread now runs as the bot, confined, and in the
+    /// bot's own mode.
     pub async fn runs_here(
         &self,
         client: &T3Client,
@@ -375,7 +386,9 @@ impl Link {
         if !self.is_registered(client, place).await? {
             return Ok(false);
         }
-        let own = |thread: &ThreadSummary| place.owns(Some(&thread.model_selection.instance_id));
+        let own = |thread: &ThreadSummary| {
+            place.owns(Some(&thread.model_selection.instance_id)) && place.in_its_mode(thread)
+        };
         let held = self.thread(client, id).await?;
         Ok(matches!(held, Held::Here(thread) if own(&thread)))
     }
@@ -632,13 +645,8 @@ impl Link {
         for _ in 0..ROUNDS {
             if !place.owns(Some(&thread.model_selection.instance_id)) {
                 self.put_instance(client, place, &thread).await?;
-            } else if thread.runtime_mode != place.mode.as_str() {
-                let command = Command::ThreadRuntimeModeSet {
-                    thread_id: thread.id.clone(),
-                    runtime_mode: place.mode,
-                };
-                self.put(client, place, &thread, Does::SetMode, command, "the mode")
-                    .await?;
+            } else if !place.in_its_mode(&thread) {
+                self.put_mode(client, place, &thread).await?;
             } else if !thread.title_renamed {
                 let command = Command::ThreadRename {
                     thread_id: thread.id.clone(),
@@ -678,6 +686,21 @@ impl Link {
         };
         let does = Does::SetSelection;
         self.put(client, place, thread, does, command, "the provider")
+            .await
+    }
+
+    /// Puts the thread in the mode the owner's file gives the bot.
+    pub async fn put_mode(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadSummary,
+    ) -> Result<(), Trouble> {
+        let command = Command::ThreadRuntimeModeSet {
+            thread_id: thread.id.clone(),
+            runtime_mode: place.mode,
+        };
+        self.put(client, place, thread, Does::SetMode, command, "the mode")
             .await
     }
 

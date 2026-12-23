@@ -427,9 +427,11 @@ hold back nothing there but what is listed below. The confinement the bot runs i
     not read. (`a_plan_is_refused_unasked`)
 - `thread.runtime-mode.set` is refused while a turn runs. The mode stays with the thread for all
   later turns, and making the thread again does not change it: under the same command id T3 Code
-  answers with the first receipt, and under another it refuses. `foldbots-server` reads it
-  from the thread's summary before each message, and sets it when it is another.
-  (`a_mode_stays_through_a_running_turn_and_a_repeated_create`)
+  answers with the first receipt, and under another it refuses.
+  (`a_mode_stays_through_a_running_turn_and_a_repeated_create`) `foldbots-server` sets it as soon as
+  it sees another than the owner's file says and no turn runs, and looks again before each message. A
+  turn that runs in a mode in which a bot of `asksFirst` does not ask is interrupted.
+  (`a_bot_that_is_to_ask_first_does_so_before_the_owner_writes`)
 
 ### A new subscription
 
@@ -564,25 +566,54 @@ A refusal is for ever under its id, so each later try goes under the next of the
   (`each_request_reaches_the_owner_and_each_answer_the_bot`) The connector shows a request only when
   T3 Code names its turn so and that turn is on the bot's instance, whoever began it.
   (`a_request_that_ends_elsewhere_leaves_the_app`)
-- No request of 0.1.17 is a change of files to the owner: the item of an edit has neither the change
-  nor its lines. It is shown as a permission, with the path as a claim.
+- **The text of an approval is not all of what is asked**, while `accept` allows all of it: T3 Code
+  gives Claude Code its own whole input back (read in the source). The text is the first there is of
+  the input's `command`, for whatever tool; Claude Code's `title`; its `description`; its reason; and
+  a summary of T3 Code's. That one is the tool's name and one of `command`, `cmd`, `script`,
+  `file_path`, `path`, `filename` and `fileName`, or else the input as JSON, each cut at 400
+  characters. (read in the source; the first two and the summary in
+  `each_request_reaches_the_owner_and_each_answer_the_bot`) What title or description a real Claude
+  Code sends is not known here: no real model was run.
+- So the connector takes the input from the tool's item, and shows a request only when text and item
+  together say all of it. What each kind comes to on 0.1.17:
+
+  | The tool | What T3 Code tells of its input | The owner |
+  |---|---|---|
+  | Bash | the command, and the bot's own `description` of it, which the connector does not read. Not its other fields, such as `run_in_background`, `timeout` and `dangerouslyDisableSandbox`, nor the folder | reads the command, whole. **The other fields are not shown, and nothing says when there are any** |
+  | A tool of an MCP server, `Read` and any other with the item `dynamic_tool` | all of it, as the bot first gave it | reads the name and all of it |
+  | `WebFetch`, `WebSearch` | the address or the words, and in the text all of it up to 400 characters | reads the text, when it is all |
+  | `Edit`, `Write`, `MultiEdit`, `NotebookEdit` | the path, and not the change | is not asked: refused, and the bot is told to use a command |
+  | `Agent` and any other with no item | the text alone | is not asked: refused |
+  | A tool server's form | its message. Not the fields: T3 Code fills in what an approval means, sends no default of the form, and cancels one that needs more (read in the source) | reads the message |
+
   (`each_request_reaches_the_owner_and_each_answer_the_bot`)
-- The text of an approval that is no command is the tool's name and its whole input, as
-  `WebFetch: {"url":…,"prompt":…}`; for an edit it is `Edit:` and the path. The app takes 200
-  characters of a permission, so a longer one, as most of `Agent` are, is refused and the bot is told.
-  (`each_request_reaches_the_owner_and_each_answer_the_bot`,
-  `a_bot_that_acts_at_once_can_ask_and_hears_why_not`)
+- `dangerouslyDisableSandbox` takes a command out of Claude Code's own sandbox, which is off unless its
+  settings turn it on (read in the source). It opens nothing of the bot's confinement, which is the
+  launcher's. The connector cannot refuse only the commands that carry it, since T3 Code tells of none.
+- **So with `asksFirst` a bot gets an approval only for:** a command of up to 32,768 characters; a tool
+  of an MCP server, `Read` and the like, whose name and whole input, with Claude Code's title when it
+  has one, are 200 characters or less; `WebFetch` and `WebSearch` within 200 characters; and a tool
+  server's form within 200 characters. `Edit`, `Write`, `MultiEdit`, `NotebookEdit` and `Agent` are
+  always refused, and so is all that is longer. Each time the bot is told why.
+- An input that a hook changed shows in the text alone, and only when the text comes of the input.
+  When text and item differ, a command is shown with both, and anything else is refused. **A change
+  behind a `title` cannot be seen.**
+- The app takes 200 characters of a permission. What is longer is refused, never cut, and the bot is
+  told. (`a_bot_that_acts_at_once_can_ask_and_hears_why_not`)
 - `cancel` ends the turn of a tool, once Claude Code ends it. For a question and a server's form the
   connector interrupts the turn, which ends the request as `cancelled`; `cancel` of a form would end
   the form alone (read in the source). (`the_owner_stops_the_task_on_any_request`)
+- A provider that goes on after a `cancel` keeps its turn, and T3 Code does nothing more. The connector
+  gives it three seconds and then interrupts the turn. (`a_turn_that_outlives_its_cancel_is_ended`)
+  Whether a real Claude Code ever goes on is not known here.
 - An answer that reaches T3 Code twice under its one id is one answer, also when T3 Code first reads it
   after the connector died. (`a_request_outlives_the_server_and_its_answer_comes_once`)
 - **An approval is lost when T3 Code dies before it has it.** The card says that the owner approved,
   the request is `expired`, and the tool never ran. The terminal says so.
   (`an_approval_dies_with_t3_code`)
 - A question outlives T3 Code. Its answers begin a turn in the thread's own mode and on the thread's
-  own instance, so the connector sends them only while that is the bot's, and registered.
-  (`a_question_outlives_t3_code`)
+  own instance, so the connector sends them only while both are the bot's, and the instance is
+  registered. (`a_question_outlives_t3_code`, `a_bot_that_is_to_ask_first_does_so_before_the_owner_writes`)
 
 ### Where the text of a thread goes
 
@@ -606,10 +637,13 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   which these are, by `delegatedCompletion`, `followsThreadSelection`, or a `notification` of a monitor
   that the provider did not write. While the thread is on another instance, the connector takes them
   back before it interrupts the turn there, and says so on the terminal. **The bot is then not woken
-  by them.** Seen with a client's message, which gets `followsThreadSelection`. The other two are read
-  in the source: a test cannot send them, and T3 Code refuses a `notification` from a client. A
-  message for the bot's own instance that waits before one of these would have moved the thread back
-  first; the later one is taken back all the same.
+  by them.** That does not close the time between T3 Code's taking one and the connector's taking it
+  back: **one that begins in between runs outside the bot's confinement until it is interrupted**,
+  like a message for another instance that begins at once. Seen with a client's message, which gets
+  `followsThreadSelection`. The other two are read in the source: a test cannot send them, and T3
+  Code refuses a `notification` from a client. A message for the bot's own instance that waits
+  before one of these would have moved the thread back first; the later one is taken back all the
+  same.
   (`what_names_no_instance_begins_where_the_thread_is`,
   `what_names_no_instance_behind_a_turn_elsewhere_never_begins`)
 - **A message for another instance**, from any client with `orchestration:operate`. The provider

@@ -318,9 +318,14 @@ pub enum Refused {
     /// It names a bot, a channel of that bot, a message, or a request the service does not hold.
     #[error("names something the service does not hold")]
     Unknown,
-    /// The message or the request it names has ended. Nothing more is taken for it.
+    /// The message or the request it names has ended. Nothing more is taken for it. Of a request that
+    /// is asked again, this also says that no answer of the owner is on its way: the engine has it, or
+    /// there never was one.
     #[error("the message or the request has ended")]
     Ended,
+    /// The owner answered the request that is asked again, and the answer will be delivered.
+    #[error("the owner answered the request, and the answer will be delivered")]
+    Answered,
     /// The piece starts past the end of the text the service holds, `have` code points long. The
     /// engine sends what is missing first.
     #[error("the piece starts past the {have} code points held")]

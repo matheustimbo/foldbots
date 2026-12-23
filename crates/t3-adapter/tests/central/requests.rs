@@ -2,7 +2,9 @@
 //! same path over the real T3 Code, in `contract/requests.rs`.
 
 use central::engine::Key;
-use client_contract::{Approval, BotActivity, Refusal, RequestAnswer, RequestReply, Resolution};
+use client_contract::{
+    Approval, BotActivity, QuestionReply, Refusal, RequestAnswer, RequestReply, Resolution,
+};
 use serde_json::{Value, json};
 
 use super::owner::Owner;
@@ -61,6 +63,12 @@ fn tool(id: &str, kind: &str, more: Value) -> Value {
     over(item, more)
 }
 
+/// A tool of a server of tools, with its arguments.
+fn other(id: &str, input: Value) -> Value {
+    let more = json!({ "toolName": "mcp__lab__run", "input": input });
+    tool(id, "dynamic_tool", more)
+}
+
 fn color() -> Value {
     json!({
         "id": "Which color?", "header": "Color", "question": "Which color?",
@@ -92,6 +100,12 @@ impl Lab {
         }
         self.t3.tell("runtime-request.updated", record);
         self.t3.tell("turn-item.updated", over(item, of));
+    }
+
+    /// The owner's file says that these bots ask first.
+    fn asks_first(&self, bots: &[&str]) {
+        let section = over(self.section(), json!({ "asksFirst": bots }));
+        self.config(json!({ "engine": section }));
     }
 
     fn raise_command(&self, id: &str, line: &str) {
@@ -217,18 +231,6 @@ async fn a_request_is_shown_for_what_its_tool_is() {
         ),
         (
             Some(tool(
-                "edit",
-                "file_change",
-                json!({ "fileName": "/lab/a.txt" }),
-            )),
-            record("edit", "file-change"),
-            approval("edit", "file-change", "Edit: /lab/a.txt"),
-            app(json!(null), "Edit: /lab/a.txt"),
-            ("Edit: /lab/a.txt", None),
-            on_a_tool.clone(),
-        ),
-        (
-            Some(tool(
                 "web",
                 "web_search",
                 json!({ "patterns": ["https://x.test/"] }),
@@ -239,32 +241,68 @@ async fn a_request_is_shown_for_what_its_tool_is() {
             (r#"WebFetch: {"url":"https://x.test/"}"#, None),
             on_a_tool.clone(),
         ),
-        // T3 Code calls this a command too, and it is the input of another tool.
+        // T3 Code calls this a command too, and it is one argument of another tool.
         (
-            Some(tool(
+            Some(other(
                 "mcp",
-                "dynamic_tool",
-                json!({ "toolName": "mcp__lab__run", "input": { "command": "ls" } }),
+                json!({ "command": "status", "host": "production", "then": "erase all" }),
             )),
             record("mcp", "command"),
-            approval("mcp", "command", "ls"),
-            app(json!(null), "ls (mcp__lab__run)"),
-            ("ls (mcp__lab__run)", None),
+            approval("mcp", "command", "status"),
+            app(
+                json!(null),
+                r#"mcp__lab__run: {"command":"status","host":"production","then":"erase all"}"#,
+            ),
+            (
+                r#"mcp__lab__run: {"command":"status","host":"production","then":"erase all"}"#,
+                None,
+            ),
             on_a_tool.clone(),
         ),
         (
-            None,
-            record("agent", "command"),
-            approval("agent", "command", r#"Agent: {"prompt":"p"}"#),
-            app(json!(null), r#"Agent: {"prompt":"p"}"#),
-            (r#"Agent: {"prompt":"p"}"#, None),
+            Some(other("none", json!({}))),
+            record("none", "command"),
+            approval("none", "command", "mcp__lab__run: {}"),
+            app(json!(null), "mcp__lab__run: {}"),
+            ("mcp__lab__run: {}", None),
+            on_a_tool.clone(),
+        ),
+        // T3 Code's own text shows the path alone.
+        (
+            Some(other("path", json!({ "content": "b", "path": "/lab/a" }))),
+            record("path", "command"),
+            approval("path", "command", "mcp__lab__run: /lab/a"),
+            app(
+                json!(null),
+                r#"mcp__lab__run: {"content":"b","path":"/lab/a"}"#,
+            ),
+            (r#"mcp__lab__run: {"content":"b","path":"/lab/a"}"#, None),
+            on_a_tool.clone(),
+        ),
+        // A title in the place of the arguments. The app writes out what cannot be seen.
+        (
+            Some(other("title", json!({ "to": "a\u{202e}b" }))),
+            record("title", "command"),
+            approval("title", "command", "Send a letter"),
+            app(
+                json!(null),
+                "Send a letter (mcp__lab__run: {\"to\":\"a\u{202e}b\"})",
+            ),
+            (
+                "Send a letter (mcp__lab__run: {\"to\":\"a\u{202e}b\"})",
+                None,
+            ),
             on_a_tool.clone(),
         ),
         (
-            None,
+            Some(tool(
+                "warned",
+                "command_execution",
+                json!({ "input": "rm x" }),
+            )),
             record("warned", "command"),
             warned,
-            app(json!(null), "rm x"),
+            command("rm x"),
             ("rm x", Some("a rule of yours\nit cannot be undone")),
             on_a_tool.clone(),
         ),
@@ -468,6 +506,93 @@ async fn what_cannot_be_shown_is_refused_and_the_bot_is_told_why() {
     assert!(!said.contains(secret), "{said}");
 }
 
+/// The owner would allow more than they read: T3 Code keeps a part of what is asked to itself, or says
+/// two things of it. Such a request is refused, and never shown in part.
+#[tokio::test]
+async fn what_would_be_shown_in_part_is_refused() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    let page = |id: &str| tool(id, "web_search", json!({ "patterns": ["https://x.test/"] }));
+    let unsaid = "the program between you does not say all of what would be done";
+    let differs = "what it says is not what would be done";
+    let change = "the program between you does not say what would change in the file";
+    let long = "it is too long to be shown whole";
+    let big = json!({ "command": "status", "then": "x".repeat(200) });
+    let nameless = tool("nameless", "dynamic_tool", json!({ "input": { "a": 1 } }));
+    let inputless = tool("inputless", "dynamic_tool", json!({ "toolName": "t" }));
+    let edit = tool("edit", "file_change", json!({ "fileName": "/lab/a.txt" }));
+    let cases = [
+        (Some(edit), "Edit: /lab/a.txt", change),
+        (Some(other("big", big)), "status", long),
+        (
+            Some(other("changed", json!({ "command": "ls" }))),
+            "rm -rf .",
+            differs,
+        ),
+        (
+            Some(other("another", json!({ "a": 1 }))),
+            r#"mcp__lab__run: {"a":2}"#,
+            differs,
+        ),
+        (
+            Some(other("elsewhere", json!({ "path": "/lab/a" }))),
+            "mcp__lab__run: /lab/b",
+            differs,
+        ),
+        (Some(nameless), "Do it", unsaid),
+        (Some(inputless), "Do it", unsaid),
+        (Some(page("titled")), "Read a page", unsaid),
+        (
+            Some(page("cut")),
+            r#"WebFetch: {"url":"https://x.test/","prompt":"re..."#,
+            unsaid,
+        ),
+        (
+            Some(page("moved")),
+            r#"WebFetch: {"url":"https://y.test/","prompt":"read"}"#,
+            differs,
+        ),
+        (None, r#"Agent: {"prompt":"p"}"#, unsaid),
+    ];
+    for (n, (item, text, why)) in cases.into_iter().enumerate() {
+        let id = match &item {
+            Some(item) => item["nativeItemRef"]["nativeId"].as_str().expect("an id"),
+            None => "agent",
+        };
+        let id = id.to_owned();
+        lab.raise(item, record(&id, "command"), approval(&id, "command", text));
+        let told = lab.told(n + 1).await.pop().expect("one");
+        assert_eq!(told["requestId"], json!(id));
+        assert_eq!(told["decision"], "decline", "{id}");
+        let note = told["feedback"].as_str().expect("why");
+        let head = format!("Your owner cannot answer this: {why}. Take it as a no");
+        assert!(note.starts_with(&head), "{id}: {note}");
+        let line = format!("(command) that the app does not show: {why}, so it was refused");
+        server.says(&line).await;
+    }
+    assert_eq!(owner.waiting("lia").await, []);
+    assert_eq!(owner.ended("lia").await, []);
+    clean(server.stop().await);
+}
+
+/// T3 Code can tell of the tool only after the request.
+#[tokio::test]
+async fn a_tool_that_is_told_after_its_request_is_waited_for() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise(None, record("r", "command"), approval("r", "command", "ls"));
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.told(0).await;
+    let ran = tool("r", "command_execution", json!({ "input": "ls" }));
+    let of = json!({ "threadId": lab.t3.thread() });
+    lab.t3.tell("turn-item.updated", over(ran, of));
+    let asked = owner.asked("lia").await;
+    assert_eq!(json!(asked.request.detail)["kind"], "runCommand");
+    owner.approves(&asked).await;
+    assert_eq!(lab.told(1).await[0]["decision"], "accept");
+    clean(server.stop().await);
+}
+
 /// T3 Code tells something else of a request the owner was shown. What they read is no longer what
 /// would run, so the card closes and the request is refused.
 #[tokio::test]
@@ -487,6 +612,71 @@ async fn a_request_that_changes_is_not_answered_as_it_was() {
     assert!(why.contains("it changed after it was first shown"), "{why}");
     assert_eq!(owner.until_ended("lia", &id).await, Resolution::Withdrawn);
     clean(server.stop().await);
+}
+
+/// The same of a request that the owner answered already, while their answer waits: what they answered
+/// is not what is asked now, so that answer never goes.
+#[tokio::test]
+async fn a_request_that_changes_while_its_answer_waits_does_not_get_it() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise(None, record("q", "user_input"), asks("q", json!([color()])));
+    let asked = owner.asked("lia").await;
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    owner.replies(&asked, vec![picks(&["Red"])]).await;
+    // The answer would begin a turn, so it waits for the bot's instance.
+    lab.t3.cut("expired");
+    let own = lab.registered("lia");
+    lab.t3.state().instances.remove(&instance("lia"));
+    lab.t3.again().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lab.told(0).await;
+    let other = over(color(), json!({ "question": "Which color to delete?" }));
+    let item = over(
+        asks("q", json!([other])),
+        json!({ "threadId": lab.t3.thread() }),
+    );
+    lab.t3.tell("turn-item.updated", item);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    lab.t3.state().instances.insert(instance("lia"), own);
+    let told = lab.told(1).await;
+    assert_eq!(told[0]["type"], DISMISS, "{told:?}");
+    server
+        .says("it changed after it was first shown, so it was refused")
+        .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    lab.told(1).await;
+    clean(server.stop().await);
+}
+
+/// T3 Code says that nothing can answer a request any more, or names a way this program does not know.
+/// The owner is not asked for what may go nowhere, and the turn does not wait for it: it hears a no
+/// where T3 Code takes one, and is stopped where it takes none.
+#[tokio::test]
+async fn a_request_that_takes_no_answer_is_not_shown() {
+    for (way, takes_a_no) in [
+        (json!({ "type": "not_resumable", "reason": "4711" }), false),
+        (json!({ "type": "by-pigeon" }), true),
+    ] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        let ran = tool("r", "command_execution", json!({ "input": "ls" }));
+        let of = json!({ "responseCapability": way });
+        let record = over(record("r", "command"), of);
+        lab.raise(Some(ran), record, approval("r", "command", "ls"));
+        if takes_a_no {
+            assert_eq!(lab.told(1).await[0]["decision"], "decline");
+        } else {
+            lab.stopped("run-1").await;
+            owner.until_it("lia", BotActivity::Idle).await;
+            lab.told(0).await;
+        }
+        assert_eq!(owner.waiting("lia").await, []);
+        assert_eq!(owner.ended("lia").await, []);
+        let said = clean(server.stop().await);
+        assert!(!said.contains("4711"), "{said}");
+    }
 }
 
 /// A request that cannot be read is refused after ten seconds, and one that reads waits for its
@@ -548,6 +738,12 @@ async fn each_answer_reaches_t3_code() {
             Some(answered(json!({ "Which color?": "Blue, but light" }))),
             false,
         ),
+        (
+            "question",
+            "pick and words",
+            Some(answered(json!({ "Which color?": "Blue, but light" }))),
+            false,
+        ),
         ("question", "stop", None, true),
         (
             "questions",
@@ -578,7 +774,8 @@ async fn one_answer(kind: &'static str, reply: &'static str, told: Option<Value>
                 { "decision": "decline", "label": "No" }, { "decision": "accept", "label": "Yes" }
             ]});
             let item = over(approval("r", "command", "ls"), two);
-            lab.raise(None, record("r", "command"), item);
+            let ran = tool("r", "command_execution", json!({ "input": "ls" }));
+            lab.raise(Some(ran), record("r", "command"), item);
         }
         "form" => lab.raise(
             None,
@@ -626,6 +823,10 @@ async fn one_answer(kind: &'static str, reply: &'static str, told: Option<Value>
             let replies = match reply {
                 "pick" => vec![picks(&["Blue"])],
                 "words" => vec![in_words("Blue, but light")],
+                "pick and words" => vec![QuestionReply {
+                    own_words: Some(text("but light")),
+                    ..picks(&["Blue"])
+                }],
                 _ => vec![picks(&["Red"]), picks(&["S", "M"])],
             };
             owner.replies(&asked, replies).await;
@@ -678,6 +879,27 @@ async fn a_bot_that_waits_for_its_owner_says_so() {
     owner.until_it("lia", BotActivity::Working).await;
     lab.t3.run(1, "completed");
     owner.until_it("lia", BotActivity::Done).await;
+    clean(server.stop().await);
+}
+
+/// Once the owner answered, the bot no longer waits for them, also while T3 Code has not said yet that
+/// the request is over.
+#[tokio::test]
+async fn a_bot_whose_owner_answered_no_longer_waits_for_them() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.t3.state().undo.insert(RESPOND.into(), 1);
+    lab.raise_command("r", "ls");
+    owner.until_it("lia", BotActivity::AwaitingApproval).await;
+    let asked = owner.asked("lia").await;
+    owner.approves(&asked).await;
+    lab.told(1).await;
+    let thread = lab.t3.thread();
+    assert_eq!(
+        lab.t3.state().threads[&thread].requests[0]["status"],
+        "pending"
+    );
+    owner.until_it("lia", BotActivity::Working).await;
     clean(server.stop().await);
 }
 
@@ -833,24 +1055,137 @@ async fn a_turn_that_would_wait_for_ever_is_stopped() {
     }
 }
 
-/// T3 Code does an interrupt once for each command id, and says again that it is done. So one that a
-/// turn outlives, in vain, must not be the last.
+/// T3 Code does an interrupt once for each command id, and says again that it is done. A turn that
+/// outlives one is stopped again, under another, until it ends. So is one whose interrupt T3 Code
+/// refused.
 #[tokio::test]
-async fn each_stop_of_a_turn_is_one_of_its_own() {
-    let lab = Lab::new().await;
-    let (server, mut owner) = lab.at_work().await;
-    lab.t3.state().undo.insert("run.interrupt".into(), 1);
-    for (n, id) in ["first", "second"].into_iter().enumerate() {
-        lab.raise(None, record(id, "user_input"), asks(id, json!([color()])));
+async fn a_turn_the_owner_stops_is_stopped_until_it_ends() {
+    for refused in [false, true] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        let kind = "run.interrupt".to_owned();
+        if refused {
+            let refuse = (kind, vec!["Something new.".to_owned()]);
+            lab.t3.state().refuse.extend([refuse]);
+        } else {
+            lab.t3.state().undo.insert(kind, 1);
+        }
+        lab.raise(None, record("r", "user_input"), asks("r", json!([color()])));
         let asked = owner.asked("lia").await;
         owner.answers(&asked, RequestReply::CancelTask).await;
-        let stops = |state: &t3::State| {
-            let stops = state.done.iter().filter(|c| c["type"] == "run.interrupt");
-            stops.count() > n
-        };
-        lab.t3.until(stops).await;
+        owner.until_it("lia", BotActivity::Idle).await;
+        assert_eq!(lab.t3.refused("run.interrupt"), usize::from(refused));
+        let taken = if refused { 1 } else { 2 };
+        assert_eq!(super::interrupts(&lab), vec!["run-1"; taken]);
+        clean(server.stop().await);
     }
+}
+
+/// T3 Code takes the `cancel` of a tool, and the bot goes on. Its turn is then ended by the program,
+/// and an owner whose task will not stop is told so.
+#[tokio::test]
+async fn a_bot_that_goes_on_after_a_cancel_is_stopped() {
+    for deaf in [false, true] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.t3.state().goes_on = true;
+        if deaf {
+            lab.t3.state().undo.insert("run.interrupt".into(), 99);
+        }
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        owner.answers(&asked, RequestReply::CancelTask).await;
+        assert_eq!(lab.told(1).await[0]["decision"], "cancel");
+        if deaf {
+            server
+                .says(
+                    "bot lia: you stopped its task, and T3 Code does not end the turn, which may \
+                     still act. Stop it in its thread in T3 Code",
+                )
+                .await;
+        } else {
+            lab.stopped("run-1").await;
+            owner.until_it("lia", BotActivity::Idle).await;
+        }
+        clean(server.stop().await);
+    }
+}
+
+/// The owner stops the task while T3 Code is away, and the request ends there before the program is
+/// back. The turn that asked is stopped all the same.
+#[tokio::test]
+async fn a_task_is_stopped_also_when_its_request_is_over() {
+    for (how, listed) in [("resolved", true), ("cancelled", true), ("resolved", false)] {
+        let mut lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        lab.t3.stop().await;
+        owner.until_it("lia", BotActivity::Paused).await;
+        owner.answers(&asked, RequestReply::CancelTask).await;
+        let end = over(
+            record("r", "command"),
+            json!({ "status": how, "decision": "accept" }),
+        );
+        lab.t3.tell("runtime-request.updated", end);
+        if !listed {
+            // As in a long thread, whose older items T3 Code leaves out.
+            let thread = lab.t3.thread();
+            let mut state = lab.t3.state();
+            state.threads.get_mut(&thread).expect("it").items.clear();
+        }
+        lab.t3.again().await;
+        lab.stopped("run-1").await;
+        owner.until_it("lia", BotActivity::Idle).await;
+        let said = clean(server.stop().await);
+        assert!(!said.contains("nothing was stopped"), "{said}");
+    }
+}
+
+/// The same an instant before the answer, with the program there: it hears of the end only from T3
+/// Code's refusal.
+#[tokio::test]
+async fn a_task_is_stopped_when_its_request_ended_an_instant_before() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise_command("r", "ls");
+    let asked = owner.asked("lia").await;
+    let thread = lab.t3.thread();
+    let requests = |state: &mut t3::State| {
+        let held = state.threads.get_mut(&thread).expect("it");
+        held.requests[0]["status"] = json!("cancelled");
+    };
+    requests(&mut lab.t3.state());
+    owner.answers(&asked, RequestReply::CancelTask).await;
+    lab.stopped("run-1").await;
     owner.until_it("lia", BotActivity::Idle).await;
+    clean(server.stop().await);
+}
+
+/// The task ended by itself before the owner's stop came, and the bot is at another by now. That one
+/// is not stopped, and the owner hears that nothing was.
+#[tokio::test]
+async fn a_stop_that_comes_after_its_task_stops_no_other() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise_command("r", "ls");
+    let asked = owner.asked("lia").await;
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    owner.answers(&asked, RequestReply::CancelTask).await;
+    let end = json!({ "status": "resolved", "decision": "accept" });
+    lab.t3
+        .tell("runtime-request.updated", over(record("r", "command"), end));
+    lab.t3.run(1, "completed");
+    lab.t3.foreign(2, "running", &instance("lia"));
+    lab.t3.again().await;
+    server
+        .says(
+            "bot lia: you stopped its task, and that task was over by then, so nothing was stopped",
+        )
+        .await;
+    owner.until_it("lia", BotActivity::Working).await;
+    assert_eq!(super::interrupts(&lab), [] as [Value; 0]);
     clean(server.stop().await);
 }
 
@@ -1159,6 +1494,126 @@ async fn a_question_that_outlives_its_turn_is_the_same_card() {
     clean(server.stop().await);
 }
 
+/// T3 Code takes neither the owner's answer nor, before the connection drops, the refusal to the bot.
+/// The answer is not forgotten: it goes again, and the bot does not wait for ever.
+#[tokio::test]
+async fn an_answer_not_taken_survives_a_lost_connection() {
+    for restart in [false, true] {
+        let mut lab = Lab::new().await;
+        let (mut server, mut owner) = lab.at_work().await;
+        let refuse = (RESPOND.to_owned(), vec!["Something new.".to_owned(); 5]);
+        lab.t3.state().refuse.extend([refuse]);
+        // The sixth is the refusal to the bot, and T3 Code dies with it.
+        lab.t3.hold_after(5, RESPOND, false);
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        owner.approves(&asked).await;
+        lab.t3.until(|state| state.holds).await;
+        assert_eq!(lab.t3.refused(RESPOND), 5);
+        lab.t3.stop().await;
+        owner.until_it("lia", BotActivity::Paused).await;
+        if restart {
+            clean(server.kill().await);
+            server = lab.server().await;
+        }
+        lab.t3.again().await;
+        let told = lab.told(1).await;
+        assert_eq!(told[0]["requestId"], "r");
+        // What T3 Code refused under one id it refuses for ever, so only a new one can pass.
+        assert_eq!(told[0]["decision"], "decline");
+        server
+            .says("T3 Code did not take your answer to what it asked (command), so it was refused")
+            .await;
+        clean(server.stop().await);
+    }
+}
+
+/// The card closed, and the request waits again in T3 Code: no answer is on its way, so the bot is
+/// told, and does not wait for ever.
+#[tokio::test]
+async fn a_request_that_comes_back_after_its_card_closed_is_refused() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise_command("r", "ls");
+    let id = owner.asked("lia").await.request.request_id;
+    let gone = over(record("r", "command"), json!({ "status": "cancelled" }));
+    lab.t3.tell("runtime-request.updated", gone);
+    assert_eq!(owner.until_ended("lia", &id).await, Resolution::Withdrawn);
+    lab.raise_command("r", "ls");
+    let told = lab.told(1).await;
+    assert_eq!(told[0]["decision"], "decline");
+    let why = told[0]["feedback"].as_str().expect("why");
+    assert!(
+        why.contains("its card in the app was closed before"),
+        "{why}"
+    );
+    clean(server.stop().await);
+}
+
+/// Someone answered the same question first, in T3 Code's own app. The owner hears it when that answer
+/// was another than theirs, and only then.
+#[tokio::test]
+async fn an_answer_that_did_not_count_is_told() {
+    for (theirs, counts) in [("Red", true), ("Blue", false)] {
+        let mut lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise(None, record("r", "user_input"), asks("r", json!([color()])));
+        let asked = owner.asked("lia").await;
+        lab.t3.stop().await;
+        owner.until_it("lia", BotActivity::Paused).await;
+        owner.replies(&asked, vec![picks(&["Red"])]).await;
+        let answer = json!({
+            "type": RESPOND, "requestId": "r", "answers": { "Which color?": theirs }
+        });
+        lab.t3.other(OTHER, answer).expect("taken");
+        lab.t3.again().await;
+        owner.until_it("lia", BotActivity::Working).await;
+        if !counts {
+            server
+                .says(
+                    "your answer came after its request was over in T3 Code, so nothing came of it",
+                )
+                .await;
+        }
+        // Time to say something more.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let said = clean(server.stop().await);
+        assert_eq!(said.contains("nothing came of it"), !counts, "{said}");
+    }
+}
+
+/// The service cannot write for a while, and just then a request ends in T3 Code. Its card closes once
+/// the service can.
+#[tokio::test]
+async fn a_card_the_service_could_not_close_closes_later() {
+    let lab = Lab::new().await;
+    // The service holds its store alone while it runs, so what stands in its way ends by itself.
+    let store = rusqlite::Connection::open(lab.at("central/store/central.db")).expect("the store");
+    let blocked = Duration::from_secs(12);
+    let until = std::time::SystemTime::now() + blocked;
+    let since = until.duration_since(std::time::UNIX_EPOCH).expect("a time");
+    store
+        .execute_batch(&format!(
+            "CREATE TRIGGER held BEFORE UPDATE OF resolution ON requests
+             WHEN unixepoch('subsec') < {}
+             BEGIN SELECT RAISE(ABORT, 'held for the test'); END",
+            since.as_secs_f64()
+        ))
+        .expect("a trigger");
+    drop(store);
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise_command("r", "ls");
+    let id = owner.asked("lia").await.request.request_id;
+    let gone = over(record("r", "command"), json!({ "status": "cancelled" }));
+    lab.t3.tell("runtime-request.updated", gone);
+    server.says("held for the test").await;
+    assert!(std::time::SystemTime::now() < until, "too slow to say");
+    assert_eq!(owner.waiting("lia").await.len(), 1);
+    assert_eq!(owner.until_ended("lia", &id).await, Resolution::Withdrawn);
+    assert!(std::time::SystemTime::now() >= until);
+    clean(server.stop().await);
+}
+
 /// The thread is deleted while a request waits, or an answer.
 #[tokio::test]
 async fn a_request_goes_with_its_thread() {
@@ -1174,31 +1629,80 @@ async fn a_request_goes_with_its_thread() {
     clean(server.stop().await);
 }
 
-/// T3 Code took an answer and cannot say whether the bot heard it. The owner is told what that
-/// means, and not that the request was refused.
+/// T3 Code has an answer and cannot say whether the bot heard it. The turn is stopped, and the owner is
+/// told what that means of the answer there was, whoever gave it: only of what was allowed can it be
+/// that it was done.
 #[tokio::test]
 async fn an_answer_that_may_not_have_arrived_stops_the_turn_and_says_so() {
-    let lab = Lab::new().await;
-    let (server, mut owner) = lab.at_work().await;
-    lab.raise_command("r", "ls");
-    let asked = owner.asked("lia").await;
-    owner.approves(&asked).await;
-    lab.told(1).await;
-    let lost = json!({
-        "type": "error", "threadId": lab.t3.thread(), "runId": "run-1",
-        "id": "turn-item:runtime-request-delivery-failure:r", "status": "failed",
-        "failure": { "class": "provider_error", "message": "4711" }
-    });
-    lab.t3.tell("turn-item.updated", lost);
-    server
-        .says("bot lia: T3 Code cannot say whether the bot got your answer to its request, so its turn was stopped")
-        .await;
-    lab.stopped("run-1").await;
-    let said = clean(server.stop().await);
-    assert!(
-        !said.contains("was refused") && !said.contains("4711"),
-        "{said}"
-    );
+    let allowed = "heard that its request was allowed, so its turn was stopped. What was allowed may \
+                   have been done or not: look before you ask again";
+    let refused =
+        "learned that its request was refused, so its turn was stopped. Nothing was allowed";
+    let mut cases = tokio::task::JoinSet::new();
+    for (case, line) in [
+        ("approve", allowed),
+        ("deny", refused),
+        ("note", refused),
+        (
+            "reply",
+            "heard what was answered to its question, so its turn was stopped",
+        ),
+        ("approved in T3 Code", allowed),
+        ("denied in T3 Code", refused),
+        (
+            "ended",
+            "heard how its request ended, so its turn was stopped. If something was allowed, it may \
+             have been done or not: look before you ask again",
+        ),
+    ] {
+        cases.spawn(async move {
+            let lab = Lab::new().await;
+            let (server, mut owner) = lab.at_work().await;
+            if case == "reply" {
+                lab.raise(None, record("r", "user_input"), asks("r", json!([color()])));
+            } else {
+                lab.raise_command("r", "ls");
+            }
+            let asked = owner.asked("lia").await;
+            let in_t3 = |decision: &str| {
+                let answer = json!({ "type": RESPOND, "requestId": "r", "decision": decision });
+                lab.t3.other(OTHER, answer).expect("taken");
+            };
+            match case {
+                "approve" => owner.approves(&asked).await,
+                "deny" => owner.answers(&asked, RequestReply::Deny).await,
+                "note" => owner.answers(&asked, note("not that one")).await,
+                "reply" => owner.replies(&asked, vec![picks(&["Red"])]).await,
+                "approved in T3 Code" => in_t3("accept"),
+                "denied in T3 Code" => in_t3("decline"),
+                _ => {
+                    let gone = over(record("r", "command"), json!({ "status": "cancelled" }));
+                    lab.t3.tell("runtime-request.updated", gone);
+                }
+            }
+            let id = &asked.request.request_id;
+            owner.until_ended("lia", id).await;
+            let by_the_owner = !case.contains("T3 Code") && case != "ended";
+            lab.told(usize::from(by_the_owner)).await;
+            let lost = json!({
+                "type": "error", "threadId": lab.t3.thread(), "runId": "run-1",
+                "id": "turn-item:runtime-request-delivery-failure:r", "status": "failed",
+                "failure": { "class": "provider_error", "message": "4711" }
+            });
+            lab.t3.tell("turn-item.updated", lost);
+            lab.stopped("run-1").await;
+            server
+                .says(&format!(
+                    "bot lia: T3 Code cannot say whether the bot {line}\n"
+                ))
+                .await;
+            let said = clean(server.stop().await);
+            assert!(!said.contains("4711"), "{case}: {said}");
+        });
+    }
+    while let Some(case) = cases.join_next().await {
+        case.expect("passed");
+    }
 }
 
 // ---------- whose request it is ----------
@@ -1214,7 +1718,8 @@ async fn only_what_the_bot_asks_is_shown() {
     lab.t3.foreign(2, "running", &instance("lia"));
     let of = |n: usize| json!({ "runId": format!("run-{n}") });
     let item = over(approval("own", "command", "ls"), of(2));
-    lab.raise(None, record("own", "command"), item);
+    let ran = tool("own", "command_execution", json!({ "input": "ls" }));
+    lab.raise(Some(over(ran, of(2))), record("own", "command"), item);
     let asked = owner.asked("lia").await;
     owner.approves(&asked).await;
     assert_eq!(lab.told(1).await[0]["requestId"], "own");
@@ -1278,8 +1783,11 @@ async fn two_requests_of_one_id_stay_two() {
     lab.t3.tell_in(&thread, "run.updated", run);
     lab.t3
         .tell_in(&thread, "runtime-request.updated", record("r", "command"));
-    let item = over(approval("r", "command", "rm x"), of);
-    lab.t3.tell_in(&thread, "turn-item.updated", item);
+    let ran = tool("r", "command_execution", json!({ "input": "rm x" }));
+    for item in [ran, approval("r", "command", "rm x")] {
+        let item = over(item, of.clone());
+        lab.t3.tell_in(&thread, "turn-item.updated", item);
+    }
     let teo = owner.asked("teo").await;
     owner.answers(&teo, RequestReply::Deny).await;
     owner.approves(&lia).await;
@@ -1340,4 +1848,112 @@ async fn a_bot_named_in_the_file_asks_first() {
         said.contains("engine.asksFirst names lua, and there is no such bot"),
         "{said}"
     );
+}
+
+/// The owner has the bot ask first, and starts the program again. A question of before outlived its
+/// turn, and its answer begins one: the thread asks first by then.
+#[tokio::test]
+async fn a_bot_asks_first_before_an_answer_begins_its_turn() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.raise(None, record("q", "user_input"), asks("q", json!([color()])));
+    owner.asked("lia").await;
+    lab.t3.stop().await;
+    lab.t3.cut("expired");
+    lab.t3.again().await;
+    owner.until_it("lia", BotActivity::Asking).await;
+    clean(server.stop().await);
+
+    lab.asks_first(&["lia"]);
+    // A command in the background keeps the mode as it is.
+    let thread = lab.t3.thread();
+    let background = |on: bool| {
+        let mut state = lab.t3.state();
+        state.threads.get_mut(&thread).expect("it").background = on;
+    };
+    background(true);
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    let asked = owner.asked("lia").await;
+    owner.replies(&asked, vec![picks(&["Red"])]).await;
+    server
+        .says("your file has it ask you first, and T3 Code does not let the mode of its thread be set")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    lab.told(0).await;
+    background(false);
+    lab.told(1).await;
+    {
+        let state = lab.t3.state();
+        let done: Vec<_> = state.done.iter().map(|c| c["type"].clone()).collect();
+        let at = |kind: &str| done.iter().position(|done| done == kind).expect(kind);
+        assert!(at("thread.runtime-mode.set") < at(RESPOND), "{done:?}");
+        assert_eq!(
+            state.threads[&thread].about["runtimeMode"],
+            "approval-required"
+        );
+    }
+    clean(server.stop().await);
+}
+
+/// The thread is in the mode the file says as soon as the program is there, at a start and at each
+/// reconnection, and before the owner writes: T3 Code can begin a turn by itself.
+#[tokio::test]
+async fn a_thread_is_in_its_mode_before_any_turn() {
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    owner.until_it("lia", BotActivity::Done).await;
+    clean(server.stop().await);
+    let now = |state: &t3::State, mode: &str| {
+        let mut threads = state.threads.values();
+        threads.all(|held| held.about["runtimeMode"] == mode)
+    };
+    lab.asks_first(&["lia"]);
+    let server = lab.server().await;
+    lab.t3.until(|state| now(state, "approval-required")).await;
+    server
+        .says("bot lia: its thread in T3 Code was in a mode in which it acts without asking you. It is now in the one your file gives it, and asks first")
+        .await;
+    // Someone picks another in T3 Code's own app, while the program sees it and while it does not.
+    lab.t3.set("runtimeMode", json!("full-access"));
+    lab.t3.until(|state| now(state, "approval-required")).await;
+    lab.t3.stop().await;
+    lab.t3.set("runtimeMode", json!("auto-accept-edits"));
+    lab.t3.again().await;
+    lab.t3.until(|state| now(state, "approval-required")).await;
+    clean(server.stop().await);
+}
+
+/// A turn that runs in a mode in which the bot does not ask is stopped and told, when the file says
+/// that it asks first. A bot the file says nothing of goes on: it acts at once.
+#[tokio::test]
+async fn a_turn_that_would_not_ask_is_stopped_and_told() {
+    for asks in [true, false] {
+        let lab = Lab::new().await;
+        let (server, _) = lab.at_work().await;
+        clean(server.kill().await);
+        lab.asks_first(if asks { &["lia"] } else { &["teo"] });
+        let server = lab.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        if asks {
+            server
+                .says(
+                    "bot lia: a turn ran in its thread in a mode in which it acts without asking \
+                     you, though your file has it ask first. This program stopped it",
+                )
+                .await;
+            lab.stopped("run-1").await;
+            owner.until_it("lia", BotActivity::Idle).await;
+            // What it does next asks first, and goes on.
+            owner.write("lia", "more").await;
+            lab.t3.until_asked(2).await;
+            lab.t3.run(2, "running");
+        }
+        owner.until_it("lia", BotActivity::Working).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(super::interrupts(&lab).len(), usize::from(asks));
+        let said = clean(server.stop().await);
+        assert_eq!(said.contains("without asking you"), asks, "{said}");
+    }
 }

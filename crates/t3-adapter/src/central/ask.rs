@@ -1,29 +1,35 @@
 //! What a request of the bot is for its owner.
 //!
-//! The contract calls a command a fact: it must be exactly what runs. T3 Code's own kind does not say
-//! that much, since it calls `command` also a search of the web or a tool that takes a `command` of
-//! its own. So a request is sorted by the item T3 Code keeps for the tool that asks:
+//! **The owner never allows more than they read.** T3 Code gives the tool the whole of what the bot
+//! asked for, whatever its own text of the request says: that text is one argument of the tool, or a
+//! title, or a summary that may be cut. So a request is sorted by the item T3 Code keeps for the tool
+//! that asks, and shown only when the two together say all of it:
 //!
 //! | The tool's item | The owner is asked for | With |
 //! |---|---|---|
-//! | A command, and the request names the same | a command | the request's text, exact. No folder: T3 Code does not say it |
+//! | A command, and the request names the same | a command | the request's text, exact. T3 Code tells neither its folder nor the tool's other fields |
 //! | A command, and the request names another | a permission | both, as a claim |
-//! | A change of a file | a permission | T3 Code's text and the path, as a claim. On 0.1.17 the item has neither the change nor its lines, so it is not a change of files |
-//! | Any other, or none | a permission | T3 Code's text and the tool's name, as a claim |
+//! | Any other tool | a permission | its name and its whole input, as a claim, after T3 Code's text where that says something else |
+//! | A read or a search of the web | a permission | T3 Code's text, when that is the whole input and names the same place |
+//! | A change of a file | nothing | T3 Code does not say what would change |
+//! | None: a tool server's form, or the hooks of a push | a permission | T3 Code's text, and the hooks |
+//! | None, for anything else | nothing | there is only a text, which may be a title |
 //! | (a question) | the questions | each whole, with its options |
 //!
 //! What cannot be said so is not shown at all: see [`Why`].
 
+use central::engine::Denial;
 use central::engine::{Ask as Wanted, Asked, AskedQuestion, Key};
 use client_contract::bounds::SUMMARY_MAX;
 use client_contract::{Approval as Allows, ChannelId, Refusal, is_blank};
 
 use super::refuse::Why;
 use crate::requests::{
-    Approval, ApprovalDecision, ApprovalOption, Ask, PendingRequest, PushHooks, Question,
-    ResponseCapability,
+    Approval, ApprovalDecision, ApprovalOption, Ask, FreeText, PendingRequest, PushHooks, Question,
+    RequestKind, ResponseCapability,
 };
 use crate::turn::{Tool, ToolAction};
+use serde_json::Value;
 
 /// What the owner is shown, under this key.
 pub(super) fn ask(
@@ -42,7 +48,8 @@ pub(super) fn ask(
     let (summary, reason, ask) = match request.ask() {
         Ask::Unread => return Err(Why::Unread),
         Ask::Approval(approval) => {
-            let (summary, ask) = permission(approval, tool)?;
+            let form = *request.kind() == RequestKind::McpElicitation;
+            let (summary, ask) = permission(approval, tool, form)?;
             (summary, reason(approval), ask)
         }
         Ask::Questions(questions) => {
@@ -63,7 +70,11 @@ pub(super) fn ask(
     })
 }
 
-fn permission(approval: &Approval, tool: Option<&Tool>) -> Result<(String, Wanted), Why> {
+fn permission(
+    approval: &Approval,
+    tool: Option<&Tool>,
+    form: bool,
+) -> Result<(String, Wanted), Why> {
     let text = approval.prompt().filter(|text| !is_blank(text));
     let text = text.ok_or(Why::Blank)?;
     if tool.is_some_and(|tool| tool.is_command(text)) {
@@ -80,7 +91,18 @@ fn permission(approval: &Approval, tool: Option<&Tool>) -> Result<(String, Wante
         };
         return Ok((summary, ask));
     }
-    let mut action = claim(text, tool.map(Tool::action));
+    let mut action = match tool.map(Tool::action) {
+        None if form || approval.push_hooks().is_some() => text.to_owned(),
+        None => return Err(Why::Untold),
+        Some(ToolAction::Command(first)) => {
+            format!("{text} (it first asked for: {})", first.as_str())
+        }
+        Some(ToolAction::ChangeFile { .. }) => return Err(Why::ChangeUntold),
+        Some(ToolAction::Web(places)) => web(text, places)?,
+        Some(ToolAction::Other { name, input }) => {
+            whole(text, name.as_ref().map(FreeText::as_str), input.as_json())?
+        }
+    };
     if let Some(hooks) = approval.push_hooks() {
         action += &pushes(hooks);
     }
@@ -91,26 +113,57 @@ fn permission(approval: &Approval, tool: Option<&Tool>) -> Result<(String, Wante
     Ok((action, ask))
 }
 
-/// T3 Code's text, with what the tool's item says of it and the text does not.
-fn claim(text: &str, action: Option<&ToolAction>) -> String {
-    let more = match action {
-        None => Vec::new(),
-        Some(ToolAction::Command(first)) => {
-            return format!("{text} (it first asked for: {})", first.as_str());
-        }
-        Some(ToolAction::ChangeFile { path }) => vec![path.as_str()],
-        Some(ToolAction::Web(places)) => places.iter().map(|place| place.as_str()).collect(),
-        Some(ToolAction::Other { name, .. }) => name.iter().map(|name| name.as_str()).collect(),
-    };
-    let more: Vec<_> = more
-        .into_iter()
-        .filter(|more| !text.contains(more))
-        .collect();
-    if more.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{text} ({})", more.join(", "))
+/// The tool's name and all it is given. T3 Code's text goes before it when it is words about the call.
+fn whole(text: &str, name: Option<&str>, input: &Value) -> Result<String, Why> {
+    let name = name.filter(|name| !is_blank(name)).ok_or(Why::Untold)?;
+    if input.is_null() {
+        return Err(Why::Untold);
     }
+    let call = format!("{name}: {input}");
+    // T3 Code cuts its summary of a longer one, so the two could not be compared.
+    if call.chars().count() > SUMMARY_MAX {
+        return Err(Why::Denied(Denial::PastABound));
+    }
+    let given = |field: &&str| input[*field].as_str().filter(|given| !is_blank(given));
+    // T3 Code always says the `command` there is, as it stands in the request.
+    if let Some(command) = given(&"command") {
+        return if text == command {
+            Ok(call)
+        } else {
+            Err(Why::Differs)
+        };
+    }
+    let Some(said) = text.strip_prefix(&format!("{name}: ")) else {
+        return Ok(format!("{text} ({call})"));
+    };
+    let same = match serde_json::from_str::<Value>(said) {
+        Ok(said) => said == *input,
+        Err(_) => SUMMED_UP
+            .iter()
+            .filter_map(given)
+            .any(|given| given.trim() == said.trim()),
+    };
+    if same { Ok(call) } else { Err(Why::Differs) }
+}
+
+/// The arguments that T3 Code says in the place of all, when a tool has one.
+const SUMMED_UP: [&str; 6] = ["cmd", "script", "file_path", "path", "filename", "fileName"];
+
+/// T3 Code's item has the place alone, and its text can be the whole input.
+fn web(text: &str, places: &[FreeText]) -> Result<String, Why> {
+    let input = text.split_once(": ").map(|(_, input)| input);
+    let input = input.and_then(|input| serde_json::from_str::<Value>(input).ok());
+    let input = input.filter(Value::is_object).ok_or(Why::Untold)?;
+    let named = |place: &FreeText| {
+        let mut named = ["url", "query"]
+            .iter()
+            .filter_map(|field| input[*field].as_str());
+        named.any(|named| named.trim() == place.as_str().trim())
+    };
+    if places.is_empty() || !places.iter().all(named) {
+        return Err(Why::Differs);
+    }
+    Ok(text.to_owned())
 }
 
 fn pushes(hooks: &PushHooks) -> String {

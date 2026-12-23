@@ -8,9 +8,18 @@
 //! |---|---|---|
 //! | waits | never had it | the owner is asked |
 //! | waits | open | the card stays |
-//! | waits | ended: the owner answered | nothing is shown. The answer is on its way |
+//! | waits | ended, and the owner's answer is still to be handed over | nothing is shown |
+//! | waits | ended, and no answer is on its way | it is refused: nobody would ever answer it |
 //! | does not wait | open | the card closes, with the answer when T3 Code tells one |
 //! | does not wait | ended | nothing |
+//!
+//! **The service keeps an answer until T3 Code is done with it.** That is when T3 Code took it, or took
+//! the refusal that goes to the bot in its place, or when the turn that asked is over. Until then the
+//! answer comes again, also after either side starts again, so no step of the way back is known here
+//! alone.
+//!
+//! **"Stop the task" ends the turn that asked**, whatever became of the request meanwhile, and is done
+//! only once that turn is over. No other turn is ever ended for it.
 //!
 //! Only a request of a turn on the bot's own instance comes here: see `follow.rs`.
 
@@ -28,12 +37,13 @@ use super::ids::{self, Does};
 use super::link::{Link, Place, Trouble};
 use super::refuse::{self, Way, Why};
 use super::say::clean;
+use super::story::Story;
 use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 use crate::requests::{
-    AnswerError, Ask as Asks, EndedRequest, PendingRequest, RequestKind, RequestRefusal,
-    RequestStatus, ResponseCapability,
+    AnswerError, Ask as Asks, EndedRequest, GivenAnswer, PendingRequest, RequestKind,
+    RequestRefusal, RequestStatus, ResponseCapability,
 };
-use crate::turn::Tool;
+use crate::turn::{RunStatus, Tool};
 use crate::{T3Client, T3Error};
 
 /// How long a request may stay one the adapter does not read. What it asks can come after it. A
@@ -42,6 +52,12 @@ const UNREAD: Duration = Duration::from_secs(10);
 
 /// How many answers T3 Code may refuse before the turn is stopped.
 const TRIES: u32 = 5;
+
+/// How many times a turn is stopped that does not end, before its owner hears of it.
+const STOPS: u32 = 3;
+
+/// How long a turn may take to end once T3 Code took the word for it.
+const ENDS: Duration = Duration::from_secs(3);
 
 /// What the desk works with.
 #[derive(Clone, Copy)]
@@ -98,12 +114,35 @@ pub(super) struct Desk {
     /// What is still to be told of requests that ended. The service knows which of them it shows.
     ending: Vec<(Key, Ended)>,
     /// How the requests that no longer wait ended, as far as T3 Code told since the connection.
-    past: HashMap<Key, (RequestStatus, Ended)>,
+    past: HashMap<Key, Past>,
+    /// The turn that asked, as far as T3 Code told since the connection.
+    asked_in: HashMap<Key, RunId>,
+    /// The turns the owner stops, by the request they answered so.
+    stops: HashMap<Key, Stop>,
     /// The cards from before this connection were compared with what waits.
     compared: bool,
 }
 
+/// A request that no longer waits.
+#[derive(Debug)]
+struct Past {
+    status: RequestStatus,
+    how: Ended,
+    given: Option<GivenAnswer>,
+}
+
+/// A turn that is to end.
+#[derive(Debug)]
+struct Stop {
+    run: RunId,
+    /// When it is to be interrupted, if it did not end by then.
+    due: Instant,
+    /// The next attempt.
+    n: u32,
+}
+
 /// What T3 Code said to an answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Heard {
     Taken,
     /// The request no longer waits.
@@ -117,13 +156,55 @@ impl Desk {
     pub fn ended(&mut self, thread: &ThreadId, request: EndedRequest) {
         let key = ids::request(thread, &request.id);
         let question = request.kind == RequestKind::UserInput;
-        let given = request.answer.as_ref();
-        let given = given.and_then(|answer| answer::given(answer, question));
-        let how = given.map_or(Ended::Withdrawn, Ended::Answered);
+        let given = request.answer;
+        let how = given
+            .as_ref()
+            .and_then(|given| answer::given(given, question));
+        let how = how.map_or(Ended::Withdrawn, Ended::Answered);
         if self.cases.remove(&request.id).is_some() {
             self.ending.push((key.clone(), how.clone()));
         }
-        self.past.insert(key, (request.status, how));
+        let status = request.status;
+        self.past.insert(key, Past { status, how, given });
+    }
+
+    /// Takes the turn that asked something.
+    pub fn asked_in(&mut self, thread: &ThreadId, request: &RuntimeRequestId, run: &RunId) {
+        self.asked_in
+            .insert(ids::request(thread, request), run.clone());
+    }
+
+    /// What the terminal says of a request whose end the bot may not have heard of, and whose turn was
+    /// stopped for it. It goes by the answer T3 Code has, whoever gave it. This program refuses a
+    /// question with an answer too.
+    pub fn unheard(&self, thread: &ThreadId, request: &RuntimeRequestId) -> &'static str {
+        let past = self.past.get(&ids::request(thread, request));
+        match past.map(|past| &past.how) {
+            Some(Ended::Answered(
+                RequestAnswer::ApproveOnce | RequestAnswer::ApproveForSession,
+            )) => {
+                "T3 Code cannot say whether the bot heard that its request was allowed, so its turn \
+                 was stopped. What was allowed may have been done or not: look before you ask again"
+            }
+            Some(Ended::Answered(
+                RequestAnswer::Deny
+                | RequestAnswer::DenyWithNote
+                | RequestAnswer::CancelTask
+                | RequestAnswer::Dismiss,
+            )) => {
+                "T3 Code cannot say whether the bot learned that its request was refused, so its \
+                 turn was stopped. Nothing was allowed"
+            }
+            Some(Ended::Answered(RequestAnswer::Reply)) => {
+                "T3 Code cannot say whether the bot heard what was answered to its question, so its \
+                 turn was stopped"
+            }
+            _ => {
+                "T3 Code cannot say whether the bot heard how its request ended, so its turn was \
+                 stopped. If something was allowed, it may have been done or not: look before you \
+                 ask again"
+            }
+        }
     }
 
     /// What the bot does while it waits for the owner. T3 Code says of its turn that it runs. A
@@ -143,7 +224,12 @@ impl Desk {
     }
 
     /// Asks the owner what is new, closes the cards of what ended, and refuses what cannot be shown.
-    pub async fn attend(&mut self, at: &At<'_>, waiting: &[Waits<'_>]) -> Result<(), Trouble> {
+    pub async fn attend(
+        &mut self,
+        at: &At<'_>,
+        waiting: &[Waits<'_>],
+        turns: &Story,
+    ) -> Result<(), Trouble> {
         let waits = |id: &RuntimeRequestId| waiting.iter().any(|w| w.request.id() == id);
         let gone: Vec<_> = self.cases.extract_if(|id, _| !waits(id)).collect();
         for (id, _) in gone {
@@ -155,6 +241,7 @@ impl Desk {
             return Ok(());
         }
         self.close(at).await;
+        self.end_stopped(at, turns).await?;
         for Waits {
             request,
             tool,
@@ -173,6 +260,9 @@ impl Desk {
                 n: 1,
                 plain: false,
             });
+            if case.tool.is_none() && case.stage == Stage::New {
+                case.tool = tool.cloned();
+            }
             if case.request != **request {
                 if *case.request.ask() == Asks::Unread {
                     case.tool = tool.cloned();
@@ -203,7 +293,7 @@ impl Desk {
             .map(|w| ids::request(at.thread, w.request.id()))
             .collect();
         for key in open.into_iter().filter(|key| !waiting.contains(key)) {
-            let how = self.past.get(&key).map(|(_, how)| how.clone());
+            let how = self.past.get(&key).map(|past| past.how.clone());
             self.ending.push((key, how.unwrap_or(Ended::Withdrawn)));
         }
         self.compared = true;
@@ -226,56 +316,157 @@ impl Desk {
         at: &At<'_>,
         key: &Key,
         answer: &Answer,
+        turns: &Story,
     ) -> Result<bool, Trouble> {
         if !self.compared {
             return Ok(false);
         }
+        let stops = *answer == Answer::CancelTask;
+        if stops && let Some(stop) = self.stops.get(key) {
+            return Ok(stop.given_up() || !turns.is_open(&stop.run));
+        }
         let mut cases = self.cases.iter_mut();
-        let Some((_, case)) = cases.find(|(id, _)| ids::request(at.thread, id) == *key) else {
-            if self
-                .past
-                .get(key)
-                .is_some_and(|past| !came_of(past, answer))
-            {
-                at.place.say(LATE);
+        let case = cases.find(|(id, _)| ids::request(at.thread, id) == *key);
+        let Some((_, case)) = case else {
+            match self.past.get(key) {
+                Some(_) if stops => {
+                    // Of an old request T3 Code can leave out which turn asked. One turn runs at a
+                    // time, so it is that one if it is any.
+                    let known = self.asked_in.get(key).cloned();
+                    let now = || turns.under_way().filter(|run| turns.is_the_bots(run));
+                    let run = known.or_else(now);
+                    return self.stop_late(at, key, run, turns).await;
+                }
+                Some(past) if !past.came_of(answer) => at.place.say(LATE),
+                _ => {}
             }
             return Ok(true);
         };
         match case.stage {
-            Stage::New => return Ok(false),
-            Stage::Refusing(_) | Stage::Over => return Ok(true),
+            // What is refused is told to the bot first: only then is the answer of no more use.
+            Stage::New | Stage::Refusing(_) => return Ok(false),
+            Stage::Over => return Ok(true),
             Stage::Open | Stage::Answered => {}
         }
         if !case.may_go(at).await? {
             return Ok(false);
         }
         case.stage = Stage::Answered;
-        case.answer(at, answer).await?;
-        Ok(true)
+        // T3 Code ends the turn with the `cancel` of a tool, and none with a question put aside.
+        let aside = case.request.dismiss().is_ok();
+        let heard = case.answer(at, answer).await?;
+        if !stops {
+            return Ok(case.stage == Stage::Over);
+        }
+        let run = case.run.clone();
+        match heard {
+            Heard::Gone => self.stop_late(at, key, Some(run), turns).await,
+            Heard::Taken if !aside => self.stop(at, key, run, ENDS, turns).await,
+            Heard::Taken | Heard::Never => self.stop(at, key, run, Duration::ZERO, turns).await,
+        }
+    }
+
+    /// Ends the turn that asked, once it had so long to end by itself. `true` when it is over.
+    async fn stop(
+        &mut self,
+        at: &At<'_>,
+        key: &Key,
+        run: RunId,
+        after: Duration,
+        turns: &Story,
+    ) -> Result<bool, Trouble> {
+        if !turns.is_open(&run) {
+            return Ok(true);
+        }
+        let due = Instant::now() + after;
+        self.stops.insert(key.clone(), Stop { run, due, n: 1 });
+        self.end_stopped(at, turns).await?;
+        Ok(false)
+    }
+
+    /// The same for a request that was over before the answer came. The owner hears of a task that was
+    /// over too: the app has it that they stopped it.
+    async fn stop_late(
+        &mut self,
+        at: &At<'_>,
+        key: &Key,
+        run: Option<RunId>,
+        turns: &Story,
+    ) -> Result<bool, Trouble> {
+        let stands = run.as_ref().and_then(|run| turns.status(run));
+        let over = match run {
+            Some(run) => self.stop(at, key, run, Duration::ZERO, turns).await?,
+            None => true,
+        };
+        if over && stands != Some(RunStatus::Interrupted) {
+            at.place.say(LATE_STOP);
+        }
+        Ok(over)
+    }
+
+    /// Interrupts each turn the owner stopped that did not end in time.
+    async fn end_stopped(&mut self, at: &At<'_>, turns: &Story) -> Result<(), Trouble> {
+        for (key, stop) in &mut self.stops {
+            if stop.given_up() || stop.due > Instant::now() || !turns.is_open(&stop.run) {
+                continue;
+            }
+            if stop.n > STOPS {
+                at.place.say(NO_STOP);
+            } else {
+                // T3 Code does nothing more for an id it had, and says that it did.
+                let of = match stop.n {
+                    1 => key.as_str().to_owned(),
+                    n => format!("{} {n}", key.as_str()),
+                };
+                let (link, client) = (at.link, at.client);
+                link.interrupt(client, at.place, at.thread, &stop.run, &of)
+                    .await?;
+            }
+            stop.n += 1;
+            stop.due = Instant::now() + ENDS;
+        }
+        Ok(())
+    }
+}
+
+impl Stop {
+    /// Whether the owner was told that the turn does not end.
+    fn given_up(&self) -> bool {
+        self.n > STOPS + 1
     }
 }
 
 /// What the terminal says of an answer that came after T3 Code had ended the request.
 const LATE: &str = "your answer came after its request was over in T3 Code, so nothing came of it";
 
-/// Whether the request ended as this answer has it.
-fn came_of((status, how): &(RequestStatus, Ended), answer: &Answer) -> bool {
-    let given = match how {
-        Ended::Answered(given) if *status == RequestStatus::Resolved => Some(given),
-        _ => None,
-    };
-    match answer {
-        // Both end a request in more than one way.
-        Answer::CancelTask | Answer::Dismiss => true,
-        Answer::ApproveOnce => given == Some(&RequestAnswer::ApproveOnce),
-        Answer::ApproveForSession => given == Some(&RequestAnswer::ApproveForSession),
-        Answer::Deny | Answer::DenyWithNote(_) => {
-            matches!(
-                given,
-                Some(RequestAnswer::Deny | RequestAnswer::DenyWithNote)
-            )
+/// The same when the answer was to stop the task, and the task was over too.
+const LATE_STOP: &str =
+    "you stopped its task, and that task was over by then, so nothing was stopped";
+
+/// What it says of a turn that goes on whatever T3 Code is told.
+const NO_STOP: &str = "you stopped its task, and T3 Code does not end the turn, which may still act. \
+                       Stop it in its thread in T3 Code";
+
+impl Past {
+    /// Whether the request ended as this answer has it.
+    fn came_of(&self, answer: &Answer) -> bool {
+        let how = match &self.how {
+            Ended::Answered(how) if self.status == RequestStatus::Resolved => Some(how),
+            _ => None,
+        };
+        match answer {
+            // The end of the turn is what counts, or that nobody waits for an answer.
+            Answer::CancelTask | Answer::Dismiss => true,
+            Answer::ApproveOnce => how == Some(&RequestAnswer::ApproveOnce),
+            Answer::ApproveForSession => how == Some(&RequestAnswer::ApproveForSession),
+            Answer::Deny | Answer::DenyWithNote(_) => {
+                matches!(how, Some(RequestAnswer::Deny | RequestAnswer::DenyWithNote))
+            }
+            Answer::Reply(replies) => {
+                let given = self.given.as_ref();
+                given.is_some_and(|given| answer::same(replies, given))
+            }
         }
-        Answer::Reply(_) => given == Some(&RequestAnswer::Reply),
     }
 }
 
@@ -300,12 +491,6 @@ async fn close(at: &At<'_>, key: &Key, how: &Ended) -> Result<(), Refused> {
     at.reports.report(&at.place.bot, report).await
 }
 
-/// Whether the owner was asked this once: the service holds it, open or not.
-pub(super) async fn was_shown(at: &At<'_>, request: &RuntimeRequestId) -> bool {
-    let key = ids::request(at.thread, request);
-    close(at, &key, &Ended::Withdrawn).await != Err(Refused::Unknown)
-}
-
 impl Case {
     fn key(&self, at: &At<'_>) -> Key {
         ids::request(at.thread, self.request.id())
@@ -325,6 +510,8 @@ impl Case {
         let asked = ask::ask(&self.request, self.tool.as_ref(), key, channel);
         let asked = match asked {
             Ok(asked) => asked,
+            // T3 Code can tell of the tool only later.
+            Err(Why::Untold) if self.tool.is_none() && self.since.elapsed() < UNREAD => return,
             Err(why) => return self.turn_down(at, why).await,
         };
         let mut taken = show(at, asked.clone()).await;
@@ -342,7 +529,8 @@ impl Case {
         }
         match taken {
             Ok(()) => self.stage = Stage::Open,
-            Err(Refused::Ended) => self.stage = Stage::Answered,
+            Err(Refused::Answered) => self.stage = Stage::Answered,
+            Err(Refused::Ended) => self.turn_down(at, Why::Closed).await,
             // Asked again when something happens, or at the next look.
             Err(Refused::Unavailable) => {}
             Err(Refused::Full) => self.turn_down(at, Why::Full).await,
@@ -400,26 +588,24 @@ impl Case {
         at.link.runs_here(at.client, at.place, at.thread).await
     }
 
-    async fn answer(&mut self, at: &At<'_>, answer: &Answer) -> Result<(), Trouble> {
+    /// Tells T3 Code the answer. When it takes none, the bot is told so before the answer is dropped.
+    async fn answer(&mut self, at: &At<'_>, answer: &Answer) -> Result<Heard, Trouble> {
         let way = |case: &Self| answer::way(&case.request, answer, case.plain);
-        let stops = *answer == Answer::CancelTask;
-        // T3 Code ends no turn with a question that waits for none.
-        let aside = self.request.dismiss().is_ok();
-        match self.tell(at, Does::Answer, way).await? {
-            Heard::Gone => at.place.say(LATE),
-            Heard::Taken if !stops || !aside => {}
-            Heard::Taken | Heard::Never if stops => {
-                self.stop(at).await?;
-            }
+        let heard = self.tell(at, Does::Answer, way).await?;
+        self.stage = Stage::Over;
+        if *answer == Answer::CancelTask {
+            return Ok(heard);
+        }
+        match heard {
             Heard::Taken => {}
+            Heard::Gone => at.place.say(LATE),
             Heard::Never => {
                 self.stage = Stage::Refusing(Why::Untakable);
                 (self.n, self.plain) = (1, false);
-                return Ok(());
+                self.refuse(at, Why::Untakable).await?;
             }
         }
-        self.stage = Stage::Over;
-        Ok(())
+        Ok(heard)
     }
 
     /// Ends the turn that asks, and no other. `false` when T3 Code refuses, as when it is over.

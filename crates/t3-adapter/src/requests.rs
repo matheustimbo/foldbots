@@ -1131,6 +1131,16 @@ impl TurnItem {
         }
     }
 
+    /// The request the item asks for, and the turn that asks.
+    pub(crate) fn asked_in(&self) -> Option<(&RuntimeRequestId, &RunId)> {
+        match self {
+            Self::Approval { request_id, .. } | Self::Questions { request_id, .. } => {
+                Some((request_id, self.run_id()?))
+            }
+            Self::Other => None,
+        }
+    }
+
     /// The item's own id, if it asks for a request.
     pub(crate) fn item_id(&self) -> Option<&str> {
         match self {

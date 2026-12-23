@@ -18,6 +18,12 @@
 //! shown in the app. While what names no instance waits, as a notice of T3 Code's own, it is judged by
 //! the instance the thread is on: T3 Code begins it there.
 //!
+//! **The mode.** A bot the owner's file names in `asksFirst` asks before it acts, in T3 Code's
+//! `approval-required`. T3 Code begins turns in the mode the thread is in, some by itself, so the
+//! thread is put in the file's as soon as this program sees it in another, and not only before a
+//! message of the owner. A turn found running in a mode in which that bot does not ask is ended and
+//! told, as one on another instance is.
+//!
 //! After a start of this program, a turn that ended before is told again unless the app has something
 //! the bot said in a later one: nothing keeps what the terminal said.
 
@@ -43,7 +49,7 @@ use crate::client::Subscription;
 use crate::ids::{RunId, ThreadId};
 use crate::model::ThreadSummary;
 use crate::requests::ResponseCapability;
-use crate::turn::{FailureClass, RunStatus, TurnStreamItem, TurnWatch};
+use crate::turn::{FailureClass, RunStatus, TurnWatch};
 use crate::{T3Client, T3Error};
 
 /// How often the connector looks again at what no stream tells: whether the bot is registered, a
@@ -238,8 +244,13 @@ impl<'a> Thread<'a> {
             if let Some(about) = sight.thread {
                 self.about = Some(about);
             }
-            for ended in sight.turns.iter().flat_map(TurnStreamItem::ended_requests) {
-                self.desk.ended(self.id, ended);
+            if let Some(turns) = &sight.turns {
+                for (request, run) in turns.asked_in() {
+                    self.desk.asked_in(self.id, request, run);
+                }
+                for ended in turns.ended_requests() {
+                    self.desk.ended(self.id, ended);
+                }
             }
             let unreadable = Trouble::Unreadable("the thread");
             let changes = match &sight.turns {
@@ -263,6 +274,7 @@ impl<'a> Thread<'a> {
     /// come.
     async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
         self.end_foreign_turns(teller).await?;
+        self.end_unasked_turn().await?;
         self.end_vain_turns().await?;
         let blind = self.story.is_blind();
         if !blind && self.about.is_none() {
@@ -278,6 +290,29 @@ impl<'a> Thread<'a> {
         }
         if registered && !self.story.is_at_work() {
             self.put_back().await?;
+        }
+        Ok(())
+    }
+
+    /// Stops the bot's turn that began in a mode in which it does not ask, when the owner's file says
+    /// that it asks first. T3 Code does not let the mode be changed while a turn runs, so the thread's
+    /// is that of the turn.
+    async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
+        let about = self.about.as_ref();
+        if !self.place.asks_first() || about.is_none_or(|about| self.place.in_its_mode(about)) {
+            return Ok(());
+        }
+        let run = self.story.under_way();
+        let Some(run) = run.filter(|run| self.story.is_the_bots(run)) else {
+            return Ok(());
+        };
+        if self.end(&run).await? {
+            let line = "a turn ran in its thread in a mode in which it acts without asking you, \
+                        though your file has it ask first. This program stopped it. Before that the \
+                        bot may have acted without asking, inside its confinement. In T3 Code, leave \
+                        the mode of its thread as it is";
+            self.place
+                .tell_once(format!("unasked {}", run.as_str()), line);
         }
         Ok(())
     }
@@ -302,13 +337,7 @@ impl<'a> Thread<'a> {
             if !self.end(&run).await? || self.place.was_told(&about) {
                 continue;
             }
-            let line = if desk::was_shown(&self.at(), &request).await {
-                "T3 Code cannot say whether the bot got your answer to its request, so its turn was \
-                 stopped. What you allowed may have been done or not: look before you ask again"
-            } else {
-                "T3 Code cannot say whether the bot learned that its request was refused, so its \
-                 turn was stopped"
-            };
+            let line = self.desk.unheard(self.id, &request);
             self.place.tell_once(about, line);
         }
         Ok(())
@@ -330,7 +359,8 @@ impl<'a> Thread<'a> {
             return Ok(());
         }
         let at = self.at();
-        if self.desk.answer(&at, &order.request, &order.answer).await? {
+        let (request, answer) = (&order.request, &order.answer);
+        if self.desk.answer(&at, request, answer, &self.story).await? {
             order.done.send(()).ok();
         }
         Ok(())
@@ -360,7 +390,7 @@ impl<'a> Thread<'a> {
             })
         });
         let waits: Vec<_> = waits.collect();
-        self.desk.attend(&self.at(), &waits).await
+        self.desk.attend(&self.at(), &waits, &self.story).await
     }
 
     /// Ends each turn on an instance that is not the bot's own, whatever began it, and tells of it
@@ -491,45 +521,79 @@ impl<'a> Thread<'a> {
         Ok(ended)
     }
 
-    /// Puts the thread on the bot's own instance again when someone picked another. T3 Code runs
-    /// there what it begins by itself.
+    /// Puts the thread on the bot's own instance again when someone picked another, and in the mode of
+    /// the owner's file when it is in another. T3 Code runs there what it begins by itself.
     async fn put_back(&mut self) -> Result<(), Trouble> {
         let Some(about) = &mut self.about else {
             return Ok(());
         };
-        let own = &self.place.selection.instance_id;
-        let away = about.archived_at.is_some() || about.deleted_at.is_some();
-        if away || about.model_selection.instance_id == *own {
+        let place = self.place;
+        let gone = about.archived_at.is_some() || about.deleted_at.is_some();
+        let own = |about: &ThreadSummary| place.owns(Some(&about.model_selection.instance_id));
+        if gone || own(about) && place.in_its_mode(about) {
             self.put_back_at = None;
-            self.place.away.well();
+            place.away.well();
             return Ok(());
         }
         let now = Instant::now();
         if self.put_back_at.is_some_and(|(at, _)| now < at) {
             return Ok(());
         }
-        match self.link.put_instance(self.client, self.place, about).await {
-            Ok(()) => {
-                about.model_selection.instance_id = own.clone();
-                self.put_back_at = None;
-                self.place.away.well();
-                self.place.say(
+        let elsewhere = !own(about);
+        let (link, client) = (self.link, self.client);
+        let mut put = Ok(());
+        if elsewhere {
+            put = link.put_instance(client, place, about).await;
+            if put.is_ok() {
+                about.model_selection.instance_id = place.selection.instance_id.clone();
+                place.say(
                     "someone picked another provider instance for its thread in T3 Code. The thread \
                      was put back on its own, the confined one",
                 );
+            }
+        }
+        // Only on its own instance: `full-access` is for no other.
+        if put.is_ok() && !place.in_its_mode(about) {
+            put = link.put_mode(client, place, about).await;
+            if put.is_ok() {
+                about.runtime_mode = place.mode.as_str().to_owned();
+                place.say(if place.asks_first() {
+                    "its thread in T3 Code was in a mode in which it acts without asking you. It is \
+                     now in the one your file gives it, and asks first"
+                } else {
+                    "its thread in T3 Code was in another mode than your file gives it. It is now in \
+                     that one, and acts without asking you first"
+                });
+            }
+        }
+        match put {
+            Ok(()) => {
+                self.put_back_at = None;
+                place.away.well();
                 Ok(())
             }
             Err(Trouble::Busy(_)) => {
                 let wait = next_wait(self.put_back_at.map(|(_, wait)| wait));
                 self.put_back_at = Some((now + wait, wait));
-                self.place.away.once(self.place.line(
+                place.away.once(place.line(if !own(about) {
                     "its thread in T3 Code is on another provider instance than its own, and T3 \
                      Code does not let this program put it back now. What T3 Code begins there by \
                      itself runs outside the bot's confinement, and is stopped once this program \
                      sees it. This program tries again and again. If that does not end, stop what \
                      runs in the thread in T3 Code, or delete the thread: what you write then \
-                     begins another, where the bot remembers nothing of this one",
-                ));
+                     begins another, where the bot remembers nothing of this one"
+                } else if place.asks_first() {
+                    "your file has it ask you first, and T3 Code does not let the mode of its thread \
+                     be set now. What the bot begins there meanwhile does not ask, and is stopped \
+                     once this program sees it. What you write and answer to a question it left \
+                     waits, and this program tries again and again. If that does not end, stop what \
+                     runs in the thread in T3 Code"
+                } else {
+                    "your file has it act without asking you first, and T3 Code does not let the \
+                     mode of its thread be set now. What you write and answer to a question it left \
+                     waits, and this program tries again and again. If that does not end, stop what \
+                     runs in the thread in T3 Code"
+                }));
                 Ok(())
             }
             Err(trouble) => Err(trouble),

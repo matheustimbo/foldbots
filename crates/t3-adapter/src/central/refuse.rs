@@ -30,6 +30,14 @@ pub(super) enum Why {
     Unread,
     /// T3 Code has no word for what is asked.
     Blank,
+    /// T3 Code does not say all that would be done.
+    Untold,
+    /// The same of a change of a file, which can be asked for in another way.
+    ChangeUntold,
+    /// T3 Code says two things of it.
+    Differs,
+    /// Its card closed before, and is shown once.
+    Closed,
     /// It cannot be allowed once.
     OnlyForGood,
     /// A question wants a number of options, which the app cannot hold the owner to.
@@ -49,6 +57,12 @@ impl Why {
                 "the program between you cannot read what is asked"
             }
             Self::Blank | Self::Denied(Denial::AsksNothing) => "it does not say what is wanted",
+            Self::Untold => "the program between you does not say all of what would be done",
+            Self::ChangeUntold => {
+                "the program between you does not say what would change in the file"
+            }
+            Self::Differs => "what it says is not what would be done",
+            Self::Closed => "its card in the app was closed before",
             Self::OnlyForGood => "it can only be allowed for good, and not once",
             Self::ManyAtLeast => "it wants a number of options picked, which the app cannot say",
             Self::Denied(Denial::PastABound) => "it is too long to be shown whole",
@@ -72,6 +86,11 @@ impl Why {
             Self::Denied(Denial::LabelTwice) | Self::Blank | Self::Denied(Denial::AsksNothing) => {
                 "Ask again in clearer words, or go on"
             }
+            Self::ChangeUntold => {
+                "Ask to change it with a command, which your owner can read whole, or go on"
+            }
+            Self::Untold => "Ask for it with a command, which your owner can read whole, or go on",
+            Self::Closed => "Ask again, or go on",
             _ => "Go on",
         };
         format!(

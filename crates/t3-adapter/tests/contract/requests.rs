@@ -16,15 +16,35 @@ impl Talk {
     /// Everything runs, and the owner's file says that the bot asks first.
     async fn start_asking(bin: &Binary) -> (Self, Server, Owner) {
         let mut talk = Self::new(bin).await;
-        let file = talk.lab.dir().join("central/central.json");
-        let central = fs::read_to_string(&file).expect("the file");
-        let mut central: Value = serde_json::from_str(&central).expect("json");
-        central["engine"]["asksFirst"] = json!([BOT]);
-        write(&file, &central.to_string(), 0o600);
+        talk.asks_first();
         talk.start_node().await;
         let server = talk.server().await;
         let owner = talk.owner(&server).await;
         (talk, server, owner)
+    }
+
+    /// The owner's file says that the bot asks first. The central service reads it when it starts.
+    fn asks_first(&self) {
+        let file = self.lab.dir().join("central/central.json");
+        let central = fs::read_to_string(&file).expect("the file");
+        let mut central: Value = serde_json::from_str(&central).expect("json");
+        central["engine"]["asksFirst"] = json!([BOT]);
+        write(&file, &central.to_string(), 0o600);
+    }
+
+    /// The mode of each session Claude Code was started in, in order.
+    fn permission_modes(&self) -> Vec<String> {
+        let notes = self.notes("received.jsonl");
+        let notes = notes.lines().filter(|note| note.contains("\"kept\":true"));
+        let modes = notes.filter_map(|note| {
+            let (_, mode) = note.split_once("--permission-mode=")?;
+            Some(mode.split('"').next()?.to_owned())
+        });
+        modes.collect()
+    }
+
+    async fn mode(&self, thread: &ThreadId) -> Value {
+        self.raw_thread(thread).await["thread"]["runtimeMode"].clone()
     }
 
     /// Waits until the stand-in got `n` answers, and gives back the last.
@@ -142,16 +162,21 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let (talk, server, mut owner) = Talk::start_asking(&bin).await;
         let file = json!({ "file_path": "/lab/a.txt", "old_string": "a", "new_string": "b" });
         let page = json!({ "url": "https://x.test/", "prompt": "read" });
-        let mcp = json!({ "command": "ls" });
+        let mcp = json!({ "command": "status", "host": "production", "then": "erase all" });
+        let letter = json!({ "to": "lab", "copies": 2 });
         let agent = json!({ "description": "look", "prompt": "p", "subagent_type": "Explore" });
+        let mut more_than_said = command("printf lab");
+        more_than_said["dangerouslyDisableSandbox"] = json!(true);
+        more_than_said["timeout"] = json!(4711);
         let mut steps = Vec::new();
         for (id, tool, input, more) in [
-            ("yes", "Bash", command("printf lab"), json!({ "decision_reason": "a rule of yours" })),
+            ("yes", "Bash", more_than_said, json!({ "decision_reason": "a rule of yours" })),
             ("no", "Bash", command("rm a"), json!({})),
             ("note", "Bash", command("rm b"), json!({})),
             ("edit", "Edit", file, json!({})),
             ("web", "WebFetch", page, json!({})),
             ("mcp", "mcp__lab__run", mcp, json!({})),
+            ("title", "mcp__lab__send", letter, json!({ "title": "Send a letter" })),
             ("agent", "Agent", agent, json!({})),
         ] {
             steps.extend(uses_it(id, tool, &input, more));
@@ -169,23 +194,43 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let app = |app: Value, action: &str| {
             json!({ "kind": "appPermission", "app": app, "action": action })
         };
+        let refused = |why: &str| json!({ "refused": why });
         for (n, (detail, reason, refusals, reply)) in [
             (run("printf lab"), json!("a rule of yours"), &ON_A_TOOL[..], None),
             (run("rm a"), json!(null), &ON_A_TOOL, Some(RequestReply::Deny)),
             (run("rm b"), json!(null), &ON_A_TOOL, Some(note("not that one"))),
-            (app(json!(null), "Edit: /lab/a.txt"), json!(null), &ON_A_TOOL, None),
+            (
+                refused("the program between you does not say what would change in the file"),
+                json!(null),
+                &ON_A_TOOL,
+                None,
+            ),
             (
                 app(json!(null), r#"WebFetch: {"url":"https://x.test/","prompt":"read"}"#),
                 json!(null),
                 &ON_A_TOOL,
                 Some(RequestReply::Deny),
             ),
-            (app(json!(null), "ls (mcp__lab__run)"), json!(null), &ON_A_TOOL, None),
             (
                 app(
                     json!(null),
-                    r#"Agent: {"description":"look","prompt":"p","subagent_type":"Explore"}"#,
+                    r#"mcp__lab__run: {"command":"status","host":"production","then":"erase all"}"#,
                 ),
+                json!(null),
+                &ON_A_TOOL,
+                None,
+            ),
+            (
+                app(
+                    json!(null),
+                    r#"Send a letter (mcp__lab__send: {"to":"lab","copies":2})"#,
+                ),
+                json!(null),
+                &ON_A_TOOL,
+                None,
+            ),
+            (
+                refused("the program between you does not say all of what would be done"),
                 json!(null),
                 &ON_A_TOOL,
                 None,
@@ -200,8 +245,16 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         .into_iter()
         .enumerate()
         {
-            if n == 7 {
+            if n == 8 {
                 talk.asks_another(&mut owner, "other").await;
+            }
+            if let Some(why) = detail["refused"].as_str() {
+                let got = talk.answered(n + 1).await;
+                let told = got["message"].as_str().unwrap_or_default();
+                println!("refused {n}: {told}");
+                assert_eq!(got["behavior"], "deny", "{n}");
+                assert!(told.contains(why), "{n}: {told}");
+                continue;
             }
             let asked = owner.asked(BOT).await;
             println!("asked {n}: {}", shown(&asked));
@@ -224,8 +277,8 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         }
 
         for (n, replies, color, sizes) in [
-            (9, vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
-            (10, vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
+            (10, vec![picks(&["Blue"]), picks(&["S", "L"])], "Blue", "S, L"),
+            (11, vec![in_words("Green, please"), picks(&["M"])], "Green, please", "M"),
         ] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
@@ -243,7 +296,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
             assert_eq!((&got["Which color?"], &got["Which sizes?"]), (&json!(color), &json!(sizes)));
             owner.until_ended(BOT, &asked.request.request_id).await;
         }
-        for (n, allowed) in [(11, true), (12, false)] {
+        for (n, allowed) in [(12, true), (13, false)] {
             let asked = owner.asked(BOT).await;
             println!("asked: {}", shown(&asked));
             assert_eq!(json!(asked.request.detail), app(json!("lab-app"), "May I?"));
@@ -260,10 +313,22 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         owner
             .until_reads_just(BOT, &[Said::whole("That is all.")])
             .await;
-        assert_eq!(talk.asked_in(&mut owner, 1).await, 12);
+        assert_eq!(talk.asked_in(&mut owner, 1).await, 13);
+        // What T3 Code keeps to itself of a command, and gives back when it is allowed. Once it tells
+        // of it, the card has to say it.
+        let got = &talk.answered(1).await["updatedInput"];
+        assert_eq!(got["dangerouslyDisableSandbox"], true, "{got}");
+        let thread = talk.thread(&mut owner).await;
+        let all = json!({ "threadId": thread, "fields": ["turnItems", "runtimeRequests"] });
+        let client = talk.lab.operator().await;
+        let raw = client.call(RawThread(all)).await.expect("the thread");
+        let raw = raw.to_string();
+        assert!(raw.contains("printf lab") && !raw.contains("dangerouslyDisableSandbox"));
+        assert!(!raw.contains("4711"));
         owner.until_it(BOT, BotActivity::Done).await;
         let said = server.said();
-        assert!(!said.contains("bot green:"), "{said}");
+        let lines = said.matches("bot green:").count();
+        assert_eq!((lines, said.matches("does not show").count()), (2, 2), "{said}");
         talk.finish(server).await;
     })
     .await;
@@ -310,6 +375,88 @@ async fn the_owner_stops_the_task_on_any_request() {
         }
         let said = server.said();
         assert!(!said.contains("bot green:"), "{said}");
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// Claude Code is told to end the turn whose tool was cancelled, and goes on. The program ends it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_turn_that_outlives_its_cancel_is_ended() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start_asking(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let steps = [
+            uses("t", "Bash", &command("rm a")),
+            asks("t", "Bash", &command("rm a"), json!({})),
+            waits(),
+            says("n", "I go on."),
+            on_cue("never"),
+            ends(None),
+        ];
+        talk.play(&mut owner, "deaf", &steps).await;
+        let asked = owner.asked(BOT).await;
+        owner.answers(&asked, RequestReply::CancelTask).await;
+        assert_eq!(talk.answered(1).await["interrupt"], true);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        println!("a second after its cancel: {:?}", talk.stand(&thread).await);
+        owner.until_it(BOT, BotActivity::Idle).await;
+        assert_eq!(talk.stand(&thread).await, ["interrupted"]);
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The owner has the bot ask first, and starts the program again. What ran without asking is stopped
+/// and told, and the answer to a question of before begins a turn that asks.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_bot_that_is_to_ask_first_does_so_before_the_owner_writes() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let question = one_tool("q", "AskUserQuestion", &questions(), json!({}));
+        talk.play(&mut owner, "question", &question).await;
+        let id = owner.asked(BOT).await.request.request_id;
+        let endpoint = talk.lab.endpoint();
+        talk.lab.kill();
+        owner.until_it(BOT, BotActivity::Paused).await;
+        talk.lab.serve_again(&endpoint).await;
+        owner.until_it(BOT, BotActivity::Asking).await;
+        talk.play(&mut owner, "busy", &[on_cue("never"), ends(None)])
+            .await;
+        owner.until_it(BOT, BotActivity::Working).await;
+        assert_eq!(talk.mode(&thread).await, "full-access");
+        talk.clean(server.kill().await);
+
+        talk.asks_first();
+        let server = talk.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        server
+            .says("a turn ran in its thread in a mode in which it acts without asking you")
+            .await;
+        soon(async {
+            while talk.mode(&thread).await != "approval-required" {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        owner.until_it(BOT, BotActivity::Asking).await;
+        let stand = talk.stand(&thread).await;
+        println!("the turns before the answer: {stand:?}");
+        assert_eq!(stand.last().map(String::as_str), Some("interrupted"));
+        let asked = owner.asked(BOT).await;
+        assert_eq!(asked.request.request_id, id);
+        owner
+            .replies(&asked, vec![picks(&["Red"]), picks(&["S"])])
+            .await;
+        owner
+            .until_reads(BOT, |read| read.last() == Some(&Said::whole("ok")))
+            .await;
+        let modes = talk.permission_modes();
+        println!("the modes Claude Code was started in: {modes:?}");
+        assert_eq!(modes.last().map(String::as_str), Some("default"));
         talk.finish(server).await;
     })
     .await;

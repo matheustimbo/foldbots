@@ -5,7 +5,8 @@
 //! ```json
 //! "engine": {
 //!   "node": "/home/owner/.config/foldbots/node.json",
-//!   "session": "/home/owner/.config/foldbots/central-session"
+//!   "session": "/home/owner/.config/foldbots/central-session",
+//!   "asksFirst": ["lia"]
 //! }
 //! ```
 //!
@@ -15,15 +16,23 @@
 //! ([`crate::node`]), with a session that may do `orchestration:read` and `orchestration:operate`
 //! and nothing else: with more, the bots stay paused.
 //!
+//! `asksFirst` may be left out. It names the bots, by the `id` of the file's `bots`, that ask their
+//! owner before they act; every other one acts at once. A name that is no bot of the file refuses the
+//! whole file. This program reads it when it starts, and what it says holds from then on: a turn of
+//! such a bot that runs without asking is stopped and told, and its thread is put right before
+//! another begins. Of what the bot asks, what T3 Code does not tell whole is refused, and the bot is
+//! told to go another way. So a bot that asks first cannot use the tools that edit a file, and
+//! changes one with a command, which the owner reads whole.
+//!
 //! - **One thread for each bot**, made when the owner first writes to it, in the project of the
 //!   bot's folder. Only the bot's confined instance answers there: see `link.rs`.
 //! - **T3 Code begins turns by itself** too, and other clients can write in the thread. One on an
 //!   instance that is not the bot's is ended and told, whatever began it: see `follow.rs`.
 //! - **Every id is made** from one the store keeps: see `ids.rs`.
-//! - **A bot acts without asking**, unless `asksFirst` in the section names it:
-//!   `"asksFirst": ["lia"]`. Its thread then runs in T3 Code's `approval-required`, and else in
-//!   `full-access`. In both its confinement is the only wall: to ask is the provider's own courtesy,
-//!   and what the bot does without asking, as to read, is never seen here.
+//! - **A bot acts without asking**, unless `asksFirst` names it. Its thread then runs in T3 Code's
+//!   `approval-required`, and else in `full-access`: see `follow.rs`. In both its confinement is the
+//!   only wall: to ask is the provider's own courtesy, and what the bot does without asking, as to
+//!   read, is never seen here.
 //! - **What a bot asks goes to its owner**, in either mode: see `desk.rs`. What cannot be shown whole
 //!   and exactly is refused, and the bot is told why: see `refuse.rs`.
 //! - **T3 Code may come and go**, and so may this program. The bot is `paused` while T3 Code cannot

@@ -83,6 +83,28 @@ fn to_one(question: &Question, reply: &QuestionReply) -> Result<Option<Answer>, 
     })
 }
 
+/// Whether these are the answers T3 Code has. The questions are no longer at hand, so it goes by what
+/// was picked and written, whatever question it is of.
+pub(super) fn same(replies: &[QuestionReply], given: &GivenAnswer) -> bool {
+    let GivenAnswer::Answers(answers) = given else {
+        return false;
+    };
+    let mut theirs: Vec<String> = Vec::new();
+    for reply in replies {
+        let labels = reply.chosen.iter().map(|label| label.as_str());
+        let words = reply.own_words.as_ref().map(|words| words.as_str());
+        match words.filter(|words| !is_blank(words)) {
+            Some(words) => theirs.push(labels.chain([words]).collect::<Vec<_>>().join(", ")),
+            None => theirs.extend(labels.map(str::to_owned)),
+        }
+    }
+    let given = answers.values().flatten();
+    let mut given: Vec<_> = given.map(|text| text.as_str().to_owned()).collect();
+    theirs.sort();
+    given.sort();
+    theirs == given
+}
+
 /// The answer that ended a request in another client of T3 Code. `None` for one the contract has no
 /// word for.
 pub(super) fn given(answer: &GivenAnswer, question: bool) -> Option<RequestAnswer> {

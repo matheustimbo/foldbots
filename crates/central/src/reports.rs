@@ -394,7 +394,19 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         Some((digest, _)) if digest != content => {
             return Ok(Err(Refused::Denied(Denial::KeyReused)));
         }
-        Some((_, true)) => return Ok(Err(Refused::Ended)),
+        Some((_, true)) => {
+            let on_its_way: bool = tx.sql.query_row(
+                "SELECT EXISTS (SELECT 1 FROM deliveries
+                 WHERE bot_id = ?1 AND json_extract(body, '$.Answer.request') = ?2)",
+                [&bot.0, asked.request.as_str()],
+                |r| r.get(0),
+            )?;
+            return Ok(Err(if on_its_way {
+                Refused::Answered
+            } else {
+                Refused::Ended
+            }));
+        }
         Some((_, false)) => return Ok(Ok(())),
         None => {}
     }
