@@ -63,8 +63,12 @@ pub struct Limits {
     /// The owner's messages and answers waiting for one bot's engine. A message past it is
     /// answered `busy`.
     pub deliveries_waiting: usize,
-    /// Reads of folders that wait for the computer, of all clients. One more is answered `busy`.
+    /// Reads of folders the computer was asked and did not answer, of all clients, those that left
+    /// included. One more is answered `busy`.
     pub folder_reads: usize,
+    /// Of those, the most for one device. Fewer than its `commands_in_flight`, so that a connection which
+    /// asks for many is still served otherwise.
+    pub folder_reads_per_device: usize,
     /// Reports of one bot queued and not taken yet. The next one waits.
     pub reports_in_flight: usize,
     /// Reports one bot may make at once, and then per second. The next one waits.
@@ -150,6 +154,7 @@ impl Default for Limits {
             page_ended_requests: client_contract::bounds::ENDED_REQUESTS_MAX,
             deliveries_waiting: 256,
             folder_reads: 32,
+            folder_reads_per_device: 8,
             reports_in_flight: 16,
             reports_per_second: 200,
             piece_bytes: 256 << 10,

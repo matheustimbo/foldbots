@@ -15,6 +15,7 @@ use central::computer::{
 use client_contract::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{Notify, watch};
 
@@ -50,6 +51,24 @@ struct Inner {
     near: watch::Sender<bool>,
     state: Mutex<Has>,
     asked: Notify,
+    /// The questions somebody waits for the answer of.
+    open: AtomicUsize,
+}
+
+/// One question, for as long as whoever asked it waits.
+struct Open<'a>(&'a AtomicUsize);
+
+impl<'a> Open<'a> {
+    fn new(open: &'a AtomicUsize) -> Self {
+        open.fetch_add(1, Ordering::SeqCst);
+        Self(open)
+    }
+}
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Has {
@@ -63,6 +82,8 @@ struct Has {
     bots: BTreeMap<String, Resident>,
     /// In place of the folder it made, what it says in the answer.
     says_folder: Option<String>,
+    /// How it answers the next read of folders.
+    says_read: Option<Result<FoldersRead, FolderProblem>>,
 }
 
 /// One bot it has.
@@ -98,8 +119,10 @@ impl Tower {
                 folders: folders.map(str::to_owned).into(),
                 bots: BTreeMap::new(),
                 says_folder: None,
+                says_read: None,
             }),
             asked: Notify::new(),
+            open: AtomicUsize::new(0),
         }))
     }
 
@@ -134,6 +157,10 @@ impl Tower {
 
     pub fn says_folder(&self, folder: &str) {
         self.has().says_folder = Some(folder.to_owned());
+    }
+
+    pub fn says_read(&self, answer: Result<FoldersRead, FolderProblem>) {
+        self.has().says_read = Some(answer);
     }
 
     /// The bots it has.
@@ -176,6 +203,11 @@ impl Tower {
 
     pub fn asked(&self) -> Vec<Question> {
         self.has().asked.clone()
+    }
+
+    /// How many questions the service waits for the answer of.
+    pub fn open(&self) -> usize {
+        self.0.open.load(Ordering::SeqCst)
     }
 
     /// Waits until what the service asked is as the test means it.
@@ -291,6 +323,7 @@ impl Tower {
             if !self.is_near() {
                 return Err(Away);
             }
+            let _open = Open::new(&self.0.open);
             // What it does comes before the word that it was asked, so a test that waited for one sees both.
             let done = {
                 let mut has = self.has();
@@ -334,11 +367,15 @@ impl Computer for Tower {
             if !self.is_near() {
                 return Err(Away);
             }
+            let _open = Open::new(&self.0.open);
             self.note(Question::Folders);
             if self.has().makes == Makes::Deaf {
                 std::future::pending::<()>().await;
             }
-            let has = self.has();
+            let mut has = self.has();
+            if let Some(answer) = has.says_read.take() {
+                return Ok(answer);
+            }
             let inside = match &read.path {
                 None => String::new(),
                 Some(path) if has.folders.contains(&path.0) => format!("{}/", path.0),

@@ -82,6 +82,13 @@ pub(crate) fn end_those_of_the_gone(tx: &mut Tx<'_>) -> Sql<()> {
     Ok(())
 }
 
+/// How many wishes wait for the computer to take back what it did.
+fn off(tx: &Tx<'_>) -> Sql<usize> {
+    let count = "SELECT count(*) FROM wishes WHERE off";
+    let count: i64 = tx.sql.query_row(count, [], |r| r.get(0))?;
+    Ok(count.unsigned_abs() as usize)
+}
+
 /// Asks the computer again for each bot that the last run asked for and heard nothing of.
 pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
     end_those_of_the_gone(tx)?;
@@ -160,6 +167,9 @@ pub(crate) fn wrong_with(tx: &Tx<'_>, make: &MakeBot) -> Sql<Option<Reply>> {
         return Ok(Some(name_taken(by)));
     } else if is_full(tx, open(tx)?.len())? {
         CommandRejection::TooMany
+    } else if off(tx)? >= BOTS_MAX {
+        // It has as many to take back as it could ever have to make, and did not come to them.
+        CommandRejection::ComputerUnreachable
     } else {
         return Ok(None);
     };
@@ -259,7 +269,7 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
             if let NotMade::IsThere(state) = &not {
                 tx.errands.extend(alone(wish.at.clone(), *state));
             }
-            why(not)
+            why(tx, not)?
         }
         None => {
             let unreachable = rejected(CommandRejection::ComputerUnreachable);
@@ -295,10 +305,28 @@ fn alone(at: BotAt, state: State) -> Option<Errand> {
     }
 }
 
-fn why(not: NotMade) -> Reply {
-    match not {
+/// The problem in the contract's words. Any other word of the computer could name what is the owner's.
+pub(crate) fn in_the_contract(problem: FolderProblem) -> FolderProblem {
+    match problem {
+        FolderProblem::Unknown(_) => FolderProblem::CannotWork,
+        known => known,
+    }
+}
+
+/// The bot the computer names, if a client knows it.
+pub(crate) fn of_the_space(tx: &Tx<'_>, bot: Option<BotId>) -> Sql<Option<BotId>> {
+    let Some(bot) = bot else {
+        return Ok(None);
+    };
+    Ok(tx.bot(&bot)?.map(|bot| bot.bot_id))
+}
+
+fn why(tx: &Tx<'_>, not: NotMade) -> Sql<Reply> {
+    Ok(match not {
         NotMade::Folder { problem, bot } => {
+            let problem = in_the_contract(problem);
             let bot = bot.filter(|_| problem == FolderProblem::TakenByBot);
+            let bot = of_the_space(tx, bot)?;
             refused(CommandRejection::FolderRefused, Some(problem), bot)
         }
         NotMade::LoginMayNotPublish => rejected(CommandRejection::LoginMayNotPublish),
@@ -311,7 +339,7 @@ fn why(not: NotMade) -> Reply {
             let problem = Some(FolderProblem::CannotWork);
             refused(CommandRejection::FolderRefused, problem, None)
         }
-    }
+    })
 }
 
 /// Adds the bot the computer made, with its conversation. Refuses it when the owner's file took its name or

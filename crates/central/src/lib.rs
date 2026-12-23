@@ -135,7 +135,9 @@
 //! another one each: the slice that changes a bot's folder (slice 9 of the bots from the app) is to hold it.
 //!
 //! No frame and no line of this service holds a folder's real path. The computer gives the one from the
-//! owner's home on, and an answer with another is no answer.
+//! owner's home on, and an answer with another is no answer. A real path without its first `/` looks the same
+//! as one from the home on: that the computer gives none is for its adapter to hold ([`computer::Made`]). Of
+//! what the computer says of a folder only the contract's words go on, and only the bots of the space are named.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
 //! can and this service does its part: `makeBots`, and `existingFolders` with it. The others are not:
@@ -567,7 +569,9 @@
 //! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
 //! connections, 8 of them for one device, 256 more before a seat, and 64 MiB waiting to be
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
-//! open. For the computer: 32 reads of folders waiting (`folder_reads`), of all clients.
+//! open. For the computer: 32 reads of folders it did not answer (`folder_reads`), of all clients, 8 of
+//! them for one device (`folder_reads_per_device`), also once the connection that asked is gone; and 50 wishes
+//! it is yet to take back, past which a new bot is `computerUnreachable` at once.
 //!
 //! Before it has a seat, a connection has one of 256 places (`handshakes`): while it asks for nothing,
 //! while its request arrives, and while a file or a refusal goes to it. One that asks for nothing is

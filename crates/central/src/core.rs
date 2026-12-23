@@ -26,7 +26,8 @@ use crate::store::{Store, StoreError};
 use client_contract::{
     Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, CommandEnvelope, CommandId,
     CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId, EntryRefusal, Event,
-    FolderProblem, FoldersRead, List, Reply, ReplyEnvelope, ServiceFrame, bounds::DEVICES_MAX,
+    FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope, ServiceFrame, Text,
+    bounds::DEVICES_MAX,
 };
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -210,6 +211,8 @@ pub(crate) struct Core {
     waits: Vec<Waits>,
     /// The number of the last read of folders.
     last_read: u64,
+    /// The reads the computer did not answer yet, each with whose it is. Its connection may have ended.
+    reads: BTreeMap<u64, ClientId>,
     on_step: Option<OnStep>,
     /// The space's age when the store last noted that the owner is here.
     last_here: i64,
@@ -308,6 +311,7 @@ impl Core {
             around,
             waits: vec![],
             last_read: 0,
+            reads: BTreeMap::new(),
             on_step,
             last_here: i64::MIN,
             full,
@@ -409,7 +413,13 @@ impl Core {
                     .ok();
                 self.step(Step::Told);
             }
-            Job::Folders(number, came) => self.answer_waiting(&On::Folders(number), &folders(came)),
+            Job::Folders(number, came) => {
+                self.reads.remove(&number);
+                let reply = self.run_tx(|tx, _| Ok((folders(tx, came)?, false)));
+                let reply = reply.unwrap_or_else(|_| busy());
+                self.answer_waiting(&On::Folders(number), &reply);
+                self.step(Step::Told);
+            }
             Job::Pair(asks, answer) => {
                 let paired =
                     self.run_tx(|tx, limits| Ok((devices::pair(tx, &asks, limits)?, true)));
@@ -558,10 +568,11 @@ impl Core {
             Answer::Now(reply) => *reply,
             Answer::WithBot(bot) => return self.wait(conn, envelope, On::Bot(bot)),
             Answer::WithFolders(read) => {
-                let is_folders = |waits: &&Waits| matches!(waits.on, On::Folders(_));
-                let waiting = self.waits.iter().filter(is_folders).count();
-                if waiting < self.shared.limits.folder_reads {
+                let (client, limits) = (&conn.seat.device.client, &self.shared.limits);
+                let own = self.reads.values().filter(|of| *of == client).count();
+                if self.reads.len() < limits.folder_reads && own < limits.folder_reads_per_device {
                     self.last_read += 1;
+                    self.reads.insert(self.last_read, client.clone());
                     self.around
                         .send(vec![Errand::Folders(self.last_read, read)]);
                     return self.wait(conn, envelope, On::Folders(self.last_read));
@@ -774,13 +785,35 @@ impl Around {
 }
 
 /// What the computer said to a read of folders, as the client hears it.
-fn folders(came: Option<Result<FoldersRead, FolderProblem>>) -> Reply {
-    match came {
-        Some(Ok(read)) if is_readable(&read) => Reply::FoldersRead(read),
-        Some(Err(problem)) => refused(CommandRejection::FolderRefused, Some(problem), None),
+fn folders(
+    tx: &Tx<'_>,
+    came: Option<Result<FoldersRead, FolderProblem>>,
+) -> rusqlite::Result<Reply> {
+    Ok(match came {
+        Some(Ok(read)) if is_readable(&read) => {
+            let folders = read.folders.iter().map(|folder| {
+                let mut folder = folder.clone();
+                if let FolderState::Unknown(_) = folder.state {
+                    folder.state = FolderState::Unknown(fits(Text::new("unknown"))?);
+                }
+                let bot = folder.bot_id.take();
+                let bot = bot.filter(|_| folder.state == FolderState::TakenByBot);
+                folder.bot_id = making::of_the_space(tx, bot)?;
+                Ok(folder)
+            });
+            let folders = folders.collect::<rusqlite::Result<Vec<_>>>()?;
+            Reply::FoldersRead(FoldersRead {
+                folders: fits(List::new(folders))?,
+                ..read
+            })
+        }
+        Some(Err(problem)) => {
+            let problem = Some(making::in_the_contract(problem));
+            refused(CommandRejection::FolderRefused, problem, None)
+        }
         // One with a name that no client reads is no answer.
         _ => rejected(CommandRejection::ComputerUnreachable),
-    }
+    })
 }
 
 fn is_readable(read: &FoldersRead) -> bool {

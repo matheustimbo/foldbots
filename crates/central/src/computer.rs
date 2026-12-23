@@ -94,6 +94,10 @@ pub struct Make {
 #[derive(Clone, PartialEq)]
 pub struct Made {
     /// The folder it got, from the owner's home on. It is all a client is told.
+    ///
+    /// **Whoever implements this holds that.** The service refuses one with a leading `/`, a `.` or a `..`, as
+    /// the contract does, and cannot tell `home/ana/Projetos` from a folder of the home: a real path that
+    /// lost its first `/` goes to every client. So it is with the names in [`FoldersRead`].
     pub folder: FolderPath,
     /// Where that folder is. It never goes in a frame.
     pub project: PathBuf,
