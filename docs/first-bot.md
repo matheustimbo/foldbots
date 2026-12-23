@@ -113,13 +113,24 @@ ssh -L 5180:127.0.0.1:5180 OWNER@COMPUTER
 
 On a phone, an SSH app does the same under "port forwarding": local port 5180, to `127.0.0.1` port 5180. Then open the link in that device's browser.
 
-You see `Pronto. Este aparelho foi autorizado como ...`, and then your space with the bot in it. The page is in Portuguese. Open the bot, which is in the list as `Code Lia`. Under its name you see `Livre`: it is free.
+The page is in Portuguese. It asks `Que nome este aparelho vai ter?`, which is the name you will know this device by. It proposes one, such as `Chrome no Linux`. Keep it or write another, and press `Entrar`.
 
-If the link was used or is too old, make another:
+You see your space with the bot in it, and for a moment `Pronto. Este aparelho entrou como ...`. Open the bot, which is in the list under `Conversas`, as `Code Lia`. Under its name you see `Livre`: it is free.
+
+If the link was used or is too old, the page says so after you press `Entrar`. Make another:
 
 ```sh
 scripts/first-bot.sh link
 ```
+
+The page then also names two other ways to a new link: `Adicionar aparelho`, on a device that is in, and the command `foldbots-central pair`. In this test, use the line above instead.
+
+**If you let a second device in**, the first one shows a strip with its name, such as `Chrome no Android entrou`, and two buttons:
+
+- `Fui eu`: it was you. The strip goes away.
+- `Não fui eu`: it was not you. The page opens that device in the list. Press `Remover`, and then the same button again when it says `Confirmar: remover`. Its access ends at once.
+
+A press in the first second after the strip appears does nothing. To see the devices that are in at any time, choose `Ajustes` in the bar, and then `Aparelhos`.
 
 ## 5. Five things to type
 
@@ -182,7 +193,9 @@ It says which of the three parts run, and shows the last lines of each log. T3 C
 | What you see | Likely cause, and what to do |
 |---|---|
 | The browser finds nothing at the address | On another device, the SSH line is closed: run it again. On the computer, look at `status`. |
-| `Este link já foi usado` or `Este link não vale mais` | Make another with `link`. |
+| `Este link não vale mais.` | Make another with `link`. |
+| `Outro aparelho já entrou com este link.` | Make another with `link`. If it was not you who used it, look in `Ajustes`, `Aparelhos` on a device that is in, and remove the one you do not know. |
+| `Este aparelho já estava dentro.` | This browser did not need the link. Press `Abrir o FoldBots`. |
 | A part is `not running`, or `start` or `link` says that only a part of the test runs | Run `stop`, and then `start`. If it ends again, its log says why. |
 | The bot's answer speaks of `401` or of signing in | The login expired. Open your own Claude Code, send it one message, and write to the bot again. |
 | The bot stops and the page says only that it failed, or a code such as `125` | The reason is in the node service's log, which `status` shows. Most often the login is missing or can be read by others. |
