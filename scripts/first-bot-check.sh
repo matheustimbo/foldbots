@@ -1406,6 +1406,23 @@ stop_ends_an_update_or_waits_for_it() {
   [ "$(number)" = 2 ] && [ -z "$(pieces)" ] || die "it did not change the version and then stop"
 }
 
+# Only the script is killed, and its build goes on without it. The next command ends that.
+stop_ends_the_build_of_a_killed_update() {
+  talked
+  publish 2
+  touch "$at/orders/build-waits"
+  rm "$at/orders/build-began"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  local one=$!
+  until_true test -e "$at/orders/build-began"
+  kill -KILL "$one"
+  wait "$one" 2>/dev/null || true
+  [ -n "$(naming "FOLDBOTS_UPDATE=$test")" ] || die "the build ended with the script, so this proves nothing"
+  run stop
+  is 0
+  [ -z "$(naming "FOLDBOTS_UPDATE=$test")" ] || die "the build still runs"
+}
+
 # Only the script is killed, and the new version's own goes on. A `start` waits for that, and takes nothing
 # from under it.
 start_waits_for_what_a_killed_update_began() {
