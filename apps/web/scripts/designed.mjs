@@ -209,10 +209,10 @@ function enters(says) {
 }
 
 /** Moves the page's calendar to the Monday of the design's example, so that every date reads as there. Its clock runs on. */
-export const onTheDay = (context) =>
-  context.addInitScript(() => {
+export const onTheDay = (context, day = [2025, 11, 8, 11, 5]) =>
+  context.addInitScript((day) => {
     const real = Date;
-    const ahead = new real(2025, 11, 8, 11, 5).getTime() - real.now();
+    const ahead = new real(...day).getTime() - real.now();
     globalThis.Date = class extends real {
       constructor(...given) {
         if (given.length === 0) super(real.now() + ahead);
@@ -222,4 +222,4 @@ export const onTheDay = (context) =>
         return real.now() + ahead;
       }
     };
-  });
+  }, day);
