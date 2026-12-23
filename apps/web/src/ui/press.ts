@@ -6,45 +6,65 @@
 //   follows says when the button or the key came up, so what counts is the `pointerdown` or `keydown` before it.
 // - `click()`, an event made by a script, and what a screen reader activates with no pointer or key: when the event
 //   was made, which on a busy page is late. Nothing went down before it, and that is how it is known.
-type Down = { readonly at: number; readonly by: "pointer" | "key" };
-let down: Down | null = null;
+//
+// By touch, a busy page hears of every finger that went down before it hears of the first one's click. So each keeps its
+// own time, and a click takes that of its own pointer. In a browser whose click does not say whose it is, it takes the
+// oldest that still waits for its click: that may refuse a press made in time, and never takes one made too soon.
 
-/** Whether an event's time is on this clock. One that is not says nothing of when it was made. */
-const told = ({ timeStamp }: Pick<Event, "timeStamp">) => timeStamp > 0 && timeStamp <= performance.now();
-/** When the event was made. With no time to trust, it is when the page heard of it. */
-export const madeAt = (e: Pick<Event, "timeStamp">): number => (told(e) ? e.timeStamp : performance.now());
+/** When the event was made. With no time of this clock, it is when the page heard of it. */
+export const madeAt = ({ timeStamp }: Pick<Event, "timeStamp">): number => (timeStamp > 0 && timeStamp <= performance.now() ? timeStamp : performance.now());
 
-/** Once all that this press brings about has run, it is no longer the press being made. */
-const forget = () => {
-  const over = down;
-  setTimeout(() => {
-    if (down === over) down = null;
-  });
+/** When each pointer went down whose click may still come, the oldest first. */
+const pointers = new Map<number, number>();
+/** The key that is down, of those that press a button. */
+let key: { readonly name: string; readonly at: number } | null = null;
+/** The click that is being handled. */
+let click: { readonly at: number | null } | null = null;
+
+/** The time of the press that a click is of. */
+const pressOf = (e: MouseEvent): number | null => {
+  if (e.detail === 0) return key?.at ?? null; // no pointer made it
+  const own = "pointerId" in e ? pointers.get(e.pointerId as number) : undefined;
+  return own ?? pointers.values().next().value ?? null;
 };
-const goesDown = (by: Down["by"], e: Event) => {
-  down = told(e) ? { at: e.timeStamp, by } : null;
-};
-const nothing = () => {
-  down = null;
-};
+
 // Before every handler of the app.
-window.addEventListener("pointerdown", (e) => goesDown("pointer", e), true);
-window.addEventListener("keydown", (e) => {
-  // Only these press a button. A held one was pressed once.
-  if (!e.repeat && (e.key === "Enter" || e.key === " ")) goesDown("key", e);
+window.addEventListener("pointerdown", (e) => {
+  pointers.delete(e.pointerId); // a mouse is always the same one: this is a newer press
+  pointers.set(e.pointerId, madeAt(e));
 }, true);
-window.addEventListener("keyup", forget, true); // the click of Space comes in the same task
-// The rest of it goes elsewhere: it became a scroll, or another window has the keyboard now.
-window.addEventListener("pointercancel", nothing, true);
-window.addEventListener("blur", nothing);
+// It became a scroll: no click comes of it.
+window.addEventListener("pointercancel", (e) => pointers.delete(e.pointerId), true);
+window.addEventListener("keydown", (e) => {
+  click = null;
+  // A held key was pressed once.
+  if (!e.repeat && (e.key === "Enter" || e.key === " ")) key = { name: e.key, at: madeAt(e) };
+}, true);
+window.addEventListener("keyup", (e) => {
+  // While Command is down, macOS does not say that another key came up.
+  if (e.key !== key?.name && e.key !== "Meta") return;
+  const over = key;
+  setTimeout(() => { // the click of Space comes in the same task
+    if (key === over) key = null;
+  });
+}, true);
+// It comes up in another window, and this one does not hear of it.
+window.addEventListener("blur", () => {
+  key = null;
+});
 window.addEventListener("click", (e) => {
-  if (down?.by !== "pointer") return;
-  if (e.detail === 0) nothing(); // no pointer made this click: that one went up elsewhere
-  else forget();
+  const now = { at: pressOf(e) };
+  click = now;
+  // Clicks come in the order of their presses: what went down before this one came up has no other.
+  const until = madeAt(e);
+  setTimeout(() => { // a press on a label clicks twice, in one task
+    if (click === now) click = null;
+    if (e.detail > 0) for (const [id, at] of pointers) if (at <= until) pointers.delete(id);
+  });
 }, true);
 
 /** When the press that is being handled was made, on the clock of `performance.now()`. Null when nothing says it. */
-export const pressedAt = (): number | null => down?.at ?? null;
+export const pressedAt = (): number | null => (click === null ? (key?.at ?? null) : click.at);
 
 /**
  * Calls `run` with the time, once what is on the page now was on screen. The browser runs the callbacks of a frame before

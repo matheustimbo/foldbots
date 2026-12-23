@@ -8,6 +8,7 @@ import { GuardContext } from "./lock.ts";
 
 afterEach(() => {
   cleanup();
+  fireEvent.blur(window); // a key that is held does not go on into the next test
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -192,6 +193,64 @@ describe("a press that is not a new one", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("on a page that is late", () => {
+  const how = { bubbles: true, cancelable: true };
+  const hear = (event: Event, at: number) => {
+    Object.defineProperty(event, "timeStamp", { value: at });
+    fireEvent(button(), event);
+  };
+  const down = (pointerId: number, at: number) => hear(new PointerEvent("pointerdown", { ...how, pointerId }), at);
+  const click = (pointerId: number, at: number) => hear(new PointerEvent("click", { ...how, detail: 1, pointerId }), at);
+  /** It asks, and has been ready for a while. Returns when it was asked, and when that was shown. */
+  const asked = (unseen: number) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
+    vi.advanceTimersByTime(5000);
+    const frames: (() => void)[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => frames.push(run));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    mount();
+    fireEvent.click(button());
+    const at = performance.now();
+    act(() => void vi.advanceTimersByTime(unseen));
+    for (let i = 0; i < 2; i++) act(() => { frames.splice(0).forEach((run) => { run(); }); });
+    const shown = performance.now();
+    act(() => void vi.advanceTimersByTime(LEAST * 3));
+    expect(button().dataset.asking).toBe("ready");
+    return { at, shown };
+  };
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it("a tap made too soon does not confirm, though heard later", () => {
+    const { shown } = asked(0);
+    down(2, shown + LEAST / 2);
+    click(2, shown + LEAST / 2 + 40);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("nor does it when a drag began on the same button before it was heard", () => {
+    const { shown } = asked(0);
+    down(2, shown + LEAST / 2);
+    down(3, shown + LEAST * 2);
+    click(2, shown + LEAST / 2 + 40);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("nor one made long after it was asked, and too soon after that was shown", () => {
+    const { at, shown } = asked(LEAST * 4);
+    expect(shown - at).toBeGreaterThan(LEAST * 3);
+    down(2, shown + LEAST / 2);
+    click(2, shown + LEAST / 2 + 40);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("one made in time does", () => {
+    const { shown } = asked(0);
+    down(2, shown + LEAST);
+    click(2, shown + LEAST + 40);
+    expect(done).toHaveBeenCalledTimes(1);
   });
 });
 

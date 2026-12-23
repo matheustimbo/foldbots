@@ -2,7 +2,7 @@
 // shows a letter long after it placed it. The clock and the frames move by hand here, so nothing depends on how fast
 // this machine is. The same in a real browser is in scripts/moving.mjs.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useLayoutEffect, useRef } from "react";
+import { StrictMode, useLayoutEffect, useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ANSWER_GUARD_MS } from "../core/client.ts";
 import { useLock } from "./lock.ts";
@@ -38,6 +38,10 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // Nothing that is held goes on into the next test.
+  vi.runAllTimers();
+  fireEvent.blur(window);
+  for (const pointerId of [1, 2, 3]) fireEvent(window, new PointerEvent("pointercancel", { pointerId }));
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -77,8 +81,8 @@ const ways = [
   [
     "a pointer",
     (el: Element, at: number, up = at) => {
-      hear(el, new MouseEvent("pointerdown", how), at);
-      hear(el, new MouseEvent("click", { ...how, detail: 1 }), up);
+      hear(el, new PointerEvent("pointerdown", { ...how, pointerId: 1 }), at);
+      hear(el, new PointerEvent("click", { ...how, detail: 1, pointerId: 1 }), up);
     },
   ],
   [
@@ -190,6 +194,110 @@ describe("a press that does not say when it was made", () => {
     activate(button("a"));
     expect(done).not.toHaveBeenCalled();
     clock.mockRestore();
+  });
+});
+
+/** `known`: whether this browser says which finger a click is of. */
+const finger = (known: boolean, pointerId: number) => ({
+  down: (el: Element, at: number) => hear(el, new PointerEvent("pointerdown", { ...how, pointerId }), at),
+  cancel: (el: Element, at: number) => hear(el, new PointerEvent("pointercancel", { ...how, pointerId }), at),
+  click: (el: Element, at: number) => hear(el, known ? new PointerEvent("click", { ...how, detail: 1, pointerId }) : new MouseEvent("click", { ...how, detail: 1 }), at),
+});
+const key = (type: "keydown" | "keyup", name: string, at: number, more = {}) => hear(button("a"), new KeyboardEvent(type, { ...how, key: name, ...more }), at);
+/** The letter is on screen, and the second is over by now. `at(ms)` is that long after it was shown. */
+const overBy = (ms: number) => {
+  render(<Log letters={["a"]} />);
+  show();
+  const shown = now();
+  pass(ANSWER_GUARD_MS + ms);
+  return (after: number) => shown + after;
+};
+
+describe("a press is judged by its own time, whatever else is pressed", () => {
+  // By touch, a busy page hears of every finger that went down before it hears of the first click.
+  it.each([["that says whose a click is", true], ["that does not", false]])("two taps, in a browser %s", (_, known) => {
+    const at = overBy(500);
+    const [first, second] = [finger(known, 2), finger(known, 3)];
+    first.down(button("a"), at(170));
+    second.down(button("elsewhere"), at(1300));
+    first.click(button("a"), at(210));
+    expect(done).not.toHaveBeenCalled();
+    second.click(button("elsewhere"), at(1340));
+    expect(done.mock.calls).toEqual([["elsewhere"]]);
+  });
+
+  it("two taps, both too soon", () => {
+    const at = overBy(500);
+    const [first, second] = [finger(false, 2), finger(false, 3)];
+    first.down(button("elsewhere"), at(100));
+    second.down(button("a"), at(500));
+    first.click(button("elsewhere"), at(140));
+    pass(1);
+    second.click(button("a"), at(540));
+    expect(done.mock.calls).toEqual([["elsewhere"]]);
+  });
+
+  it("a pointer that is down while a key comes up", () => {
+    const at = overBy(100);
+    finger(true, 1).down(button("a"), at(900));
+    key("keyup", "Shift", at(950));
+    pass(1);
+    finger(true, 1).click(button("a"), at(1100));
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  it("a key that is held, by when it first went down", () => {
+    const at = overBy(100);
+    key("keydown", "Enter", at(900));
+    key("keydown", "Enter", at(1050), { repeat: true });
+    hear(button("a"), new MouseEvent("click", how), at(1050));
+    expect(done).not.toHaveBeenCalled();
+  });
+});
+
+describe("what went down too soon and is over keeps no later press away", () => {
+  it.each([
+    ["a finger that began a scroll", (at) => { finger(false, 2).down(button("a"), at(500)); finger(false, 2).cancel(button("a"), at(550)); }],
+    ["a finger that was refused", (at) => { finger(false, 2).down(button("a"), at(500)); finger(false, 2).click(button("a"), at(540)); done.mockReset(); }],
+  ] satisfies [string, (at: (ms: number) => number) => void][])("%s, and then a tap", (_, before) => {
+    const at = overBy(200);
+    before(at);
+    pass(1);
+    finger(false, 3).down(button("a"), at(1100));
+    finger(false, 3).click(button("a"), at(1140));
+    expect(done.mock.calls).toEqual([["a"]]);
+  });
+
+  it.each([
+    ["a finger that came up elsewhere", (at) => finger(true, 2).down(button("a"), at(500))],
+    ["a key that presses nothing, still held", (at) => key("keydown", "Control", at(500))],
+    ["Enter, that came up", (at) => { key("keydown", "Enter", at(500)); key("keyup", "Enter", at(550)); }],
+    ["Enter with Command, of which macOS says only that Command came up", (at) => { key("keydown", "Enter", at(500), { metaKey: true }); key("keyup", "Meta", at(600)); }],
+  ] satisfies [string, (at: (ms: number) => number) => void][])("%s, and then a screen reader", (_, before) => {
+    const at = overBy(200);
+    before(at);
+    pass(1);
+    activate(button("a"));
+    expect(done.mock.calls).toEqual([["a"]]);
+  });
+});
+
+describe("a conversation that goes", () => {
+  it("leaves nothing to run", () => {
+    for (const drawn of [false, true]) {
+      const { unmount } = render(<Log letters={["a"]} />);
+      if (drawn) show();
+      unmount();
+      expect([frames.size, vi.getTimerCount()]).toEqual([0, 0]);
+    }
+  });
+
+  it("and comes back, as in development, takes a press a second later", () => {
+    render(<StrictMode><Log letters={["a"]} /></StrictMode>);
+    show();
+    pass(ANSWER_GUARD_MS);
+    activate(button("a"));
+    expect(done.mock.calls).toEqual([["a"]]);
   });
 });
 

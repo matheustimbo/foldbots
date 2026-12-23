@@ -734,6 +734,26 @@ describe("requests", () => {
     expect(client.answer(ACCESS, { answer: "approveOnce" }, from + ANSWER_GUARD_MS)).toBe(true);
   });
 
+  it("with an answer that does not say when it was pressed, waits for the time and for its timer", async () => {
+    let ahead = 0;
+    const service = new MockService(scenario("requests"), { schedule: () => {} });
+    const clock = new Clock();
+    const client = new FoldClient(service.transport, { setTimer: clock.setTimer, now: () => clock.now() + ahead });
+    running.add(client);
+    client.start();
+    for (const id of [PENDING, ACCESS]) client.showRequest(id);
+    await clock.settle();
+    expect(client.answer(PENDING, { answer: "deny" })).toBe(true);
+    await clock.settle();
+    ahead = ANSWER_GUARD_MS + 100; // a busy page: the time is over, and its timer did not run yet
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(false);
+    ahead = -100; // and a timer that ran a little early
+    await clock.advance(ANSWER_GUARD_MS);
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(false);
+    ahead = 0;
+    expect(client.answer(ACCESS, { answer: "deny" })).toBe(true);
+  });
+
   it("reads at most a few whole requests at a time, and the others as those arrive", async () => {
     const seed = scenario("away");
     const requests = Array.from({ length: 11 }, (_, i) => request(`request-${i}`, BENTO, Timestamp("2026-12-21T10:00:00Z"), { kind: "runCommand", command: CommandLine("ls"), directory: null, destination: [] }));

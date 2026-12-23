@@ -3,9 +3,9 @@
 // question was on screen, on the same control, which has not moved since and is still about the same thing. A press, a
 // key or a Tab to anything else withdraws the question, and the next press is a first one again. Where the focus is
 // says nothing: Safari takes it from a button at each press of it.
-import { useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
+import { useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { GuardContext } from "./lock.ts";
-import { madeAt, onceShown } from "./press.ts";
+import { madeAt, onceShown, pressedAt } from "./press.ts";
 
 /** How long the question stays with no answer, in ms. */
 export const ASKS_MS = 6000;
@@ -39,7 +39,6 @@ export interface Confirming {
     readonly ref: RefObject<HTMLButtonElement | null>;
     readonly "data-asking": "early" | "ready" | undefined;
     readonly onClick: (e: MouseEvent<HTMLButtonElement>) => void;
-    readonly onPointerDown: (e: PointerEvent) => void;
     readonly onMouseDown: (e: MouseEvent) => void;
     readonly onKeyDown: (e: KeyboardEvent) => void;
   };
@@ -56,8 +55,6 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
   /** What was asked long enough ago, and since when a press on it counts: when it was made, and not when a busy page heard of it. */
   const [ready, setReady] = useState<{ readonly asked: Asked; readonly from: number } | null>(null);
   const [withdrawn, setWithdrawn] = useState(false);
-  /** When the press that is being made went down. */
-  const down = useRef<number | null>(null);
   if (asked !== null && asked.of !== of) {
     setAsked(null);
     setWithdrawn(true);
@@ -117,21 +114,16 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
     control: {
       ref,
       "data-asking": asking ?? undefined,
-      onPointerDown: (e) => {
-        down.current = madeAt(e);
-      },
       // Writing goes on: on a phone, the keyboard that closes would move the control.
       onMouseDown: (e) => {
         if (document.activeElement?.matches("input, textarea")) e.preventDefault();
       },
       onKeyDown: (e) => {
         if (e.repeat) e.preventDefault(); // a held key presses once
-        else down.current = madeAt(e);
       },
       onClick: (e) => {
         const el = e.currentTarget;
-        const began = down.current ?? madeAt(e);
-        down.current = null;
+        const began = pressedAt() ?? madeAt(e);
         const place = placeOf(el);
         if (!loses() || (asked !== null && ready?.asked === asked && began >= ready.from && same(place, asked.place))) {
           setAsked(null);
