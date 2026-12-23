@@ -638,7 +638,7 @@ async function requests() {
   await press(answered, answer(answered, "Aprovar"));
   await answered.locator(".request-ended").waitFor();
   add("after answering, the focus is on the line that says so", await answered.evaluate(() => document.activeElement?.classList.contains("request-ended")), true);
-  await answered.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor();
+  await answered.getByRole("log").getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor();
   await shot(answered, "request-answered-390");
   await answered.context().close();
 }
@@ -666,11 +666,11 @@ async function hostile() {
   await page.locator(".request-ended").waitFor();
   await page.setViewportSize({ width: 390, height: 480 });
   await page.getByRole("log").evaluate((log) => (log.scrollTop = 0));
-  await page.getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor({ state: "attached" });
+  await page.getByRole("log").getByText("Obrigado. Enviei a correção e abri o PR. Estou de olho no CI.").waitFor({ state: "attached" });
   add("scrolled up, a streamed reply leaves the owner where they are", await page.getByRole("log").evaluate((log) => log.scrollTop), 0);
   await page.getByRole("textbox").fill("Pode seguir.");
   await page.keyboard.press("Enter");
-  await page.getByText("Certo. Assim que você responder ao pedido eu sigo com o envio.").waitFor();
+  await page.getByRole("log").getByText("Certo. Assim que você responder ao pedido eu sigo com o envio.").waitFor();
   await page.waitForTimeout(100);
   add("at the end, the log follows the stream", await page.getByRole("log").evaluate((log) => log.scrollHeight - log.scrollTop - log.clientHeight <= 32), true);
   add(
