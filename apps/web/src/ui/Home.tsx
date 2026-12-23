@@ -1,10 +1,9 @@
 // The home: one list, grouped by what each conversation needs of the owner. A row is a sign only:
 // what a bot asks is answered in its conversation.
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { botById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { chooseDark, darkChoice, subscribeDark, type Dark } from "../theme/theme.ts";
 import { Avatar } from "./Avatar.tsx";
 import { ChannelFaces } from "./ChannelFaces.tsx";
 import { channelName, directBot } from "./channels.ts";
@@ -14,7 +13,7 @@ import { useConfirm } from "./confirming.ts";
 import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
-import { NewRequest, Places } from "./Places.tsx";
+import { NewRequest } from "./Places.tsx";
 import { Ring, Sign } from "./Sign.tsx";
 import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
 import { agoTime, shortTime, useNow } from "./time.ts";
@@ -32,14 +31,12 @@ export interface HomeMemory {
 
 export const freshHome: HomeMemory = { open: { waiting: true, working: false, talks: true }, scroll: 0, from: null };
 
-/** How long the notice that a place does not exist stays, in ms. */
-const NOTICE_MS = 5000;
 /** The owner is past the start of a group when this far below it, in px. */
 const PAST_SLACK = 4;
 
 export interface HomeProps {
   state: ClientState;
-  /** The places and the new request are at the side, not at the foot. */
+  /** The new request is at the top, not at the foot. */
   side: boolean;
   /** Beside the list. Null when nothing is open there, or when there is no room for it. */
   openChannel: ChannelId | null;
@@ -48,13 +45,14 @@ export interface HomeProps {
   onOpen: (channelId: ChannelId) => void;
   /** What the app says above everything, such as a lost connection. */
   notice: ReactNode;
+  /** A device that came in, over the list. */
+  strip: ReactNode;
 }
 
-export function Home({ state, side, openChannel, memory, onMemory, onOpen, notice }: HomeProps) {
+export function Home({ state, side, openChannel, memory, onMemory, onOpen, notice, strip }: HomeProps) {
   const client = useClient();
   const now = useNow();
   const [query, setQuery] = useState<string | null>(null);
-  const [missing, setMissing] = useState<string | null>(null);
   const title = useRef<HTMLElement>(null);
   const searchButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -66,11 +64,6 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
     // A conversation the owner answered may have gone to a closed group, with no row to come back to.
     if (arrived.from !== null) (rowOf(list.current, arrived.from) ?? title.current)?.focus({ preventScroll: true });
   }, [arrived]);
-  useEffect(() => {
-    if (missing === null) return;
-    const timer = setTimeout(() => setMissing(null), NOTICE_MS);
-    return () => clearTimeout(timer);
-  }, [missing]);
 
   const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
   const match = ({ bot, channel }: { bot: Bot | undefined; channel: Channel }) =>
@@ -153,9 +146,10 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             </button>
           </search>
         )}
-        {side && <NewRequest onMissing={setMissing} />}
+        {side && <NewRequest />}
       </header>
 
+      {strip}
       <div className="list" ref={list} onKeyDown={walk}>
         {notice}
         {state.spaceFull === true && openChannel === null && (
@@ -199,16 +193,7 @@ export function Home({ state, side, openChannel, memory, onMemory, onOpen, notic
             talks.map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
-
-        <ThemeChoice />
       </div>
-
-      <Places waiting={all.waiting.length} onMissing={setMissing}>
-        {!side && <NewRequest onMissing={setMissing} />}
-      </Places>
-      <p className={missing === null ? "visually-hidden" : "toast fb-text-hint"} role="status">
-        {missing === null ? "" : t.places.notYet(missing)}
-      </p>
     </>
   );
 }
@@ -490,29 +475,5 @@ function Away({ away, onDismiss }: { away: AwayNotice; onDismiss: () => void }) 
         <Icon name="close" size={18} />
       </button>
     </div>
-  );
-}
-
-const darks: readonly Dark[] = ["dark", "blue"];
-
-/** The one setting this version has: which dark the page uses when the device is dark. */
-function ThemeChoice() {
-  const name = useId();
-  const dark = useSyncExternalStore(subscribeDark, darkChoice);
-  return (
-    <fieldset className="theme-choice" aria-describedby={`${name}-hint`}>
-      <legend className="fb-text-group">{t.theme.label}</legend>
-      <div className="theme-options">
-        {darks.map((choice) => (
-          <label key={choice} className="theme-option fb-text-group">
-            <input type="radio" name={name} checked={dark === choice} onChange={() => chooseDark(choice)} />
-            {t.theme[choice]}
-          </label>
-        ))}
-      </div>
-      <p id={`${name}-hint`} className="fb-text-situation">
-        {t.theme.follows}
-      </p>
-    </fieldset>
   );
 }

@@ -4,12 +4,15 @@
 // a moment after the page has the space. `?brief` makes the notice of what happened as short as it gets.
 // `?entry=<name>` is how this device stands at the door, one of `ENTRIES` below. Those of a link go with the
 // address of one, `/pair?entry=<name>#CCCCCCCCCCCCCCCCCCCCCC`: 22 times the letter C.
+// `?devices=<name>` is one of the sets of devices.ts, `&this=<device>` says which of them this browser is, and
+// `&lasts=<seconds>` how long a link for another one is open. `&address=<url>` is the address the service names for it.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
 import { decodeCommandRejection } from "@foldbots/client-contract";
 import type { Door } from "../src/core/entry.ts";
 import type { BrowserKey } from "../src/core/key.ts";
 import type { Transport } from "../src/core/transport.ts";
+import { devicesOf, isDeviceSet } from "./devices.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
 import { MockService } from "./service.ts";
@@ -81,10 +84,19 @@ function left(door: MockDoor, key: string, why: "deviceRemoved" | "deviceExpired
   return browser;
 }
 
-export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey } {
+/** From this width on, in px, the example is seen from a notebook. */
+const NOTEBOOK = 840;
+const ADDRESS = "https://lume.example";
+
+export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey; origin: string } {
   const seed = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
-  const service = new MockService({ ...seed, away });
+  const set = params.get("devices");
+  const devices = devicesOf(isDeviceSet(set) ? set : "four", params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note"));
+  const lasts = params.get("lasts");
+  const address = params.get("address") ?? ADDRESS;
+  const door = new MockDoor();
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.
   if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));
@@ -95,9 +107,8 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
       service.dropConnections();
     }, 400);
   }
-  const door = new MockDoor();
   const entry = params.get("entry") ?? "";
   const browser = ENTRIES[entry]?.(door, key, service) ?? door.browser(key);
   Object.assign(window, { mock: { service, door, request } });
-  return { transport: service.transport, door: browser, own: { key, kept: kept && entry !== "notKept" } };
+  return { transport: service.transport, door: browser, own: { key, kept: kept && entry !== "notKept" }, origin: address };
 }

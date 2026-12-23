@@ -78,7 +78,9 @@ const device = async (viewport) => {
 };
 const enter = async (page, at) => {
   await page.goto(at);
-  await page.getByText(/^Pronto\. Este aparelho foi autorizado como /).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Nome deste aparelho" }).inputValue(), "Chrome no Linux", "the name it proposes");
+  await page.getByRole("button", { name: "Entrar", exact: true }).click();
+  await page.getByText(/^Pronto\. Este aparelho entrou como /).waitFor();
   await page.locator(".app").waitFor();
 };
 
@@ -141,11 +143,20 @@ try {
   await enter(phone, again);
   if (!(await phone.locator(".conversation-header").isVisible())) await phone.locator(".row").first().click();
   await answer(phone, "REHEARSAL-6");
+  // The first device tells of it, and the owner says that it was them.
+  const strip = page.getByRole("region", { name: "Aparelho novo" });
+  await strip.getByText(/^.?Chrome no Linux.? entrou$/).waitFor();
+  await until("the first device takes the answer", async () => {
+    await wait(1500); // a press on what only just came does nothing
+    await strip.getByRole("button", { name: "Fui eu", exact: true }).click({ timeout: 1000 }).catch(() => {});
+    return (await strip.count()) === 0;
+  });
   const stranger = await device({ width: 390, height: 844 });
   await stranger.goto(again);
-  await stranger.getByText(/^Este link já foi usado\./).waitFor();
+  await stranger.getByRole("button", { name: "Entrar", exact: true }).click();
+  await stranger.getByText("Outro aparelho já entrou com este link.").waitFor();
   await stranger.context().close();
-  tell("     a second device entered with a new link, and the same link let in no third");
+  tell("     a second device entered with a new link, the first one told of it, and the same link let in no third");
   await until("T3 Code ends the idle session", () => session().length === 0, IDLE + WITHIN);
   const ended = Math.round((Date.now() - idle) / 1000);
   await wait(Math.max(0, idle + IDLE - Date.now()));

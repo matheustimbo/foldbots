@@ -3,6 +3,7 @@
 // without it, it may repaint the text of a page it takes for the other scheme.
 
 export type Dark = "dark" | "blue";
+export const DARKS: readonly Dark[] = ["dark", "blue"];
 
 const KEY = "foldbots.dark";
 /** The colour above the page, on a phone: `themes.*.color.top` in design/tokens.json. */
@@ -22,6 +23,9 @@ export function darkChoice(): Dark {
   }
 }
 
+/** The device is light now. */
+export const isLight = (): boolean => light().matches;
+
 export function chooseDark(dark: Dark): void {
   chosen = dark;
   try {
@@ -33,17 +37,22 @@ export function chooseDark(dark: Dark): void {
   for (const notify of listeners) notify();
 }
 
+/** Tells of a choice of the owner, and of the device turning light or dark. */
 export function subscribeDark(notify: () => void): () => void {
+  const device = light();
   listeners.add(notify);
-  return () => listeners.delete(notify);
+  device.addEventListener("change", notify);
+  return () => {
+    listeners.delete(notify);
+    device.removeEventListener("change", notify);
+  };
 }
 
 function show(): void {
   const dark = darkChoice();
   document.documentElement.dataset.dark = dark;
-  const isLight = light().matches;
-  say("color-scheme", isLight ? "only light" : "only dark");
-  say("theme-color", TOP[isLight ? "light" : dark]);
+  say("color-scheme", isLight() ? "only light" : "only dark");
+  say("theme-color", TOP[isLight() ? "light" : dark]);
 }
 
 function say(name: string, content: string): void {
