@@ -9,10 +9,10 @@ use crate::engine::Engine;
 use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
-use crate::{Clock, Limits, Web, control};
+use crate::{Clock, Limits, Web, control, running};
 use std::error::Error;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -34,9 +34,9 @@ pub struct Setup {
 /// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
 ///
 /// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
-/// `<program> remove <id>` or `--all`, each with the same `--config`. It asks the service that runs over
-/// that file, says what it answered, and is done, without `prepare`. What they print names the program as
-/// `args` do.
+/// `<program> remove <id>` or `--all`, each with the same `--config`, with `--store` and the folder of the
+/// service's store, or with neither to find the one service that runs. It asks that service, says what it answered, and is done, without `prepare`. What they print
+/// names the program as `args` do.
 ///
 /// The engine comes in two steps. `prepare` reads its section and judges it. It runs once the file is
 /// judged and before the store is opened, so what it refuses changes nothing. Its error is printed as
@@ -101,14 +101,14 @@ where
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
-        let central = start(config, None, None, make).await.map_err(|e| {
+        let (central, folder) = start(config, None, None, make).await.map_err(|e| {
             if e.is::<NoList>() && has_lab {
                 format!("{e}. A space the lab made goes on with `--lab`").into()
             } else {
                 e
             }
         })?;
-        until_told(central, told).await
+        until_told(central, told, &path, &folder).await
     })
 }
 
@@ -124,6 +124,10 @@ fn usage(program: &str, has_lab: bool) -> ExitCode {
     for command in ask::USAGE {
         eprintln!("       {program} {command} --config <absolute path>");
     }
+    eprintln!("The last three find a service that runs by themselves, without `--config`.");
+    eprintln!(
+        "With `--store <folder>` in its place they ask the one whose store is in that folder"
+    );
     ExitCode::from(2)
 }
 
@@ -196,17 +200,20 @@ struct NoList;
 ///
 /// The control socket comes between the lock on the store's folder and the store's file. So a second
 /// process hears of the store, and a socket that cannot be had leaves the file as it was.
+///
+/// It gives the store's folder too, with no link in its path.
 pub(crate) async fn start<E: Engine>(
     mut config: Config,
     seed: Option<Seed>,
     on_step: Option<OnStep>,
     engine: impl FnOnce(Reports) -> E,
-) -> Result<Central, Failure> {
+) -> Result<(Central, PathBuf), Failure> {
     let web = config.web.as_deref();
     let web = web.map(|folder| Web::read(folder, &Limits::default()));
     let web = web.transpose()?;
     let place = Place::take(&config.store)?;
-    let socket = control::Socket::bind(&place.folder).map_err(ServeError::from)?;
+    let folder = place.folder.clone();
+    let socket = control::Socket::bind(&folder).map_err(ServeError::from)?;
     let mut store = place.open(Clock::system())?;
     if config.bots.is_none() && seed.is_none() {
         if store.has_bots()? {
@@ -226,16 +233,34 @@ pub(crate) async fn start<E: Engine>(
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;
     }
-    Ok(serve_on(socket, store, options, engine).await?)
+    Ok((serve_on(socket, store, options, engine).await?, folder))
 }
 
-/// Says where the service listens, and serves until a signal says to stop.
-pub(crate) async fn until_told(mut central: Central, mut told: Told) -> Result<(), Failure> {
+/// Says where the service listens, and serves until a signal says to stop. Meanwhile the commands find it by
+/// themselves: it runs with the configuration at `config`, and its store is in `folder`.
+pub(crate) async fn until_told(
+    mut central: Central,
+    mut told: Told,
+    config: &Path,
+    folder: &Path,
+) -> Result<(), Failure> {
+    let listed = running::list(config, folder);
+    if let Err(e) = &listed {
+        // Where nobody can be told, it runs all the same.
+        writeln!(
+            io::stderr(),
+            "foldbots-central: `pair`, `devices` and `remove` do not find this service by themselves, so give them `--store {}`: {e}",
+            control::quoted(folder)
+        )
+        .ok();
+    }
     println!("listening on ws://{}", central.addr());
     tokio::select! {
         () = told.wait() => {}
         () = central.failed() => return Err("the core stopped".into()),
     }
+    // Off the list before the stop frees the store: the next service with it has the same place there.
+    drop(listed);
     central.stop().await;
     Ok(())
 }

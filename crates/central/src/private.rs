@@ -18,11 +18,16 @@ pub enum NotPrivate {
 /// The path of `name` in `folder` with no link in it. The way to the folder may pass one: it is
 /// resolved here, once, and the rule holds for the folder it ends at.
 pub(crate) fn within(folder: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, NotPrivate> {
+    Ok(self::folder(folder)?.join(name))
+}
+
+/// The path of `folder` with no link in it.
+pub(crate) fn folder(folder: &Path) -> Result<PathBuf, NotPrivate> {
     let failed = |e| NotPrivate::Io(folder.to_owned(), e);
     let folder = std::fs::canonicalize(folder).map_err(failed)?;
     let found = std::fs::metadata(&folder).map_err(failed)?;
     judge(&folder, &found)?;
-    Ok(folder.join(name))
+    Ok(folder)
 }
 
 /// Opens a file, never through a link, and refuses one that is not a regular file of this user

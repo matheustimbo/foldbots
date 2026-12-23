@@ -96,6 +96,26 @@ impl Install {
     }
 }
 
+/// Runs the program as an owner whose home folder is `home` types it, with nothing of where the configuration
+/// is.
+pub async fn typed(home: &Path, args: &[&str]) -> std::process::Output {
+    super::soon(typing(home, args).output())
+        .await
+        .expect("it runs")
+}
+
+/// The same, before it runs.
+pub fn typing(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_foldbots-central"));
+    command
+        .args(args)
+        .env_clear()
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
 pub fn command(config: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_foldbots-central"));
     command
