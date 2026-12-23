@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -326,6 +326,15 @@ impl World {
 
     /// The same, started by `wrapper`, which becomes it.
     pub fn start_service_under(&mut self, wrapper: &[&str]) {
+        self.start(wrapper, "serve", Stdio::null());
+    }
+
+    /// Starts the node that takes steps for a bot from the app on its input.
+    pub fn start_taking_bots(&mut self) {
+        self.start(&[], "serve-app", Stdio::piped());
+    }
+
+    fn start(&mut self, wrapper: &[&str], verb: &str, input: Stdio) {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -336,13 +345,13 @@ impl World {
         let mut line = wrapper.iter().map(OsStr::new).chain([exe.as_os_str()]);
         let child = Command::new(line.next().expect("a program"))
             .args(line)
-            .arg("serve")
+            .arg(verb)
             .arg(self.config_path())
             .arg(self.engine_addr.to_string())
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", &self.root)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::null())
             .stderr(log)
             .process_group(0)
@@ -442,7 +451,8 @@ pub fn processes_naming(text: &str) -> Vec<(u32, String)> {
 }
 
 /// A provider that stays up and, every 300 ms, makes the bot's own ordinary tool call through
-/// the jail's entry, writing the call's number and outcome to `$HOME/decoy-status`.
+/// the jail's entry, writing the call's number and outcome to `$HOME/decoy-status`, and each
+/// outcome but `ok` to `$HOME/decoy-failures`.
 /// `calling-decoy BOT MARK`: its mark stands on its command line.
 pub fn decoy(args: &[String]) {
     let me = args[0].clone();
@@ -454,6 +464,13 @@ pub fn decoy(args: &[String]) {
         .unwrap();
     for n in 0u64..=u64::MAX {
         let outcome = runtime.block_on(crate::client::own_read(port, &me));
+        if outcome != "ok" {
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(home.join("decoy-failures"))
+                .and_then(|mut file| writeln!(file, "{n} {outcome}"));
+        }
         let _ = fs::write(home.join("decoy-status.new"), format!("{n} {outcome}\n"))
             .and_then(|()| fs::rename(home.join("decoy-status.new"), home.join("decoy-status")));
         std::thread::sleep(Duration::from_millis(300));
@@ -465,6 +482,12 @@ pub fn decoy_status(bot: &Bot) -> Option<(u64, String)> {
     let text = fs::read_to_string(bot.lab.state.join("decoy-status")).ok()?;
     let (n, outcome) = text.trim().split_once(' ')?;
     Some((n.parse().ok()?, outcome.to_owned()))
+}
+
+/// The decoy's calls that were not answered.
+pub fn decoy_failures(bot: &Bot) -> Vec<String> {
+    let text = fs::read_to_string(bot.lab.state.join("decoy-failures")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
 }
 
 /// Waits for the decoy's next call after now and returns its outcome.
