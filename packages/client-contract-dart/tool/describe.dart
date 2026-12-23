@@ -27,6 +27,7 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   ReadFolders() => 'readFolders',
   ReadBotSettings() => 'readBotSettings',
   NoticeBots() => 'noticeBots',
+  ReadFolderNotices() => 'readFolderNotices',
   PauseBot() => 'pauseBot',
   ResumeBot() => 'resumeBot',
   RemoveBot() => 'removeBot',
@@ -154,6 +155,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     'removedBotsRead',
     ...removedBots.map(_removedBot),
   ].join(' '),
+  FolderNoticesRead() => 'folderNoticesRead', // never the name of a folder
   RemovedBotNoticesRead(:final notices) => [
     'removedBotNoticesRead',
     ...notices.map(_removedBotNotice),

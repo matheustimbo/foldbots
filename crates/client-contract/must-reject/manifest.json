@@ -248,6 +248,10 @@
       "envelope": "command",
       "why": "A message names at most 8 bots, as many as a channel holds."
     },
+    "cmd_read_folder_notices_without_bot": {
+      "envelope": "command",
+      "why": "The notices are read of one bot."
+    },
     "cmd_read_folders_after_real_path": {
       "envelope": "command",
       "why": "A folder's name has no path before it."
@@ -939,6 +943,14 @@
     "rpl_folder_name_one_dot": {
       "envelope": "reply",
       "why": "A list of folders does not hold the folder it is of."
+    },
+    "rpl_folder_notices_21": {
+      "envelope": "reply",
+      "why": "A bot has at most 20 notices."
+    },
+    "rpl_folder_notices_real_path": {
+      "envelope": "reply",
+      "why": "A notice names the folder by its last name alone."
     },
     "rpl_folder_path_from_home": {
       "envelope": "reply",

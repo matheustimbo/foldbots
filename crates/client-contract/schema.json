@@ -370,6 +370,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadFolderNotices",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readFolderNotices"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/PauseBot",
           "type": "object",
           "properties": {
@@ -545,6 +558,7 @@
                   "readBotSettings",
                   "editBot",
                   "noticeBots",
+                  "readFolderNotices",
                   "pauseBot",
                   "resumeBot",
                   "removeBot",
@@ -1674,6 +1688,18 @@
       ],
       "description": "The owner saw these [notices](crate::FolderNotice) of bots put in a folder that already existed. The\nservice dismisses each for every client. The bot then comes in a `botChanged`, or in a `botRemoved`\nwhen it was removed, with the next notice that waited, or with none.\n\nIt names the notice and not the bot alone, because by the time it arrives another can be there. The\nservice dismisses one only while it is the one shown of its bot, and ignores the others: they were\ndismissed already. When it dismisses none, the answer is `commandAccepted` with `alreadyApplied`. So\none sent again, hours later too, never dismisses what the owner did not see.\n\nIt gets `invalid`, and dismisses none, when this device left one of those that are shown: a device\ncannot dismiss its own notice, and the client says to do it on another. So does an empty list, or\none that names a bot twice. A bot that never was gets `notFound`. A client with more notices to\ndismiss than one command takes sends several commands."
     },
+    "ReadFolderNotices": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        }
+      },
+      "required": [
+        "botId"
+      ],
+      "description": "Read every [notice](crate::FolderNotice) of one bot that was not dismissed, the one shown and those\nthat wait behind it. The service answers with `folderNoticesRead`.\n\nEvery device may read them, the one that left a notice too: it cannot dismiss its own, and would not\nlearn of what another device did after it. To read dismisses nothing, and `noticeBots` still\ndismisses the one shown alone. A bot that was removed has them as one that was not. A bot that never\nwas gets `notFound`."
+    },
     "PauseBot": {
       "type": "object",
       "properties": {
@@ -1741,7 +1767,7 @@
           ]
         }
       },
-      "description": "Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with\n`removedBotNoticesRead`, at most\n[`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.\n\nWithout `before`, it is of the bots removed last. With `before`, of those removed just before that\none: every removed bot serves, with a notice or without. A client reads them each time a state\nsays `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of\nthe first notice it was told of, though it was dismissed since, or, when it was told of none, the\nfirst of the state's `removedBots`."
+      "description": "Read a page of the [notices of removed bots](crate::RemovedBotNotice). The service answers with\n`removedBotNoticesRead`, at most\n[`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.\n\nWithout `before`, it is of the bots removed last. With `before`, of those removed just before that\none: every removed bot serves, with a notice or without. One that is not a removed bot gets\n`notFound`.\n\nA client reads them each time a state says `olderRemovedBotNotices`, one page after another, until\none says `hasOlder: false`. For the first page after a state, `before` is the bot of the first notice\nin the `removedBotNotices` of that state. For each page after it, `before` is the bot of the first\nnotice in the page before. It is that bot also when its notice was dismissed since. A page asked for\nbefore the state counts for neither."
     },
     "MakeChannel": {
       "type": "object",
@@ -3093,7 +3119,7 @@
         "at",
         "waiting"
       ],
-      "description": "A device put a bot in a folder that already existed, by making the bot or by changing its\nfolder. Who holds an authorised device can reach the files of every ordinary folder that way, so\nevery other device shows the notice until one of them dismisses it with\n[`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.\n\nNo notice takes the place of another, or whoever moved the bot again could hide where it was. The\nservice keeps those of a bot in the order they happened. The wire shows the oldest one that was\nnot dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most\n[`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it\nin one more folder that exists, with `noticesFull`. A folder made for it still works.\n\nA notice is there also when the space has one device alone, which cannot dismiss it: the next one\nthe owner authorises shows it. It outlives its device, and the bot's removal: a client finds it\non a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],\nand shows every one it is told of, once for each bot.\n\nThe device that left the one shown shows it only while others wait behind it, and says that it is\ndismissed on another device: it has no other sign of those that wait, which another may have left."
+      "description": "A device put a bot in a folder that already existed, by making the bot or by changing its\nfolder. Who holds an authorised device can reach the files of every ordinary folder that way, so\nevery other device shows the notice until one of them dismisses it with\n[`NoticeBots`](crate::NoticeBots). A folder made for the bot leaves none.\n\nNo notice takes the place of another, or whoever moved the bot again could hide where it was. The\nservice keeps those of a bot in the order they happened. The wire shows the oldest one that was\nnot dismissed, and how many wait behind it. To dismiss it brings the next. A bot has at most\n[`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX), and then the service refuses to put it\nin one more folder that exists, with `noticesFull`. A folder made for it still works.\n\nA notice is there also when the space has one device alone, which cannot dismiss it: the next one\nthe owner authorises shows it. It outlives its device, and the bot's removal: a client finds it\non a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],\nand shows every one it is told of, once for each bot.\n\nA client that shows one with `waiting` above zero offers to show those that wait, which it reads with\n[`ReadFolderNotices`](crate::ReadFolderNotices). The device that left the one shown shows it only\nwhile others wait behind it, because another device can have left those. It says that the one shown\nis dismissed on another device."
     },
     "BotChanged": {
       "type": "object",
@@ -4052,6 +4078,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/FolderNoticesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "folderNoticesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "$ref": "#/$defs/RemovedBotsRead",
           "type": "object",
           "properties": {
@@ -4127,6 +4166,7 @@
                   "foldersRead",
                   "botMade",
                   "botSettingsRead",
+                  "folderNoticesRead",
                   "removedBotsRead",
                   "removedBotNoticesRead",
                   "channelMade",
@@ -4357,7 +4397,7 @@
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one, but two that work where a state shows a notice:\n`noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,\nand works where a channel has more than one bot.\n\nA service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:\nthe pages that use them begin with `readFolders` and `readBotSettings`."
+      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one, but three that work where a state shows a notice:\n`noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,\nand works where a channel has more than one bot.\n\nA service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:\nthe pages that use them begin with `readFolders` and `readBotSettings`."
     },
     "StateRead": {
       "type": "object",
@@ -4480,7 +4520,7 @@
             "boolean",
             "null"
           ],
-          "description": "There are more, of bots removed earlier. The client reads them all at once, with\n`readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5."
+          "description": "There are more, of bots removed earlier, and `removedBotNotices` is then not empty. The client\nreads them all at once, with `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5."
         },
         "hadBots": {
           "type": [
@@ -5581,6 +5621,27 @@
       ],
       "description": "How a bot works, in answer to `readBotSettings`."
     },
+    "FolderNoticesRead": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FolderNotice"
+          },
+          "maxItems": 20,
+          "description": "The oldest first, which is the one shown. Each says how many wait behind it, so the last says 0.\nEmpty when the bot has none."
+        }
+      },
+      "required": [
+        "botId",
+        "notices"
+      ],
+      "description": "Every notice of one bot that was not dismissed, in answer to `readFolderNotices`. A client may show\nthem while the notice the bot carries is the first one here, with the same `waiting`. After that\none was dismissed, or one more came, it reads them again."
+    },
     "RemovedBotsRead": {
       "type": "object",
       "properties": {
@@ -5625,7 +5686,7 @@
         },
         "hasOlder": {
           "type": "boolean",
-          "description": "There are more, of bots removed before the first one here."
+          "description": "There are more, of bots removed before the first one here. A page that says so is not empty."
         }
       },
       "required": [

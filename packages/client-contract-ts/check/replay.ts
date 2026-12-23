@@ -66,6 +66,8 @@ interface NoticeLine {
   /** The last name of the folder. */
   folder: string;
   waiting: number;
+  /** The folders of those that wait. Null until the client reads them, and once the notice or the count is another. */
+  behind: string[] | null;
 }
 
 /** The notices the client was told of, by the id of their bot. */
@@ -74,6 +76,8 @@ interface Notices {
   removed: Map<string, FolderNotice>;
   /** Of removed bots, told of apart from them. */
   apart: Map<string, FolderNotice>;
+  /** All of a bot, as the client last read them. */
+  all: Map<string, readonly FolderNotice[]>;
 }
 
 /** The channels whose page of ended requests says that older ones exist. */
@@ -182,7 +186,11 @@ export function replay(steps: readonly unknown[]): ReplayState {
   let patience = GIVE_UP_AFTER_MS;
   const stale = new Set<string>();
   const olderEnded: OlderEnded = new Set();
-  const notices: Notices = { live: new Map(), removed: new Map(), apart: new Map() };
+  const notices: Notices = { live: new Map(), removed: new Map(), apart: new Map(), all: new Map() };
+  // What the next `readRemovedBotNotices` sends as `before`, and none when there is no more to read,
+  // with the pages asked since the last state.
+  let noticesBefore: string | undefined;
+  const noticePages = new Set<string>();
   // The `before` of each page asked, by command id, null for the newest one: the newest page replaces what the client holds; an older one goes in front of its anchor, or is dropped
   // when the client no longer holds the anchor.
   const anchors = new Map<string, string | null>();
@@ -193,8 +201,14 @@ export function replay(steps: readonly unknown[]): ReplayState {
       const { commandId, command } = decodeCommandEnvelope(JSON.stringify(step.envelope));
       if (command.type === "readMessages" || command.type === "readEndedRequests" || command.type === "readRemovedBots")
         anchors.set(commandId, command.before ?? null);
+      if (command.type === "readRemovedBotNotices") {
+        if (command.before === undefined || command.before !== noticesBefore)
+          throw new Error(`${commandId} asks before ${command.before}, and the rules say ${noticesBefore}`);
+        noticePages.add(commandId);
+      }
       continue;
     }
+    if (step.step === "holds") continue; // replay.mjs checks it
     if (step.step === "silence") {
       if (!connected) continue;
       quiet += step.ms ?? NaN;
@@ -234,6 +248,8 @@ export function replay(steps: readonly unknown[]): ReplayState {
           notices.live = noticesOf(reply.bots);
           notices.removed = noticesOf(reply.removedBots);
           notices.apart = new Map(reply.removedBotNotices?.map((n) => [n.bot.botId, n.notice]));
+          noticesBefore = reply.olderRemovedBotNotices ? reply.removedBotNotices?.[0]?.bot.botId : undefined;
+          noticePages.clear();
           state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
           for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
           state.spaceFull = reply.spaceFull ?? null;
@@ -282,6 +298,10 @@ export function replay(steps: readonly unknown[]): ReplayState {
         }
         case "removedBotNoticesRead":
           for (const { bot, notice } of reply.notices) notices.apart.set(bot.botId, notice);
+          if (noticePages.has(commandId)) noticesBefore = reply.hasOlder ? reply.notices[0]?.bot.botId : undefined;
+          break;
+        case "folderNoticesRead":
+          notices.all.set(reply.botId, reply.notices);
           break;
         case "botMade":
           state.made[commandId] = `${reply.botId} ${reply.channelId}`;
@@ -319,7 +339,11 @@ export function replay(steps: readonly unknown[]): ReplayState {
   state.stale = [...stale].sort();
   for (const id of notices.removed.keys()) if (!state.removedBots?.some((b) => b.botId === id)) notices.removed.delete(id);
   for (const [botId, { noticeId, clientId, folderName, waiting }] of [...notices.apart, ...notices.live, ...notices.removed])
-    if (clientId !== state.clientId || waiting > 0) state.notices[botId] = { noticeId, folder: folderName, waiting };
+    if (clientId !== state.clientId || waiting > 0) {
+      const all = notices.all.get(botId);
+      const current = all?.[0]?.noticeId === noticeId && all[0].waiting === waiting;
+      state.notices[botId] = { noticeId, folder: folderName, waiting, behind: current ? all.slice(1).map((n) => n.folderName) : null };
+    }
   return state;
 }
 

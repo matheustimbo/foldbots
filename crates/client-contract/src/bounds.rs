@@ -72,8 +72,9 @@ pub const REMOVED_BOTS_MAX: usize = 30;
 /// Removed bots in one page. As an older reader keeps a reply it does not know, a page at its worst
 /// weighs less than [`UNKNOWN_REPLY`], which one of [`REMOVED_BOTS_MAX`] does not.
 pub const REMOVED_BOTS_PAGE_MAX: usize = 20;
-/// Notices of one bot that were not dismissed. The service alone holds to it: a reader takes a greater
-/// count, so that a later service can keep more.
+/// Notices of one bot that were not dismissed. The service keeps no more, and a reader refuses a longer
+/// list of them. In a list of them all, each at its worst, it fits more than three times in
+/// [`UNKNOWN_REPLY`].
 pub const FOLDER_NOTICES_MAX: usize = 20;
 /// Notices of removed bots one state holds, beside its [`REMOVED_BOTS_MAX`] removed bots. A state at its
 /// worst fits a frame with 7. This leaves room for what a later version adds to it.

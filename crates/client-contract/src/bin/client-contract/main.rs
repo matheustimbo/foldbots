@@ -635,7 +635,7 @@ mod tests {
                 let envelope = match step["step"].as_str() {
                     Some("send") => "command",
                     Some("receive") => step["envelope"].get("seq").map_or("reply", |_| "event"),
-                    Some("connect" | "disconnect") => continue,
+                    Some("connect" | "disconnect" | "holds") => continue,
                     Some("silence") if step["ms"].is_u64() => continue,
                     other => panic!("{}: unknown step {other:?}", sequence.name),
                 };

@@ -251,6 +251,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "resumeBot":
     case "removeBot":
     case "readRemovedBots":
+    case "readFolderNotices":
     case "readRemovedBotNotices":
     case "makeChannel":
     case "editChannel":
@@ -338,6 +339,7 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "resumeBot":
     case "removeBot":
     case "readRemovedBots":
+    case "readFolderNotices":
     case "readRemovedBotNotices":
     case "makeChannel":
     case "editChannel":
@@ -392,6 +394,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "resumeBot":
     case "removeBot":
     case "readRemovedBots":
+    case "readFolderNotices":
     case "readRemovedBotNotices":
     case "makeChannel":
     case "editChannel":
@@ -452,6 +455,7 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "botMade":
     case "botSettingsRead":
     case "removedBotsRead":
+    case "folderNoticesRead":
     case "removedBotNoticesRead":
     case "channelMade":
     case "spaceMade":

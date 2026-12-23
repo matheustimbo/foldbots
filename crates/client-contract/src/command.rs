@@ -93,6 +93,7 @@ pub enum Command {
     ReadBotSettings(ReadBotSettings),
     EditBot(EditBot),
     NoticeBots(NoticeBots),
+    ReadFolderNotices(ReadFolderNotices),
     PauseBot(PauseBot),
     ResumeBot(ResumeBot),
     RemoveBot(RemoveBot),
@@ -418,6 +419,19 @@ pub struct NoticeBots {
     pub notices: List<SeenNotice, BOTS_MAX>,
 }
 
+/// Read every [notice](crate::FolderNotice) of one bot that was not dismissed, the one shown and those
+/// that wait behind it. The service answers with `folderNoticesRead`.
+///
+/// Every device may read them, the one that left a notice too: it cannot dismiss its own, and would not
+/// learn of what another device did after it. To read dismisses nothing, and `noticeBots` still
+/// dismisses the one shown alone. A bot that was removed has them as one that was not. A bot that never
+/// was gets `notFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadFolderNotices {
+    pub bot_id: BotId,
+}
+
 /// Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it
 /// is sent waits, in order, until it is resumed. The computer need not be in reach. One already
 /// paused gets `commandAccepted` with `alreadyApplied`.
@@ -464,10 +478,14 @@ pub struct ReadRemovedBots {
 /// [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
 ///
 /// Without `before`, it is of the bots removed last. With `before`, of those removed just before that
-/// one: every removed bot serves, with a notice or without. A client reads them each time a state
-/// says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
-/// the first notice it was told of, though it was dismissed since, or, when it was told of none, the
-/// first of the state's `removedBots`.
+/// one: every removed bot serves, with a notice or without. One that is not a removed bot gets
+/// `notFound`.
+///
+/// A client reads them each time a state says `olderRemovedBotNotices`, one page after another, until
+/// one says `hasOlder: false`. For the first page after a state, `before` is the bot of the first notice
+/// in the `removedBotNotices` of that state. For each page after it, `before` is the bot of the first
+/// notice in the page before. It is that bot also when its notice was dismissed since. A page asked for
+/// before the state counts for neither.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadRemovedBotNotices {
@@ -597,6 +615,7 @@ impl<'de> Deserialize<'de> for Command {
             "readBotSettings" => Self::ReadBotSettings(member.known()?),
             "editBot" => Self::EditBot(member.known()?),
             "noticeBots" => Self::NoticeBots(member.known()?),
+            "readFolderNotices" => Self::ReadFolderNotices(member.known()?),
             "pauseBot" => Self::PauseBot(member.known()?),
             "resumeBot" => Self::ResumeBot(member.known()?),
             "removeBot" => Self::RemoveBot(member.known()?),

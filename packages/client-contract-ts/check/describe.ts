@@ -90,6 +90,7 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "readFolders":
     case "readBotSettings":
     case "noticeBots":
+    case "readFolderNotices":
     case "pauseBot":
     case "resumeBot":
     case "removeBot":
@@ -200,6 +201,8 @@ export function describeReply(envelope: ReplyEnvelope): string {
       return `botSettingsRead ${settings(reply.settings)}`;
     case "removedBotsRead":
       return ["removedBotsRead", ...reply.removedBots.map(removedBot)].join(" ");
+    case "folderNoticesRead":
+      return reply.type; // never the name of a folder
     case "removedBotNoticesRead":
       return ["removedBotNoticesRead", ...reply.notices.map(removedBotNotice)].join(" ");
     case "endedRequestsRead":

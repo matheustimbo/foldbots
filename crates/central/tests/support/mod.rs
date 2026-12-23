@@ -513,7 +513,7 @@ pub fn commands_of_version_five() -> Vec<Command> {
     };
     let mut new = kinds("v5");
     new.retain(|kind, _| !kinds("v4").contains_key(kind));
-    assert_eq!(new.len(), 16, "{:?}", new.keys());
+    assert_eq!(new.len(), 17, "{:?}", new.keys());
     new.into_values().collect()
 }
 

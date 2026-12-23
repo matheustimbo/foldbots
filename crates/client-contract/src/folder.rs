@@ -110,8 +110,10 @@ open_enum!(
 /// on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
 /// and shows every one it is told of, once for each bot.
 ///
-/// The device that left the one shown shows it only while others wait behind it, and says that it is
-/// dismissed on another device: it has no other sign of those that wait, which another may have left.
+/// A client that shows one with `waiting` above zero offers to show those that wait, which it reads with
+/// [`ReadFolderNotices`](crate::ReadFolderNotices). The device that left the one shown shows it only
+/// while others wait behind it, because another device can have left those. It says that the one shown
+/// is dismissed on another device.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderNotice {

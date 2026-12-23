@@ -309,6 +309,7 @@
     { "about": "A space renamed, where only channels are made.", "version": 5, "abilities": ["channels"], "command": { "type": "renameSpace", "spaceId": "sp_1", "name": "Casa" }, "offered": false },
     { "about": "A space removed.", "version": 5, "abilities": ["spaces"], "command": { "type": "removeSpace", "spaceId": "sp_1" }, "offered": true },
     { "about": "The notice of a folder, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": true },
+    { "about": "Every notice of one bot, which takes none.", "version": 5, "abilities": [], "command": { "type": "readFolderNotices", "botId": "bot_1" }, "offered": true },
     { "about": "The notices of bots removed earlier, which take none either: the owner sees them where no bot can be removed.", "version": 5, "abilities": [], "command": { "type": "readRemovedBotNotices", "before": "bot_1" }, "offered": true },
     { "about": "The same, to a service of version 4.", "version": 4, "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": false },
     { "about": "A message for one bot, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [], "to": ["bot_1"] }, "offered": true },

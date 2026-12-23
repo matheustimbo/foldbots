@@ -252,6 +252,7 @@ fn apply(
         | Command::ResumeBot(_)
         | Command::RemoveBot(_)
         | Command::ReadRemovedBots(_)
+        | Command::ReadFolderNotices(_)
         | Command::ReadRemovedBotNotices(_)
         | Command::MakeChannel(_)
         | Command::EditChannel(_)

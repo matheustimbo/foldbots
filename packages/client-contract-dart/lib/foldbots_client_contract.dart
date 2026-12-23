@@ -467,6 +467,7 @@ sealed class Command {
       'readBotSettings' => ReadBotSettings.fromJson(o, at),
       'editBot' => EditBot.fromJson(o, at),
       'noticeBots' => NoticeBots.fromJson(o, at),
+      'readFolderNotices' => ReadFolderNotices.fromJson(o, at),
       'pauseBot' => PauseBot.fromJson(o, at),
       'resumeBot' => ResumeBot.fromJson(o, at),
       'removeBot' => RemoveBot.fromJson(o, at),
@@ -1232,6 +1233,32 @@ final class NoticeBots extends Command {
   };
 }
 
+/// Read every [notice](crate::FolderNotice) of one bot that was not dismissed, the one shown and those
+/// that wait behind it. The service answers with `folderNoticesRead`.
+///
+/// Every device may read them, the one that left a notice too: it cannot dismiss its own, and would not
+/// learn of what another device did after it. To read dismisses nothing, and `noticeBots` still
+/// dismisses the one shown alone. A bot that was removed has them as one that was not. A bot that never
+/// was gets `notFound`.
+final class ReadFolderNotices extends Command {
+  const ReadFolderNotices({required this.botId});
+  final BotId botId;
+  factory ReadFolderNotices.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readFolderNotices') {
+      _fail('$at.type', 'expected readFolderNotices');
+    }
+    return ReadFolderNotices(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readFolderNotices',
+    'botId': botId.value,
+  };
+}
+
 /// Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it
 /// is sent waits, in order, until it is resumed. The computer need not be in reach. One already
 /// paused gets `commandAccepted` with `alreadyApplied`.
@@ -1324,10 +1351,14 @@ final class ReadRemovedBots extends Command {
 /// [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
 ///
 /// Without `before`, it is of the bots removed last. With `before`, of those removed just before that
-/// one: every removed bot serves, with a notice or without. A client reads them each time a state
-/// says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
-/// the first notice it was told of, though it was dismissed since, or, when it was told of none, the
-/// first of the state's `removedBots`.
+/// one: every removed bot serves, with a notice or without. One that is not a removed bot gets
+/// `notFound`.
+///
+/// A client reads them each time a state says `olderRemovedBotNotices`, one page after another, until
+/// one says `hasOlder: false`. For the first page after a state, `before` is the bot of the first notice
+/// in the `removedBotNotices` of that state. For each page after it, `before` is the bot of the first
+/// notice in the page before. It is that bot also when its notice was dismissed since. A page asked for
+/// before the state counts for neither.
 final class ReadRemovedBotNotices extends Command {
   const ReadRemovedBotNotices({this.before});
   final BotId? before;
@@ -3870,8 +3901,10 @@ final class BotTroubleUnknown implements BotTrouble {
 /// on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
 /// and shows every one it is told of, once for each bot.
 ///
-/// The device that left the one shown shows it only while others wait behind it, and says that it is
-/// dismissed on another device: it has no other sign of those that wait, which another may have left.
+/// A client that shows one with `waiting` above zero offers to show those that wait, which it reads with
+/// [`ReadFolderNotices`](crate::ReadFolderNotices). The device that left the one shown shows it only
+/// while others wait behind it, because another device can have left those. It says that the one shown
+/// is dismissed on another device.
 final class FolderNotice {
   const FolderNotice({
     required this.noticeId,
@@ -4730,6 +4763,7 @@ sealed class Reply {
       'foldersRead' => FoldersRead.fromJson(o, at),
       'botMade' => BotMade.fromJson(o, at),
       'botSettingsRead' => BotSettingsRead.fromJson(o, at),
+      'folderNoticesRead' => FolderNoticesRead.fromJson(o, at),
       'removedBotsRead' => RemovedBotsRead.fromJson(o, at),
       'removedBotNoticesRead' => RemovedBotNoticesRead.fromJson(o, at),
       'channelMade' => ChannelMade.fromJson(o, at),
@@ -4888,8 +4922,8 @@ final class StateRead extends Reply {
   /// `removedBots` have. Absent from a service older than version 5.
   final List<RemovedBotNotice>? removedBotNotices;
 
-  /// There are more, of bots removed earlier. The client reads them all at once, with
-  /// `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+  /// There are more, of bots removed earlier, and `removedBotNotices` is then not empty. The client
+  /// reads them all at once, with `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
   final bool? olderRemovedBotNotices;
 
   /// The owner had a bot once, one written by hand included. Once true it stays true. A client
@@ -5469,6 +5503,41 @@ final class BotSettingsRead extends Reply {
   };
 }
 
+/// Every notice of one bot that was not dismissed, in answer to `readFolderNotices`. A client may show
+/// them while the notice the bot carries is the first one here, with the same `waiting`. After that
+/// one was dismissed, or one more came, it reads them again.
+final class FolderNoticesRead extends Reply {
+  const FolderNoticesRead({required this.botId, required this.notices});
+  final BotId botId;
+
+  /// The oldest first, which is the one shown. Each says how many wait behind it, so the last says 0.
+  /// Empty when the bot has none.
+  final List<FolderNotice> notices;
+  factory FolderNoticesRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'folderNoticesRead') {
+      _fail('$at.type', 'expected folderNoticesRead');
+    }
+    return FolderNoticesRead(
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      notices: [
+        for (final (i0, x0) in _list(
+          _need(o, 'notices', at),
+          '$at.notices',
+          20,
+        ).indexed)
+          FolderNotice.fromJson(x0, '$at.notices[$i0]'),
+      ],
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'folderNoticesRead',
+    'botId': botId.value,
+    'notices': [for (final x0 in notices) x0.toJson()],
+  };
+}
+
 /// A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at
 /// `position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client
 /// holds. An older page goes in front of the one it was read with, and is dropped when the client no
@@ -5531,7 +5600,7 @@ final class RemovedBotNoticesRead extends Reply {
   /// The one of the bot removed first comes first.
   final List<RemovedBotNotice> notices;
 
-  /// There are more, of bots removed before the first one here.
+  /// There are more, of bots removed before the first one here. A page that says so is not empty.
   final bool hasOlder;
   factory RemovedBotNoticesRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
@@ -5766,8 +5835,8 @@ final class BotFace {
 /// client shows closed what it takes and the service does not list. The service answers
 /// `notOffered` to a command, or to a value in one, whose ability it does not list.
 ///
-/// Every command of version 5 takes one, but two that work where a state shows a notice:
-/// `noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+/// Every command of version 5 takes one, but three that work where a state shows a notice:
+/// `noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
 /// and works where a channel has more than one bot.
 ///
 /// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:

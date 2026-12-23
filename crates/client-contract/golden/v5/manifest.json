@@ -1258,6 +1258,11 @@
         "lengthBounds"
       ]
     },
+    "cmd_read_folder_notices": {
+      "envelope": "command",
+      "label": "readFolderNotices",
+      "cases": []
+    },
     "cmd_read_removed_bot_notices": {
       "envelope": "command",
       "label": "readRemovedBotNotices",
@@ -1610,6 +1615,23 @@
       "cases": [
         "lengthBounds",
         "unknownEnumValue"
+      ]
+    },
+    "rpl_folder_notices_read": {
+      "envelope": "reply",
+      "label": "folderNoticesRead",
+      "cases": []
+    },
+    "rpl_folder_notices_read_none": {
+      "envelope": "reply",
+      "label": "folderNoticesRead",
+      "cases": []
+    },
+    "rpl_folder_notices_read_bounds": {
+      "envelope": "reply",
+      "label": "folderNoticesRead",
+      "cases": [
+        "lengthBounds"
       ]
     },
     "rpl_removed_bot_notices_read": {

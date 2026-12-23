@@ -70,6 +70,7 @@ pub fn command(envelope: &CommandEnvelope) -> String {
             words.join(" ")
         }
         Command::NoticeBots(_) => "noticeBots".into(),
+        Command::ReadFolderNotices(_) => "readFolderNotices".into(),
         Command::PauseBot(_) => "pauseBot".into(),
         Command::ResumeBot(_) => "resumeBot".into(),
         Command::RemoveBot(_) => "removeBot".into(),
@@ -197,6 +198,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(read.removed_bots.iter().map(removed_bot));
             words.join(" ")
         }
+        Reply::FolderNoticesRead(_) => "folderNoticesRead".into(),
         Reply::RemovedBotNoticesRead(read) => {
             let mut words = vec!["removedBotNoticesRead".to_string()];
             words.extend(read.notices.iter().map(removed_bot_notice));

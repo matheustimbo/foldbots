@@ -438,6 +438,7 @@ export class MockService {
       case "resumeBot":
       case "removeBot":
       case "readRemovedBots":
+      case "readFolderNotices":
       case "readRemovedBotNotices":
       case "makeChannel":
       case "editChannel":

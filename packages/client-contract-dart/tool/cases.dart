@@ -125,7 +125,7 @@ List<Ability>? takes(Command command) {
     EditChannel() ||
     RemoveChannel() => [AbilityKnown.channels],
     MakeSpace() || RenameSpace() || RemoveSpace() => [AbilityKnown.spaces],
-    NoticeBots() || ReadRemovedBotNotices() => [],
+    NoticeBots() || ReadFolderNotices() || ReadRemovedBotNotices() => [],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };

@@ -601,6 +601,13 @@ fn commands() -> Vec<Fixture> {
             }),
         ),
         command(
+            "cmd_read_folder_notices",
+            &[],
+            Command::ReadFolderNotices(ReadFolderNotices {
+                bot_id: bot_id("bot_pipa"),
+            }),
+        ),
+        command(
             "cmd_read_removed_bot_notices",
             &[Absent],
             Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }),
@@ -1136,6 +1143,46 @@ fn replies() -> Vec<Fixture> {
                 position: Uint64(158),
                 removed_bots: list(removed_up_to(REMOVED_BOTS_PAGE_MAX)),
                 has_older: true,
+            }),
+        ),
+        reply(
+            "rpl_folder_notices_read",
+            &[],
+            "cmd_read_folder_notices",
+            Reply::FolderNoticesRead(FolderNoticesRead {
+                bot_id: bot_id("bot_pipa"),
+                notices: list(vec![
+                    FolderNotice {
+                        waiting: 1,
+                        ..notice()
+                    },
+                    FolderNotice {
+                        notice_id: FolderNoticeId("notice_4".into()),
+                        client_id: ClientId("cl_web".into()),
+                        device_name: text("Chrome on Linux"),
+                        folder_name: FolderName("contas".into()),
+                        at: at("09:35:00"),
+                        waiting: 0,
+                    },
+                ]),
+            }),
+        ),
+        reply(
+            "rpl_folder_notices_read_none",
+            &[],
+            "cmd_read_folder_notices",
+            Reply::FolderNoticesRead(FolderNoticesRead {
+                bot_id: bot_id("bot_pipa"),
+                notices: list(vec![]),
+            }),
+        ),
+        reply(
+            "rpl_folder_notices_read_bounds",
+            &[LengthBounds],
+            "cmd_read_folder_notices",
+            Reply::FolderNoticesRead(FolderNoticesRead {
+                bot_id: BotId(longest_id("bot", 0)),
+                notices: list((0..FOLDER_NOTICES_MAX).map(longest_notice).collect()),
             }),
         ),
         reply(

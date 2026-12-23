@@ -1,6 +1,6 @@
 {
   "contractVersion": 5,
-  "about": "The state holds the last notices of bots removed earlier than the ones it lists, and a page brings the others. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
+  "about": "The state holds the last notices of bots removed earlier than the ones it lists, and two pages bring the others, each asked before the first notice of what came before it. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
   "steps": [
     {
       "step": "connect"
@@ -190,8 +190,8 @@
           "notices": [
             {
               "bot": {
-                "botId": "bot_nina",
-                "name": "Nina",
+                "botId": "bot_lupa",
+                "name": "Lupa",
                 "look": {
                   "shape": "cat",
                   "color": "peach",
@@ -202,7 +202,7 @@
                 }
               },
               "notice": {
-                "noticeId": "notice_2",
+                "noticeId": "notice_3",
                 "clientId": "client_phone_1",
                 "deviceName": "Safari on iPhone",
                 "folderName": "cartas",
@@ -212,8 +212,8 @@
             },
             {
               "bot": {
-                "botId": "bot_lupa",
-                "name": "Lupa",
+                "botId": "bot_nina",
+                "name": "Nina",
                 "look": {
                   "shape": "cat",
                   "color": "peach",
@@ -233,7 +233,7 @@
               }
             }
           ],
-          "hasOlder": false
+          "hasOlder": true
         }
       }
     },
@@ -260,6 +260,52 @@
             "removedAt": "2026-12-21T07:45:00Z",
             "lastMessage": null
           }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "notices-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readRemovedBotNotices",
+          "before": "bot_lupa"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "notices-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "removedBotNoticesRead",
+          "position": "1202",
+          "notices": [
+            {
+              "bot": {
+                "botId": "bot_tita",
+                "name": "Tita",
+                "look": {
+                  "shape": "cat",
+                  "color": "peach",
+                  "eyes": "sparkle",
+                  "mouth": "double",
+                  "cheek": "freckles",
+                  "temperament": "calm"
+                }
+              },
+              "notice": {
+                "noticeId": "notice_2",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "recibos",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0
+              }
+            }
+          ],
+          "hasOlder": false
         }
       }
     },
@@ -297,6 +343,54 @@
               "channelId": "ch_lupa",
               "removedAt": "2026-12-21T07:45:00Z",
               "lastMessage": null
+            },
+            {
+              "botId": "bot_nina",
+              "name": "Nina",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_nina",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null,
+              "folderNotice": {
+                "noticeId": "notice_4",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "notas",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0
+              }
+            },
+            {
+              "botId": "bot_mola",
+              "name": "Mola",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "spaceId": "sp_lume",
+              "channelId": "ch_mola",
+              "removedAt": "2026-12-21T07:45:00Z",
+              "lastMessage": null,
+              "folderNotice": {
+                "noticeId": "notice_6",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "folderName": "festa",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 1
+              }
             },
             {
               "botId": "bot_vela",
@@ -352,6 +446,18 @@
         "page": null
       },
       {
+        "botId": "bot_nina",
+        "channelId": "ch_nina",
+        "notice": "notas",
+        "page": null
+      },
+      {
+        "botId": "bot_mola",
+        "channelId": "ch_mola",
+        "notice": "festa",
+        "page": null
+      },
+      {
         "botId": "bot_vela",
         "channelId": "ch_vela",
         "notice": "fotos",
@@ -368,17 +474,26 @@
       "bot_mola": {
         "noticeId": "notice_6",
         "folder": "festa",
-        "waiting": 1
+        "waiting": 1,
+        "behind": null
       },
       "bot_nina": {
+        "noticeId": "notice_4",
+        "folder": "notas",
+        "waiting": 0,
+        "behind": null
+      },
+      "bot_tita": {
         "noticeId": "notice_2",
-        "folder": "cartas",
-        "waiting": 0
+        "folder": "recibos",
+        "waiting": 0,
+        "behind": null
       },
       "bot_vela": {
         "noticeId": "notice_8",
         "folder": "fotos",
-        "waiting": 0
+        "waiting": 0,
+        "behind": null
       }
     },
     "made": {},
@@ -386,6 +501,7 @@
       "hello-1-7c1e44b09a2d4f63": "answered",
       "state-1-7c1e44b09a2d4f63": "answered",
       "notices-1-7c1e44b09a2d4f63": "answered",
+      "notices-2-7c1e44b09a2d4f63": "answered",
       "removed-1-7c1e44b09a2d4f63": "answered"
     }
   }

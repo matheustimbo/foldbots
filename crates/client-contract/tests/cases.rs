@@ -265,7 +265,9 @@ fn takes(command: &Command) -> Option<Vec<Ability>> {
         Command::MakeSpace(_) | Command::RenameSpace(_) | Command::RemoveSpace(_) => {
             vec![Ability::Spaces]
         }
-        Command::NoticeBots(_) | Command::ReadRemovedBotNotices(_) => vec![],
+        Command::NoticeBots(_)
+        | Command::ReadFolderNotices(_)
+        | Command::ReadRemovedBotNotices(_) => vec![],
         Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
         _ => return None,
     })

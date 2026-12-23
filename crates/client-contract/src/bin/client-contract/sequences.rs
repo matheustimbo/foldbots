@@ -3,8 +3,9 @@
 //! (`packages/client-contract-ts/check/replay.ts`, `packages/client-contract-dart/tool/replay.dart`).
 //!
 //! A run is a list of steps: `connect`, `disconnect`, `send` (a command envelope), `receive`
-//! (a frame from the service: an event or a reply), and `silence` (`ms` milliseconds in which
-//! nothing arrives). Every other step takes no time. Every run keeps the ordering rule of
+//! (a frame from the service: an event or a reply), `silence` (`ms` milliseconds in which
+//! nothing arrives), and `holds` (nothing happens, and the state then has the members of `state`,
+//! each as written there). Every other step takes no time. Every run keeps the ordering rule of
 //! [`EventEnvelope`], which a test checks.
 //!
 //! The expected state of every run but `lost_piece` is written out by hand, from the rules, and
@@ -49,12 +50,16 @@
 //!   `channels` when its bot is removed, with its page, and a page asked before lands here. Null
 //!   while no service said.
 //! - `notices`: every [`FolderNotice`] the client shows, by the bot's id, from whichever place told of
-//!   it: its id, the last name of the folder, and how many wait behind it. One that this client left
-//!   is there only while others wait.
+//!   it: its id, the last name of the folder, how many wait behind it, and in `behind` their folders,
+//!   the oldest first: null until `folderNoticesRead` brings them, and again once the notice or the
+//!   count is another. One that this client left is there only while others wait.
 //! - `made`: what the answer to `makeBot`, `makeChannel`, or `makeSpace` says was made, by the id
 //!   of the command: the ids, with a space between them.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
 //!   `alreadyApplied`, or `rejected <reason>`. A later reply to a resend replaces it.
+//!
+//! A replay also works out the `before` of each `readRemovedBotNotices`, and stops at one that sends
+//! another.
 
 use crate::fixtures::{list, text};
 use client_contract::*;
@@ -1985,7 +1990,8 @@ fn notice_bots(notices: &[(&str, &str)]) -> Command {
 /// away, which brings the second: the owner sees it, though the dismissal came after the bot moved. The
 /// same notice dismissed once more changes nothing. Then this device puts another bot in a folder
 /// that exists. It shows no notice of its own, and cannot dismiss it: the command that names it beside
-/// the one of the phone dismisses neither.
+/// the one of the phone dismisses neither. The phone then moves that bot too. This device still has its
+/// own notice as the one shown, with one waiting, and reads them all to learn of the other folder.
 fn notice_seen_late() -> Sequence {
     let phone = "client_phone_1";
     let pipa = |folder_notice| Bot {
@@ -1998,6 +2004,7 @@ fn notice_seen_late() -> Sequence {
     };
     let first = |waiting| notice("notice_1", phone, "cartazes", waiting);
     let second = || notice("notice_2", phone, "contas", 0);
+    let own_first = || notice("notice_3", "client_web_1", "festa", 1);
     let state = |position, notice| {
         Reply::StateRead(StateRead {
             abilities: Some(list(vec![
@@ -2031,6 +2038,10 @@ fn notice_seen_late() -> Sequence {
         reply("hello-2", welcome()),
         send("state-2", Command::ReadState),
         reply("state-2", state(1101, first(1))),
+        // Not the newer one, which would hide it.
+        holds(json!({ "notices": {
+            "bot_pipa": { "noticeId": "notice_1", "folder": "cartazes", "waiting": 1, "behind": null },
+        } })),
         send("notice-1", saw_first.clone()),
         receive(
             1102,
@@ -2068,11 +2079,34 @@ fn notice_seen_late() -> Sequence {
             notice_bots(&[("bot_pipa", "notice_2"), ("bot_gota", "notice_3")]),
         ),
         reply("notice-3", rejected(CommandRejection::Invalid)),
+        receive(
+            1104,
+            Event::BotChanged(BotChanged {
+                bot: gota(Some(own_first())),
+            }),
+        ),
+        holds(json!({ "notices": {
+            "bot_gota": { "noticeId": "notice_3", "folder": "festa", "waiting": 1, "behind": null },
+            "bot_pipa": { "noticeId": "notice_2", "folder": "contas", "waiting": 0, "behind": null },
+        } })),
+        send(
+            "behind-1",
+            Command::ReadFolderNotices(ReadFolderNotices {
+                bot_id: BotId("bot_gota".into()),
+            }),
+        ),
+        reply(
+            "behind-1",
+            Reply::FolderNoticesRead(FolderNoticesRead {
+                bot_id: BotId("bot_gota".into()),
+                notices: list(vec![own_first(), notice("notice_4", phone, "fotos", 0)]),
+            }),
+        ),
     ];
     let own = json!({ "unread": 0, "readUpTo": null, "lastMessageId": null, "page": null, "ended": null });
     let expected = json!({
         "clientId": "client_web_1",
-        "position": "1103",
+        "position": "1104",
         "ignored": 0,
         "stale": [],
         "bots": { "bot_gota": "idle", "bot_pipa": "idle" },
@@ -2085,7 +2119,8 @@ fn notice_seen_late() -> Sequence {
         "links": {},
         "removedBots": [],
         "notices": {
-            "bot_pipa": { "noticeId": "notice_2", "folder": "contas", "waiting": 0 },
+            "bot_gota": { "noticeId": "notice_3", "folder": "festa", "waiting": 1, "behind": ["fotos"] },
+            "bot_pipa": { "noticeId": "notice_2", "folder": "contas", "waiting": 0, "behind": null },
         },
         "made": {},
         "commands": {
@@ -2097,42 +2132,57 @@ fn notice_seen_late() -> Sequence {
             id("notice-2").0: "alreadyApplied",
             id("edit-1").0: "accepted",
             id("notice-3").0: "rejected invalid",
+            id("behind-1").0: "answered",
         },
     });
     sequence(
         "notice_seen_late",
-        "The owner dismisses the notice of a bot's folder, and before that arrives a phone puts the bot in another. The dismissal takes away the notice the owner saw and brings the next, which stays until it is seen. This device shows no notice of its own, and cannot dismiss it.",
+        "The owner dismisses the notice of a bot's folder, and before that arrives a phone puts the bot in another. The dismissal takes away the notice the owner saw and brings the next, which stays until it is seen. This device shows no notice of its own, and cannot dismiss it, until the phone moves that bot too: then it reads them all, and learns of the other folder.",
         steps,
         Some(expected),
     )
 }
 
 /// The notices of bots removed so long ago that the state does not hold the bots. The state has the
-/// last of them, and a page the others. Another device dismisses one of each: a notice that waited
-/// takes the place of the first, and the second goes. Neither puts a bot among the removed ones the
-/// client holds, so that the older page brings each once. One bot removed earlier still is told of by
-/// its notice alone. Last, a notice of this device, with another behind it: the client shows it too,
-/// since it has no other sign of the one that waits.
+/// last of them, and two pages the others: the first is asked before the first notice of the state, and
+/// the second before the first notice of the first page, though another device dismissed it meanwhile.
+/// One more is dismissed, and the notice that waited takes its place. Neither puts a bot among the
+/// removed ones the client holds, so that the older page brings each once. The bot removed first is told
+/// of by its notice alone.
 fn notices_of_removed_bots() -> Sequence {
     let phone = "client_phone_1";
     let apart = |name: &str, notice: FolderNotice| RemovedBotNotice {
         bot: face(name),
         notice,
     };
+    let mola = || notice("notice_6", "client_web_1", "festa", 1);
+    let nina = || notice("notice_4", phone, "notas", 0);
+    let next = || notice("notice_8", phone, "fotos", 0);
     let state = StateRead {
         removed_bots: Some(list(vec![removed_bot("Gota", None, None)])),
         older_removed_bots: Some(true),
         removed_bot_notices: Some(list(vec![
-            apart("Mola", notice("notice_6", "client_web_1", "festa", 1)),
+            apart("Mola", mola()),
             apart("Vela", notice("notice_7", phone, "contas", 1)),
         ])),
         older_removed_bot_notices: Some(true),
         ..state_of_bots(1200, vec![], vec![])
     };
-    let next = || notice("notice_8", phone, "fotos", 0);
     let dismissed = |name, next| {
         Event::BotRemoved(BotRemoved {
             bot: removed_bot(name, None, next),
+        })
+    };
+    let read = |before: &str| {
+        Command::ReadRemovedBotNotices(ReadRemovedBotNotices {
+            before: Some(BotId(before.into())),
+        })
+    };
+    let page = |position, notices: Vec<RemovedBotNotice>, has_older| {
+        Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+            position: Uint64(position),
+            notices: list(notices),
+            has_older,
         })
     };
     let steps = vec![
@@ -2141,25 +2191,29 @@ fn notices_of_removed_bots() -> Sequence {
         reply("hello-1", welcome()),
         send("state-1", Command::ReadState),
         reply("state-1", Reply::StateRead(state)),
-        send(
-            "notices-1",
-            Command::ReadRemovedBotNotices(ReadRemovedBotNotices {
-                before: Some(BotId("bot_mola".into())),
-            }),
-        ),
+        send("notices-1", read("bot_mola")),
         receive(1201, dismissed("Vela", Some(next()))),
         reply(
             "notices-1",
-            Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
-                position: Uint64(1201),
-                notices: list(vec![
-                    apart("Nina", notice("notice_2", phone, "cartas", 0)),
-                    apart("Lupa", notice("notice_4", phone, "notas", 0)),
-                ]),
-                has_older: false,
-            }),
+            page(
+                1201,
+                vec![
+                    apart("Lupa", notice("notice_3", phone, "cartas", 0)),
+                    apart("Nina", nina()),
+                ],
+                true,
+            ),
         ),
         receive(1202, dismissed("Lupa", None)),
+        send("notices-2", read("bot_lupa")),
+        reply(
+            "notices-2",
+            page(
+                1202,
+                vec![apart("Tita", notice("notice_2", phone, "recibos", 0))],
+                false,
+            ),
+        ),
         send(
             "removed-1",
             Command::ReadRemovedBots(ReadRemovedBots {
@@ -2172,12 +2226,15 @@ fn notices_of_removed_bots() -> Sequence {
                 position: Uint64(1202),
                 removed_bots: list(vec![
                     removed_bot("Lupa", None, None),
+                    removed_bot("Nina", None, Some(nina())),
+                    removed_bot("Mola", None, Some(mola())),
                     removed_bot("Vela", None, Some(next())),
                 ]),
                 has_older: true,
             }),
         ),
     ];
+    let removed = |low: &str, folder: Value| json!({ "botId": format!("bot_{low}"), "channelId": format!("ch_{low}"), "notice": folder, "page": null });
     let expected = json!({
         "clientId": "client_web_1",
         "position": "1202",
@@ -2192,26 +2249,30 @@ fn notices_of_removed_bots() -> Sequence {
         "devices": null,
         "links": {},
         "removedBots": [
-            { "botId": "bot_lupa", "channelId": "ch_lupa", "notice": null, "page": null },
-            { "botId": "bot_vela", "channelId": "ch_vela", "notice": "fotos", "page": null },
-            { "botId": "bot_gota", "channelId": "ch_gota", "notice": null, "page": null },
+            removed("lupa", Value::Null),
+            removed("nina", json!("notas")),
+            removed("mola", json!("festa")),
+            removed("vela", json!("fotos")),
+            removed("gota", Value::Null),
         ],
         "notices": {
-            "bot_mola": { "noticeId": "notice_6", "folder": "festa", "waiting": 1 },
-            "bot_nina": { "noticeId": "notice_2", "folder": "cartas", "waiting": 0 },
-            "bot_vela": { "noticeId": "notice_8", "folder": "fotos", "waiting": 0 },
+            "bot_mola": { "noticeId": "notice_6", "folder": "festa", "waiting": 1, "behind": null },
+            "bot_nina": { "noticeId": "notice_4", "folder": "notas", "waiting": 0, "behind": null },
+            "bot_tita": { "noticeId": "notice_2", "folder": "recibos", "waiting": 0, "behind": null },
+            "bot_vela": { "noticeId": "notice_8", "folder": "fotos", "waiting": 0, "behind": null },
         },
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
             id("state-1").0: "answered",
             id("notices-1").0: "answered",
+            id("notices-2").0: "answered",
             id("removed-1").0: "answered",
         },
     });
     sequence(
         "notices_of_removed_bots",
-        "The state holds the last notices of bots removed earlier than the ones it lists, and a page brings the others. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
+        "The state holds the last notices of bots removed earlier than the ones it lists, and two pages bring the others, each asked before the first notice of what came before it. Another device dismisses two. No bot joins the removed ones the client holds for it, and the older page brings each once.",
         steps,
         Some(expected),
     )
@@ -2292,6 +2353,11 @@ fn message(id: &str, author: Author, body: &str, state: MessageState) -> Message
 
 fn step(kind: &str) -> Value {
     json!({ "step": kind })
+}
+
+/// What the client holds at this step: of the state, the members written here, whole.
+fn holds(state: Value) -> Value {
+    json!({ "step": "holds", "state": state })
 }
 
 fn silence(ms: u32) -> Value {
@@ -2479,6 +2545,11 @@ pub fn replay(steps: &[Value]) -> Value {
     // The notice of each bot in `bots`, and of each removed bot told of apart from `removed`.
     let mut live_notices = Notices::new();
     let mut notices_apart = Notices::new();
+    // What the next `readRemovedBotNotices` sends as `before`, and none when there is no more to read,
+    // with the pages asked since the last state.
+    let mut notices_before: Option<String> = None;
+    let mut notice_pages = BTreeSet::<String>::new();
+    let mut all_notices = std::collections::BTreeMap::<String, Vec<FolderNotice>>::new();
     let mut made = Map::new();
     let mut commands = Map::new();
     // The `before` of each page asked, by command id: the newest page replaces what the client
@@ -2502,10 +2573,20 @@ pub fn replay(steps: &[Value]) -> Value {
                     Command::ReadRemovedBots(read) => {
                         reads.insert(sent.command_id.0, read.before.as_ref().map(|b| b.0.clone()));
                     }
+                    Command::ReadRemovedBotNotices(read) => {
+                        let before = read.before.as_ref().map(|b| b.0.clone());
+                        assert!(
+                            before.is_some() && before == notices_before,
+                            "{} asks before {before:?}, and the rules say {notices_before:?}",
+                            sent.command_id.0
+                        );
+                        notice_pages.insert(sent.command_id.0);
+                    }
                     _ => {}
                 }
                 continue;
             }
+            Some("holds") => continue,
             Some("receive") => liveness.heard(),
             Some("silence") => {
                 let ms = step["ms"].as_u64().and_then(|ms| u32::try_from(ms).ok());
@@ -2559,6 +2640,11 @@ pub fn replay(steps: &[Value]) -> Value {
                             .flat_map(|notices| notices.iter())
                             .map(|n| (n.bot.bot_id.0.clone(), n.notice.clone()))
                             .collect();
+                        let has_older = s.older_removed_bot_notices == Some(true);
+                        let first = s.removed_bot_notices.as_ref().and_then(|n| n.first());
+                        notices_before =
+                            first.filter(|_| has_older).map(|n| n.bot.bot_id.0.clone());
+                        notice_pages.clear();
                         channels = s
                             .channels
                             .iter()
@@ -2662,10 +2748,18 @@ pub fn replay(steps: &[Value]) -> Value {
                         }
                         "answered".into()
                     }
+                    Reply::FolderNoticesRead(read) => {
+                        all_notices.insert(read.bot_id.0, read.notices.iter().cloned().collect());
+                        "answered".into()
+                    }
                     Reply::RemovedBotNoticesRead(p) => {
                         let page = p.notices.iter();
                         notices_apart
                             .extend(page.map(|n| (n.bot.bot_id.0.clone(), n.notice.clone())));
+                        if notice_pages.contains(&id) {
+                            let first = p.notices.first().filter(|_| p.has_older);
+                            notices_before = first.map(|n| n.bot.bot_id.0.clone());
+                        }
                         "answered".into()
                     }
                     Reply::BotMade(bot) => {
@@ -2775,7 +2869,10 @@ pub fn replay(steps: &[Value]) -> Value {
     notices.retain(|_, n| client_id != n.client_id.0.as_str() || n.waiting > 0);
     let notices: Map<String, Value> = notices
         .into_iter()
-        .map(|(bot, n)| (bot, notice_line(&n)))
+        .map(|(bot, n)| {
+            let line = notice_line(&n, all_notices.get(&bot));
+            (bot, line)
+        })
         .collect();
     json!({
         "clientId": client_id,
@@ -2807,11 +2904,15 @@ fn set_notice(notices: &mut Notices, bot: &BotId, notice: Option<&FolderNotice>)
     };
 }
 
-fn notice_line(notice: &FolderNotice) -> Value {
+/// A notice as `notices` writes it, with `all` of its bot as the client last read them.
+fn notice_line(notice: &FolderNotice, all: Option<&Vec<FolderNotice>>) -> Value {
+    let current = all.filter(|all| all.first() == Some(notice));
+    let folder = |n: &FolderNotice| n.folder_name.0.clone();
     json!({
         "noticeId": notice.notice_id.0,
         "folder": notice.folder_name.0,
         "waiting": notice.waiting,
+        "behind": current.map(|all| all.iter().skip(1).map(folder).collect::<Vec<_>>()),
     })
 }
 
@@ -3038,6 +3139,27 @@ mod tests {
         }
     }
 
+    /// What a run says the client holds on the way is what the rules reach at that step.
+    #[test]
+    fn rust_holds_what_each_run_says_on_the_way() {
+        let mut checked = 0;
+        for sequence in all() {
+            let steps = sequence.json["steps"].as_array().expect("steps");
+            for (i, step) in steps.iter().enumerate() {
+                for (member, held) in step["state"].as_object().into_iter().flatten() {
+                    assert_eq!(
+                        &replay(&steps[..i])[member],
+                        held,
+                        "{}: step {i}",
+                        sequence.name
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0, "no run says what the client holds on the way");
+    }
+
     /// A state read after the first repeats the read marker the run left: the one of the read
     /// before it, or of an `unreadChanged` since. This holds for these recordings, where no run
     /// moves the marker out of the client's sight; the contract itself allows it, as when
@@ -3128,7 +3250,7 @@ mod tests {
                         );
                     }
                     Some("disconnect") => waiting.clear(),
-                    Some("silence") => {}
+                    Some("silence" | "holds") => {}
                     Some("send") => {
                         *waiting
                             .entry(envelope["commandId"].as_str().unwrap_or_default().into())

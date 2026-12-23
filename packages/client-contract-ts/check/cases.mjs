@@ -123,6 +123,7 @@ const takes = (command) => {
     case "removeSpace":
       return ["spaces"];
     case "noticeBots":
+    case "readFolderNotices":
     case "readRemovedBotNotices":
       return [];
     case "postMessage":

@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -390,6 +390,8 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeEditBot(o, at);
     case "noticeBots":
       return decodeNoticeBots(o, at);
+    case "readFolderNotices":
+      return decodeReadFolderNotices(o, at);
     case "pauseBot":
       return decodePauseBot(o, at);
     case "resumeBot":
@@ -460,6 +462,8 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeEditBot(v);
     case "noticeBots":
       return encodeNoticeBots(v);
+    case "readFolderNotices":
+      return encodeReadFolderNotices(v);
     case "pauseBot":
       return encodePauseBot(v);
     case "resumeBot":
@@ -1153,6 +1157,33 @@ export function encodeNoticeBots(v: NoticeBots): Record<string, unknown> {
   };
 }
 /**
+ * Read every [notice](crate::FolderNotice) of one bot that was not dismissed, the one shown and those
+ * that wait behind it. The service answers with `folderNoticesRead`.
+ *
+ * Every device may read them, the one that left a notice too: it cannot dismiss its own, and would not
+ * learn of what another device did after it. To read dismisses nothing, and `noticeBots` still
+ * dismisses the one shown alone. A bot that was removed has them as one that was not. A bot that never
+ * was gets `notFound`.
+ */
+export interface ReadFolderNotices {
+  readonly type: "readFolderNotices";
+  readonly botId: BotId;
+}
+export function decodeReadFolderNotices(j: unknown, at = "$"): ReadFolderNotices {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "readFolderNotices") fail(`${at}.type`, "expected readFolderNotices");
+  return {
+    type: "readFolderNotices",
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+  };
+}
+export function encodeReadFolderNotices(v: ReadFolderNotices): Record<string, unknown> {
+  return {
+    type: "readFolderNotices",
+    botId: v.botId,
+  };
+}
+/**
  * Pause a bot. What it was doing stops now, its open request ends with `taskCancelled`, and what it
  * is sent waits, in order, until it is resumed. The computer need not be in reach. One already
  * paused gets `commandAccepted` with `alreadyApplied`.
@@ -1255,10 +1286,14 @@ export function encodeReadRemovedBots(v: ReadRemovedBots): Record<string, unknow
  * [`REMOVED_BOT_NOTICES_PAGE_MAX`](crate::bounds::REMOVED_BOT_NOTICES_PAGE_MAX) of them.
  *
  * Without `before`, it is of the bots removed last. With `before`, of those removed just before that
- * one: every removed bot serves, with a notice or without. A client reads them each time a state
- * says `olderRemovedBotNotices`, until a page it asked for since says `hasOlder: false`. It sends as `before` the bot of
- * the first notice it was told of, though it was dismissed since, or, when it was told of none, the
- * first of the state's `removedBots`.
+ * one: every removed bot serves, with a notice or without. One that is not a removed bot gets
+ * `notFound`.
+ *
+ * A client reads them each time a state says `olderRemovedBotNotices`, one page after another, until
+ * one says `hasOlder: false`. For the first page after a state, `before` is the bot of the first notice
+ * in the `removedBotNotices` of that state. For each page after it, `before` is the bot of the first
+ * notice in the page before. It is that bot also when its notice was dismissed since. A page asked for
+ * before the state counts for neither.
  */
 export interface ReadRemovedBotNotices {
   readonly type: "readRemovedBotNotices";
@@ -3507,8 +3542,10 @@ export function encodeBotTrouble(v: BotTrouble): string {
  * on a [`Bot`](crate::Bot), on a [`RemovedBot`](crate::RemovedBot), and in a [`RemovedBotNotice`],
  * and shows every one it is told of, once for each bot.
  *
- * The device that left the one shown shows it only while others wait behind it, and says that it is
- * dismissed on another device: it has no other sign of those that wait, which another may have left.
+ * A client that shows one with `waiting` above zero offers to show those that wait, which it reads with
+ * [`ReadFolderNotices`](crate::ReadFolderNotices). The device that left the one shown shows it only
+ * while others wait behind it, because another device can have left those. It says that the one shown
+ * is dismissed on another device.
  */
 export interface FolderNotice {
   /**
@@ -4239,7 +4276,7 @@ export function encodeReplyEnvelope(v: ReplyEnvelope): Record<string, unknown> {
   };
 }
 
-export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | ReplyUnknown;
+export type Reply = Welcome | StateRead | MessagesRead | RequestRead | CommandAccepted | CommandRejected | EndedRequestsRead | DevicesRemoved | DeviceLinkMade | FoldersRead | BotMade | BotSettingsRead | FolderNoticesRead | RemovedBotsRead | RemovedBotNoticesRead | ChannelMade | SpaceMade | ReplyUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The command it answers is answered, and was not rejected.
@@ -4275,6 +4312,8 @@ export function decodeReply(j: unknown, at = "$"): Reply {
       return decodeBotMade(o, at);
     case "botSettingsRead":
       return decodeBotSettingsRead(o, at);
+    case "folderNoticesRead":
+      return decodeFolderNoticesRead(o, at);
     case "removedBotsRead":
       return decodeRemovedBotsRead(o, at);
     case "removedBotNoticesRead":
@@ -4313,6 +4352,8 @@ export function encodeReply(v: Reply): Record<string, unknown> {
       return encodeBotMade(v);
     case "botSettingsRead":
       return encodeBotSettingsRead(v);
+    case "folderNoticesRead":
+      return encodeFolderNoticesRead(v);
     case "removedBotsRead":
       return encodeRemovedBotsRead(v);
     case "removedBotNoticesRead":
@@ -4442,8 +4483,8 @@ export interface StateRead {
    */
   readonly removedBotNotices?: readonly RemovedBotNotice[];
   /**
-   * There are more, of bots removed earlier. The client reads them all at once, with
-   * `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
+   * There are more, of bots removed earlier, and `removedBotNotices` is then not empty. The client
+   * reads them all at once, with `readRemovedBotNotices`, so that the owner sees each. Absent from a service older than version 5.
    */
   readonly olderRemovedBotNotices?: boolean;
   /**
@@ -4874,6 +4915,36 @@ export function encodeBotSettingsRead(v: BotSettingsRead): Record<string, unknow
   };
 }
 /**
+ * Every notice of one bot that was not dismissed, in answer to `readFolderNotices`. A client may show
+ * them while the notice the bot carries is the first one here, with the same `waiting`. After that
+ * one was dismissed, or one more came, it reads them again.
+ */
+export interface FolderNoticesRead {
+  readonly type: "folderNoticesRead";
+  readonly botId: BotId;
+  /**
+   * The oldest first, which is the one shown. Each says how many wait behind it, so the last says 0.
+   * Empty when the bot has none.
+   */
+  readonly notices: readonly FolderNotice[];
+}
+export function decodeFolderNoticesRead(j: unknown, at = "$"): FolderNoticesRead {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "folderNoticesRead") fail(`${at}.type`, "expected folderNoticesRead");
+  return {
+    type: "folderNoticesRead",
+    botId: (text(need(o, "botId", at), `${at}.botId`, 64) as BotId),
+    notices: arr(need(o, "notices", at), `${at}.notices`, 20).map((x0, i0) => decodeFolderNotice(x0, `${at}.notices[${i0}]`)),
+  };
+}
+export function encodeFolderNoticesRead(v: FolderNoticesRead): Record<string, unknown> {
+  return {
+    type: "folderNoticesRead",
+    botId: v.botId,
+    notices: v.notices.map((x0) => encodeFolderNotice(x0)),
+  };
+}
+/**
  * A page of the bots that were removed, in answer to `readRemovedBots`. It holds them as they are at
  * `position`, and `botRemoved` applies on top. The newest page replaces the removed bots the client
  * holds. An older page goes in front of the one it was read with, and is dropped when the client no
@@ -4917,7 +4988,7 @@ export interface RemovedBotNoticesRead {
   readonly position: bigint;
   /** The one of the bot removed first comes first. */
   readonly notices: readonly RemovedBotNotice[];
-  /** There are more, of bots removed before the first one here. */
+  /** There are more, of bots removed before the first one here. A page that says so is not empty. */
   readonly hasOlder: boolean;
 }
 export function decodeRemovedBotNoticesRead(j: unknown, at = "$"): RemovedBotNoticesRead {
@@ -5116,8 +5187,8 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
  * client shows closed what it takes and the service does not list. The service answers
  * `notOffered` to a command, or to a value in one, whose ability it does not list.
  *
- * Every command of version 5 takes one, but two that work where a state shows a notice:
- * `noticeBots` and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+ * Every command of version 5 takes one, but three that work where a state shows a notice:
+ * `noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
  * and works where a channel has more than one bot.
  *
  * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:

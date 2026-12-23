@@ -32,7 +32,20 @@ void main(List<String> args) {
     final name = file.uri.pathSegments.last;
     final sequence =
         jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-    final got = _canon(replay(sequence['steps'] as List<Object?>));
+    final steps = sequence['steps']! as List<Object?>;
+    for (final (i, step) in steps.cast<Map<String, Object?>>().indexed) {
+      if (step['step'] != 'holds') continue;
+      final want = step['state']! as Map<String, Object?>;
+      final held = replay(steps.sublist(0, i));
+      final got = {for (final member in want.keys) member: held[member]};
+      if (_canon(got) != _canon(want)) {
+        failed++;
+        stderr.writeln(
+          'FAIL dart $name step $i\n  expected: ${_canon(want)}\n  got:      ${_canon(got)}',
+        );
+      }
+    }
+    final got = _canon(replay(steps));
     final want = _canon(sequence['expected']);
     if (got == want) {
       print('   ok: dart replays $name');
@@ -181,6 +194,12 @@ Map<String, Object?> replay(List<Object?> steps) {
   // The notice of each bot in `bots`, and of each removed bot told of apart from `removedBots`.
   var liveNotices = <String, FolderNotice>{};
   var noticesApart = <String, FolderNotice>{};
+  // All of a bot, as the client last read them.
+  final allNotices = <String, List<FolderNotice>>{};
+  // What the next `readRemovedBotNotices` sends as `before`, and none when there is no more to read,
+  // with the pages asked since the last state.
+  BotId? noticesBefore;
+  final noticePages = <String>{};
   // The ids of what a command made, by the command's.
   final made = <String, String>{};
   final commands = <String, String>{};
@@ -235,10 +254,19 @@ Map<String, Object?> replay(List<Object?> steps) {
             anchors[envelope.commandId.value] = before?.value;
           case ReadRemovedBots(:final before):
             anchors[envelope.commandId.value] = before?.value;
+          case ReadRemovedBotNotices(:final before):
+            if (before == null || before != noticesBefore) {
+              throw StateError(
+                '${envelope.commandId.value} asks before ${before?.value}, and the rules say ${noticesBefore?.value}',
+              );
+            }
+            noticePages.add(envelope.commandId.value);
           default:
             break;
         }
         continue;
+      case 'holds':
+        continue; // main checks it
       case 'silence':
         if (!connected) continue;
         quiet += step['ms']! as int;
@@ -288,6 +316,10 @@ Map<String, Object?> replay(List<Object?> steps) {
               for (final n in reply.removedBotNotices ?? const <Never>[])
                 n.bot.botId.value: n.notice,
             };
+            noticesBefore = (reply.olderRemovedBotNotices ?? false)
+                ? reply.removedBotNotices?.firstOrNull?.bot.botId
+                : null;
+            noticePages.clear();
             spaceFull = reply.spaceFull;
             devices = reply.devices?.map((d) => d.toJson()).toList();
             // One held as open that the state does not name ended while the client was away.
@@ -321,9 +353,14 @@ Map<String, Object?> replay(List<Object?> steps) {
                     page,
                     (b) => b.bot.botId.value == anchor,
                   );
-          case RemovedBotNoticesRead(:final notices):
+          case FolderNoticesRead(:final botId, :final notices):
+            allNotices[botId.value] = notices;
+          case RemovedBotNoticesRead(:final notices, :final hasOlder):
             for (final n in notices) {
               noticesApart[n.bot.botId.value] = n.notice;
+            }
+            if (noticePages.contains(commandId.value)) {
+              noticesBefore = hasOlder ? notices.firstOrNull?.bot.botId : null;
             }
           case BotMade(:final botId, :final channelId):
             made[commandId.value] = '${botId.value} ${channelId.value}';
@@ -534,6 +571,13 @@ Map<String, Object?> replay(List<Object?> steps) {
             'noticeId': n.noticeId.value,
             'folder': n.folderName.value,
             'waiting': n.waiting,
+            'behind': switch (allNotices[key]) {
+              [final first, ...final behind]
+                  when first.noticeId == n.noticeId &&
+                      first.waiting == n.waiting =>
+                [for (final b in behind) b.folderName.value],
+              _ => null,
+            },
           },
     },
     'made': made,

@@ -137,7 +137,7 @@ fn a_folders_name_is_one_name_and_never_a_path() {
 /// What a leak would show. No word of a type or of an error holds it.
 const FOLDER: &str = "QQfolder";
 
-fn frames_with(folder: &str) -> [Value; 11] {
+fn frames_with(folder: &str) -> [Value; 12] {
     let notice = json!({
         "noticeId": "notice_1", "clientId": "cl_1", "deviceName": "Safari", "folderName": folder, "at": AT, "waiting": 0,
     });
@@ -154,6 +154,7 @@ fn frames_with(folder: &str) -> [Value; 11] {
             "lastMessage": null,
             "folderNotice": notice,
         } } }),
+        json!({ "reply": { "type": "folderNoticesRead", "botId": "bot_1", "notices": [notice] } }),
         json!({ "reply": { "type": "removedBotNoticesRead", "position": "1", "hasOlder": false, "notices": [
             { "bot": { "botId": "bot_1", "name": "Pipa", "look": look() }, "notice": notice },
         ] } }),
@@ -346,6 +347,7 @@ fn an_older_reader_keeps_every_new_reply_at_its_largest() {
         folders(FOLDERS_MAX),
         removed(REMOVED_BOTS_PAGE_MAX),
         notices(REMOVED_BOT_NOTICES_PAGE_MAX),
+        json!({ "type": "folderNoticesRead", "botId": id(), "notices": vec![notice(); FOLDER_NOTICES_MAX] }),
         json!({ "type": "botMade", "botId": id(), "channelId": id(), "folder": path }),
         json!({ "type": "botSettingsRead", "botId": id(), "settings": {
             "folder": path, "acts": value, "publishes": value, "strength": value,
@@ -382,6 +384,7 @@ fn an_older_service_keeps_every_new_command_at_its_largest() {
             "acts": value, "publishes": value, "strength": value,
         }),
         json!({ "type": "noticeBots", "notices": vec![json!({ "botId": id(), "noticeId": id() }); BOTS_MAX] }),
+        json!({ "type": "readFolderNotices", "botId": id() }),
         json!({ "type": "readRemovedBotNotices", "before": id() }),
         json!({ "type": "pauseBot", "botId": id() }),
         json!({ "type": "resumeBot", "botId": id() }),
