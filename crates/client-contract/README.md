@@ -183,7 +183,7 @@ No decoder checks these.
 - Change `since` with each phase, and never the `at` of the run.
 - Keep the ids and the answers of the commands across the change of version, so a `startUpdate` sent again hears `alreadyApplied` and starts nothing.
 - Drop its connections when it loses its updater or finds it again. No event changes the abilities, so a connected client goes on showing the button until it reads another `welcome` and state, or a refusal tells it.
-- Decide whether to bear `startUpdate` and `leaveUpdate` again and again. The contract does not bound them, and the service may refuse with `busy`, after which a client sends the same command again later.
+- Decide whether to bear `startUpdate` and `leaveUpdate` again and again: the contract does not bound them. A service may answer `busy` to `startUpdate`. Never to `leaveUpdate`: after `busy` a client sends the same command again by itself, and a leave that comes back later can find that the change began.
 - Put no path, no address, and no line of a log in the sentences. The bound is only on their length.
 
 One thing no service can close: a stolen device that lets a second one in can dismiss with it the notice of the first. It is so with the notices of folders today. The `run` in `last` still names the first.

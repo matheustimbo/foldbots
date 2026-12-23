@@ -119,15 +119,7 @@
               ],
               "moreChanges": 0
             },
-            "notices": [
-              {
-                "noticeId": "update_notice_1",
-                "clientId": "client_web_1",
-                "deviceName": "Chrome on Linux",
-                "at": "2026-12-28T14:02:00Z",
-                "waiting": 0
-              }
-            ]
+            "notices": []
           }
         }
       }

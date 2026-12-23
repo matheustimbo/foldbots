@@ -63,13 +63,52 @@ fn update() -> Value {
     })
 }
 
-fn commands() -> [Value; 4] {
-    [
-        json!({ "type": "lookForUpdate" }),
-        json!({ "type": "startUpdate", "offerId": id() }),
-        json!({ "type": "leaveUpdate", "runId": id() }),
-        json!({ "type": "dismissUpdateNotice", "noticeId": id() }),
-    ]
+fn recorded_commands(version: u32) -> Vec<Value> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("golden/v{version}"));
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).expect("the fixtures") {
+        let path = entry.expect("a fixture").path();
+        let name = path.file_name().expect("a name").to_string_lossy();
+        if name.starts_with("cmd_") {
+            let text = std::fs::read_to_string(&path).expect("text");
+            let envelope: Value = serde_json::from_str(&text).expect("JSON");
+            found.push(envelope["command"].clone());
+        }
+    }
+    found
+}
+
+/// The recorded commands of every kind the contract has and version 5 had not. The kinds are the schema's,
+/// so one added to version 6 is held to the rules here with nobody writing it down.
+fn commands() -> Vec<Value> {
+    let schema = schema();
+    let kinds = schema["$defs"]["Command"]["anyOf"]
+        .as_array()
+        .expect("the kinds of a command");
+    let kinds: BTreeSet<&str> = kinds
+        .iter()
+        .filter_map(|kind| kind["properties"]["type"]["const"].as_str())
+        .collect();
+    let before = recorded_commands(5);
+    let before: BTreeSet<&str> = before.iter().filter_map(|c| c["type"].as_str()).collect();
+    let mut commands = recorded_commands(6);
+    // One that carries a field no kind has is written back without it.
+    commands.retain(|c| {
+        let read = command(c).expect("a command");
+        serde_json::to_value(read).expect("JSON") == *c
+    });
+    let mut all = Vec::new();
+    for kind in kinds.difference(&before) {
+        let of_it: Vec<Value> = commands
+            .iter()
+            .filter(|c| c["type"] == **kind)
+            .cloned()
+            .collect();
+        assert!(!of_it.is_empty(), "no recorded {kind}");
+        all.extend(of_it);
+    }
+    assert!(!all.is_empty());
+    all
 }
 
 /// The same member under a kind of as many characters that this build does not know, which is what
@@ -215,7 +254,37 @@ fn recorded() -> Vec<(String, Update)> {
 fn every_recorded_update_agrees_with_itself() {
     let all = recorded();
     assert!(all.len() > 50, "{}", all.len());
+    // What a run holds one after another.
+    for pair in all.windows(2) {
+        let [(name, before), (next, after)] = pair else {
+            unreachable!("windows of two")
+        };
+        if name == next && before.phase != after.phase {
+            let (before, after) = (&before.since.0, &after.since.0);
+            assert!(
+                before < after,
+                "{name}: a phase since {after}, after {before}"
+            );
+        }
+    }
     for (name, update) in all {
+        let ends = [
+            update.look.as_ref().map(|look| &look.at),
+            update.last.as_ref().map(|last| &last.at),
+            update.left.as_ref().map(|left| &left.at),
+        ];
+        if let Some(end) = ends.into_iter().flatten().map(|end| &end.0).max() {
+            let since = &update.since.0;
+            assert!(
+                end <= since,
+                "{name}: a phase since {since}, before the end {end}"
+            );
+            // No record is of a service that started again by itself, which would be idle since later.
+            assert!(
+                update.phase != UpdatePhase::Idle || end == since,
+                "{name}: idle since {since}, and nothing ended after {end}"
+            );
+        }
         let under_way = !matches!(update.phase, UpdatePhase::Idle | UpdatePhase::Looking);
         assert_eq!(update.run.is_some(), under_way, "{name}: who began it");
         assert!(
@@ -224,6 +293,12 @@ fn every_recorded_update_agrees_with_itself() {
         );
         if let Some(run) = &update.run {
             assert!(run.at.0 <= update.since.0, "{name}: a phase before its run");
+        }
+        for notice in update.notices.iter() {
+            assert!(
+                notice.at.0 <= update.since.0,
+                "{name}: a run begun in this phase"
+            );
         }
         if let Some(last) = &update.last {
             let failed = matches!(last.result, UpdateResult::Failed | UpdateResult::Unknown(_));
