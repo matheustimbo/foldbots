@@ -20,6 +20,7 @@ use node::{
 use serde_json::{Map, Value, json};
 
 use crate::config::{BotConfig, Config, Launch, ModelCredential, ProviderKind};
+use crate::steps::Steps;
 
 /// The loopback port the jail's entry listens on inside every bot's jail. Each jail has its own
 /// network namespace, so one fixed port serves them all.
@@ -205,29 +206,40 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     credential: Option<Credential>,
     tools: T,
     engine: &E,
+    steps: &Steps,
 ) -> Result<Running, String> {
     let program = folder.join(PROGRAM);
     // A program left by an earlier run goes first: until the registration below, the engine has
     // nothing of this run's to start, and nothing of an earlier one's.
     remove(&program)?;
+    steps.done();
     let settings = settings(bot, engine)?;
     let settings_path = folder.join(SETTINGS);
-    write(folder, SETTINGS, settings.to_string().as_bytes(), 0o600)?;
+    write(
+        folder,
+        SETTINGS,
+        settings.to_string().as_bytes(),
+        0o600,
+        steps,
+    )?;
     // The exit first: the launcher's checks resolve the socket's folder, which the exit makes.
     // Dropped on any failure below, it takes its socket with it.
     let exit = Exit::open(exit_config(bot, config, credential)?, tools)
         .map_err(|e| format!("the exit: {e}"))?;
+    steps.done();
     check(settings_path.clone()).await?;
     write(
         folder,
         PROGRAM,
         wrapper(config.launcher.path(), &settings_path).as_bytes(),
         0o700,
+        steps,
     )?;
     let start = ProviderStart { program };
     if engine.register(&bot.id, &start).await.is_err() {
         return Err("the engine refused to register its provider".into());
     }
+    steps.done();
     Ok(Running {
         id: bot.id.clone(),
         exit,
@@ -402,7 +414,7 @@ pub fn clear(folder: &Path) -> Result<(), String> {
 }
 
 /// A regular file of this user's with one name, not followed through a link.
-fn own_file(path: &Path) -> bool {
+pub(crate) fn own_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| {
         meta.file_type().is_file()
             && meta.nlink() == 1
@@ -411,7 +423,13 @@ fn own_file(path: &Path) -> bool {
 }
 
 /// Writes `name` in `folder` whole, under a new name first, then in its place.
-fn write(folder: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), String> {
+pub(crate) fn write(
+    folder: &Path,
+    name: &str,
+    bytes: &[u8],
+    mode: u32,
+    steps: &Steps,
+) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("cannot write {}: {e}", folder.join(name).display());
     let new = folder.join(format!("{name}.new"));
     remove(&new)?;
@@ -424,10 +442,13 @@ fn write(folder: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), Strin
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(fail)?;
-    std::fs::rename(&new, folder.join(name)).map_err(fail)
+    steps.done();
+    std::fs::rename(&new, folder.join(name)).map_err(fail)?;
+    steps.done();
+    Ok(())
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(crate) fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

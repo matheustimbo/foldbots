@@ -234,9 +234,30 @@ impl Policy {
         self.revision
     }
 
-    /// The bytes the policy was parsed from.
-    pub(crate) fn bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+    /// This policy as `revision`, with `bots` besides its own: each launches nothing, reaches no
+    /// project and has the git mode given with it. Whatever this policy says of one of their
+    /// names, in any letter case, is left out.
+    pub fn joined(&self, revision: u64, bots: &[(BotId, GitMode)]) -> Result<Self, PolicyError> {
+        let mut joined = Self {
+            revision,
+            ..self.clone()
+        };
+        for (id, mode) in bots {
+            let name = id.as_str();
+            if !crate::git::plain_bot_name(name) {
+                return Err(PolicyError::Invalid(format!("bot {name:?} is not a name")));
+            }
+            joined
+                .bots
+                .retain(|held, _| !held.as_str().eq_ignore_ascii_case(name));
+            let policy = BotPolicy {
+                launch_budget: 0,
+                projects: BTreeMap::new(),
+                git: GitRule::of(name, *mode)?,
+            };
+            joined.bots.insert(id.clone(), policy);
+        }
+        Ok(joined)
     }
 
     pub(crate) fn bot(&self, bot: &BotId) -> Option<&BotPolicy> {
@@ -267,6 +288,30 @@ impl Policy {
     pub(crate) fn reaches(&self, bot: &BotId, project: &ProjectId) -> bool {
         self.bot(bot)
             .is_some_and(|p| p.projects.contains_key(project))
+    }
+}
+
+/// The revisions one policy file went through: a change needs a higher one.
+#[derive(Clone, Debug, Default)]
+pub struct Revisions(Option<(u64, Arc<[u8]>)>);
+
+impl Revisions {
+    /// Takes `policy` as the newest, or refuses one older than the newest taken, or changed with
+    /// the same revision.
+    pub fn take(&mut self, policy: &Policy) -> Result<(), PolicyError> {
+        match &self.0 {
+            Some((seen, _)) if policy.revision < *seen => Err(PolicyError::Rollback {
+                offered: policy.revision,
+                seen: *seen,
+            }),
+            Some((seen, bytes)) if policy.revision == *seen && policy.bytes != *bytes => {
+                Err(PolicyError::SameRevision { revision: *seen })
+            }
+            _ => {
+                self.0 = Some((policy.revision, policy.bytes.clone()));
+                Ok(())
+            }
+        }
     }
 }
 
@@ -371,6 +416,56 @@ mod tests {
         }
         assert!(bots(&["Green", "blue"]).is_ok());
         assert!(bots(&["green", "green-1"]).is_ok());
+    }
+
+    #[test]
+    fn a_joined_bot_has_its_rule_alone_whatever_the_file_says_of_its_name() {
+        let file = parse(
+            r#"{"format":1,"revision":3,"bots":{
+                "green":{"launch_budget":2,"projects":{"p":["read"]}},
+                "Pipa":{"launch_budget":9,"projects":{"p":["read","launch"]},
+                        "git":{"mode":"own_branches"}}}}"#,
+        )
+        .expect("valid");
+        let rules = [
+            (BotId::new("pipa"), GitMode::ApprovePush),
+            (BotId::new("solo"), GitMode::OwnBranches),
+        ];
+        let joined = file.joined(41, &rules).expect("joins");
+        assert_eq!((file.revision(), joined.revision()), (3, 41));
+        let pipa = joined.bot(&BotId::new("pipa")).expect("pipa");
+        assert_eq!((pipa.launch_budget, pipa.projects.len()), (0, 0));
+        assert!(matches!(pipa.git, GitRule::ApprovePush { .. }));
+        assert!(joined.bot(&BotId::new("Pipa")).is_none());
+        assert_eq!(joined.publishing_alone(), [&BotId::new("solo")]);
+        let green = joined.bot(&BotId::new("green")).expect("green");
+        assert_eq!((green.launch_budget, green.projects.len()), (2, 1));
+        assert!(
+            file.joined(1, &[(BotId::new("../x"), GitMode::Approve)])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn revisions_take_a_newer_file_and_never_an_older_or_a_changed_one() {
+        let of = |revision: u64, budget: u32| {
+            parse(&format!(
+                r#"{{"format":1,"revision":{revision},"bots":{{"g":{{"launch_budget":{budget},"projects":{{}}}}}}}}"#
+            ))
+            .expect("valid")
+        };
+        let mut seen = Revisions::default();
+        for (revision, budget, taken) in [
+            (5, 1, true),
+            (5, 1, true),
+            (5, 2, false),
+            (4, 1, false),
+            (6, 2, true),
+            (5, 1, false),
+        ] {
+            let found = seen.take(&of(revision, budget));
+            assert_eq!(found.is_ok(), taken, "{revision} {budget}: {found:?}");
+        }
     }
 
     /// Reads in a thread, so a read that blocks fails the test instead of hanging it.

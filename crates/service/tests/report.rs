@@ -12,6 +12,7 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+use broker::{EngineError, EngineVersion};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 use support::*;
@@ -33,6 +34,28 @@ impl Drop for Service {
 }
 
 impl Service {
+    /// This binary again, as the service of `lab`'s configuration in the test `name`, and the lines
+    /// it says.
+    fn of(lab: &Lab, name: &str) -> (Service, Receiver<String>) {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env_clear()
+            .env(CONFIG, lab.root.join("node.json"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        let (say, lines) = channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines().map_while(Result::ok) {
+                let _ = say.send(line);
+            }
+        });
+        (Service(child), lines)
+    }
+
     fn signal(&self, signal: Signal) {
         kill_process(Pid::from_child(&self.0), signal).unwrap();
     }
@@ -76,28 +99,10 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
 
     let lab = Lab::new();
     lab.config(&lab.file(vec![lab.bot("a"), lab.bot("b")], "http://127.0.0.1:9"));
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup",
-            "--nocapture",
-        ])
-        .env_clear()
-        .env(CONFIG, lab.root.join("node.json"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let stderr = BufReader::new(child.stderr.take().unwrap());
-    let mut service = Service(child);
-    let (say, lines) = channel();
-    std::thread::spawn(move || {
-        for line in stderr.lines().map_while(Result::ok) {
-            let _ = say.send(line);
-        }
-    });
-
+    let (mut service, lines) = Service::of(
+        &lab,
+        "the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup",
+    );
     let start = until(&lines, "ready");
     assert!(
         start
@@ -134,4 +139,75 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
     service.signal(Signal::TERM);
     until(&lines, "stopped");
     assert!(service.0.wait().unwrap().success());
+}
+
+/// With the `app` section a node with no bot stays up, takes a reload and stops when told. Without
+/// it, it ends at once.
+#[test]
+fn a_node_with_no_bot_stays_up_only_when_it_may_be_given_one() {
+    const NAME: &str = "a_node_with_no_bot_stays_up_only_when_it_may_be_given_one";
+    if let Some(path) = std::env::var_os(CONFIG) {
+        let code = service::run(&PathBuf::from(path), |engine, _, _| async move {
+            let version = match engine.as_str() {
+                Some("incompatible") => Some(Ok(EngineVersion::Incompatible {
+                    version: "0.0.1".into(),
+                    why: "it is too old".into(),
+                })),
+                Some("silent") => Some(Err(EngineError)),
+                _ => None,
+            };
+            let engine = LabEngine {
+                version,
+                ..LabEngine::default()
+            };
+            Ok((engine, Vec::new()))
+        });
+        std::process::exit(i32::from(code != ExitCode::SUCCESS));
+    }
+
+    let lab = Lab::new();
+    let mut file = lab.file(Vec::new(), "http://127.0.0.1:9");
+    lab.config(&file);
+    let (mut service, lines) = Service::of(&lab, NAME);
+    until(&lines, "no bot runs");
+    assert_eq!(service.0.wait().unwrap().code(), Some(1));
+
+    private(&lab.root.join("fb"));
+    std::fs::create_dir_all(lab.root.join("owner")).unwrap();
+    let mut launch = lab.bot("mould")["launch"].clone();
+    for field in ["project", "private", "state"] {
+        launch.as_object_mut().unwrap().remove(field);
+    }
+    file["app"] = json!({
+        "home": lab.root.join("fb"),
+        "models": {"strongest": "one", "fastest": "two"},
+        "bot": {"provider": "claude-code", "launch": launch},
+    });
+    lab.config(&file);
+    let (mut service, lines) = Service::of(&lab, NAME);
+    let start = until(&lines, "ready");
+    let waits = "foldbots-node: no bot runs: waiting for one from the app";
+    assert!(start.iter().any(|l| l == waits), "{start:#?}");
+    lab.policy(2, &["a"]);
+    service.signal(Signal::HUP);
+    until(&lines, "policy revision 2 loaded");
+    assert!(service.0.try_wait().unwrap().is_none());
+    service.signal(Signal::TERM);
+    until(&lines, "stopped");
+    assert!(service.0.wait().unwrap().success());
+
+    // Where no bot can start before the node does again, it waits for none.
+    for (engine, says) in [
+        ("incompatible", "it is too old"),
+        ("silent", "cannot be read"),
+    ] {
+        file["engine"] = json!(engine);
+        lab.config(&file);
+        let (service, lines) = Service::of(&lab, NAME);
+        let start = until(&lines, "ready");
+        let line = start.iter().find(|l| l.contains("no bot runs"));
+        let line = line.unwrap_or_else(|| panic!("{start:#?}"));
+        assert!(line.contains(says) && !line.contains("waiting"), "{line}");
+        drop(service);
+    }
 }
