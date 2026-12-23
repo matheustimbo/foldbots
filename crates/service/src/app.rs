@@ -29,9 +29,13 @@
 //!
 //! The folder a bot works in is one [`crate::folders`] lets it have, judged each time the bot starts. For
 //! that the node must know where the hidden files of the home lead, and finding out may take long. The
-//! file's bots never wait for it. A bot from the app that is for good does, and [`Node::go_on`] brings it
-//! up when it is known, or tries again later when it could not be. A folder the node made for a bot goes
-//! when its making is taken back, if it is empty.
+//! file's bots never wait for it. A bot from the app does, and comes up by itself when it is known; a look
+//! that failed is made again later. So does a bot whose start was cut by the limit of a step. Each is
+//! started beside the node, one at a time, which meanwhile answers whatever it is asked
+//! ([`Node::go_on`]). It is started once, and has as long for it as at a start of the node
+//! ([`App::up_within`]); one that then does not run is refused, as there.
+//!
+//! A folder the node made for a bot goes when its making is taken back, if it is empty.
 
 use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
@@ -60,9 +64,6 @@ const ENGINE_SETTLES: Duration = Duration::from_secs(25);
 
 /// How long the node goes on with a removal before it lets something else be asked.
 const GO_ON_FOR: Duration = Duration::from_secs(5);
-
-/// How long a start gives each bot from the app: as long as it takes, for nothing else is asked yet.
-const AT_START: Duration = Duration::from_secs(3600);
 
 /// The most places the service that asks for bots may say are its own, all its questions together.
 const TOLD_MAX: usize = 4 * FORBIDDEN_MAX;
@@ -252,6 +253,46 @@ pub(crate) struct AppBots {
     /// Those a start brings up, in this order: the ones that were for good first, so none loses its
     /// folder to one that was not.
     to_start: Vec<String>,
+    /// The bot that comes up beside the node, one at a time.
+    coming: Option<Coming>,
+}
+
+/// A bot that waited and is being started, on a task of its own. Dropped, the start ends where it is, as
+/// at a kill.
+struct Coming {
+    bot: String,
+    task: JoinHandle<Started>,
+    /// How it ended, once somebody waited for that.
+    ended: Option<Started>,
+}
+
+/// How a start ended that nobody waits for.
+type Started = Result<bot::Running, Down>;
+
+/// A start that did not bring its bot up, and left the engine nothing of it to start.
+struct Down {
+    no: No,
+    /// What came of a registration it had, when there is something to say.
+    left: Option<String>,
+}
+
+impl Coming {
+    /// Waits until the start has ended. Dropped before, it is as if nobody had waited.
+    async fn end(&mut self) {
+        if self.ended.is_none() {
+            let ended = (&mut self.task).await;
+            self.ended = Some(ended.unwrap_or_else(|e| {
+                let no = No::NotStarted(format!("its start ended by itself: {e}"));
+                Err(Down { no, left: None })
+            }));
+        }
+    }
+}
+
+impl Drop for Coming {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// What a removal ends with, and the lock that let no session start meanwhile.
@@ -267,7 +308,8 @@ struct Known {
     names: Vec<PathBuf>,
     /// Why it does not run, when it does not.
     why: No,
-    /// It is to run, and waits until it is known where the home's hidden files lead.
+    /// It is to run and does not yet: it waits until it is known where the home's hidden files lead, or
+    /// for its turn to be started beside the node, or that start goes on.
     waits: bool,
     /// The engine may take its registration until then, though nothing waits for it.
     unsettled: Option<Instant>,
@@ -428,6 +470,7 @@ impl AppBots {
             told: None,
             went_on_with: String::new(),
             to_start: Vec::new(),
+            coming: None,
         };
         for id in order {
             let claim = bots.claim(config, &id);
@@ -463,6 +506,11 @@ impl AppBots {
         let claimed = self.known.values().filter_map(|known| known.claim.as_ref());
         let taken = claimed.map(|claim| claim.folder().to_owned()).collect();
         self.links.but(config.written_by_bots(self.app(), taken))
+    }
+
+    /// Whether `bot` is being started beside the node.
+    fn comes(&self, bot: &str) -> bool {
+        self.coming.as_ref().is_some_and(|coming| coming.bot == bot)
     }
 
     /// The bots a start brings up.
@@ -876,6 +924,8 @@ impl<E: Engine + Provision> Node<E> {
             // One that runs no more may have been cut before the engine let it go.
             let ran = self.runs(&bot);
             let known = self.app.as_ref().and_then(|app| app.known.get(&bot));
+            let waited = known.is_some_and(|known| known.waits);
+            // What keeps another one down is as true as before.
             let before = known.map(|known| known.why.clone());
             // Its exit closes and its program goes before the engine is asked, so with no time left too.
             let done = by(limit.end, self.take_down(&bot)).await;
@@ -885,9 +935,11 @@ impl<E: Engine + Provision> Node<E> {
             });
             if ran {
                 self.say(format!("bot {bot}, from the app, runs no more: {no}"));
+            } else if waited {
+                self.say(format!("bot {bot}, from the app, does not come up: {no}"));
             }
             if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(&bot)) {
-                known.why = before.filter(|_| !ran).unwrap_or(no);
+                known.why = before.filter(|_| !ran && !waited).unwrap_or(no);
             }
             first = first.and(done);
         }
@@ -1089,8 +1141,8 @@ impl<E: Engine + Provision> Node<E> {
         self.away(bot, SESSION_WAIT, limit).await
     }
 
-    /// Goes on for a little while with what waits: the bots that are to come up, and one removal that was
-    /// cut short, another each time.
+    /// Goes on for a little while with what waits: the bots that are to come up, each started beside the
+    /// node, and one removal that was cut short, another each time.
     pub async fn go_on(&mut self) {
         self.bring_up_waiting().await;
         let Some(app) = &mut self.app else { return };
@@ -1165,7 +1217,9 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Brings `bot` to what its record says now: its rule when it runs, itself when it does not.
     async fn settle(&mut self, bot: &str, limit: Limit) {
-        let done = if self.runs(bot) {
+        // One that is coming up has the places and the program its record says already.
+        let up = self.runs(bot) || self.app.as_ref().is_some_and(|app| app.comes(bot));
+        let done = if up {
             let mode = self.app.as_ref().and_then(|app| app.mode(bot));
             self.joint.set(&self.broker, &BotId::new(bot), mode)
         } else {
@@ -1174,12 +1228,23 @@ impl<E: Engine + Provision> Node<E> {
             up.map_err(|no| no.to_string())
         };
         // `bring_up` kept why. A rule that passed `may_publish` never makes the policy refused.
-        debug_assert!(done.is_ok() || !self.runs(bot), "{done:?}");
+        debug_assert!(done.is_ok() || !up, "{done:?}");
     }
 
     /// Starts `bot` as its record says, and remembers why when it does not start. While it is not known
-    /// where the home's hidden files lead it waits, and [`Node::go_on`] brings it up.
+    /// where the home's hidden files lead it waits, and so does one whose start is cut: [`Node::go_on`]
+    /// brings them up. One that is being started already is waited for.
     async fn bring_up(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
+        if let Some(coming) = self.app.as_mut().and_then(|app| app.coming.as_mut())
+            && coming.bot == bot
+        {
+            let ended = async {
+                coming.end().await;
+                Ok(())
+            };
+            by(limit.work, ended).await?;
+            return self.take_in().map_or(Ok(()), |(_, up)| up);
+        }
         let looked = self
             .look(limit.work)
             .await
@@ -1188,17 +1253,12 @@ impl<E: Engine + Provision> Node<E> {
             self.waits(bot, &no);
             return Err(no);
         }
-        self.bring_up_judged(bot, room, limit).await
-    }
-
-    /// [`Node::bring_up`] by what the last look found.
-    async fn bring_up_judged(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
         let started = self.started_by(bot, room, limit).await;
         if started.is_ok() {
             self.refused.retain(|refusal| refusal.bot != bot);
         }
         if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot)) {
-            known.waits = false;
+            known.waits = matches!(started, Err(No::TooLong(_)));
             if let Err(no) = &started {
                 known.why = no.clone();
             }
@@ -1235,7 +1295,8 @@ impl<E: Engine + Provision> Node<E> {
                 all[up..].iter().for_each(|bot| self.holds_back(bot, &no));
                 return self.say_who_waits(&no);
             }
-            self.come_up(bot, room, Limit::within(AT_START)).await;
+            let started = self.start_of(bot, room).await;
+            let _ = self.arrived(bot, started);
         }
     }
 
@@ -1263,24 +1324,89 @@ impl<E: Engine + Provision> Node<E> {
         });
     }
 
-    /// Brings `bot` up as a start does, by what the last look found: refused, it is told, and nothing of
-    /// it is left to start.
-    async fn come_up(&mut self, bot: &str, room: Room, limit: Limit) {
-        let Err(no) = self.bring_up_judged(bot, room, limit).await else {
-            return;
+    /// The start of `bot` as a start of the node makes it, by what the last look found. It needs nothing of
+    /// the node from here on, and ends by [`App::up_within`]. One that fails leaves the engine nothing of the
+    /// bot to start.
+    fn start_of(
+        &mut self,
+        bot: &str,
+        room: Room,
+    ) -> impl Future<Output = Started> + Send + 'static + use<E> {
+        let within = self.app.as_ref().map(|app| app.app().up_within);
+        let start = self.starts(bot, room);
+        // Under a name the file has, what is in `run` is the file's bot's.
+        let own = !self.config.names(bot);
+        let (config, engine, bot) = (self.config.clone(), self.engine.clone(), bot.to_owned());
+        async move {
+            let started = match start {
+                Ok(start) => by(Instant::now() + within.unwrap_or_default(), start).await,
+                Err(no) => Err(no),
+            };
+            let no = match started {
+                Ok(running) => return Ok(running),
+                Err(no) => no,
+            };
+            let left = match own {
+                true => {
+                    let left = crate::withdraw_one(config.run.path(), &bot, engine.as_ref());
+                    let left = tokio::time::timeout(ENGINE_SETTLES, left).await;
+                    left.unwrap_or_else(|_| Some(crate::MAY_STAY_REGISTERED.into()))
+                }
+                false => None,
+            };
+            Err(Down { no, left })
+        }
+    }
+
+    /// Takes in how the start of `bot` ended: it runs, or it is refused, and told so.
+    fn arrived(&mut self, bot: &str, started: Started) -> Result<(), No> {
+        let known = self.app.as_mut().and_then(|app| app.known.get_mut(bot));
+        let Down { no, left } = match started {
+            Ok(running) => {
+                if let Some(known) = known {
+                    known.waits = false;
+                }
+                self.refused.retain(|refusal| refusal.bot != bot);
+                self.running.push(running);
+                return Ok(());
+            }
+            Err(down) => down,
         };
         let mut reason = no.to_string();
-        // Under a name the file has, what is in `run` is the file's bot's.
-        if !self.config.names(bot) {
-            let left = crate::withdraw_one(self.config.run.path(), bot, self.engine.as_ref()).await;
-            reason.extend(left.map(|left| format!("; {left}")));
-        }
-        if let Some(known) = self.app.as_mut().and_then(|app| app.known.get_mut(bot))
-            && matches!(known.why, No::NotStarted(_))
-        {
-            known.why = No::NotStarted(reason.clone());
+        reason.extend(left.map(|left| format!("; {left}")));
+        let cut = matches!(no, No::TooLong(_));
+        let why = match no {
+            // It had its time, and nothing starts it again by itself.
+            No::NotStarted(_) | No::TooLong(_) => No::NotStarted(reason.clone()),
+            no => no,
+        };
+        if let Some(known) = known {
+            known.waits = false;
+            known.why = why.clone();
+            if cut {
+                known.unsettled = Some(Instant::now() + ENGINE_SETTLES);
+            }
         }
         self.refuse(bot, reason);
+        Err(why)
+    }
+
+    /// Takes in the start beside the node, if it ended while somebody waited for it.
+    fn take_in(&mut self) -> Option<(String, Result<(), No>)> {
+        let coming = &mut self.app.as_mut()?.coming;
+        let ended = coming.as_mut()?.ended.take()?;
+        let bot = std::mem::take(&mut coming.take()?.bot);
+        let up = self.arrived(&bot, ended);
+        Some((bot, up))
+    }
+
+    /// Ends when a start that went on beside the node has ended, for [`Node::go_on`] to take in. Never
+    /// while there is none. Dropped before, nothing is lost.
+    pub async fn arrival(&mut self) {
+        match self.app.as_mut().and_then(|app| app.coming.as_mut()) {
+            Some(coming) => coming.end().await,
+            None => std::future::pending().await,
+        }
     }
 
     fn refuse(&mut self, bot: &str, reason: String) {
@@ -1289,14 +1415,23 @@ impl<E: Engine + Provision> Node<E> {
         self.refused.push(refusal);
     }
 
-    /// Brings up, for a little while, the bots that wait, once it is known where the home's hidden files
-    /// lead. It waits for no look.
+    /// Starts the next bot that waits beside the node, once it is known where the home's hidden files lead
+    /// and the one before it has ended. It waits for neither.
     async fn bring_up_waiting(&mut self) {
         let Some(app) = &mut self.app else { return };
-        let waiting = app.waiting();
-        if waiting.is_empty() {
-            return;
+        if let Some(coming) = &mut app.coming {
+            if coming.ended.is_none() && !coming.task.is_finished() {
+                return;
+            }
+            coming.end().await;
+            if let Some((bot, up)) = self.take_in() {
+                self.say_how(&bot, up.is_ok());
+            }
         }
+        let Some(app) = &mut self.app else { return };
+        let Some(bot) = app.waiting().into_iter().next() else {
+            return;
+        };
         let Some(found) = app.links(&self.config).ready() else {
             return self.say_who_waits(&late());
         };
@@ -1304,26 +1439,35 @@ impl<E: Engine + Provision> Node<E> {
         if let Err(no) = self.knows_links() {
             return self.say_who_waits(&no);
         }
-        let until = Instant::now() + GO_ON_FOR;
-        for bot in waiting {
-            if Instant::now() > until {
-                return;
-            }
-            self.come_up(&bot, Room::now(fds::room().left), Limit::start())
-                .await;
-            let socket = self.running.iter().find(|r| r.id.as_str() == bot);
-            if let Some(running) = socket {
-                let at = running.exit.socket().display().to_string();
-                self.say(format!("bot {bot}: serving at {at}"));
-            } else if let Some(no) = self.refused.iter().find(|r| r.bot == bot) {
-                self.say(format!("bot {bot}: refused: {}", no.reason));
-            }
+        let start = self.start_of(&bot, Room::now(fds::room().left));
+        let Some(app) = &mut self.app else { return };
+        if let Some(known) = app.known.get_mut(&bot) {
+            known.why = No::TooLong("the node still starts it".into());
         }
+        app.coming = Some(Coming {
+            bot,
+            task: tokio::spawn(start),
+            ended: None,
+        });
     }
 
-    /// [`Node::started`] by `limit`.
+    /// Says how the start of `bot` that went on beside the node ended.
+    fn say_how(&mut self, bot: &str, up: bool) {
+        let running = self.running.iter().find(|r| up && r.id.as_str() == bot);
+        let line = match (running, self.refused.last()) {
+            (Some(running), _) => {
+                format!("bot {bot}: serving at {}", running.exit.socket().display())
+            }
+            (None, Some(no)) => format!("bot {}: refused: {}", no.bot, no.reason),
+            (None, None) => return,
+        };
+        self.say(line);
+    }
+
+    /// Starts `bot` by `limit`.
     async fn started_by(&mut self, bot: &str, room: Room, limit: Limit) -> Result<(), No> {
-        let started = by(limit.work, self.started(bot, room)).await;
+        let start = self.starts(bot, room)?;
+        let started = by(limit.work, start).await;
         if matches!(started, Err(No::TooLong(_))) {
             // Its exit closed with the step. Without its program the engine has nothing to start, and
             // it may still take the registration nobody waits for.
@@ -1332,58 +1476,59 @@ impl<E: Engine + Provision> Node<E> {
             }
             let _ = by(limit.end, self.take_down(bot)).await;
         }
-        started
+        self.running.push(started?);
+        Ok(())
     }
 
-    async fn started(&mut self, bot: &str, mut room: Room) -> Result<(), No> {
+    /// The start of `bot`, judged here. It needs nothing of the node from here on. Dropped before it
+    /// ends, it leaves what a kill there would.
+    fn starts(
+        &mut self,
+        bot: &str,
+        mut room: Room,
+    ) -> Result<impl Future<Output = Result<bot::Running, No>> + Send + 'static + use<E>, No> {
         let app = self.app.as_mut().ok_or(No::NoApp)?;
-        let config = app.judged(&self.config, bot)?;
+        let made = app.made(bot);
+        let bot = app.judged(&self.config, bot)?;
         if let Some(why) = &self.no_engine {
             return Err(No::NotStarted(why.clone()));
         }
-        // Each bot that runs may still take its worst case of what is there now.
+        // Each bot that runs, or is coming up, may still take its worst case of what is there now.
         let share = crate::per_bot(self.engine.as_ref());
-        if !(0..=self.running.len()).all(|_| room.take(share)) {
+        let others = self.running.len() + usize::from(app.coming.is_some());
+        if !(0..=others).all(|_| room.take(share)) {
             return Err(No::Full(room.lacks(share)));
         }
-        let run = self.config.run.path();
-        let listed =
-            self.engine.registered().await.map_err(|_| {
+        self.joint
+            .set(&self.broker, &bot.id, app.mode(bot.id.as_str()))
+            .map_err(No::Refused)?;
+        let steps = app.app().steps.clone();
+        let (config, engine) = (self.config.clone(), self.engine.clone());
+        let (credential, broker) = (self.credential.clone(), self.broker.clone());
+        Ok(async move {
+            let run = config.run.path();
+            let listed = engine.registered().await.map_err(|_| {
                 No::NotStarted("the engine's registrations cannot be listed".into())
             })?;
-        if let Some(why) = another_program(run, &listed, &config.id) {
-            return Err(No::NotStarted(why));
-        }
-        let folder = bot::folder(run, bot).map_err(No::NotStarted)?;
-        app.app().steps.done();
-        self.joint
-            .set(&self.broker, &config.id, app.mode(bot))
-            .map_err(No::Refused)?;
-        let started = bot::start(
-            &config,
-            &folder,
-            &self.config,
-            self.credential.clone(),
-            self.broker.clone(),
-            self.engine.as_ref(),
-            &app.app().steps,
-        )
-        .await;
-        match started {
-            Ok(running) => {
-                self.running.push(running);
-                Ok(())
+            if let Some(why) = another_program(run, &listed, &bot.id) {
+                return Err(No::NotStarted(why));
             }
-            Err(failed) => {
-                let engine = self.engine.as_ref();
-                let why = crate::undo(run, &config, &folder, engine, failed.why).await;
-                // What the launcher looks at that differs from bot to bot is the owner's folder.
-                Err(match failed.checked && !app.made(bot) {
-                    true => No::Folder(Unfit::cannot_work(why)),
-                    false => No::NotStarted(why),
-                })
+            let folder = bot::folder(run, bot.id.as_str()).map_err(No::NotStarted)?;
+            steps.done();
+            let engine = engine.as_ref();
+            let started = bot::start(&bot, &folder, &config, credential, broker, engine, &steps);
+            match started.await {
+                Ok(running) => Ok(running),
+                Err(failed) => {
+                    let why = crate::undo(run, &bot, &folder, engine, failed.why).await;
+                    // What the launcher looks at that differs from bot to bot is the owner's folder.
+                    Err(match failed.checked && !made {
+                        true => No::Folder(Unfit::cannot_work(why)),
+                        false => No::NotStarted(why),
+                    })
+                }
             }
-        }
+        })
     }
 
     /// Ends `bot`'s work and leaves the engine nothing of it to start.
@@ -1393,6 +1538,16 @@ impl<E: Engine + Provision> Node<E> {
         };
         let steps = app.app().steps.clone();
         self.running.retain(|running| running.id.as_str() != bot);
+        if let Some(mut coming) = app.coming.take_if(|coming| coming.bot == bot) {
+            coming.task.abort();
+            // Once it is gone nothing writes a program again. The engine may still take a registration.
+            if coming.ended.is_none()
+                && (&mut coming.task).await.is_err()
+                && let Some(known) = app.known.get_mut(bot)
+            {
+                known.unsettled = Some(Instant::now() + ENGINE_SETTLES);
+            }
+        }
         if let Some(known) = app.known.get_mut(bot) {
             known.why = No::Stopped;
             known.waits = false;

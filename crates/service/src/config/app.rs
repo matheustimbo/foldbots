@@ -100,6 +100,9 @@ pub struct App {
     pub looks: Looks,
     /// How long a step may take that is asked for with no limit of its own.
     pub within: Duration,
+    /// How long a bot may take to come up at a start of the node, or once it waited. As long as it takes:
+    /// nothing else waits for it.
+    pub up_within: Duration,
     /// The owner's home.
     owner: PathBuf,
     never: Vec<PathBuf>,
@@ -259,6 +262,7 @@ impl App {
             steps: Steps::default(),
             looks: Looks::default(),
             within: node_protocol::ANSWER_WITHIN,
+            up_within: Duration::from_secs(3600),
             owner: read.launch.home.canonicalize().unwrap_or(read.launch.home),
             never: file.never,
             mould,

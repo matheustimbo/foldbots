@@ -222,7 +222,7 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How often [`run`] looks for what the launcher refused.
 const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 
-/// How often [`run`] goes on with a removal that was cut short.
+/// How often [`run`] goes on with what waits ([`Node::go_on`]).
 const GO_ON_EVERY: Duration = Duration::from_secs(10);
 
 /// How many kinds of refused request [`run`] reports per bot when it stops.
@@ -339,7 +339,7 @@ impl Room {
 
 /// A running node. Dropping it closes every exit and removes every socket.
 pub struct Node<E: Engine> {
-    config: Config,
+    config: Arc<Config>,
     engine: Arc<E>,
     credential: Option<Credential>,
     /// Why no bot runs with this engine, if none does.
@@ -552,7 +552,7 @@ impl<E: Engine + Provision> Node<E> {
         let folders = from_app.iter().map(|bot| run.join(bot));
         partial.folders.extend(folders);
         let mut node = Node {
-            config,
+            config: Arc::new(config),
             engine,
             credential,
             no_engine,
@@ -706,6 +706,9 @@ async fn undo<E: Provision>(
 const WITHDRAWN: &str = "its registration from an earlier run is withdrawn";
 const STAYS_REGISTERED: &str = "the engine refused to withdraw its registration from an earlier run: it \
                                 may still start this bot's provider";
+
+const MAY_STAY_REGISTERED: &str =
+    "the engine does not say what it holds, so it may still be registered";
 
 /// Removes the service's files for every bot folder in `run` but `keep`'s, and withdraws every
 /// registration of `listed` that is provably this node's, but `keep`'s. Returns the bots gone
@@ -994,7 +997,12 @@ where
                         () = answered(&mut node, door.as_ref(), asked, say) => {}
                     }
                 }
-                _ = go_on.tick() => {
+                () = async {
+                    tokio::select! {
+                        _ = go_on.tick() => {}
+                        () = node.arrival() => {}
+                    }
+                } => {
                     tokio::select! {
                         _ = term.recv() => break,
                         _ = int.recv() => break,

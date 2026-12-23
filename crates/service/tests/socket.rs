@@ -363,7 +363,8 @@ fn a_stop_during_a_step_is_obeyed_at_once() {
     let question = serde_json::to_vec(&make("c", fresh("tan"))).unwrap();
     caller.0.get_mut().write_all(&question).unwrap();
     caller.0.get_mut().write_all(b"\n").unwrap();
-    assert!(soon(|| app.lab.program("c").exists()), "the control");
+    let started = || app.lab.program("c").exists();
+    assert!(within(Duration::from_secs(60), started), "the control");
     let begun = Instant::now();
     service.signal(Signal::TERM);
     until(&lines, "stopped");

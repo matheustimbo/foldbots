@@ -112,9 +112,10 @@
 //! 9. **A folder that was listed as [`Free`](FolderIs::Free) may be refused at `make`**, with `notAllowed`:
 //!    a list does not look inside the folders it shows, and `make` does, for a copy of a home. The refusal
 //!    is shown to the owner as any other, on the folder they chose.
-//! 10. **A bot whose `stands` is `tooLong` or `notStarted` may come up by itself**, as after a start of the
-//!     node that did not know yet where the owner's settings are linked from. It is `Kept`, and nothing is
-//!     asked for it.
+//! 10. **A bot whose `stands` is `tooLong` comes up by itself, or `stands` becomes why it does not**: the
+//!     node did not know yet where the owner's settings are linked from, or was cut while it started the
+//!     bot. One whose `stands` is `notStarted` may come up too, when the node could not find that out: it
+//!     tries again in a while. Such a bot is `held`, `kept` or `changing`, and nothing is asked for it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,8 +272,8 @@ pub struct Standing {
     /// Absent when the node cannot read its record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recorded: Option<Recorded>,
-    /// Why it does not run. Absent when it does. With [`No::TooLong`] the node still finds out whether it
-    /// may, and starts it by itself.
+    /// Why it does not run. Absent when it does. With [`No::TooLong`] the node goes on with it by itself:
+    /// the bot comes up, or this becomes why it does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands: Option<No>,
 }

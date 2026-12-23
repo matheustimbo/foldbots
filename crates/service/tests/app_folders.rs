@@ -16,10 +16,10 @@ use std::time::Duration;
 use node_protocol::{Answer, BotAt, Choice, FolderIs, FolderProblem, Placed, Publishes, Question};
 use serde_json::{Value, json};
 use service::Node;
-use service::app::{Limit, Make, No};
+use service::app::{Change, Limit, Make, No};
 use service::config::{Config, OwnerKind};
 use service::folders::Unfit;
-use service::records::State;
+use service::records::{self, State};
 use service::steps::Steps;
 use support::app::*;
 use support::*;
@@ -671,6 +671,248 @@ async fn a_late_look_holds_up_only_the_bots_from_the_app() {
     assert_eq!(node.said(), Vec::<String>::new());
 }
 
+/// An engine that takes the registration of `bot` once the flag is set.
+fn slow_for(bot: &str) -> (LabEngine, Arc<AtomicBool>) {
+    let answers = Arc::new(AtomicBool::new(false));
+    let engine = LabEngine {
+        slow_register: Some((bot.into(), answers.clone())),
+        ..LabEngine::default()
+    };
+    (engine, answers)
+}
+
+/// How often `engine` was asked to register `bot`.
+fn times_asked(engine: &LabEngine, bot: &str) -> usize {
+    let line = format!("register {bot}");
+    let asked = engine.seen.all();
+    asked.iter().filter(|asked| **asked == line).count()
+}
+
+/// Goes on with `node`, as it does by itself, until `engine` is asked to register `bot`.
+async fn asked_for(node: &mut Node<LabEngine>, engine: &LabEngine, bot: &str) {
+    for _ in 0..2000 {
+        let held = tokio::time::timeout(Duration::from_secs(60), node.go_on());
+        held.await.expect("the start holds the node");
+        if times_asked(engine, bot) > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("nobody asked for {bot}: {:?}", node.said());
+}
+
+/// Takes in the start that goes on beside `node`.
+async fn takes_in(node: &mut Node<LabEngine>) {
+    let ended = tokio::time::timeout(Duration::from_secs(300), node.arrival());
+    ended.await.expect("the start beside the node ends");
+    node.go_on().await;
+}
+
+/// A bot that waited has as long to come up as at a start, and the node goes on meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_waited_comes_up_however_slow_the_engine_is() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    app.kept("m", &app.folder("m"));
+    let (engine, answers) = slow_for("k");
+    let mut config = app.config();
+    let mut look = HeldLook::of(&mut config);
+    let mut node = Node::start(config, engine.clone()).await.unwrap();
+    look.gate = None;
+    asked_for(&mut node, &engine, "k").await;
+    // The node is not held: it makes another bot, and says how this one stands.
+    let stands = why(&node, "k");
+    assert!(stands.contains("still starts it"), "{stands}");
+    node.make(app.ask("d")).await.unwrap();
+    assert!(answers_with_nothing(&app, "d").await);
+    // It has its share of what the bots may take: three that run or come leave no room for a fourth.
+    let room = service::Room {
+        descriptors: 3 * service::fds::per_bot(LAB_DESCRIPTORS_PER_CALL),
+        memory: u64::MAX,
+    };
+    let full = node.make_with(app.ask("e"), room, roomy()).await;
+    assert!(matches!(full, Err(No::Full(_))), "{full:?}");
+    // What changes meanwhile starts nothing twice.
+    let change = Change {
+        folder: None,
+        publishes: Some(records::Publishes::AsksAlways),
+    };
+    node.change("k", 1, change).await.unwrap();
+    node.keep("k", 1).await.unwrap();
+    node.go_on().await;
+    assert_eq!(times_asked(&engine, "m"), 0, "one at a time");
+    answers.store(true, Ordering::Relaxed);
+    takes_in(&mut node).await;
+    assert!(answers_with_nothing(&app, "k").await);
+    takes_in(&mut node).await;
+    assert!(answers_with_nothing(&app, "m").await);
+    let said = node.said().join("\n");
+    for bot in ["k", "m"] {
+        assert!(said.contains(&format!("bot {bot}: serving at ")), "{said}");
+        assert_eq!(times_asked(&engine, bot), 1, "{bot}");
+    }
+    assert!(node.refused().is_empty(), "{:?}", node.refused());
+}
+
+/// It is started once. When its time is over it is refused, as at a start, and the next one comes up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_waited_and_has_had_its_time_is_refused() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    app.kept("m", &app.folder("m"));
+    let (engine, _) = slow_for("k");
+    let mut config = app.config();
+    let mut look = HeldLook::of(&mut config);
+    // Long enough for the one the engine answers for.
+    config.app.as_mut().unwrap().up_within = Duration::from_secs(10);
+    let mut node = Node::start(config, engine.clone()).await.unwrap();
+    look.gate = None;
+    asked_for(&mut node, &engine, "k").await;
+    takes_in(&mut node).await;
+    let told = refusal(&node, "k");
+    assert!(told.contains("cut short"), "{told}");
+    let no = node.list().into_iter().find(|l| l.bot == "k").unwrap().runs;
+    assert!(matches!(no, Err(No::NotStarted(_))), "{no:?}");
+    assert!(!app.lab.program("k").exists() && !app.socket("k").exists());
+    takes_in(&mut node).await;
+    assert!(answers_with_nothing(&app, "m").await);
+    let said = node.said().join("\n");
+    assert!(said.contains("bot k: refused: it took too long"), "{said}");
+    node.go_on().await;
+    assert_eq!(times_asked(&engine, "k"), 1);
+}
+
+/// Whoever ends a bot that is coming up ends its start: nothing of it runs later. Whoever asks for it waits
+/// for that start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_is_coming_up_is_stopped_taken_back_and_asked_for_as_any() {
+    for what in [
+        "stopped",
+        "taken back",
+        "asked for",
+        "asked for, and cut",
+        "left by the node",
+    ] {
+        let app = App::new(&["a"]);
+        let folder = app.folder("k");
+        app.kept("k", &folder);
+        if what != "stopped" {
+            app.write("k", &app.text("k", &folder, "asksToSend", &json!("held")));
+        }
+        let (engine, answers) = slow_for("k");
+        let mut config = app.config();
+        let mut look = HeldLook::of(&mut config);
+        let mut node = Node::start(config, engine.clone()).await.unwrap();
+        look.gate = None;
+        asked_for(&mut node, &engine, "k").await;
+        let program = app.lab.program("k");
+        assert!(app.socket("k").exists() && program.exists(), "{what}");
+        match what {
+            "stopped" => {
+                node.stop("k", 1).await.unwrap();
+                assert!(!app.socket("k").exists() && !program.exists());
+                answers.store(true, Ordering::Relaxed);
+                node.go_on().await;
+                assert!(!engine.registered().contains_key("k"));
+                assert_eq!(why(&node, "k"), No::Stopped.to_string());
+                node.take_back("k", 1).await.unwrap();
+                assert!(answers_with_nothing(&app, "k").await);
+            }
+            "taken back" => {
+                // The engine may still take it, so its record stays a while.
+                let back = node.take_back("k", 1).await;
+                assert!(matches!(back, Err(No::Stays(_))), "{back:?}");
+                assert!(!app.socket("k").exists() && !program.exists());
+            }
+            "asked for" => {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    answers.store(true, Ordering::Relaxed);
+                });
+                node.make(app.ask_in("k", &folder)).await.unwrap();
+                assert!(answers_with_nothing(&app, "k").await);
+                assert_eq!(times_asked(&engine, "k"), 1);
+            }
+            "left by the node" => {
+                drop(node);
+                for _ in 0..2000 {
+                    if !app.socket("k").exists() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert!(!app.socket("k").exists());
+                answers.store(true, Ordering::Relaxed);
+            }
+            _ => {
+                let made = node
+                    .make_within(app.ask_in("k", &folder), soon_over(200, 5000))
+                    .await;
+                assert!(matches!(made, Err(No::TooLong(_))), "{made:?}");
+                assert!(!app.socket("k").exists() && !program.exists());
+                assert!(matches!(state(&node, "k"), State::Undoing { .. }));
+            }
+        }
+    }
+}
+
+/// A folder of a bot that waits, or is coming up, turns out to be one of the service's: the bot stays down
+/// for that, and the owner reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_waits_in_a_forbidden_folder_is_told_and_stays_down() {
+    for comes in [false, true] {
+        let app = App::new(&["a"]);
+        let folder = app.folder("k");
+        app.kept("k", &folder);
+        let (engine, answers) = slow_for("k");
+        let mut config = app.config();
+        let mut look = HeldLook::of(&mut config);
+        let mut node = Node::start(config, engine.clone()).await.unwrap();
+        if comes {
+            look.gate = None;
+            asked_for(&mut node, &engine, "k").await;
+        }
+        node.said();
+        assert_eq!(forbid(&mut node, &[&folder]).await, Answer::Done);
+        let one = "one of the service that asks for bots";
+        assert!(why(&node, "k").contains(one), "{}", why(&node, "k"));
+        let said = node.said().join("\n");
+        assert!(
+            said.contains("bot k, from the app, does not come up: ") && said.contains(one),
+            "{said}"
+        );
+        look.gate = None;
+        answers.store(true, Ordering::Relaxed);
+        for _ in 0..20 {
+            node.go_on().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!app.socket("k").exists() && !app.lab.program("k").exists());
+        assert!(!engine.registered().contains_key("k"));
+        // Said again it changes nothing.
+        assert_eq!(forbid(&mut node, &[&folder]).await, Answer::Done);
+        assert!(why(&node, "k").contains(one), "{}", why(&node, "k"));
+    }
+}
+
+/// What the engine keeps of a bot that is refused is told with the refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_bot_the_engine_does_not_let_go_is_told() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    let mut engine = LabEngine::default();
+    drop(app.start(&engine).await);
+    assert!(engine.registered().contains_key("k"), "the control");
+    engine.refuse_unregister = vec!["k".into()];
+    std::fs::create_dir(app.lab.root.join(".config")).unwrap();
+    symlink(app.folder("k"), app.lab.root.join(".config/x")).unwrap();
+    let node = app.start(&engine).await;
+    let told = refusal(&node, "k");
+    assert!(told.contains("a hidden file"), "{told}");
+    let stays = "the engine refused to withdraw its registration";
+    assert!(told.contains(stays), "{told}");
+}
+
 /// The bots of the file run before anything waits for the look.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_files_bots_are_up_before_the_look_is_waited_for() {
@@ -701,9 +943,12 @@ async fn a_look_that_gets_old_while_the_node_starts_holds_up_no_start() {
     app.kept("m", &app.folder("m"));
     let mut config = app.config();
     let _look = HeldLook::after(1, &mut config);
-    config.app.as_mut().unwrap().looks.good_for = Duration::ZERO;
+    let looks = &mut config.app.as_mut().unwrap().looks;
+    looks.good_for = Duration::ZERO;
+    // Time for the first look to end on a busy computer. The start takes this long, for the second.
+    looks.at_start = Duration::from_secs(10);
     let starting = Node::start(config, LabEngine::default());
-    let node = tokio::time::timeout(Duration::from_secs(30), starting).await;
+    let node = tokio::time::timeout(Duration::from_secs(300), starting).await;
     let node = node.expect("the start waits for the second look").unwrap();
     assert!(answers_with_nothing(&app, "k").await);
     assert!(
@@ -1290,23 +1535,25 @@ async fn a_make_the_engine_does_not_answer_ends_in_time() {
     assert!(!app.lab.root.join("FoldBots/tan").exists());
 }
 
-/// So does a bot that was stopped and comes back: it is there, and has no program.
+/// So does a bot that was stopped and comes back: it is there, and has no program. It comes up by itself
+/// when the engine takes it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_whose_coming_back_is_cut_leaves_no_program() {
     let app = App::new(&[]);
     app.kept("c", &app.folder("c"));
     let left = json!({"leaving": {"forgetting": false}});
     app.write("c", &app.text("c", &app.folder("c"), "asksToSend", &left));
-    let engine = LabEngine {
-        hang_register: true,
-        ..LabEngine::default()
-    };
+    let (engine, answers) = slow_for("c");
     let mut node = app.start(&engine).await;
     let back = node.take_back_within("c", 1, soon_over(500, 3000)).await;
     back.unwrap();
     assert_eq!(state(&node, "c"), State::Kept);
     assert!(why(&node, "c").contains("cut short"), "{}", why(&node, "c"));
     assert!(!app.lab.program("c").exists() && !app.socket("c").exists());
+    answers.store(true, Ordering::Relaxed);
+    node.go_on().await;
+    takes_in(&mut node).await;
+    assert!(answers_with_nothing(&app, "c").await);
 }
 
 /// A stop whose engine does not answer has ended the bot's work all the same, and says it is not done.

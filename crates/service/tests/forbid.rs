@@ -5,8 +5,13 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use node_protocol::{Answer, Question};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use serde_json::json;
+use service::app::Limit;
 use support::app::*;
 use support::*;
 
@@ -15,8 +20,23 @@ use support::*;
 async fn a_bot_whose_place_cannot_be_told_from_a_forbidden_one_is_ended() {
     let app = App::new(&["a"]);
     app.kept("c", &app.folder("c"));
-    let mut node = app.start(&LabEngine::default()).await;
+    let left = json!({"leaving": {"forgetting": false}});
+    app.kept("w", &app.folder("w"));
+    app.write("w", &app.text("w", &app.folder("w"), "asksToSend", &left));
+    let engine = LabEngine {
+        slow_register: Some(("w".into(), Arc::default())),
+        ..LabEngine::default()
+    };
+    let mut node = app.start(&engine).await;
     assert!(answers_with_nothing(&app, "c").await, "the control");
+    // One the engine does not take in time waits to be started again.
+    let now = Instant::now();
+    let soon = Limit {
+        work: now + Duration::from_millis(500),
+        end: now + Duration::from_secs(60),
+    };
+    node.take_back_within("w", 1, soon).await.unwrap();
+    assert!(why(&node, "w").contains("cut short"), "{}", why(&node, "w"));
     let store = app.folder("store").to_str().unwrap().to_owned();
     let places = vec![store];
     let question = Question::Forbid { places };
@@ -29,8 +49,8 @@ async fn a_bot_whose_place_cannot_be_told_from_a_forbidden_one_is_ended() {
     setrlimit(Resource::Nofile, none).unwrap();
     let answer = node.answer(question.clone(), roomy()).await;
     setrlimit(Resource::Nofile, before).unwrap();
-    let why = node_protocol::No::Unfinished;
-    assert_eq!(answer, Answer::No { why });
+    let unfinished = node_protocol::No::Unfinished;
+    assert_eq!(answer, Answer::No { why: unfinished });
     assert!(!app.socket("c").exists(), "it works on");
     let said = node.said().join("\n");
     assert!(
@@ -38,15 +58,14 @@ async fn a_bot_whose_place_cannot_be_told_from_a_forbidden_one_is_ended() {
         "{said}"
     );
     assert!(
-        why_of(&node).contains("cannot be told"),
-        "{}",
-        why_of(&node)
+        said.contains("bot w, from the app, does not come up: whether the folder"),
+        "{said}"
     );
+    for bot in ["c", "w"] {
+        let stands = why(&node, bot);
+        assert!(stands.contains("cannot be told"), "{stands}");
+    }
     assert!(answers(&app, "a").await);
     // Asked again it is done, and the bot comes back as any that was stopped so.
     assert_eq!(node.answer(question, roomy()).await, Answer::Done);
-}
-
-fn why_of(node: &service::Node<LabEngine>) -> String {
-    why(node, "c")
 }
