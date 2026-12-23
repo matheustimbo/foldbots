@@ -290,13 +290,16 @@ async fn catch_up(reports: &Reports, name: &str, text: &str, whole: bool) -> Wri
     for (under, held) in ask_each(reports, name).await {
         first.get_or_insert(held.clone());
         match held {
-            Written::NotHeld => send(reports, under, rest, whole).await,
+            Written::NotHeld => send(reports, under, 0, rest, whole).await,
             Written::Failed {
                 reason: Some(FailureReason::ServiceRestarted | FailureReason::Silent),
                 whole: held,
             } => rest = from(rest, held),
             Written::Finished | Written::Failed { .. } => break,
-            Written::Writing { .. } => panic!("{name}: no one is writing it"),
+            Written::Writing { have } => {
+                send(reports, under, have, from(rest, have), whole).await;
+                break;
+            }
         }
     }
     first.expect("an answer")
@@ -328,8 +331,9 @@ async fn ask_each(reports: &Reports, name: &str) -> Vec<(Key, Written)> {
     answers
 }
 
-async fn send(reports: &Reports, under: Key, text: &str, whole: bool) {
-    let wrote = piece_of(under.as_str(), 0, text);
+/// Sends `text`, which stands at `offset` under the key, and the end of the message.
+async fn send(reports: &Reports, under: Key, offset: u64, text: &str, whole: bool) {
+    let wrote = piece_of(under.as_str(), offset, text);
     let message = under;
     let end = if whole {
         Report::Finished { message }
@@ -379,6 +383,37 @@ async fn a_long_text_cut_twice_is_there_whole_and_once() {
     let held = read(&world.path());
     assert_eq!(held.len(), text.len());
     assert!(held == text, "another text is there");
+}
+
+/// The engine starts again and the service does not: the text goes on under the key it has, in the
+/// first of its chain or in a later one.
+#[tokio::test]
+async fn a_text_goes_on_after_the_engine_alone_started_again() {
+    let mut world = World::with(seed(), Limits::default(), Timing::default()).await;
+    let part = "é".repeat(MESSAGE_TEXT_MAX);
+    let text = format!("{part}and the end");
+    // Its first message is whole, and the second is being written.
+    let have = MESSAGE_TEXT_MAX as u64 + 3;
+    let so_far: String = text.chars().take(have as usize).collect();
+    world.wrote("a", 0, &so_far).await;
+    world.wrote("b", 0, "one ").await;
+    let first = catch_up(&world.reports(), "a", &text, true).await;
+    assert_eq!(first, Written::Writing { have });
+
+    // The service cut `b`, and then the engine alone starts again while it writes `b.2`.
+    world.stop().await;
+    world.start().await;
+    world.wrote("b.2", 0, "one two").await;
+    let first = catch_up(&world.reports(), "b", "one two three", true).await;
+    assert_eq!(
+        first,
+        failed(FailureReason::ServiceRestarted).expect("an answer")
+    );
+    let chain = ask_each(&world.reports(), "b").await;
+    let ends: Vec<_> = chain.into_iter().map(|(_, held)| held).collect();
+    assert_eq!(ends[1..], [Written::Finished, Written::NotHeld]);
+    world.stop().await;
+    assert!(read(&world.path()) == format!("{text}one two three"));
 }
 
 // ---------- a kill at every step ----------

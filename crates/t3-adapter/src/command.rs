@@ -1,6 +1,6 @@
 //! Commands for `orchestration.dispatchCommand`, tagged by `type` the way T3 Code reads them.
 
-use crate::ids::{MessageId, ProjectId, ProviderInstanceId, ThreadId};
+use crate::ids::{MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, Attachment, CreationSource};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -14,15 +14,36 @@ pub enum Command {
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
     ThreadStop { thread_id: ThreadId },
+    /// Ends one run, and what it left in the background. What waits behind it goes on, which
+    /// [`ThreadStop`](Self::ThreadStop) would hold. T3 Code refuses it for a run that waits and for
+    /// one that is over.
+    #[serde(rename = "run.interrupt", rename_all = "camelCase")]
+    RunInterrupt { thread_id: ThreadId, run_id: RunId },
     /// How the thread's next turns act. The mode stays with the thread.
     ///
-    /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode, and
-    /// the adapter does not read which one a thread has.
+    /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode.
+    /// [`ThreadSummary::runtime_mode`](crate::model::ThreadSummary::runtime_mode) says which one a
+    /// thread has.
     #[serde(rename = "thread.runtime-mode.set", rename_all = "camelCase")]
     ThreadRuntimeModeSet {
         thread_id: ThreadId,
         runtime_mode: RuntimeMode,
     },
+    /// The provider instance and model of the thread itself. A turn T3 Code begins on its own, as
+    /// for the notice of a background task, runs there. T3 Code refuses another instance while a
+    /// turn runs.
+    #[serde(rename = "thread.model-selection.set", rename_all = "camelCase")]
+    ThreadModelSelectionSet {
+        thread_id: ThreadId,
+        model_selection: ModelSelection,
+    },
+    /// Names the thread. T3 Code then writes no title of its own from its messages: see
+    /// [`ThreadCreate::title_renamed`].
+    #[serde(rename = "thread.metadata.update", rename_all = "camelCase")]
+    ThreadRename { thread_id: ThreadId, title: String },
+    /// Takes a message back that waits its turn.
+    #[serde(rename = "queued-run.cancel", rename_all = "camelCase")]
+    QueuedRunCancel { thread_id: ThreadId, run_id: RunId },
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]
@@ -49,6 +70,18 @@ pub enum RuntimeMode {
     ApprovalRequired,
 }
 
+impl RuntimeMode {
+    /// The name T3 Code gives it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FullAccess => "full-access",
+            Self::Auto => "auto",
+            Self::AutoAcceptEdits => "auto-accept-edits",
+            Self::ApprovalRequired => "approval-required",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InteractionMode {
@@ -61,6 +94,10 @@ pub struct ThreadCreate {
     pub thread_id: ThreadId,
     pub project_id: ProjectId,
     pub title: String,
+    /// Whether the title is the owner's and stays. Without it T3 Code can write one from the
+    /// thread's first messages, and sends them for that to the instance its settings name for
+    /// titles, whichever instance the thread runs on.
+    pub title_renamed: bool,
     pub model_selection: ModelSelection,
     pub runtime_mode: RuntimeMode,
     pub interaction_mode: InteractionMode,
@@ -83,6 +120,10 @@ pub struct MessageDispatch {
     /// Start a new provider session without the thread's earlier context.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fresh_context: Option<bool>,
+    /// The provider instance and model that answer it, whatever the thread names. Without it the
+    /// message goes where the thread's own selection points, which any client can change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_selection: Option<ModelSelection>,
 }
 
 /// When the message's run starts.
@@ -111,6 +152,10 @@ mod tests {
             creation_source: CreationSource::Web,
             dispatch_mode: DispatchMode::DeferStart,
             fresh_context: Some(true),
+            model_selection: Some(ModelSelection {
+                instance_id: ProviderInstanceId::new("i"),
+                model: "m".into(),
+            }),
         });
         assert_eq!(
             serde_json::to_value(&command).ok(),
@@ -123,7 +168,8 @@ mod tests {
                 "createdBy": "user",
                 "creationSource": "web",
                 "dispatchMode": { "type": "defer_start" },
-                "freshContext": true
+                "freshContext": true,
+                "modelSelection": { "instanceId": "i", "model": "m" }
             }))
         );
     }
@@ -148,6 +194,7 @@ mod tests {
             (RuntimeMode::AutoAcceptEdits, "auto-accept-edits"),
             (RuntimeMode::ApprovalRequired, "approval-required"),
         ] {
+            assert_eq!(mode.as_str(), name);
             let command = Command::ThreadRuntimeModeSet {
                 thread_id: ThreadId::new("t"),
                 runtime_mode: mode,

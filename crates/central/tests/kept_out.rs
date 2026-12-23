@@ -23,7 +23,7 @@ async fn owners() -> (World, Browser) {
         ..Limits::default()
     };
     let world = World::with_web(limits, Timing::default()).await;
-    let browser = Browser::let_in(&world, "browser").await;
+    let browser = Browser::let_in(world.addr(), &world.socket(), "browser").await;
     (world, browser)
 }
 

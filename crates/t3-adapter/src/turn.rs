@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::ids::{MessageId, RunId, RuntimeRequestId, ThreadId};
+use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId, ThreadId};
 use crate::model::{Message, open_enum};
 use crate::requests::{
     FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch, RequestWatchError,
@@ -73,6 +73,15 @@ pub struct Run {
     /// message is then T3 Code's own.
     #[serde(default, rename = "restartContinuationOfRunId")]
     pub continues: Option<RunId>,
+    /// The provider instance it runs on. `None` when T3 Code did not say.
+    #[serde(default, rename = "providerInstanceId")]
+    pub instance: Option<ProviderInstanceId>,
+    /// When its provider began and when it ended, as T3 Code writes a time: the later of two is
+    /// also the greater text. A queued run that was taken back has only the second.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 open_enum!(
@@ -224,7 +233,10 @@ enum News {
     Message(Message),
     Tool(Tool),
     Failure(Failure),
-    AnswerUnconfirmed(RuntimeRequestId),
+    AnswerUnconfirmed {
+        request: RuntimeRequestId,
+        run_id: Option<RunId>,
+    },
 }
 
 impl<'de> Deserialize<'de> for TurnStreamItem {
@@ -387,7 +399,8 @@ impl Item {
                 ..
             } => {
                 if let Some(request) = id.strip_prefix(ANSWER_UNCONFIRMED) {
-                    return Some(News::AnswerUnconfirmed(RuntimeRequestId::new(request)));
+                    let request = RuntimeRequestId::new(request);
+                    return Some(News::AnswerUnconfirmed { request, run_id });
                 }
                 return Some(News::Failure(Failure {
                     run_id,
@@ -425,7 +438,10 @@ pub enum TurnChange {
     Failure(Failure),
     /// T3 Code took an answer to this request and could not confirm that it reached the provider.
     /// The run may go on, or wait for ever.
-    AnswerUnconfirmed(RuntimeRequestId),
+    AnswerUnconfirmed {
+        request: RuntimeRequestId,
+        run_id: Option<RunId>,
+    },
     /// A request began or stopped to wait.
     Request(RequestChange),
 }
@@ -473,7 +489,9 @@ impl TurnWatch {
             News::Message(message) => TurnChange::Message(message),
             News::Tool(tool) => TurnChange::Tool(tool),
             News::Failure(failure) => TurnChange::Failure(failure),
-            News::AnswerUnconfirmed(request) => TurnChange::AnswerUnconfirmed(request),
+            News::AnswerUnconfirmed { request, run_id } => {
+                TurnChange::AnswerUnconfirmed { request, run_id }
+            }
         });
         Ok(news
             .chain(requests.into_iter().map(TurnChange::Request))
@@ -718,10 +736,11 @@ mod tests {
     fn an_answer_that_may_not_have_arrived_is_no_failure_of_the_run() {
         let item = error("turn-item:runtime-request-delivery-failure:q:1", "failed");
         let changes = apply(&mut watch(), &event("turn-item.updated", item));
-        let [TurnChange::AnswerUnconfirmed(id)] = &changes[..] else {
+        let [TurnChange::AnswerUnconfirmed { request, run_id }] = &changes[..] else {
             panic!("expected one answer")
         };
-        assert_eq!(id, &RuntimeRequestId::new("q:1"));
+        assert_eq!(request, &RuntimeRequestId::new("q:1"));
+        assert_eq!(run_id, &Some(RunId::new("r")));
     }
 
     /// What the adapter reads must be there: T3 Code left it out, so the item fails loudly.

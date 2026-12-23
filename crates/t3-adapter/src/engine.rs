@@ -271,7 +271,7 @@ impl Provision for T3Engine {
 }
 
 /// What is known of the version a server says it is.
-fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
+pub(crate) fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
     let version = environment.server_version.clone();
     let protocol = environment.orchestration_protocol_version;
     if protocol != ORCHESTRATION_PROTOCOL {
@@ -291,7 +291,7 @@ fn known(environment: &EnvironmentDescriptor) -> EngineVersion {
 }
 
 /// The program an instance starts, if it names one.
-fn program_of(instance: &Value) -> Option<PathBuf> {
+pub(crate) fn program_of(instance: &Value) -> Option<PathBuf> {
     instance["config"]["binaryPath"].as_str().map(PathBuf::from)
 }
 
@@ -336,14 +336,26 @@ fn found<T>(answer: crate::Result<T>) -> Result<Option<T>, EngineError> {
 /// T3 Code 0.1.17's cause for `getThreadProjection` of a thread it does not have, as the contract
 /// suite pins it: one `Fail` whose error is `OrchestrationV2GetThreadProjectionError`, caused by a
 /// `ProjectionStoreThreadNotFoundError`.
-fn thread_not_found(cause: &Value) -> bool {
+pub(crate) fn thread_not_found(cause: &Value) -> bool {
+    why_not_read(cause).is_some_and(|why| why["cause"]["name"] == NO_THREAD)
+}
+
+/// The same for a thread that was deleted: the cause stands one level higher.
+pub(crate) fn thread_deleted(cause: &Value) -> bool {
+    why_not_read(cause).is_some_and(|why| why["name"] == NO_THREAD)
+}
+
+const NO_THREAD: &str = "ProjectionStoreThreadNotFoundError";
+
+/// What caused the one failure of a `getThreadProjection`.
+fn why_not_read(cause: &Value) -> Option<&Value> {
     let [failure] = cause.as_array().map(Vec::as_slice).unwrap_or_default() else {
-        return false;
+        return None;
     };
     let error = &failure["error"];
-    failure["_tag"] == "Fail"
-        && error["_tag"] == "OrchestrationV2GetThreadProjectionError"
-        && error["cause"]["cause"]["name"] == "ProjectionStoreThreadNotFoundError"
+    let of_the_read =
+        failure["_tag"] == "Fail" && error["_tag"] == "OrchestrationV2GetThreadProjectionError";
+    of_the_read.then_some(&error["cause"])
 }
 
 /// One entry of `t3 thread list --json`, as T3 Code 0.1.17 prints it.
@@ -399,6 +411,7 @@ fn commands(selection: &ModelSelection, thread: &ThreadId, launch: &Launch) -> [
             thread_id: thread.clone(),
             project_id: ProjectId::new(launch.project.as_str()),
             title: launch.title.clone().unwrap_or_else(|| DEFAULT_TITLE.into()),
+            title_renamed: true,
             model_selection: selection.clone(),
             runtime_mode: RuntimeMode::FullAccess,
             interaction_mode: InteractionMode::Default,
@@ -416,6 +429,7 @@ fn commands(selection: &ModelSelection, thread: &ThreadId, launch: &Launch) -> [
             creation_source: CreationSource::Web,
             dispatch_mode: DispatchMode::StartImmediately,
             fresh_context: None,
+            model_selection: None,
         }),
     ]
 }
@@ -487,6 +501,8 @@ mod tests {
             json!({ "instanceId": "claudeAgent_green", "model": "claude-haiku-5-5" })
         );
         assert_eq!(create["runtimeMode"], "full-access");
+        // Without it T3 Code can send the prompt to another instance, for a title.
+        assert_eq!(create["titleRenamed"], true);
         assert_eq!(create["worktreePath"], Value::Null);
         assert_eq!(
             (&start["type"], &start["threadId"], &start["text"]),
