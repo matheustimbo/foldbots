@@ -530,7 +530,6 @@ impl<E: Engine + Provision> Node<E> {
             let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
             refused.say(bot.id.as_str(), reason);
         }
-        partial.folders.clear();
         let unfinished = app.as_mut().map(|app| {
             app.told(&refused.0);
             app.unfinished()
@@ -549,9 +548,8 @@ impl<E: Engine + Provision> Node<E> {
             unproven,
             warnings,
         };
-        for (bot, reason) in node.finish(unfinished.unwrap_or_default()).await {
-            node.refused.push(Refusal { bot, reason });
-        }
+        node.finish(unfinished.unwrap_or_default()).await;
+        partial.folders.clear();
         Ok(node)
     }
 }

@@ -20,8 +20,14 @@
 //!
 //! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
 //! the mould names (a tool, the login) refuses each bot made from it, alone. So does a fault in a
-//! record its bot. Two things together stop the node: a program it runs or a secret it reads, the
-//! mould's too, and a record whose bot writes where that is.
+//! record its bot. Two things together stop the node: a path of the owner's, the mould's too, and a
+//! record whose bot writes where that is. The node runs, reads as a secret or obeys each of them:
+//!
+//! - the launcher, the tools, the engine's program, and `run`, whose programs the engine starts;
+//! - the configuration, the credential, the logins and the engine's session;
+//! - the policy; the extra root, which says whom an exit gives the credential to; a `launch.home`,
+//!   whose settings the launcher's git follows outside every jail; and the engine's own folder,
+//!   with its secrets, its state and programs it runs.
 
 use super::*;
 use crate::steps::Steps;
@@ -190,23 +196,27 @@ impl App {
         self.mould.model_credential.is_some() || self.mould.claude_config_dir.is_some()
     }
 
-    /// The programs and the secret the mould names, where each leads. They pass or not with each bot
-    /// made from it, so none is among the paths known to be the owner's before one did.
-    fn named(&self) -> Vec<Known> {
+    /// The owner's paths the mould names, each by its field and where it leads. They pass or not with
+    /// each bot made from it, so none is among the paths known to be the owner's before one did.
+    fn named(&self) -> Vec<(String, PathBuf)> {
         let tools = self.mould.launch.get("tools").and_then(Value::as_object);
         let tools = tools.into_iter().flatten().filter_map(|(name, path)| {
             let field = format!("app.bot.launch.tools.{name}");
-            Some((field, PathBuf::from(path.as_str()?), OwnerKind::Program))
+            Some((field, PathBuf::from(path.as_str()?)))
         });
         let mould = &self.mould;
         let logins = login_folders_of(mould.claude_config_dir.as_ref(), mould.home());
         let login = logins.first().filter(|_| self.on_login()).map(|folder| {
             let field = "the Claude Code login of app.bot".to_owned();
-            (field, folder.join(claude_login::FILE), OwnerKind::Secret)
+            (field, folder.join(claude_login::FILE))
         });
+        let home = mould
+            .home()
+            .map(|home| ("app.bot.launch.home".to_owned(), home.to_owned()));
         tools
             .chain(login)
-            .filter_map(|(field, path, kind)| Some((field, leads_to(&path).ok()?, kind)))
+            .chain(home)
+            .filter_map(|(field, path)| Some((field, leads_to(&path).ok()?)))
             .collect()
     }
 
@@ -260,8 +270,8 @@ impl Config {
         Ok(Claim { entry, places })
     }
 
-    /// Why the node may not start, if a program it runs or a secret it reads is where `bot`, a bot of
-    /// `app`'s that runs or not, may have written: in its own places, of whatever generation, or in
+    /// Why the node may not start, if a path of the owner's is where `bot`, a bot of `app`'s that runs
+    /// or not, may have written: in its own places, of whatever generation, or in
     /// `folder`, where it works, if its record can be read.
     pub(crate) fn in_reach(
         &self,
@@ -278,15 +288,14 @@ impl Config {
         // A folder that leads nowhere holds nothing, and refuses its bot alone.
         let folder = folder.and_then(|folder| leads_to(folder).ok());
         let places = [Some(own), folder];
-        for (field, path, kind) in self.owner.known().into_iter().chain(app.named()) {
-            if !matches!(kind, OwnerKind::Program | OwnerKind::Secret) {
-                continue;
-            }
+        let known = self.owner.known().into_iter();
+        let known = known.map(|(field, path, _)| (field, path));
+        for (field, path) in known.chain(app.named()) {
             for place in places.iter().flatten() {
                 if !not_at_or_below(&info, &path, place)? {
                     return Ok(Some(format!(
                         "{field} {} is in {}, where bot {bot}, from the app, writes. The node does \
-                         not start: it would run or read what that bot may have put there. Move it \
+                         not start: it would run, read or obey what that bot may have put there. Move it \
                          out of that folder and name it there. To have it in that folder, start the \
                          node with it outside, {gone}, and only then move it",
                         path.display(),

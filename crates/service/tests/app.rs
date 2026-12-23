@@ -644,6 +644,41 @@ async fn a_bad_record_refuses_its_bot_alone() {
     assert!(why(&node, "a").contains("configuration has a bot of this name"));
 }
 
+/// A folder of the node's that others may enter is not taken as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_of_the_nodes_open_to_others_is_refused() {
+    let app = App::new(&["a"]);
+    let engine = LabEngine::default();
+    app.kept("c", &app.folder("c"));
+    let held = app.text("c", &app.folder("c"), "asksToSend", &json!("held"));
+    app.write("c", &held);
+    let mode = |at: &Path, mode| {
+        std::fs::set_permissions(at, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for shared in ["fb/node", "fb/node/bots", "fb/bots"] {
+        let shared = app.lab.root.join(shared);
+        mode(&shared, 0o750);
+        let error = app.try_start(&engine).await.err().expect("it is open");
+        assert!(error.to_string().contains("mode 0700"), "{error}");
+        mode(&shared, 0o700);
+    }
+    for own in ["", "g1", "g1/private", "g1/state"] {
+        let own = app.places("c").join(own);
+        mode(&own, 0o750);
+        let node = app.start(&engine).await;
+        let reason = refusal(&node, "c");
+        assert!(reason.contains("mode 0700"), "{own:?}: {reason}");
+        assert!(answers(&app, "a").await);
+        mode(&own, 0o700);
+    }
+    let node = app.start(&engine).await;
+    assert!(
+        answers_with_nothing(&app, "c").await,
+        "{:?}",
+        node.refused()
+    );
+}
+
 /// Two records of one folder: the one that is for good has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn of_two_records_that_touch_the_kept_one_runs() {
@@ -681,10 +716,10 @@ async fn a_record_that_touches_a_bot_of_the_file_loses() {
     assert!(answers(&app, "a").await);
 }
 
-/// A program the node runs or a secret it reads, where a bot from the app writes, stops the node:
+/// What the node runs, reads as a secret or obeys, where a bot from the app writes, stops the node:
 /// the bot may have written it. Back in its place, the node starts and the bot runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_program_or_secret_of_the_nodes_where_an_app_bot_writes_stops_the_start() {
+async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_start() {
     let app = App::new(&["a"]);
     let engine = LabEngine::default();
     let mut node = app.start(&engine).await;
@@ -703,6 +738,8 @@ async fn a_program_or_secret_of_the_nodes_where_an_app_bot_writes_stops_the_star
         std::fs::copy("/usr/bin/true", at.join("program")).unwrap();
         std::fs::write(at.join("secret"), "MADE-UP-KEY").unwrap();
         std::fs::set_permissions(at.join("secret"), PermissionsExt::from_mode(0o600)).unwrap();
+        std::fs::copy(app.lab.root.join("policy.json"), at.join("rules")).unwrap();
+        private(&at.join("kept"));
     }
 
     type Edit<'a> = &'a dyn Fn(&mut Value, &Path);
@@ -719,15 +756,36 @@ async fn a_program_or_secret_of_the_nodes_where_an_app_bot_writes_stops_the_star
         file["app"]["bot"]["model_credential"] = json!(LOGIN);
         file["app"]["bot"]["claude_config_dir"] = json!(at);
     };
+    let rules: Edit = &|file, at| file["policy"] = json!(at.join("rules"));
+    let run: Edit = &|file, at| file["run"] = json!(at.join("kept"));
+    let root: Edit = &|file, at| file["upstream"]["extra_root"] = json!(at.join("rules"));
+    let hand_home: Edit = &|file, at| {
+        file["bots"][0]["launch"]["home"] = json!(at.join("kept"));
+    };
+    let mould_home: Edit = &|file, at| {
+        file["app"]["bot"]["launch"]["home"] = json!(at.join("kept"));
+    };
     for (edit, field, at, bot) in [
+        (rules, "policy", folder.clone(), "c"),
+        (rules, "policy", state("c"), "c"),
+        (rules, "policy", app.folder("d"), "d"),
+        (run, "run", folder.clone(), "c"),
+        (root, "upstream.extra_root", folder.clone(), "c"),
+        (hand_home, "launch.home", folder.clone(), "c"),
+        (mould_home, "app.bot.launch.home", folder.clone(), "c"),
         (launcher, "launcher", folder.clone(), "c"),
         (launcher, "launcher", state("c"), "c"),
         (launcher, "launcher", app.folder("d"), "d"),
         (launcher, "launcher", state("e"), "e"),
         (key, "upstream.credential", folder.clone(), "c"),
         (hand, "launch.tools.git", folder.clone(), "c"),
-        (mould, "launch.tools.bwrap", folder.clone(), "c"),
-        (login, "Claude Code login of app.bot", folder.clone(), "c"),
+        (mould, "app.bot.launch.tools.bwrap", folder.clone(), "c"),
+        (
+            login,
+            "the Claude Code login of app.bot",
+            folder.clone(),
+            "c",
+        ),
     ] {
         let mut file = app.file.clone();
         edit(&mut file, &at);
@@ -739,15 +797,39 @@ async fn a_program_or_secret_of_the_nodes_where_an_app_bot_writes_stops_the_star
         } else {
             "forget the bot"
         };
-        for says in [field, at.to_str().unwrap(), &format!("bot {bot}"), gone] {
+        let path = at.to_str().unwrap();
+        for says in [path, &format!("bot {bot}"), "run, read or obey", gone] {
             assert!(error.contains(says), "{field}: {error}");
         }
+        assert!(error.starts_with(field), "{field}: {error}");
         assert!(
             !error.contains('\n') && !error.contains("MADE-UP"),
             "{error}"
         );
     }
     drop(node);
+
+    // The engine's folder in the bot's stops it too. Around the bot's, it is not the bot's to
+    // write, and refuses that bot alone.
+    let with_base = |base: PathBuf| {
+        let config = app.lab.config(&app.file);
+        let kind = service::config::OwnerKind::Folder;
+        let checked = config.owner.check("engine.base_dir", &base, kind);
+        checked.unwrap();
+        Node::start(config, engine.clone())
+    };
+    let error = with_base(folder.join("kept")).await.err();
+    let error = error.expect("it holds the engine's programs").to_string();
+    assert!(error.starts_with("engine.base_dir"), "{error}");
+    let around = with_base(app.lab.root.join("work")).await.unwrap();
+    assert!(
+        refusal(&around, "c").contains("engine.base_dir"),
+        "{:?}",
+        around.refused()
+    );
+    assert!(answers(&app, "a").await);
+    drop(around);
+
     let node = app.start(&engine).await;
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
     drop(node);
@@ -1033,6 +1115,7 @@ async fn each_step_twice_is_once_and_a_step_out_of_turn_changes_nothing() {
         ..app.ask("c")
     };
     assert_eq!(node.make(next).await, Err(No::Exists));
+    assert!(No::Exists.to_string().contains("generation"));
     assert!(open(node.stop("c", 1).await) && open(node.forget("c", 1).await));
     assert!(open(node.change("c", 1, to(Publishes::AsksAlways)).await));
     for answer in [
@@ -1134,6 +1217,31 @@ async fn a_bot_the_engine_does_not_take_leaves_nothing() {
     assert!(answers(&app, "a").await);
 }
 
+/// A bot that was for good and does not run is not made by asking again, and nor is it lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_make_of_a_kept_bot_that_does_not_run_says_so() {
+    let app = App::new(&[]);
+    let engine = LabEngine::default();
+    app.kept("c", &app.folder("c"));
+    let private = app.places("c").join("g1/private");
+    std::fs::remove_dir(&private).unwrap();
+    let mut node = app.start(&engine).await;
+    let reason = why(&node, "c");
+    assert!(reason.contains("private"), "{reason}");
+    for _ in 0..2 {
+        assert_eq!(
+            node.make(app.ask("c")).await,
+            Err(No::DoesNotRun(reason.clone()))
+        );
+        assert_eq!(state(&node, "c"), State::Kept);
+        assert!(app.places("c").join("g1/state").exists());
+    }
+    crate::private(&private);
+    drop(node);
+    let mut node = app.start(&engine).await;
+    node.make(app.ask("c")).await.unwrap();
+}
+
 /// What cannot be undone is told and still known, so it can be asked again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawal_the_engine_refuses_keeps_the_record() {
@@ -1172,12 +1280,174 @@ async fn a_bot_whose_session_runs_keeps_its_places_until_it_ends() {
     let private = launch::settings::Private::at(&own);
     let session = std::fs::File::create(private.lock()).unwrap();
     session.lock().unwrap();
-    assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
-    assert!(app.record("c").exists() && app.places("c").join("g1/state").exists());
-    assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
+    for _ in 0..2 {
+        assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
+        assert!(app.record("c").exists() && app.places("c").join("g1/state").exists());
+        assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
+        // It is on its way out, whatever is asked, and a start does not bring it back.
+        assert!(matches!(node.keep("c", 1).await, Err(No::Open(_))));
+        assert!(matches!(node.make(app.ask("c")).await, Err(No::Open(_))));
+        drop(node);
+        node = app.start(&engine).await;
+        assert!(refusal(&node, "c").contains("still runs"));
+        assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
+    }
     drop(session);
     node.take_back("c", 1).await.unwrap();
     app.gone("c", &engine);
+}
+
+/// A take back that a session cut short is ended by the next start alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_taken_back_does_not_start_again() {
+    let app = App::new(&[]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    node.make(app.ask("c")).await.unwrap();
+    let own = app.places("c").join("g1/private");
+    let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+    session.lock().unwrap();
+    assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
+    drop(node);
+    drop(session);
+    let node = app.start(&engine).await;
+    assert_eq!(node.list(), []);
+    app.gone("c", &engine);
+}
+
+/// Nor does one whose making failed, and of which something stayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_whose_making_failed_does_not_start_later() {
+    let app = App::new(&[]);
+    app.kept("c", &app.folder("c"));
+    let held = app.text("c", &app.folder("c"), "asksToSend", &json!("held"));
+    app.write("c", &held);
+    let own = app.places("c").join("g1/private");
+    let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+    session.lock().unwrap();
+    let engine = LabEngine {
+        refuse: vec!["c".into()],
+        ..LabEngine::default()
+    };
+    let mut node = app.start(&engine).await;
+    let failed = node.make(app.ask("c")).await;
+    assert!(
+        matches!(&failed, Err(No::Stays(why)) if why.contains("still runs")),
+        "{failed:?}"
+    );
+    drop(node);
+    drop(session);
+    let engine = LabEngine::default();
+    let node = app.start(&engine).await;
+    assert_eq!(node.list(), []);
+    app.gone("c", &engine);
+}
+
+/// Once its removal for good has begun, no step brings a bot back, nor does a start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_being_forgotten_does_not_come_back() {
+    let app = App::new(&[]);
+    let engine = LabEngine::default();
+    let mut node = app.start(&engine).await;
+    node.make(app.ask("c")).await.unwrap();
+    node.keep("c", 1).await.unwrap();
+    node.stop("c", 1).await.unwrap();
+    let own = app.places("c").join("g1/private");
+    let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+    session.lock().unwrap();
+    for _ in 0..2 {
+        assert_eq!(node.forget("c", 1).await, Err(No::StillRuns));
+        assert_eq!(node.take_back("c", 1).await, Err(No::Forgotten));
+        assert!(matches!(node.keep("c", 1).await, Err(No::Open(_))));
+        assert!(matches!(node.make(app.ask("c")).await, Err(No::Open(_))));
+        assert_eq!(state(&node, "c"), State::Leaving { forgetting: true });
+        assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
+        drop(node);
+        node = app.start(&engine).await;
+    }
+    drop(session);
+    node.forget("c", 1).await.unwrap();
+    app.gone("c", &engine);
+}
+
+/// A removal a stop cut short is of the bot from the app, also when the file has since named a bot
+/// so: that one runs on, and only what was the other's goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_cut_short_leaves_the_files_bot_of_that_name_alone() {
+    let app = App::new(&["a", "b"]);
+    let folder = app.folder("old-a");
+    app.kept("a", &folder);
+    for state in [json!({"leaving": {"forgetting": true}}), json!("undoing")] {
+        app.kept("a", &folder);
+        app.write("a", &app.text("a", &folder, "asksToSend", &state));
+        let own = app.places("a").join("g1/private");
+        let session = std::fs::File::create(launch::settings::Private::at(&own).lock()).unwrap();
+        session.lock().unwrap();
+        let engine = LabEngine::default();
+        for runs in [true, false] {
+            if !runs {
+                session.unlock().unwrap();
+            }
+            let node = app.start(&engine).await;
+            assert!(answers(&app, "a").await && answers(&app, "b").await);
+            assert_eq!(engine.registered()["a"], app.lab.program("a"));
+            assert!(app.lab.program("a").exists());
+            assert_eq!(app.record("a").exists(), runs);
+            assert_eq!(app.places("a").exists(), runs);
+            assert_eq!(refusal(&node, "a"), "");
+            assert_eq!(
+                refusal(&node, "a (from the app)").contains("still runs"),
+                runs,
+                "{:?}",
+                node.refused()
+            );
+            let told = node
+                .warnings()
+                .iter()
+                .any(|l| l.contains("bot a from the app"));
+            assert_eq!(told, !runs, "{:?}", node.warnings());
+        }
+        assert!(folder.exists());
+    }
+}
+
+/// A stop while the start ends an earlier removal leaves no program, as at any other moment of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_dropped_as_it_ends_a_removal_leaves_no_program() {
+    let app = App::new(&["a"]);
+    app.kept("c", &app.folder("c"));
+    let leaving = json!({"leaving": {"forgetting": true}});
+    app.write(
+        "c",
+        &app.text("c", &app.folder("c"), "asksToSend", &leaving),
+    );
+    // The start's own listing is the first.
+    let engine = LabEngine {
+        hang_listing: Some(2),
+        ..LabEngine::default()
+    };
+    let starting = Node::start(app.lab.config(&app.file), engine.clone());
+    let hangs = async {
+        let asked = || {
+            engine
+                .seen
+                .all()
+                .iter()
+                .filter(|l| *l == "registered")
+                .count()
+        };
+        while asked() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // Looked at before the start is dropped.
+        assert!(app.lab.program("a").exists(), "the control");
+    };
+    tokio::select! {
+        _ = starting => panic!("it did not wait for the engine"),
+        () = hangs => {}
+    }
+    assert!(!app.lab.program("a").exists() && !app.lab.socket("a").exists());
+    assert!(app.record("c").exists());
 }
 
 /// The launcher's lock is the node's until the places are gone, also when no session ever made it.
@@ -1385,7 +1655,7 @@ fn a_kill_at_any_point_leaves_nothing_nobody_knows() {
     println!("kill points: {points:?}");
     let least = [
         ("make", 14),
-        ("take_back make", 5),
+        ("take_back make", 7),
         ("keep", 2),
         ("change", 2),
         ("take_back change", 2),
@@ -1425,13 +1695,13 @@ fn killed_and_found_again(runtime: &tokio::runtime::Runtime, name: &str, nth: us
             all_known(&app, &engine, &at);
             assert!(answers(&app, "a").await, "{at}");
             // Once a removal is asked for on disk, the start alone ends it.
-            if name == "forget" && nth >= 2 {
+            if matches!(name, "forget" | "take_back make") && nth >= 2 {
                 app.gone("c", &engine);
             }
             for listed in node.list() {
                 let stopped = matches!(
                     listed.record.as_ref().map(|r| &r.state),
-                    Some(State::Leaving { .. })
+                    Some(State::Leaving { .. } | State::Undoing)
                 );
                 assert_eq!(listed.runs.is_ok(), !stopped, "{at}: {listed:?}");
                 let registered = engine.registered().contains_key("c");

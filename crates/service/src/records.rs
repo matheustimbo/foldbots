@@ -70,6 +70,20 @@ pub enum State {
     Changing { before: Setting },
     /// Stopped, and not gone yet. Once `forgetting`, it cannot come back.
     Leaving { forgetting: bool },
+    /// Never for good, and not gone yet: its making is taken back.
+    Undoing,
+}
+
+impl State {
+    /// Whether its bot runs, or would.
+    pub(crate) fn stays(&self) -> bool {
+        !matches!(self, State::Leaving { .. } | State::Undoing)
+    }
+
+    /// Whether everything of its bot is to be removed.
+    pub(crate) fn goes(&self) -> bool {
+        matches!(self, State::Leaving { forgetting: true } | State::Undoing)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 //! A third bot made, stopped and forgotten while two bots' providers run in their jails: the two
 //! answer every call, and the third runs in a jail of its own over places the node made.
 
+use std::fs::File;
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -184,6 +185,11 @@ pub fn a_third_bot_comes_and_goes() {
         assert!(tan.lab.state.exists());
         kill_group(decoy.id());
         let _ = decoy.wait();
+        // What is left of its session ends after the launcher does, and lets go of the lock then.
+        let lock = File::open(launch::settings::Private::at(&tan.private).lock()).unwrap();
+        let ended = eventually(Duration::from_secs(60), || lock.try_lock().is_ok());
+        assert!(ended, "the session did not end");
+        drop(lock);
         assert_eq!(ask(&mut world, "forget tan"), "done");
         assert!(!home.join("bots/tan").exists() && tan.lab.project.join("README.md").exists());
         let outcomes: Vec<String> = world.bots.iter().map(next_decoy_outcome).collect();

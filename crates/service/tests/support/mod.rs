@@ -56,6 +56,8 @@ pub struct LabEngine {
     pub refuse_unregister: Vec<String>,
     /// Registration never answers.
     pub hang_register: bool,
+    /// Which listing of the registrations never answers, counted from 1.
+    pub hang_listing: Option<usize>,
     /// How it says it hands its tool servers; in an argument when `None`.
     pub channel: Option<ToolServerChannel>,
     /// What it answers for its version. A tested one when absent.
@@ -235,6 +237,15 @@ impl Provision for LabEngine {
 
     async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
         self.seen.push("registered".into());
+        let asked = self
+            .seen
+            .all()
+            .iter()
+            .filter(|l| *l == "registered")
+            .count();
+        if self.hang_listing == Some(asked) {
+            std::future::pending::<()>().await;
+        }
         Ok(self
             .registered()
             .into_iter()

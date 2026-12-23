@@ -79,10 +79,12 @@ impl Joint {
             let mut app = state.app.clone();
             app.retain(|(held, _)| held != bot);
             app.extend(mode.map(|mode| (bot.clone(), mode)));
-            if let Some(owners) = &state.owners {
-                self.join(owners, state.given, &app)
-                    .map_err(|e| e.to_string())?;
-            }
+            // Without the owner's file the app's rules are judged alone: one refused later would
+            // refuse the file too, once it is mended.
+            let owners = state.owners.clone().map_or_else(no_bots, Ok);
+            owners
+                .and_then(|owners| self.join(&owners, state.given, &app))
+                .map_err(|e| e.to_string())?;
             state.app = app;
         }
         // Without the owner's file every bot stays with no policy, until a reload succeeds.
@@ -116,6 +118,11 @@ impl Joint {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// A policy that says nothing of any bot.
+fn no_bots() -> Result<Policy, PolicyError> {
+    Policy::parse(br#"{"format":1,"revision":1,"bots":{}}"#)
 }
 
 #[cfg(test)]
@@ -181,6 +188,23 @@ mod tests {
         // Each was given to the broker under a revision of its own, and the file kept its own.
         assert_eq!(joint.revision(), Some(4));
         assert!(broker.reload().unwrap() > 8);
+    }
+
+    /// Taken while the owner's file does not load, the pair would refuse that file once it is mended.
+    #[test]
+    fn a_rule_the_mended_file_would_be_refused_for_is_not_taken() {
+        let (dir, joint, broker) = joint(true);
+        let path = dir.path().join("policy.json");
+        std::fs::write(&path, "{ half an edit").unwrap();
+        broker.reload().unwrap_err();
+        let (c, d) = (BotId::new("c"), BotId::new("d"));
+        joint
+            .set(&broker, &c, Some(GitMode::OwnBranches))
+            .unwrap_err();
+        joint.set(&broker, &d, Some(GitMode::ApprovePush)).unwrap();
+        std::fs::write(&path, r#"{"format":1,"revision":5,"bots":{}}"#).unwrap();
+        broker.reload().expect("the mended file loads");
+        assert_eq!(joint.revision(), Some(5));
     }
 
     /// The forbidden pair never makes the policy refused for everyone, even past the first look.

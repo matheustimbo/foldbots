@@ -9,7 +9,8 @@
 //!           make          keep           stop            forget
 //!  (nothing) --> held ---------> kept ---------> leaving -------> (nothing)
 //!      ^          |              |  ^               |
-//!      '-take back'       change |  | keep,         | take back: kept
+//!      | take back|       change |  | keep,         | take back: kept
+//!      '--undoing-'              |  |               |
 //!                                v  | take back
 //!                              changing
 //! ```
@@ -104,6 +105,8 @@ pub enum No {
     Full(String),
     /// It passed and did not start.
     NotStarted(String),
+    /// `make` for one that was for good already and does not run, with why. It stays.
+    DoesNotRun(String),
     /// A session of it still runs, so its places stay. Ask again.
     StillRuns,
     /// Something of it could not be written or removed. Ask again.
@@ -121,7 +124,7 @@ impl std::fmt::Display for No {
             No::OtherGeneration(now) => {
                 return write!(f, "it is in generation {now}, not the one asked for");
             }
-            No::Exists => "it is there already, with another folder or publishing rule",
+            No::Exists => "it is there already, with another generation, folder or publishing rule",
             No::Open(state) => {
                 return write!(f, "it is {state}, and this step does not follow from there");
             }
@@ -133,6 +136,10 @@ impl std::fmt::Display for No {
                  sends"
             }
             No::StillRuns => "a session of it still runs, so its own folders stay for now",
+            No::DoesNotRun(why) => {
+                let why = one_line(why.chars());
+                return write!(f, "it was kept before, and does not run: {why}");
+            }
             No::Invalid(why)
             | No::Unreadable(why)
             | No::Refused(why)
@@ -163,10 +170,7 @@ struct Known {
 impl Known {
     fn of(record: Result<Record, String>) -> Known {
         let why = match &record {
-            Ok(Record {
-                state: State::Leaving { .. },
-                ..
-            }) => "it was stopped".into(),
+            Ok(record) if !record.state.stays() => "it was stopped".into(),
             Ok(_) => "it was not started".into(),
             Err(why) => why.clone(),
         };
@@ -186,10 +190,19 @@ fn may_publish(app: &App, publishes: Publishes) -> Result<(), No> {
     }
 }
 
+/// The refusal of `bot`, told from the file's bot of that name if there is one.
+fn refusal(config: &Config, bot: &str, reason: String) -> Refusal {
+    let bot = match config.names(bot) {
+        true => format!("{bot} (from the app)"),
+        false => one_line(bot.chars()),
+    };
+    Refusal { bot, reason }
+}
+
 impl AppBots {
     /// The records in `app`'s home, and the bots of them to start: each judged alone. One that does
     /// not pass is told in `refused`. Those that were for good come first, so none loses its folder to
-    /// one that was not. Only a program the node runs or a secret it reads, where one of them writes,
+    /// one that was not. Only what the node runs, reads as a secret or obeys, where one of them writes,
     /// is an error: refusing that bot would not undo what it may have written.
     pub(crate) fn open(
         app: App,
@@ -217,19 +230,15 @@ impl AppBots {
         for id in order {
             let judged = bots.judged(config, &id);
             let known = bots.known.get_mut(&id).expect("listed above");
-            let leaves = matches!(&known.record, Ok(r) if matches!(r.state, State::Leaving { .. }));
+            let leaves = matches!(&known.record, Ok(record) if !record.state.stays());
             match judged {
                 // Its places are its own until it is gone, and it does not start.
                 _ if leaves => {}
                 Ok(bot) => pass.push(bot),
                 Err(no) => {
                     known.why = no.to_string();
-                    let bot = match config.names(&id) {
-                        true => format!("{id} (from the app)"),
-                        false => one_line(id.chars()),
-                    };
                     let reason = known.why.clone();
-                    refused.push(Refusal { bot, reason });
+                    refused.push(refusal(config, &id, reason));
                 }
             }
         }
@@ -307,7 +316,7 @@ impl AppBots {
         self.known
             .iter()
             .filter_map(|(bot, known)| Some((bot, known.record.as_ref().ok()?)))
-            .filter(|(_, record)| record.state == State::Leaving { forgetting: true })
+            .filter(|(_, record)| record.state.goes())
             .map(|(bot, _)| bot.clone())
             .collect()
     }
@@ -370,6 +379,7 @@ impl<E: Engine + Provision> Node<E> {
             made: false,
             publishes: ask.publishes,
         };
+        let mut kept = None;
         match app.known.get(&bot).map(|known| known.record.clone()) {
             None => {
                 app.records.free(&bot).map_err(No::Refused)?;
@@ -379,16 +389,19 @@ impl<E: Engine + Provision> Node<E> {
             Some(Ok(record)) => match record.state {
                 _ if record.now != now => return Err(No::Exists),
                 State::Held => {}
-                State::Kept => return Ok(made),
+                State::Kept => kept = app.known.get(&bot).map(|known| known.why.clone()),
                 state => return Err(No::Open(word(&state))),
             },
         }
         if self.runs(&bot) {
             return Ok(made);
         }
+        if let Some(why) = kept {
+            return Err(No::DoesNotRun(why));
+        }
         match self.bring_up(&bot, room).await {
             Ok(()) => Ok(made),
-            Err(no) => match self.away(&bot, SESSION_WAIT).await {
+            Err(no) => match self.undo(&bot, ask.generation).await {
                 Ok(()) => Err(no),
                 Err(stays) => Err(No::Stays(format!(
                     "{no}; and what was made of it stays, to be taken back: {stays}"
@@ -461,7 +474,7 @@ impl<E: Engine + Provision> Node<E> {
             record => record?,
         };
         let now = match record.state {
-            State::Held => return self.away(bot, SESSION_WAIT).await,
+            State::Held | State::Undoing => return self.undo(bot, generation).await,
             State::Kept => return Ok(()),
             State::Leaving { forgetting: true } => return Err(No::Forgotten),
             State::Leaving { forgetting: false } => record.now,
@@ -499,18 +512,34 @@ impl<E: Engine + Provision> Node<E> {
         self.away(bot, SESSION_WAIT).await
     }
 
-    /// Goes on with each removal a stop cut short, waiting for no session: what stays, with why.
-    pub(crate) async fn finish(&mut self, unfinished: Vec<String>) -> Vec<(String, String)> {
-        let mut stays = Vec::new();
+    /// Removes everything of a bot that never was for good. That is written first, so a start goes on
+    /// with it and does not bring the bot back.
+    async fn undo(&mut self, bot: &str, generation: u32) -> Result<(), No> {
+        let record = self.record(bot, generation)?;
+        if record.state == State::Held {
+            let state = State::Undoing;
+            self.save(Record { state, ..record })?;
+        }
+        self.away(bot, SESSION_WAIT).await
+    }
+
+    /// Goes on with each removal a stop cut short, waiting for no session. What stays is refused, with
+    /// why, and what goes from under the name of a bot of the file is told in a warning.
+    pub(crate) async fn finish(&mut self, unfinished: Vec<String>) {
         for bot in unfinished {
-            if let Err(no) = self.away(&bot, Duration::ZERO).await {
-                stays.push((
-                    bot,
-                    format!("it was removed, and something of it stays: {no}"),
-                ));
+            match self.away(&bot, Duration::ZERO).await {
+                Ok(()) if self.config.names(&bot) => self.warnings.push(format!(
+                    "the removal of the bot {bot} from the app, cut short before, is done: its own \
+                     folders and its record are gone. The bot {bot} of the configuration is another, \
+                     and nothing of it was touched"
+                )),
+                Ok(()) => {}
+                Err(no) => {
+                    let reason = format!("it was removed, and something of it stays: {no}");
+                    self.refused.push(refusal(&self.config, &bot, reason));
+                }
             }
         }
-        stays
     }
 
     /// The record of `bot`, if a step may go on from it.
@@ -647,9 +676,12 @@ impl<E: Engine + Provision> Node<E> {
         Ok(())
     }
 
-    /// Removes everything of `bot` that is the node's, its record last.
+    /// Removes everything of `bot` that is the node's, its record last. Under a name the file has, what
+    /// runs, is registered and is in `run` is the file's bot's, and stays.
     async fn away(&mut self, bot: &str, wait: Duration) -> Result<(), No> {
-        self.take_down(bot).await.map_err(No::Stays)?;
+        if !self.config.names(bot) {
+            self.take_down(bot).await.map_err(No::Stays)?;
+        }
         let app = self.app.as_mut().ok_or(No::NoApp)?;
         let Some(Ok(record)) = app.known.get(bot).map(|known| &known.record) else {
             return Err(No::Unknown);
@@ -696,6 +728,7 @@ fn word(state: &State) -> &'static str {
         State::Kept => "kept",
         State::Changing { .. } => "changed and not kept yet",
         State::Leaving { .. } => "stopped",
+        State::Undoing => "being taken back",
     }
 }
 
