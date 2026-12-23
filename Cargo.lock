@@ -1806,6 +1806,7 @@ dependencies = [
  "http",
  "node",
  "reqwest",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

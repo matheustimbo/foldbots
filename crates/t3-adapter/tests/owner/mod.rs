@@ -18,8 +18,12 @@ use tokio::process::{Child, Command};
 
 #[path = "../../../central/tests/support/client.rs"]
 pub mod client;
+#[path = "../../../central/tests/support/device.rs"]
+pub mod device;
 #[path = "../../../central/tests/support/held.rs"]
 pub mod held;
+#[path = "../../../central/tests/support/http.rs"]
+pub mod http;
 
 use client::{ACCEPTED, Client, post};
 
@@ -41,6 +45,12 @@ pub fn list<T, const N: usize>(items: Vec<T>) -> List<T, N> {
 
 pub fn ch(id: &str) -> ChannelId {
     ChannelId(id.into())
+}
+
+/// Makes the central service's store, and lets the owner's device in, before a service runs over it.
+pub fn let_in(store: &Path) {
+    drop(central::Store::open(store, central::Clock::system()).expect("a store"));
+    device::authorise(store, &["owner"]);
 }
 
 /// A running `foldbots-server`, and everything it said.

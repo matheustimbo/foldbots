@@ -18,7 +18,8 @@ use central::{
     Bots, Clock, EngineSection, Options, Seed, SeedChannel, Setup, Store, Timing, serve,
 };
 use client_contract::bounds::MESSAGE_TEXT_MAX;
-use client_contract::{BotActivity, BotId, FailureReason, MessageState};
+use client_contract::{BotActivity, BotId, EntryRefusal, FailureReason, MessageState};
+use owner::device::{self, knock, token_of};
 use owner::{Owner, Said, Server, ch, text, whole};
 use serde_json::{Value, json};
 use t3::T3;
@@ -54,9 +55,10 @@ impl Lab {
             dir,
             t3: T3::start().await,
         };
-        for folder in ["run", "owner", "owner/base", "central"] {
+        for folder in ["run", "owner", "owner/base", "central", "central/store"] {
             private(&lab.at(folder));
         }
+        owner::let_in(&lab.at("central/store/central.db"));
         file(&lab.at("key"), "lab-key\n", 0o600);
         file(&lab.at("policy.json"), "{}", 0o644);
         file(&lab.at("owner/node-session"), "tok-of-the-node\n", 0o600);
@@ -192,6 +194,21 @@ fn clean(said: String) -> String {
 }
 
 // ---------- the owner and a bot ----------
+
+/// The door of the central service is closed in this program too: only a device that was let in enters.
+#[tokio::test]
+async fn a_client_with_no_credential_of_a_device_is_kept_out() {
+    let lab = Lab::new().await;
+    let server = lab.server().await;
+    let no_one = (401, Some(EntryRefusal::NotPaired));
+    assert_eq!(knock(server.addr(), "owner", "").await, no_one);
+    let wrong = format!("Authorization: Bearer {}\r\n", token_of("another"));
+    assert_eq!(knock(server.addr(), "owner", &wrong).await, no_one);
+    let socket = lab.at("central/store/control.sock");
+    let phone = device::let_in(server.addr(), &socket, "phone").await;
+    phone.client(server.addr()).await;
+    clean(server.stop().await);
+}
 
 #[tokio::test]
 async fn a_message_reaches_the_bots_own_instance_and_its_answer_grows_in_the_app() {
@@ -388,7 +405,6 @@ async fn a_bot_that_is_not_registered_gets_nothing_and_its_message_waits() {
 #[tokio::test]
 async fn a_bot_with_two_channels_is_not_run() {
     let lab = Lab::new().await;
-    private(&lab.at("central/store"));
     let path = lab.at("central/store/central.db");
     let mut store = Store::open(&path, Clock::system()).expect("a store");
     let bots: Vec<client_contract::Bot> = serde_json::from_value(json!([{
@@ -1491,7 +1507,6 @@ impl Engine for Swap {
 
 impl Inside {
     async fn new(lab: &Lab) -> Self {
-        private(&lab.at("central/store"));
         let passed = Arc::new(AtomicU64::new(0));
         let (started, more) = (std::time::Instant::now(), passed.clone());
         let steady = move || started.elapsed() + Duration::from_secs(more.load(Ordering::SeqCst));

@@ -52,7 +52,7 @@ Changes under these paths need a full independent review before push. The list g
 - `crates/jail`: the bubblewrap jail that confines a bot's provider process, its entry, and the hostile probe that tests it
 - `crates/gitfilter`: the FUSE filter that gives a bot its own git directory and keeps it from making the host's git run a program
 - `crates/claude-login`: reads the owner's own Claude Code login, whose access token some bots get
-- `crates/central`: the service that holds the owner's space; until clients authenticate, its bind to loopback and the origins it takes (its own page's, and those of its configuration) are all that keeps others out
+- `crates/central`: the service that holds the owner's space; the credential of each device, asked for at the door, keeps others out, with its bind to loopback and the one origin it takes (its own page's) beside it
 - `crates/t3-adapter/src/central`: the engine of `foldbots-server`; every word the owner writes goes through it to a bot, and only the check of the bot's own instance keeps it from a provider that is not confined
 - `crates/service`: the node service that runs every bot's exit, the broker and the launcher settings, and keeps bots apart from each other
 - The broker: policy checks, identity, single-use grants

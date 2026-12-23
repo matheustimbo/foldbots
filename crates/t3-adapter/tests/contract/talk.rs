@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command as Program};
 
 use super::confined::{Bot, MODEL, private, tool, tool_at, write};
-use super::owner::{Owner, Said, Server, soon, whole};
+use super::owner::{self, Owner, Said, Server, soon, whole};
 use super::turn::stage::*;
 use super::turn::{command, one_tool, questions};
 use super::*;
@@ -218,6 +218,8 @@ impl Talk {
             "engine": { "node": at("node.json"), "session": at("owner/central-session") },
         });
         write(&at("central/central.json"), &central.to_string(), 0o600);
+        private(&at("central/store"));
+        owner::let_in(&at("central/store/central.db"));
         Self {
             lab,
             bot,

@@ -1,6 +1,6 @@
 //! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 3, and 2 as before; version 4 to an authorised device) to the
-//! owner's clients over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
+//! (`crates/client-contract`, version 4, and from 2 up) to the owner's devices over a WebSocket. It can
+//! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
 //! behind a port ([`engine`]), so this crate names none.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
@@ -93,20 +93,35 @@
 //! are not handled: they end the process at once, as a kill does, and leave the socket behind. The next start
 //! takes its place.
 //!
-//! # It has no authentication yet
+//! # Who is let in
 //!
-//! The service binds to loopback and refuses any other address. **Nothing here may be bound to
-//! another interface, or put behind a proxy or a tunnel, until clients authenticate.** Until then
-//! every process of this machine that can reach the port can read the space and act as its owner.
-//! A browser's page connects only from an origin of the configuration, and only when it calls the
-//! service by a name of the loopback (`Host`), so a name someone made to lead here does not. When the
-//! service serves the web app, a page of its own may connect too: one whose origin is `http://` and
-//! that same `Host`, the port included. That
-//! stops a web page, not a program, which can send any `Origin` or none. The files of the web app hold
-//! nothing of the space, and go to whoever reaches the port. The service lets the owner's devices in
-//! and knows them again ([below](#the-owners-devices)), but it does not ask for that yet: a client that
-//! brings no credential, or a wrong one, is served all the same. An Android emulator's
-//! own name for this machine, `10.0.2.2`, is not one of them and is refused: run
+//! The devices the owner let in, each by its credential and the key it was given for, and no one else. The
+//! WebSocket opens for them alone. Anyone else gets HTTP 401 before anything of the space, and before the
+//! service says whether it has room. The page and the files of the web app hold nothing of the space, and
+//! go to whoever reaches the port.
+//!
+//! A request comes to the credential only when it calls the service by a name of the loopback (`Host`), so a
+//! name someone made to lead here does not, and when it comes from no page or from the service's own: an
+//! `Origin` that is `http://` and that same `Host`, the port included, and only with `web`. Any other gets
+//! 403, with the owner's cookie too. A program can send any `Origin` or none, so that stops a web page
+//! and nothing else. The credential is what stops a program.
+//!
+//! | Kept out | By |
+//! |---|---|
+//! | Another account of this computer | The credential. The store, the configuration and the control socket are their owner's alone |
+//! | A bot in its jail | It does not reach the loopback (`crates/jail`), and has no credential |
+//! | A page of another origin, or of another port of this computer | The exact `Origin`, and `SameSite=Strict` |
+//! | A page that puts the app in a frame | `frame-ancestors 'none'` |
+//! | Who finds a link later | A link works once and for 5 minutes, and a restart ends it |
+//! | Who has a copy of the store | It holds the SHA-256 of a credential, not the credential. **It does hold the key of the approval tokens and all of the space** |
+//! | Another device of a tailnet, or the internet through a tunnel | The `Host` they call, and the credential |
+//!
+//! **It does not keep out a program that runs as the owner.** Such a one can read the browser's cookies, or ask
+//! the control socket for a link of its own.
+//!
+//! The service binds to loopback and refuses any other address. **Do not put it behind a proxy or a tunnel
+//! yet**: it speaks plain HTTP, its cookie is not `Secure`, and it knows no name but the loopback's. An
+//! Android emulator's own name for this machine, `10.0.2.2`, is refused as well: run
 //! `adb reverse tcp:<port> tcp:<port>`, and connect to `127.0.0.1:<port>` inside it.
 //!
 //! The key approval tokens are made with lies in the store, in plain bytes. The file is its
@@ -168,9 +183,9 @@
 //! | Question | Here |
 //! |---|---|
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
-//! | Who a client is | Whoever holds its key, as the contract says. The service stores the key's SHA-256, and gives the key a `clientId`. A bad key gets HTTP 400 |
-//! | Which origins connect | Those of the configuration, compared whole, and with `web` that of the service's own page. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and may connect |
-//! | Versions served | From 2 up. A newer client, one of version 4 too, is welcomed, and told the service speaks 3. What version 4 adds, the devices and their links, gets `unknownCommand`, no state holds it, and no event of it is sent. A connection that brought the credential of an authorised device is told 4, and has all of that. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
+//! | Who a client is | A device the owner let in. Its key and its credential go together, the service stores the SHA-256 of both, and neither opens anything alone: 401. A device let in again with the same key keeps its `clientId` |
+//! | Which origins connect | With `web`, that of the service's own page, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
+//! | Versions served | From 2 up. A newer client is welcomed, and told the service speaks 4. A second `hello` is welcomed again. A client of version 2 is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
@@ -197,7 +212,7 @@
 //!
 //! | Request | Answer |
 //! |---|---|
-//! | `GET /service` | The WebSocket. 426 when it is no upgrade |
+//! | `GET /service` | The WebSocket. 426 when it is no upgrade, and then, in this order: 403 for an origin that may not connect, 401 with the reason (`EntryRefused`) without the credential of a device, 400 without the contract's subprotocol |
 //! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
 //! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
@@ -261,13 +276,20 @@
 //!   was given for. A page gets it in the cookie `foldbots-<port>`, which no script reads, and an app in
 //!   the answer. The cookie counts only in a request with an `Origin`, `Authorization` only in one without.
 //! - **A removal takes the device it names and no other.** What that one had let in stays, and passes to
-//!   its author, or to none. The door forgets the credential first, and then its connections end.
+//!   its author, or to none. The door forgets the credential first, and then its connections end, one that
+//!   did not say `hello` yet too. What it had asked and got no reply to is not done.
 //! - **A device not used for 90 days is forgotten**, the same way. One is used by a connection, a command, or a
 //!   `/session`. The days are those the service ran, and an hour more, since the last use is
 //!   written down once an hour.
 //! - A device that left is told why for 30 days (`remember_gone`), the last 32 of them. Then it is a stranger.
 //! - A device the list has, let in again, gets a new credential, the same id, its old author, and a new
-//!   notice.
+//!   notice. The old credential opens nothing from then on, and the connections it opened end with
+//!   `goingAway`: a tab of the same browser then comes back by itself, with the new cookie.
+//! - A `/session` that waited while a link gave its browser a new credential gets 503 and sets no cookie, so
+//!   the old one does not come back over the new. An answer that left before the link was used may still
+//!   reach the browser after it: the page takes turns for that (`apps/web`).
+//! - A device that left and is let in again is the client it was, by its key. So its row stays in the store.
+//!   One comes only with a link the owner made.
 //! - Ten wrong codes in a minute, from all callers together, are looked up. The next hears
 //!   `tooManyAttempts`, and a right one never does.
 //! - After a crash each device and each removal is there whole or not at all. A device that was let in
@@ -282,20 +304,8 @@
 //! No log, error or answer shows a code or a token, but for the line of `pair` that is the link, its QR
 //! code, and the replies the contract gives them.
 //!
-//! # What the door still lets through
+//! # Known limits of the door
 //!
-//! For whoever makes the door ask for a credential. All of this is so today:
-//!
-//! - **A wrong credential is served as none.** It is to get HTTP 401. `Door::judge` in `server.rs` is the
-//!   place: the `.ok()` behind `roll.best` throws away the reason the refusal is to carry.
-//! - `Door::judge` looks at the subprotocols first, so a client without them and without a credential gets
-//!   400. The design wants the 401 before that 400.
-//! - A device removed between its upgrade and its `hello` is cut at its first command, or after the 10
-//!   seconds of `hello_within`. The design says 2 seconds.
-//! - A device let in again loses its old token, and the connections it opened with that one go on.
-//! - Who connects with the key of a device and no credential is the same `clientId` as the device. It hears
-//!   of no device and has none of the four commands, but it shares the 8 connections of that client and its
-//!   memory of commands.
 //! - An authorised device can fill the 16 places of `entries`, and then no one is let in. The owner still
 //!   removes it, by the WebSocket or by the terminal: neither passes through those places.
 //! - `way` is always "on this computer", since only a loopback name leads to `/pair`. A door with another
@@ -306,8 +316,9 @@
 //!   oldest makes way. Beside hundreds of halves opened again without end, a `/session` sent 200 ms after its
 //!   connection opened was cut in 3 to 20 of 50 tries, one sent after 50 ms in 2 at most, and one sent at once
 //!   in none. Over a network such a delay is common, so a door with another address needs an answer to it.
-//! - Once this build opened a store, the build before refuses it: "schema version 4, newer than this
-//!   build's 3". There is no way back but a copy made before.
+//! - Once this build opened a store, the build before refuses it: "schema version 5, newer than this
+//!   build's 4". There is no way back but a copy made before. Moving up deletes every client that is no
+//!   authorised device, with what was remembered of its commands. No message goes with them.
 //!
 //! # How it closes a connection
 //!
@@ -318,11 +329,11 @@
 //! | 1007 | `undecodableFrame` | A frame the contract refuses, a binary one, one past the contract's bound, or bytes that break the WebSocket protocol. The replies to the commands before it go first |
 //! | 1008 | `unsupportedVersion` | The client's version is older than the oldest served |
 //! | 1008 | `helloTimeout` | No `hello` within 10 seconds of the upgrade. The replies due go first |
-//! | 1013 | `tooManyConnections` | All 64 connections are taken, or this client's 8. Nothing it sent is read |
+//! | 1013 | `tooManyConnections` | All 64 connections are taken, or this device's 8. Nothing it sent is read |
 //! | 1008 | `deviceRemoved` | The device it belongs to was removed, or forgotten. What waited may not reach it |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. The replies already made go first, for 2 seconds; a command without one was not applied, or its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the
@@ -330,11 +341,11 @@
 //! most 2 seconds, and drops it: a client that sends more may lose the reason. A stop waits for
 //! none of them.
 //!
-//! A client that calls the service by a name that is not the loopback's, one that comes from a page
-//! of an origin that is not in the configuration, and one that does not offer the contract's
-//! subprotocols are never upgraded: they get HTTP 403, 403 and 400, which a page cannot tell from a
-//! service that is down. All three are judged before any place is taken, so a strange page learns
-//! nothing of how many are connected, and takes no place from them.
+//! A client that calls the service by a name that is not the loopback's, one that comes from a page of
+//! another origin, one without the credential of a device, and one that does not offer the contract's
+//! subprotocol are never upgraded: they get HTTP 403, 403, 401 and 400, which a page cannot tell from a
+//! service that is down. So a page asks `/session` why. All four are judged before any place is taken, so
+//! a stranger learns nothing of how many are connected, and takes no place from them.
 //!
 //! What is due goes first, and the close frame after it. A client that is told `undecodableFrame`,
 //! `unsupportedVersion` or `helloTimeout` has the time to take all of it: as long as it goes on
@@ -355,15 +366,14 @@
 //! 60 seconds. One that sends more than 4 MiB after the close (`read_after_close`) is reset at once,
 //! and may lose the reason.
 //!
-//! A program can use that: it holds all 64 seats, breaks the contract on each, and reads nothing. A
-//! seat then comes back after 30 seconds, or 60 when the kernel has all that was due. With 64 that
-//! came back as soon as they could, for 100 seconds, an owner who tried ten times a second was let in
-//! one to three times, and was out for 30 to 72 seconds at a stretch. Before these bounds it was 19
-//! to 35 times and 14 to 21 seconds, and cost the program about 2,200 connections where it now costs
-//! 256: the seat that is kept longer serves the program too. The service does not hurry these
-//! closes when the seats run out. The same program keeps every seat for good if it stays connected
-//! and answers the pings, so hurrying would stop no such program, and would cost a client on a slow
-//! line its reply.
+//! A program with the credentials of eight devices can use that: it holds all 64 seats, breaks the contract
+//! on each, and reads nothing. A seat then comes back after 30 seconds, or 60 when the kernel has all that
+//! was due. With 64 that came back as soon as they could, for 100 seconds, an owner who tried ten times a
+//! second was let in one to three times, and was out for 30 to 72 seconds at a stretch. Before these bounds
+//! it was 19 to 35 times and 14 to 21 seconds, and cost the program about 2,200 connections where it now
+//! costs 256: the seat that is kept longer serves the program too. The service does not hurry these closes
+//! when the seats run out. The same program keeps every seat for good if it stays connected and answers the
+//! pings, so hurrying would stop no such program, and would cost a client on a slow line its reply.
 //!
 //! A stop is the exception: the service resets no one. What the kernel has by then still goes to the
 //! clients after the process left. For that, the service has it take as much as the buffer holds,
@@ -383,7 +393,7 @@
 //! second, and the service reads a faster client no faster; 16 commands in flight, any `hello`
 //! after the first included, and one more is `busy`; 4 MiB waiting to be written before its
 //! commands are `busy`, 8 MiB before it is closed, and 64 KiB of pongs. For all together: 64
-//! connections, 8 of them for one client, 256 more before a seat, and 64 MiB waiting to be
+//! connections, 8 of them for one device, 256 more before a seat, and 64 MiB waiting to be
 //! written. For one bot: 200 reports a second and 16 queued, 4 messages being written, 8 requests
 //! open.
 //!
@@ -462,9 +472,8 @@
 //!   page after 1 second before the two after 0.9.
 //! - One that asks for more than the others is judged by its time alone, and not for how much more it
 //!   is.
-//! - The tabs of one browser share a key, and which key a connection has plays no part. So eight tabs
-//!   are eight connections with a page each, and none goes for what the others hold. A program that
-//!   draws a key for each connection gains nothing by it, and loses nothing.
+//! - The tabs of one browser are one device, and which device a connection is of plays no part. So eight tabs
+//!   are eight connections with a page each, and none goes for what the others hold.
 //!
 //! A known limit: one of them has to go, and the service cannot tell a client on a slow line from a
 //! program that reads slowly on purpose. With as much waiting as the others, the one that has been at
@@ -516,12 +525,9 @@
 //! a restart, and takes no message. The log beside the file is not counted; it holds a few megabytes
 //! between two checkpoints.
 //!
-//! A program of this machine can draw many keys and hold all 64 connections, and so keep new
-//! clients out; those connected are still served. It can also fill the list of 1,000 known clients,
-//! and a client the service never met then hears `busy` until one was not seen for 48 hours. The
-//! authorised devices are not in that list, and are not pushed out by it. Only
-//! authentication ends that. When a client was last seen is only for that, and is written down once
-//! an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
+//! A device holds 8 connections at most, so eight of them can hold all 64 and keep another out; those
+//! connected are still served. Whoever is no device holds none. When a device was last seen is written
+//! down once an hour: a `ping` and a read write nothing else, so they cost the disk nothing.
 //!
 //! A client that vanished without a word gives its seat back 62 seconds after the last byte moved:
 //! 30 until the ping, 30 more, and 2 for the close. What is written to it meanwhile changes nothing.
@@ -556,10 +562,8 @@
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, and no push notifications.
-//! - It lets devices in and does not yet ask a client for a credential. It has no address outside this
-//!   computer, so a link opens on this computer alone, and only a service with `web` has the page to open.
-//! - It does not authenticate clients, and it binds to loopback only. That it serves the page and the
-//!   WebSocket on one port changes nothing of that: no proxy, tunnel or other device may reach it yet.
+//! - It has no address outside this computer, so a link opens on this computer alone, and only a service
+//!   with `web` has the page to open. No proxy, tunnel or other device may reach it yet.
 
 mod admit;
 mod ask;
@@ -594,7 +598,7 @@ mod web;
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::{DEVICE_VERSION, OLDEST_VERSION, SERVED_VERSION};
+pub use commands::{OLDEST_VERSION, SERVED_VERSION};
 pub use config::{Config, ConfigError, EngineSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
