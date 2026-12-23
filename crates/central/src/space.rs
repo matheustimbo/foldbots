@@ -10,6 +10,7 @@ use crate::making;
 use crate::notices;
 use crate::origin::Address;
 use crate::roll::{Credentials, Roll};
+use crate::spaces;
 use crate::store::{Store, StoreError};
 use client_contract::bounds::{
     BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
@@ -35,8 +36,6 @@ pub(crate) struct Facts {
     pub owner: PersonId,
     pub machine: String,
     pub secret: Vec<u8>,
-    /// The id of the first space, and the only one.
-    pub space: SpaceId,
     /// The parts of contract version 5 that work in this run.
     pub abilities: Vec<Ability>,
     /// The computer is within reach.
@@ -379,14 +378,16 @@ impl<'a> Tx<'a> {
     pub fn bot(&self, bot: &BotId) -> Sql<Option<Bot>> {
         let held = self
             .sql
-            .query_row("SELECT * FROM bots WHERE bot_id = ?1", [&bot.0], read_bot)
+            .query_row(
+                "SELECT * FROM bots WHERE bot_id = ?1 AND removed_at IS NULL",
+                [&bot.0],
+                read_bot,
+            )
             .optional()?;
         let Some(held) = held else {
             return Ok(None);
         };
         Ok(Some(Bot {
-            // No command makes another space yet.
-            space_id: Some(self.facts.space.clone()),
             paused: Some(false),
             made_in_file: Some(!making::is_app_bot(self, bot)?),
             folder_notice: notices::shown(self, bot)?,
@@ -394,10 +395,10 @@ impl<'a> Tx<'a> {
         }))
     }
 
-    /// Every bot of the space, in the order they came.
+    /// Every bot of the owner that was not removed, in the order they came.
     pub fn bot_ids(&self) -> Sql<Vec<BotId>> {
         self.sql
-            .prepare("SELECT bot_id FROM bots ORDER BY ord")?
+            .prepare("SELECT bot_id FROM bots WHERE removed_at IS NULL ORDER BY ord")?
             .query_map([], |r| Ok(BotId(r.get(0)?)))?
             .collect()
     }
@@ -416,16 +417,15 @@ impl<'a> Tx<'a> {
     // ---------- the reads ----------
 
     pub fn state(&self) -> Sql<StateRead> {
-        let (position, name, away) =
-            self.sql
-                .query_row("SELECT seq, name, away FROM space", [], |r| {
-                    let away: Option<String> = r.get(2)?;
-                    Ok((
-                        r.get::<_, i64>(0)?.unsigned_abs(),
-                        r.get::<_, String>(1)?,
-                        away.map(|a| parse(&a)).transpose()?,
-                    ))
-                })?;
+        let (position, away) = self.sql.query_row("SELECT seq, away FROM space", [], |r| {
+            let away: Option<String> = r.get(1)?;
+            Ok((
+                r.get::<_, i64>(0)?.unsigned_abs(),
+                away.map(|a| parse(&a)).transpose()?,
+            ))
+        })?;
+        let spaces = spaces::all(self)?;
+        let first = spaces.first().ok_or(rusqlite::Error::QueryReturnedNoRows)?;
         let bots = self
             .bot_ids()?
             .iter()
@@ -433,7 +433,10 @@ impl<'a> Tx<'a> {
             .collect::<Sql<Vec<_>>>()?;
         let ids: Vec<ChannelId> = self
             .sql
-            .prepare("SELECT channel_id FROM channels ORDER BY ord")?
+            .prepare(&format!(
+                "SELECT channel_id FROM channels WHERE channel_id NOT IN ({}) ORDER BY ord",
+                spaces::OF_REMOVED_BOTS
+            ))?
             .query_map([], |r| Ok(ChannelId(r.get(0)?)))?
             .collect::<Sql<_>>()?;
         let channels = ids
@@ -445,10 +448,6 @@ impl<'a> Tx<'a> {
             .prepare("SELECT summary FROM requests WHERE resolution IS NULL ORDER BY ord")?
             .query_map([], |r| parse(&r.get::<_, String>(0)?))?
             .collect::<Sql<_>>()?;
-        let space = Space {
-            space_id: self.facts.space.clone(),
-            name: fits(Text::new(name.clone()))?,
-        };
         let computer = if self.facts.near {
             ComputerState::Reachable
         } else {
@@ -458,7 +457,7 @@ impl<'a> Tx<'a> {
         Ok(StateRead {
             position: Uint64(position),
             space: SpaceProfile {
-                name: fits(Text::new(name))?,
+                name: first.name.clone(),
             },
             owner: self.facts.owner.clone(),
             had_bots: Some(!bots.is_empty()),
@@ -470,7 +469,7 @@ impl<'a> Tx<'a> {
             // For a device alone, whose connection the caller knows.
             devices: None,
             open_link_id: None,
-            spaces: Some(fits(List::new(vec![space]))?),
+            spaces: Some(fits(List::new(spaces))?),
             // No command removes a bot yet.
             removed_bots: Some(List::default()),
             older_removed_bots: Some(false),
@@ -494,7 +493,7 @@ impl<'a> Tx<'a> {
         let bot_ids = self.bots_of(id)?;
         let last_message = self.newest_whole(id)?.map(|(_, preview)| preview);
         self.sql.query_row(
-            "SELECT name, unread, (SELECT message_id FROM messages WHERE ord = read_ord)
+            "SELECT name, unread, (SELECT message_id FROM messages WHERE ord = read_ord), space_id
              FROM channels WHERE channel_id = ?1",
             [&id.0],
             |r| {
@@ -506,7 +505,7 @@ impl<'a> Tx<'a> {
                     unread: r.get(1)?,
                     read_up_to: r.get::<_, Option<String>>(2)?.map(MessageId),
                     last_message,
-                    space_id: Some(self.facts.space.clone()),
+                    space_id: Some(SpaceId(r.get(3)?)),
                 })
             },
         )
@@ -712,7 +711,7 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
         look: parse(&r.get::<_, String>("look")?)?,
         pinned: r.get("pinned")?,
         activity: parse(&r.get::<_, String>("activity")?)?,
-        space_id: None,
+        space_id: Some(SpaceId(r.get("space_id")?)),
         paused: None,
         made_in_file: None,
         trouble: None,
@@ -796,7 +795,7 @@ pub(crate) fn base64url(bytes: &[u8]) -> String {
 // ---------- the first content of a store ----------
 
 /// What a new store starts with. No command makes the first space, so it comes from here, and so do bots
-/// that are there from the start.
+/// that are there from the start, which are in it.
 #[derive(Clone, Debug)]
 pub struct Seed {
     pub space: Text<{ client_contract::bounds::SPACE_NAME_MAX }>,
@@ -850,16 +849,18 @@ impl Store {
         random(&mut secret)?;
         let tx = self.begin()?;
         tx.execute(
-            "INSERT INTO space (id, name, owner, machine, secret, seq, space_id)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO space (id, owner, machine, secret, seq) VALUES (1, ?1, ?2, ?3, ?4)",
             params![
-                seed.space.as_str(),
                 seed.owner.0,
                 seed.machine.as_str(),
                 secret,
                 signed(seed.seq),
-                new_id("sp")
             ],
+        )?;
+        let space = new_id("sp");
+        tx.execute(
+            "INSERT INTO spaces (space_id, name) VALUES (?1, ?2)",
+            [&space[..], seed.space.as_str()],
         )?;
         for bot in &seed.bots {
             if bot.job.as_ref().is_some_and(|job| !is_one_line(job)) {
@@ -868,8 +869,8 @@ impl Store {
                 ));
             }
             tx.execute(
-                "INSERT INTO bots (bot_id, name, role, look, pinned, activity, job)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO bots (bot_id, name, role, look, pinned, activity, job, space_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     bot.bot_id.0,
                     bot.name.as_str(),
@@ -877,7 +878,8 @@ impl Store {
                     json(&bot.look)?,
                     bot.pinned,
                     json(&bot.activity)?,
-                    bot.job.as_ref().map(|job| job.as_str())
+                    bot.job.as_ref().map(|job| job.as_str()),
+                    space
                 ],
             )?;
         }
@@ -888,10 +890,11 @@ impl Store {
                 ));
             }
             tx.execute(
-                "INSERT INTO channels (channel_id, name) VALUES (?1, ?2)",
+                "INSERT INTO channels (channel_id, name, space_id) VALUES (?1, ?2, ?3)",
                 params![
                     channel.channel_id.0,
-                    channel.name.as_ref().map(|n| n.as_str())
+                    channel.name.as_ref().map(|n| n.as_str()),
+                    space
                 ],
             )?;
             for (ord, bot) in (0i64..).zip(&channel.bots) {
@@ -951,23 +954,18 @@ impl Store {
 
     pub(crate) fn facts(&self) -> Result<Facts, StoreError> {
         self.sql
-            .query_row(
-                "SELECT owner, machine, secret, age, space_id FROM space",
-                [],
-                |r| {
-                    Ok(Facts {
-                        opened: (r.get(3)?, self.clock.steady()),
-                        space: SpaceId(r.get(4)?),
-                        abilities: vec![],
-                        near: false,
-                        owner: PersonId(r.get(0)?),
-                        machine: r.get(1)?,
-                        secret: r.get(2)?,
-                        address: None,
-                        roll: Arc::default(),
-                    })
-                },
-            )
+            .query_row("SELECT owner, machine, secret, age FROM space", [], |r| {
+                Ok(Facts {
+                    opened: (r.get(3)?, self.clock.steady()),
+                    abilities: vec![],
+                    near: false,
+                    owner: PersonId(r.get(0)?),
+                    machine: r.get(1)?,
+                    secret: r.get(2)?,
+                    address: None,
+                    roll: Arc::default(),
+                })
+            })
             .optional()?
             .ok_or(StoreError::Empty)
     }

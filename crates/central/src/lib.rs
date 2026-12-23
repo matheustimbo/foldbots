@@ -785,6 +785,7 @@ mod roll;
 mod running;
 mod server;
 mod space;
+mod spaces;
 mod store;
 mod web;
 
