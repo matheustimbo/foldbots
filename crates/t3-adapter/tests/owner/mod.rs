@@ -24,6 +24,7 @@ pub mod device;
 pub mod held;
 #[path = "../../../central/tests/support/http.rs"]
 pub mod http;
+pub mod requests;
 
 use client::{ACCEPTED, Client, post};
 

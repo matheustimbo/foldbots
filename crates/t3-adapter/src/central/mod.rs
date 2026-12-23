@@ -5,7 +5,8 @@
 //! ```json
 //! "engine": {
 //!   "node": "/home/owner/.config/foldbots/node.json",
-//!   "session": "/home/owner/.config/foldbots/central-session"
+//!   "session": "/home/owner/.config/foldbots/central-session",
+//!   "asksFirst": ["lia"]
 //! }
 //! ```
 //!
@@ -15,19 +16,34 @@
 //! ([`crate::node`]), with a session that may do `orchestration:read` and `orchestration:operate`
 //! and nothing else: with more, the bots stay paused.
 //!
+//! `asksFirst` may be left out. It names the bots, by the `id` of the file's `bots`, that ask their
+//! owner before they act; every other one acts at once. A name that is no bot of the file refuses the
+//! whole file. This program reads it when it starts, and what it says holds from then on: a turn of
+//! such a bot that runs without asking is stopped and told, and its thread is put right before
+//! another begins. Of what the bot asks, what T3 Code does not tell whole is refused, and the bot is
+//! told to go another way. So a bot that asks first cannot use the tools that edit a file, and
+//! changes one with a command, which the owner reads whole.
+//!
 //! - **One thread for each bot**, made when the owner first writes to it, in the project of the
 //!   bot's folder. Only the bot's confined instance answers there: see `link.rs`.
 //! - **T3 Code begins turns by itself** too, and other clients can write in the thread. One on an
 //!   instance that is not the bot's is ended and told, whatever began it: see `follow.rs`.
 //! - **Every id is made** from one the store keeps: see `ids.rs`.
-//! - **A bot does not ask before it acts.** Its thread runs in `full-access`, and its confinement
-//!   is the only wall. What it asks all the same is refused: see `refuse.rs`.
+//! - **A bot acts without asking**, unless `asksFirst` names it. Its thread then runs in T3 Code's
+//!   `approval-required`, and else in `full-access`: see `follow.rs`. In both its confinement is the
+//!   only wall: to ask is the provider's own courtesy, and what the bot does without asking, as to
+//!   read, is never seen here.
+//! - **What a bot asks goes to its owner**, in either mode: see `desk.rs`. What cannot be shown whole
+//!   and exactly is refused, and the bot is told why: see `refuse.rs`.
 //! - **T3 Code may come and go**, and so may this program. The bot is `paused` while T3 Code cannot
 //!   be reached or the bot is not registered, and what the owner writes waits in the store.
 //! - **What the app has no place for** goes to the terminal: of what kind a failed turn is, a message
-//!   T3 Code holds back, a request that was refused. No word T3 Code says goes there, since it can
-//!   quote the owner.
+//!   T3 Code holds back, a request that was refused, an answer that came too late. No word T3 Code
+//!   says goes there, since it can quote the owner.
 
+mod answer;
+mod ask;
+mod desk;
 mod follow;
 mod ids;
 mod link;
@@ -49,13 +65,15 @@ use client_contract::{BotActivity, BotId, ChannelId};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use service::config::{Config, OwnerKind};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use crate::Endpoint;
-use crate::command::ModelSelection;
+use crate::command::{ModelSelection, RuntimeMode};
 use crate::engine::instance_for;
 use crate::node;
 use crate::secret::SessionToken;
+use follow::Order;
 use link::{Link, Place};
 use say::say;
 
@@ -65,6 +83,9 @@ use say::say;
 struct SectionFile {
     node: PathBuf,
     session: PathBuf,
+    /// The bots that ask their owner before they act. The others act at once.
+    #[serde(default, rename = "asksFirst")]
+    asks_first: Vec<BotId>,
 }
 
 /// Reads the `engine` section and the node service's file, and gives back what makes the engine.
@@ -86,6 +107,7 @@ struct Planned {
     folder: PathBuf,
     selection: ModelSelection,
     program: PathBuf,
+    mode: RuntimeMode,
 }
 
 impl Plan {
@@ -120,6 +142,12 @@ impl Plan {
             .chain(&engine.refused)
             .map(|refusal| (refusal.bot.as_str(), refusal.reason.as_str()))
             .collect();
+        let known = |id: &&BotId| setup.bots.iter().any(|bot| bot.id == **id);
+        if let Some(BotId(id)) = section.asks_first.iter().find(|id| !known(id)) {
+            return Err(format!(
+                "engine.asksFirst names {id}, and there is no such bot"
+            ));
+        }
         let mut bots = HashMap::new();
         for bot in setup.bots.iter() {
             let id = bot.id.0.as_str();
@@ -137,6 +165,11 @@ impl Plan {
                     model: engine.model.clone(),
                 },
                 program: service::bot::program(config.run.path(), id),
+                mode: if section.asks_first.contains(&bot.id) {
+                    RuntimeMode::ApprovalRequired
+                } else {
+                    RuntimeMode::FullAccess
+                },
             };
             bots.insert(bot.id.clone(), planned);
         }
@@ -162,8 +195,10 @@ impl Plan {
                 continue;
             };
             let place = Arc::new(place);
-            tasks.spawn(follow::follow(link.clone(), place.clone(), reports.clone()));
-            places.insert(bot, place);
+            let (order, orders) = mpsc::unbounded_channel();
+            let following = follow::follow(link.clone(), place.clone(), reports.clone(), orders);
+            tasks.spawn(following);
+            places.insert(bot, (place, order));
         }
         Connector {
             link,
@@ -193,6 +228,7 @@ fn place(bot: &BotId, channels: &[ChannelId], planned: Planned) -> Option<Place>
         planned.folder,
         planned.selection,
         planned.program,
+        planned.mode,
     ))
 }
 
@@ -207,15 +243,15 @@ async fn pause(bot: BotId, reports: Reports) {
 /// T3 Code as the central service's engine.
 pub struct Connector {
     link: Arc<Link>,
-    places: HashMap<BotId, Arc<Place>>,
+    places: HashMap<BotId, (Arc<Place>, mpsc::UnboundedSender<Order>)>,
     /// One follows each bot, and all end with the connector.
     _tasks: Mutex<JoinSet<()>>,
 }
 
 impl Engine for Connector {
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
-        let place = self.places.get(&delivery.bot).ok_or(EngineError)?;
-        let taken = AssertUnwindSafe(self.take(place, delivery.body)).catch_unwind();
+        let (place, orders) = self.places.get(&delivery.bot).ok_or(EngineError)?;
+        let taken = AssertUnwindSafe(self.take(place, orders, delivery.body)).catch_unwind();
         taken.await.unwrap_or_else(|_| {
             place.say("this program made a mistake with what you wrote, which waits");
             Err(EngineError)
@@ -224,12 +260,23 @@ impl Engine for Connector {
 }
 
 impl Connector {
-    async fn take(&self, place: &Place, body: Body) -> Result<(), EngineError> {
+    async fn take(
+        &self,
+        place: &Place,
+        orders: &mpsc::UnboundedSender<Order>,
+        body: Body,
+    ) -> Result<(), EngineError> {
         let (message, text) = match body {
             Body::Message { message, text, .. } => (message, text),
-            Body::Answer { .. } => {
-                place.say("an answer to a request came, and no request reaches the app yet");
-                return Ok(());
+            Body::Answer { request, answer } => {
+                let (done, taken) = oneshot::channel();
+                let order = Order {
+                    request,
+                    answer,
+                    done,
+                };
+                orders.send(order).map_err(|_| EngineError)?;
+                return taken.await.map_err(|_| EngineError);
             }
         };
         match self.link.send(place, &message, &text).await {

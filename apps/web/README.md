@@ -45,6 +45,7 @@ and `scripts/channels.mjs` those of a channel's pages. The mock makes channels w
 | 840 to 1199 px | the places at the side, the list, and the conversation |
 | from 1200 px | the same, and a third column on who the owner talks to |
 
+The conversation open beside the list always has its row there, also under the name of a closed group.
 A window that changes size keeps the open conversation and the text in its field. Where the log is
 under 360 px high, as at 200% zoom, a letter scrolls with the conversation and has no scroll of its own.
 

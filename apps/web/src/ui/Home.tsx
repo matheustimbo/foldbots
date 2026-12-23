@@ -1,7 +1,7 @@
 // The home: one list, grouped by what each conversation needs of the owner. A row is a sign only:
 // what a bot asks is answered in its conversation.
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Children, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { canMakeBots } from "../core/bots.ts";
 import { canMakeChannels } from "../core/channels.ts";
 import { botById, type ClientState } from "../core/model.ts";
@@ -68,6 +68,17 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
     if (arrived.from !== null) (rowOf(list.current, arrived.from) ?? title.current)?.focus({ preventScroll: true });
   }, [arrived]);
 
+  // The open conversation's row is drawn anew in another group, and leaves a closed one when the conversation
+  // closes: the focus that was on it would be lost.
+  const focused = useRef<string | undefined>(undefined);
+  const lastOpen = useRef(openChannel);
+  useLayoutEffect(() => {
+    const channelId = openChannel ?? lastOpen.current;
+    lastOpen.current = openChannel;
+    if (list.current === null || channelId === null || focused.current !== channelId || document.activeElement !== document.body) return;
+    (rowOf(list.current, channelId) ?? title.current)?.focus({ preventScroll: true });
+  });
+
   const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
   const match = ({ bot, channel }: { bot: Bot | undefined; channel: Channel }) =>
     [bot?.job, bot?.name, channel.name].some((name) => (name ?? "").toLocaleLowerCase(t.locale).includes(wanted));
@@ -107,6 +118,9 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
     </GroupOfRows>
   );
   const selected = (channelId: ChannelId) => channelId === openChannel;
+  /** A closed group still shows the conversation that is open beside the list. */
+  const shownOf = <T extends { channel: Channel }>(group: Group, rows: readonly T[]) =>
+    memory.open[group] || wanted !== "" ? rows : rows.filter((row) => selected(row.channel.channelId));
 
   return (
     <>
@@ -153,7 +167,16 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
       </header>
 
       {strip}
-      <div className="list" ref={list} onKeyDown={walk}>
+      <div
+        className="list"
+        ref={list}
+        onKeyDown={walk}
+        onFocus={(e) => (focused.current = e.target.dataset.channel)}
+        onBlur={(e) => {
+          // When the whole window loses the focus, the row is still the active element.
+          if (document.activeElement !== e.target) focused.current = undefined;
+        }}
+      >
         {notice}
         {state.spaceFull === true && openChannel === null && (
           <p className="notice fb-text-hint" role="status">
@@ -178,7 +201,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.waiting,
             waiting.length,
             named(waiting),
-            waiting.map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("waiting", waiting).map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {working.length > 0 &&
           section(
@@ -186,7 +209,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.working,
             working.length,
             [named(working), unreadIn(working)].filter((part) => part !== "").join(", "),
-            working.map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("working", working).map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {talks.length > 0 &&
           section(
@@ -194,7 +217,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.talks,
             null,
             newsIn(talks),
-            talks.map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("talks", talks).map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
           )}
         {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
       </div>
@@ -258,6 +281,7 @@ function GroupOfRows({
   inside: string;
   open: boolean;
   onToggle: () => void;
+  /** The rows to show: while it is closed, none or those of the open conversation. */
   children: ReactNode;
 }) {
   const id = useId();
@@ -273,7 +297,7 @@ function GroupOfRows({
           <Icon name={open ? "chevronDown" : "chevronRight"} size={16} stroke={2.4} className="group-arrow" />
         </button>
       </h2>
-      {open && (
+      {Children.count(children) > 0 && (
         <ul className="rows" data-rows={group}>
           {children}
         </ul>

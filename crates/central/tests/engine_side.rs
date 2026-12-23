@@ -1176,6 +1176,141 @@ async fn an_engine_that_is_down_or_hangs_gets_every_delivery_later_in_order() {
     assert_eq!(world.count("SELECT count(*) FROM deliveries"), 0);
 }
 
+/// A message that waits must not keep an answer from the bot: the message may wait for the turn, and
+/// the turn for the answer.
+#[tokio::test]
+async fn an_answer_goes_before_the_messages_that_wait() {
+    let timing = Timing {
+        retry: Duration::from_millis(1),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    for name in ["r1", "r2"] {
+        world.asks(push_request(name)).await;
+    }
+    world.hand.down(true);
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask(post("ch_bento", "1")).await, ACCEPTED);
+    world.hand.wait_tries(1).await;
+    for request in client.state().await.requests.iter() {
+        let deny = answer(&request.request_id, RequestReply::Deny);
+        assert_eq!(client.ask(deny).await, ACCEPTED);
+        assert_eq!(client.ask(post("ch_bento", "more")).await, ACCEPTED);
+    }
+    world.hand.down(false);
+    let taken = world.hand.wait(5).await;
+    let bodies: Vec<_> = taken
+        .iter()
+        .map(|d| match &d.body {
+            Body::Message { text, .. } => text.as_str(),
+            Body::Answer { request, .. } => request.as_str(),
+        })
+        .collect();
+    assert_eq!(bodies, ["r1", "r2", "1", "more", "more"]);
+}
+
+/// An engine that starts asks again what still waits there. It hears whether the owner's answer will
+/// come, so that nothing waits for one that never does.
+#[tokio::test]
+async fn a_request_asked_again_says_whether_its_answer_is_on_its_way() {
+    let timing = Timing {
+        retry: Duration::from_millis(1),
+        ..Timing::default()
+    };
+    let mut world = World::with(seed(), Limits::default(), timing).await;
+    for name in ["r1", "r10"] {
+        world.asks(push_request(name)).await;
+    }
+    world.hand.down(true);
+    let mut client = world.client("web").await;
+    let requests = client.state().await.requests;
+    let again = async |world: &World, name| {
+        world
+            .report(Report::Asked(Box::new(push_request(name))))
+            .await
+    };
+    assert_eq!(again(&world, "r1").await, Ok(()));
+    let deny = answer(&requests[0].request_id, RequestReply::Deny);
+    assert_eq!(client.ask(deny).await, ACCEPTED);
+    assert_eq!(again(&world, "r1").await, Err(Refused::Answered));
+    // Another request, which ended with no answer of the owner.
+    let withdrawn = Report::RequestEnded {
+        request: key("r10"),
+        how: Ended::Withdrawn,
+    };
+    world.report(withdrawn).await.expect("taken");
+    assert_eq!(again(&world, "r10").await, Err(Refused::Ended));
+    world.stop().await;
+    world.start().await;
+    assert_eq!(again(&world, "r1").await, Err(Refused::Answered));
+    world.hand.down(false);
+    world.hand.wait(1).await;
+    // The engine has it by now, and the service forgets it a moment later.
+    while again(&world, "r1").await == Err(Refused::Answered) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(again(&world, "r1").await, Err(Refused::Ended));
+}
+
+/// A message that fails is tried after longer and longer waits. An answer given meanwhile does not
+/// wait for the end of one.
+#[tokio::test]
+async fn an_answer_does_not_wait_for_what_failed_before() {
+    let timing = Timing {
+        retry: Duration::from_secs(3600),
+        ..Timing::default()
+    };
+    let world = World::with(seed(), Limits::default(), timing).await;
+    world.asks(push_request("r")).await;
+    world.hand.down(true);
+    let mut client = world.client("web").await;
+    assert_eq!(client.ask(post("ch_bento", "1")).await, ACCEPTED);
+    world.hand.wait_tries(1).await;
+    world.hand.down(false);
+    let request = client.state().await.requests[0].request_id.clone();
+    let deny = answer(&request, RequestReply::Deny);
+    assert_eq!(client.ask(deny).await, ACCEPTED);
+    let taken = world.hand.wait(2).await;
+    assert!(matches!(taken[0].body, Body::Answer { .. }));
+}
+
+/// What an engine that starts compares with what it finds waiting.
+#[tokio::test]
+async fn an_engine_can_ask_which_requests_are_open() {
+    let mut world = World::new().await;
+    let open = async |world: &World, bot| {
+        let open = world.reports().open_requests(&bot).await;
+        open.map(|keys| {
+            keys.iter()
+                .map(|k| k.as_str().to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(open(&world, bento()).await, Ok(vec![]));
+    for name in ["r1", "r2", "r3"] {
+        world.asks(push_request(name)).await;
+    }
+    let mut client = world.client("web").await;
+    let first = client.state().await.requests[0].request_id.clone();
+    assert_eq!(
+        client.ask(answer(&first, RequestReply::Deny)).await,
+        ACCEPTED
+    );
+    let withdrawn = Report::RequestEnded {
+        request: key("r2"),
+        how: Ended::Withdrawn,
+    };
+    world.report(withdrawn).await.expect("taken");
+    assert_eq!(open(&world, bento()).await, Ok(vec!["r3".into()]));
+    assert_eq!(open(&world, lola()).await, Ok(vec![]));
+    let stranger = BotId("bot_nobody".into());
+    assert_eq!(open(&world, stranger).await, Err(Refused::Unknown));
+    // As the next start of both finds it.
+    world.stop().await;
+    world.start().await;
+    assert_eq!(open(&world, bento()).await, Ok(vec!["r3".into()]));
+}
+
 // ---------- floods ----------
 
 #[tokio::test]

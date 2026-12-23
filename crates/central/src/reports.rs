@@ -104,6 +104,17 @@ pub(crate) fn written(sql: &Connection, bot: &BotId, key: &Key) -> Sql<Written> 
     })
 }
 
+/// The keys of the bot's requests that did not end, the oldest first.
+pub(crate) fn open_requests(sql: &Connection, bot: &BotId) -> Sql<Vec<Key>> {
+    let mut open = sql.prepare(
+        "SELECT key FROM requests WHERE bot_id = ?1 AND resolution IS NULL ORDER BY opened_seq",
+    )?;
+    let keys = open.query_map([&bot.0], |r| r.get::<_, String>(0))?;
+    // Each was a key when the store took it.
+    keys.filter_map(|key| key.map(|key| Key::parse(&key).ok()).transpose())
+        .collect()
+}
+
 fn wrote(
     tx: &mut Tx<'_>,
     limits: &Limits,
@@ -383,7 +394,19 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
         Some((digest, _)) if digest != content => {
             return Ok(Err(Refused::Denied(Denial::KeyReused)));
         }
-        Some((_, true)) => return Ok(Err(Refused::Ended)),
+        Some((_, true)) => {
+            let on_its_way: bool = tx.sql.query_row(
+                "SELECT EXISTS (SELECT 1 FROM deliveries
+                 WHERE bot_id = ?1 AND json_extract(body, '$.Answer.request') = ?2)",
+                [&bot.0, asked.request.as_str()],
+                |r| r.get(0),
+            )?;
+            return Ok(Err(if on_its_way {
+                Refused::Answered
+            } else {
+                Refused::Ended
+            }));
+        }
         Some((_, false)) => return Ok(Ok(())),
         None => {}
     }
