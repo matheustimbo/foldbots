@@ -11,22 +11,24 @@ use rustix::process::Signal;
 use crate::lab::{self, Lab, eventually, finish, text};
 
 /// Each leaves something of the lab in `$LAB`, and what the end of the run says of it. A process
-/// writes its number beside the lab.
+/// writes its number beside the lab. It names the lab only once it is the program it was started
+/// to be, a moment after the shell left it behind, so the run waits for that ([`NAMED`]): its end
+/// looks once, and a process that names the lab after that look is one the run could not clean.
 const LEFT: &[(&str, &str, &str)] = &[
     ("nothing", ":", "x run left nothing behind"),
     (
         "a-process-that-goes-by-itself",
-        "A=\"$LAB/x\" setsid sleep 1 >/dev/null 2>&1 &",
+        "A=\"$LAB/x\" setsid sleep 1 >/dev/null 2>&1 & named $!",
         "x run left nothing behind",
     ),
     (
         "a-process-by-its-environment",
-        "SETTLE=1; A=\"$LAB/x\" setsid sleep 300 >/dev/null 2>&1 & echo $! >\"$LAB.pid\"",
+        "SETTLE=1; A=\"$LAB/x\" setsid sleep 300 >/dev/null 2>&1 & echo $! >\"$LAB.pid\"; named $!",
         "leftover process",
     ),
     (
         "a-process-by-its-command-line",
-        "SETTLE=1; (exec -a \"$LAB/x\" sleep 300) >/dev/null 2>&1 & echo $! >\"$LAB.pid\"",
+        "SETTLE=1; (exec -a \"$LAB/x\" sleep 300) >/dev/null 2>&1 & echo $! >\"$LAB.pid\"; named $!",
         "leftover process",
     ),
     (
@@ -44,6 +46,14 @@ const LEFT: &[(&str, &str, &str)] = &[
     ),
 ];
 
+/// Waits until the process `$1` names the lab, on its command line or in its environment.
+const NAMED: &str = r#"named() {
+  local tries=0
+  until grep -qaF "$LAB" "/proc/$1/environ" "/proc/$1/cmdline" 2>/dev/null; do
+    tries=$((tries + 1)); [ "$tries" -lt 500 ] || return 1; sleep 0.02
+  done
+}"#;
+
 /// The end of a run says each thing the run left, fails for it and cleans it up. It waits for what
 /// is about to go, and not for ever for what is not.
 pub fn leftovers_are_seen() {
@@ -51,7 +61,7 @@ pub fn leftovers_are_seen() {
     let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/leftovers.sh");
     let end = |(name, leaves, _): &(&str, &str, &str)| {
         let script = format!(
-            "set -euo pipefail\nsource \"$1\"\nLAB=\"$2/$3\"\nmkdir \"$LAB\"\nguard x\n{leaves}\n"
+            "set -euo pipefail\nsource \"$1\"\nLAB=\"$2/$3\"\nmkdir \"$LAB\"\nguard x\n{NAMED}\n{leaves}\n"
         );
         Command::new("bash")
             .args(["-c", &script, "a-run"])
