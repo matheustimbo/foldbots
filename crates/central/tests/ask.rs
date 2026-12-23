@@ -10,7 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use support::device::*;
+use support::http::get;
 use support::process::Install;
+use support::proxy::*;
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
@@ -548,4 +550,78 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
         }
     }
     assert_eq!(secrets.len(), 6);
+}
+
+/// The owner's own steps: the address in the file, a start, `pair`, and the phone. The file is read by the
+/// service alone, so what `pair` prints is what the service answers to.
+#[tokio::test]
+async fn the_link_of_the_command_opens_on_a_phone_and_on_this_computer() {
+    let install = Install::new();
+    let config = json!({
+        "store": install.store(),
+        "listen": "127.0.0.1:0",
+        "address": ADDRESS,
+        "space": "Casa",
+        "machine": "torre",
+    });
+    install.write_config(&config.to_string(), 0o600);
+    let service = install.start(&[]).await;
+    let proxy = Proxy::before(service.addr(), Road::Serve).await;
+    for (name, is_phone) in [("phone", true), ("laptop", false)] {
+        let pairing = Pairing::start(&install).await;
+        let own = format!("On this computer:   {}\n", pairing.link());
+        assert!(pairing.printed.starts_with(&own), "another first line");
+        let code = pairing.code();
+        let other = format!("\nOn another device:  {ADDRESS}/pair#{code}\n");
+        assert!(pairing.printed.contains(&other), "no link for a phone");
+        let answer = match is_phone {
+            true => pair_at(proxy.addr, NAME, "", &code, name).await,
+            false => pair(service.addr(), &code, name).await,
+        };
+        paired(&answer, name);
+        assert!(pairing.ended().await.0);
+    }
+    let listed = said(&run(&install, &["devices"]).await);
+    let ways: Vec<_> = listed.lines().filter(|l| l.contains("added ")).collect();
+    assert!(ways[0].contains("over the network"), "{listed}");
+    assert!(ways[1].contains("on this computer"), "{listed}");
+}
+
+/// What `docs/install.md` tells the owner to write is what the service takes, with the line of the second part
+/// and without it.
+#[tokio::test]
+async fn the_settings_of_the_install_page_start_the_service() {
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/install.md");
+    let page = std::fs::read_to_string(page).expect("the page");
+    let blocks: Vec<_> = page
+        .split("```json\n")
+        .skip(1)
+        .map(|after| after.split("```").next().expect("its end"))
+        .collect();
+    let [settings, line] = blocks[..] else {
+        panic!("{} blocks", blocks.len());
+    };
+    for more in ["", line] {
+        let install = Install::new();
+        let folder = install.config().parent().expect("a folder").to_owned();
+        let web = folder.join("web");
+        std::fs::create_dir(&web).expect("made");
+        std::fs::write(web.join("index.html"), "<html></html>").expect("written");
+        for (path, mode) in [(&web, 0o755), (&web.join("index.html"), 0o644)] {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(path, mode).expect("chmod");
+        }
+        let settings = settings
+            .replacen("{\n", &format!("{{\n{more}"), 1)
+            .replace("/home/ana/.foldbots", folder.to_str().expect("text"))
+            // Free, whatever else runs here.
+            .replace("127.0.0.1:4780", "127.0.0.1:0");
+        install.write_config(&settings, 0o600);
+        let service = install.start(&[]).await;
+        assert_eq!(get(service.addr(), "/").await.status, 200);
+        let pairing = Pairing::start(&install).await;
+        assert!(!pairing.printed.contains("serves no page"));
+        let is_outside = pairing.printed.contains("On another device:");
+        assert_eq!(is_outside, !more.is_empty());
+    }
 }

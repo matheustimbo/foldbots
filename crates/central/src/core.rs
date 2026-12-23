@@ -12,6 +12,7 @@ use crate::commands::{self, Answered, Sender};
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
 use crate::limits::{Limits, Timing};
+use crate::origin::Address;
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
 use crate::reports;
@@ -121,6 +122,8 @@ pub(crate) struct Shared {
     pub waiting: Arc<Total>,
     /// Connections welcomed and not ended.
     pub welcomed: AtomicUsize,
+    /// The address other devices call the service by.
+    pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
     /// The bots the engine hears of. Neither they nor their channels change while the store is open.
@@ -160,11 +163,13 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
+        address: Option<Address>,
         limits: Limits,
         timing: Timing,
         on_step: Option<OnStep>,
     ) -> Result<Self, StoreError> {
-        let facts = store.facts()?;
+        let mut facts = store.facts()?;
+        facts.address.clone_from(&address);
         let mut full = false;
         let started = unit(
             &mut store,
@@ -216,6 +221,7 @@ impl Core {
             limits,
             timing,
             welcomed: AtomicUsize::new(0),
+            address,
             roll: facts.roll.clone(),
             served,
         });

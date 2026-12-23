@@ -96,7 +96,7 @@ fn count(tx: &Tx<'_>) -> Sql<usize> {
 pub(crate) fn credentials(tx: &Tx<'_>) -> Sql<Credentials> {
     tx.sql
         .prepare(
-            "SELECT d.token, d.gone, d.ord, d.client_id, c.key_hash
+            "SELECT d.token, d.gone, d.ord, d.client_id, c.key_hash, d.way
              FROM devices d JOIN clients c USING (client_id)",
         )?
         .query_map([], |r| {
@@ -111,7 +111,16 @@ pub(crate) fn credentials(tx: &Tx<'_>) -> Sql<Credentials> {
                 Some(_) => Standing::Removed,
             };
             let key = r.get(4)?;
-            Ok((token, Credential { key, standing }))
+            let way: DeviceWay = named(&r.get::<_, String>(5)?)?;
+            let outside = way == DeviceWay::Network;
+            Ok((
+                token,
+                Credential {
+                    key,
+                    outside,
+                    standing,
+                },
+            ))
         })?
         .collect()
 }
@@ -227,12 +236,20 @@ pub(crate) fn pair(
     };
     let token = DeviceToken(secret::<32>()?);
     let hash = digest(token.0.as_bytes());
+    let way = word(&asks.way)?;
     if let Some(client) = again {
+        let moved = tx.sql.execute(
+            "UPDATE devices SET way = ?2 WHERE client_id = ?1 AND gone IS NULL AND way <> ?2",
+            params![client.0, way],
+        )?;
         tx.sql.execute(
             "UPDATE devices SET token = ?2 WHERE client_id = ?1 AND gone IS NULL",
             params![client.0, hash],
         )?;
         tx.credentials = Some(credentials(tx)?);
+        if moved > 0 {
+            tell(tx)?;
+        }
         return Ok(Ok(Paired { client, token }));
     }
 
@@ -254,7 +271,6 @@ pub(crate) fn pair(
     // The first device has no other to show a notice on.
     let alone = others == usize::from(listed);
     let at = tx.now.timestamp();
-    let way = word(&asks.way)?;
     let client = match known {
         Some((client, _)) => ClientId(client),
         None => {

@@ -216,8 +216,7 @@ fn apply(
                 link_id: link.id,
                 code: link.code,
                 ends_at: link.ends_at,
-                // The service has no outside address yet.
-                address: None,
+                address: tx.facts.address.as_ref().map(|a| a.text().clone()),
             }),
             Err(NoLink::TooManyDevices) => rejected(CommandRejection::TooManyDevices),
             Err(NoLink::Busy) => rejected(CommandRejection::Busy),
