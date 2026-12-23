@@ -429,6 +429,24 @@ async fn a_service_leaves_the_list_before_its_store_is_free() {
     }
 }
 
+/// The service and the terminal may have different ones, and would miss each other without a word.
+#[tokio::test]
+async fn the_list_is_at_one_place_whatever_the_state_folder_of_either_is() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let mut started = install.command(&[]);
+    started
+        .env("HOME", home)
+        .env("XDG_STATE_HOME", home.join("of-the-service"));
+    let _service = Process::listening(started).await;
+    assert_eq!(listed(home).len(), 1);
+    assert!(!home.join("of-the-service").exists());
+    let mut asked = typing(home, &["devices"]);
+    asked.env("XDG_STATE_HOME", home.join("of-the-terminal"));
+    let found = soon(asked.output()).await.expect("it runs");
+    assert!(found.status.success(), "{}", complaint(&found));
+}
+
 /// From another folder it would be another list.
 #[tokio::test]
 async fn a_home_that_is_no_absolute_path_is_not_followed_and_the_service_says_so() {

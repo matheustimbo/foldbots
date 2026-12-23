@@ -1313,6 +1313,9 @@ async fn a_session_that_comes_with_the_cookie_just_replaced_is_to_be_asked_again
     assert_eq!(asks("browser").await.status, 503);
     // Only that says so, and only to who has both halves. The old credential opens nothing.
     assert_refused(&asks("other").await, 401, EntryRefusal::NotPaired);
+    let guessed = old.replace(browser.token(), &token_of("stranger"));
+    let answer = session(addr, "browser", &guessed).await;
+    assert_refused(&answer, 401, EntryRefusal::NotPaired);
     let refused = (401, Some(EntryRefusal::NotPaired));
     assert_eq!(knock(addr, "browser", &old).await, refused);
 
