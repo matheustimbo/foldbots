@@ -5,6 +5,8 @@ import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";
 import "./theme/new-bot.css";
+import "./theme/update.css";
+import { UpdateOfferId } from "@foldbots/client-contract";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
@@ -15,6 +17,7 @@ import { browserKey, keyInBrowser, type BrowserKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
 import type { Transport } from "./core/transport.ts";
 import { followDevice } from "./theme/theme.ts";
+import { takeArrival } from "./ui/arrival.ts";
 import { App, NoAddress, Starting } from "./ui/App.tsx";
 import { ClientContext } from "./ui/client-context.ts";
 import { deviceName } from "./ui/device.ts";
@@ -83,10 +86,32 @@ const newBot = {
   },
 };
 
+const STARTED = "foldbots.startedUpdate";
+/** The offer this device last began to bring, for it to say how that ended. A browser that keeps nothing forgets it with the page. */
+const update = {
+  arrived: takeArrival(),
+  read: (): UpdateOfferId | null => {
+    try {
+      const kept = localStorage.getItem(STARTED);
+      return kept === null ? null : UpdateOfferId(kept);
+    } catch {
+      return null;
+    }
+  },
+  write: (started: UpdateOfferId | null) => {
+    try {
+      if (started === null) localStorage.removeItem(STARTED);
+      else localStorage.setItem(STARTED, started);
+    } catch {
+      // Kept for this visit only.
+    }
+  },
+};
+
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
 async function newClient(link: Link | null): Promise<FoldClient | null> {
   const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
-  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, update, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
 }
 
 // Before anything else: the code is not to stay in the address, nor in the history.

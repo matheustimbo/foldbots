@@ -1,5 +1,5 @@
-// What another device did, until the owner says that they know it: a device that came in, or bots put in folders of
-// theirs. One at a time, in the order of `noticeQueue`, in a strip over the list, and over the conversation when that has the whole
+// What another device did, until the owner says that they know it: a device that came in, one that began an update, or bots
+// put in folders of theirs. And how the owner's own update ended, until they read why. One at a time, in the order of `noticeQueue`, in a strip over the list, and over the conversation when that has the whole
 // screen. That it was answered leaves every device, and cannot be taken back.
 import type { BotId, ClientId } from "@foldbots/client-contract";
 import { useEffect, useId, useMemo, useState } from "react";
@@ -12,7 +12,7 @@ import { Dots } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { useStill } from "./still.ts";
 import { displayName, isolate } from "./text.tsx";
-import { cameInAt, useNow } from "./time.ts";
+import { cameInAt, noticedAt, useNow, versionDate } from "./time.ts";
 
 export type FolderNotices = Extract<Notice, { kind: "folder" }>;
 
@@ -38,8 +38,27 @@ function useNotice(state: ClientState): Told | null {
   const queue = useMemo(() => noticeQueue(state, newcomers(state)), [state]);
   const [notice] = queue;
   if (notice === undefined) return null;
-  const last = queue.length === 1;
-  const count = last ? "" : `${t.newcomer.oneOf(queue.length)} `;
+  // One of an update that the service holds behind the one shown comes as that one goes.
+  const total = queue.reduce((sum, n) => sum + (n.kind === "update" ? 1 + n.waiting : 1), 0);
+  const last = total === 1;
+  const count = last ? "" : `${t.newcomer.oneOf(total)} `;
+  if (notice.kind === "ended") {
+    const words = t.update.notice[notice.how];
+    const { running, offer } = state.update.now ?? {};
+    const hint = typeof words.hint === "string" ? words.hint : words.hint(running === undefined ? "" : versionDate(running.madeAt, now, offer?.madeAt));
+    return { notice, about: notice.how, label: t.update.notice.label, says: words.says, under: `${count}${hint}`, last };
+  }
+  if (notice.kind === "update") {
+    const { noticeId, deviceName, at } = notice.notice;
+    return {
+      notice,
+      about: noticeId,
+      label: t.update.notice.label,
+      says: t.update.notice.began(isolate(displayName(deviceName) || t.devices.unnamed)),
+      under: `${count}${noticedAt(at, now)}${notice.behindOwn ? `. ${t.folderNotice.onAnother}` : ""}`,
+      last,
+    };
+  }
   if (notice.kind === "device") {
     const { clientId, name, addedAt } = notice.device;
     const author = authorOf(notice.device, state.devices ?? [], state.removed);
@@ -70,7 +89,7 @@ function useNotice(state: ClientState): Told | null {
   };
 }
 
-export function Notices({ state, onUnknown, onNotMine }: { state: ClientState; /** The owner does not know the device. */ onUnknown: (clientId: ClientId) => void; /** Nor who put the bot there. */ onNotMine: () => void }) {
+export function Notices({ state, onUnknown, onNotMine, onUpdate }: { state: ClientState; /** The owner does not know the device. */ onUnknown: (clientId: ClientId) => void; /** Nor who put the bot there. */ onNotMine: () => void; /** They want to read why their update ended so. */ onUpdate: () => void }) {
   const client = useClient();
   const told = useNotice(state);
   const { ref, saw } = useStill(told?.about ?? null);
@@ -80,10 +99,19 @@ export function Notices({ state, onUnknown, onNotMine }: { state: ClientState; /
     // With no other notice the strip goes, and the focus with it.
     if (last) ref.current?.closest(".strip")?.parentElement?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
     if (notice.kind === "device") client.noticeDevice(notice.device.clientId);
-    else client.noticeBots(notice.held);
+    else if (notice.kind === "update") client.dismissUpdateNotice(notice.notice.noticeId);
+    else if (notice.kind === "folder") client.noticeBots(notice.held);
   };
+  const notMine = () => {
+    if (notice.kind === "device") onUnknown(notice.device.clientId);
+    else if (notice.kind === "update") onUnknown(notice.notice.clientId);
+    else onNotMine();
+  };
+  const ofUpdate = notice.kind === "update" || notice.kind === "ended";
+  const canDismiss = notice.kind === "device" || (notice.kind === "update" && !notice.behindOwn) || (notice.kind === "folder" && !notice.own);
+  const canDoubt = notice.kind === "device" || notice.kind === "update" || (notice.kind === "folder" && ofAnother(notice.held, state.clientId).length > 0);
   return (
-    <section className="strip" data-talk="channel" aria-label={label}>
+    <section className={ofUpdate ? "strip strip-long" : "strip"} data-talk="channel" aria-label={label}>
       {notice.kind === "folder" && (
         <span className="strip-face">
           <Avatar bot={faceOf(notice.held[0])} size={36} />
@@ -94,14 +122,19 @@ export function Notices({ state, onUnknown, onNotMine }: { state: ClientState; /
         <span className="fb-text-strip wraps">{under}</span>
       </div>
       <div ref={ref} className="strip-answers" onClickCapture={(e) => !saw(e) && e.stopPropagation()}>
-        {(notice.kind === "device" || !notice.own) && (
+        {canDismiss && (
           <button type="button" className="fb-text-hint-strong" onClick={mine}>
-            {t.newcomer.mine}
+            {ofUpdate ? t.update.notice.mine : t.newcomer.mine}
           </button>
         )}
-        {(notice.kind === "device" || ofAnother(notice.held, state.clientId).length > 0) && (
-          <button type="button" className="fb-text-hint-strong" onClick={() => (notice.kind === "device" ? onUnknown(notice.device.clientId) : onNotMine())}>
+        {canDoubt && (
+          <button type="button" className="fb-text-hint-strong" onClick={notMine}>
             {t.newcomer.notMine}
+          </button>
+        )}
+        {notice.kind === "ended" && (
+          <button type="button" className="fb-text-hint-strong" onClick={onUpdate}>
+            {t.update.notice.why}
           </button>
         )}
       </div>

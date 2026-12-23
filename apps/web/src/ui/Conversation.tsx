@@ -6,6 +6,7 @@ import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { canMakeBots } from "../core/bots.ts";
 import { retryable } from "../core/client.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
+import { isChanging } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
@@ -23,6 +24,7 @@ import { MemoryContext } from "./memory.ts";
 import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
+import { useToast } from "./toast.ts";
 import { activityText, endedText, failedText, refusalText } from "./words.ts";
 
 /** What is new is read out after this long with nothing newer, so a burst is read once, at its end. */
@@ -68,6 +70,7 @@ export interface ConversationProps {
 
 export function Conversation({ state, channelId, wide, onBack, notice, strip }: ConversationProps) {
   const client = useClient();
+  const say = useToast();
   const now = useNow();
   const channel = channelById(state, channelId);
   const titleRef = useRef<HTMLElement>(null);
@@ -141,6 +144,10 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
   /** Why the text cannot answer what it was written for. */
   const gone = pointed === null ? null : waits(pointed.requestId) ? (changed(state, requests, pointed) ? t.conversation.questionChanged : null) : whyGone(state, ended, pointed.requestId);
   const post = (text: string) => {
+    if (isChanging(client.getState())) {
+      say(t.update.cannotSend);
+      return { held: "" };
+    }
     // The owner's own message brings them to the end.
     toEnd();
     return { parts: client.postMessage(channelId, text).length };

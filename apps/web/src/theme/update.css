@@ -1,0 +1,377 @@
+/* Updates: the band over everything, the row, the card and its steps. Colours and type are of the pages of devices. */
+
+/* ---- What is over everything, and the app under it */
+
+.with-band {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+
+.with-band > .app {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.band {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: calc(9px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) 10px calc(16px + env(safe-area-inset-left));
+  border-bottom: 1px solid var(--fb-talk-border);
+  background: var(--fb-talk-balloon);
+  color: var(--fb-color-text);
+}
+
+/* The top of the app is no longer the top of the screen. */
+.band ~ .app .top,
+.band ~ .app .conversation-header {
+  padding-top: 0;
+}
+
+.band > .dots {
+  flex: none;
+  justify-content: center;
+  gap: 3px;
+  width: 21px;
+  height: 21px;
+}
+
+.band > .dots i {
+  width: 5px;
+  height: 5px;
+  background: currentColor;
+}
+
+.band-text {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.band-text > * {
+  display: block;
+}
+
+.band-text > span {
+  color: var(--fb-color-hint);
+}
+
+.band .copy-box {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.band-answers {
+  flex: 1 1 100%;
+  display: flex;
+  gap: 6px;
+}
+
+.band-answers button {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--fb-size-touch);
+  padding: 4px 12px;
+  border-radius: 12px;
+  background: var(--fb-color-plate);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+.band-answers [data-asks] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+  color: var(--fb-color-stopped-talk);
+}
+
+@media (width >= 600px) {
+  .band {
+    padding-right: calc(20px + env(safe-area-inset-right));
+    padding-left: calc(20px + env(safe-area-inset-left));
+  }
+
+  .band .copy-box,
+  .band-answers {
+    flex: 0 1 auto;
+  }
+}
+
+/* ---- The row in the settings, and the strip */
+
+.setting:has(.setting-aside) {
+  grid-template-columns: 57px minmax(0, 1fr) auto auto;
+}
+
+.setting-aside {
+  margin-left: 10px;
+  color: var(--fb-color-question);
+}
+
+.setting-aside + .setting-arrow {
+  margin-left: 8px;
+}
+
+/* A sentence about an update is longer than one about a device: on a phone its answers go under it. */
+.strip-long .strip-text {
+  flex-basis: 230px;
+}
+
+/* ---- The card */
+
+.update-page .page-scroll {
+  outline: 0;
+}
+
+.update-page .letter-head > .dots {
+  flex: none;
+  justify-content: center;
+  gap: 3px;
+  width: 17px;
+  height: 17px;
+}
+
+.update-page .letter-head > .dots i {
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+}
+
+.update-page .card > p {
+  margin-top: 6px;
+}
+
+.update-page .card > .letter-question + p {
+  margin-top: 9px;
+}
+
+.update-page .aside-text {
+  font-size: 0.9375rem;
+  line-height: 1.3125rem;
+}
+
+.update-page .card.letter-answered .answers {
+  margin-top: 14px;
+}
+
+.update-page .card > .copy-box {
+  margin-top: 13px;
+}
+
+.update-page .way .copy-box {
+  margin-top: 2px;
+  padding: 4px 0 0;
+  background: none;
+}
+
+.update-page .answer[aria-disabled] {
+  background: none;
+  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+}
+
+/* ---- What changes, and who works now */
+
+.changes-title {
+  margin-top: 13px;
+  color: var(--fb-talk-support);
+}
+
+.changes {
+  margin-top: 3px;
+}
+
+.changes li {
+  position: relative;
+  padding-left: 16px;
+}
+
+.changes li + li {
+  margin-top: 6px;
+}
+
+.changes li::before {
+  content: "";
+  position: absolute;
+  top: 8.5px;
+  left: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px 3px 1.5px 1.5px;
+  background: var(--fb-color-line);
+}
+
+.at-work {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 11px;
+  margin-top: 15px;
+  padding: 11px 14px 12px;
+  border-radius: 12px;
+  background: var(--fb-talk-background);
+}
+
+.at-work > div {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.at-work > div:first-child {
+  grid-column: 1 / 3;
+}
+
+.at-work b,
+.at-work > div > span {
+  display: block;
+}
+
+.at-work b {
+  text-wrap: balance;
+}
+
+.at-work p {
+  grid-column: 1 / 3;
+  margin-top: 8px;
+  font-size: 0.9375rem;
+  line-height: 1.3125rem;
+}
+
+.at-work > div:first-child + p {
+  margin-top: 3px;
+}
+
+.at-work-faces {
+  display: flex;
+}
+
+.at-work-faces > * + * {
+  margin-left: -9px;
+}
+
+.update-page .card > .offer-rule {
+  margin-top: 13px;
+}
+
+.update-page .card > .wrong {
+  margin-top: 9px;
+}
+
+.update-page .device-actions {
+  margin-top: 15px;
+}
+
+.update-page .device-actions button {
+  min-height: 50px;
+  background: var(--fb-talk-answer);
+}
+
+.update-page .device-actions [data-asks] {
+  background: none;
+}
+
+.update-page .device-actions .take-back {
+  min-height: 46px;
+  background: none;
+  color: inherit;
+}
+
+.update-page .device-actions [aria-disabled] {
+  background: none;
+  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  color: inherit;
+  cursor: default;
+}
+
+/* ---- The three steps */
+
+.steps {
+  margin: 14px 0 0;
+  padding: 13px 0 0;
+  border-top: 1px dashed var(--fb-talk-border);
+  list-style: none;
+}
+
+.steps li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 11px;
+  padding-bottom: 14px;
+  color: var(--fb-talk-support);
+}
+
+.steps li:last-child {
+  padding-bottom: 0;
+}
+
+.steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 28px;
+  bottom: 2px;
+  left: 12.25px;
+  border-left: 1.5px solid var(--fb-color-line);
+}
+
+.steps div > span:first-child {
+  line-height: 26px;
+}
+
+.steps [data-step="now"] div > span:first-child {
+  color: var(--fb-color-text);
+}
+
+.step-hint {
+  display: block;
+  font-size: 0.9375rem;
+  line-height: 1.3125rem;
+}
+
+.step-mark {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--fb-color-line);
+}
+
+[data-step="done"] .step-mark {
+  background: var(--fb-talk-answer);
+  box-shadow: none;
+  color: var(--fb-talk-answer-text);
+}
+
+[data-step="now"] .step-mark {
+  background: var(--fb-talk-strong);
+  box-shadow: none;
+  color: var(--fb-talk-strong-text);
+}
+
+.step-mark .dots {
+  gap: 2.5px;
+  height: auto;
+}
+
+.step-mark .dots i {
+  width: 4px;
+  height: 4px;
+  background: currentColor;
+}
+
+/* Little room: the faces go over what is said of them. */
+@media (width < 360px) {
+  .at-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .at-work > :is(div, p) {
+    grid-column: 1;
+  }
+
+  .at-work-faces {
+    margin-bottom: 6px;
+  }
+}

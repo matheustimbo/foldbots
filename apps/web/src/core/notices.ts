@@ -1,6 +1,7 @@
 // The notices that a device put a bot in a folder that already existed. Pure: the state in, what the owner is to be told out.
-import type { Bot, BotFace, BotId, ClientId, Device, FolderNotice, FolderNoticeId, RemovedBot } from "@foldbots/client-contract";
+import type { Bot, BotFace, BotId, ClientId, Device, FolderNotice, FolderNoticeId, RemovedBot, UpdateNotice } from "@foldbots/client-contract";
 import type { ClientState } from "./model.ts";
+import { isChanging, ofOther, ownEnd, shownNotice } from "./update.ts";
 
 /** The oldest notice of a bot that was not dismissed. */
 export interface HeldNotice {
@@ -50,9 +51,19 @@ function behind(state: ClientState, botId: BotId, notice: FolderNotice): readonl
   return read != null && first !== undefined && noticeKey(first) === noticeKey(notice) ? read.slice(1) : null;
 }
 
-/** One thing to tell the owner: a device that came in, or the bots that one device put in folders of theirs. */
+/** One thing to tell the owner: a device that came in or began an update, how their own update ended, or the bots that one device put in folders of theirs. */
 export type Notice =
   | { readonly kind: "device"; readonly device: Device }
+  | {
+      readonly kind: "update";
+      readonly notice: UpdateNotice;
+      /** One of this device goes before it, so another one dismisses them. */
+      readonly behindOwn: boolean;
+      /** How many more the service holds behind it. */
+      readonly waiting: number;
+    }
+  /** The update that this device began, and why the page of updates has more to say. */
+  | { readonly kind: "ended"; readonly how: "failed" | "wentBack" }
   | {
       readonly kind: "folder";
       /** One of the same device each, the oldest first, and never none. */
@@ -62,11 +73,13 @@ export type Notice =
     };
 
 /**
- * One queue. A device that came in goes first: it can be the owner's only alarm, and nothing may hold it back. Then the
- * folders, those that one device left as one, at the place of its oldest. What this device cannot dismiss goes last, or
- * it would hold back the rest until another device does. In each of the three, from the oldest to the newest.
+ * One queue. A device that came in, or that began an update, goes first: it can be the owner's only alarm, and nothing may
+ * hold it back. Then how the owner's own update ended, and the folders, those that one device left as one, at the place of
+ * its oldest. What this device cannot dismiss goes last, or it would hold back the rest until another device does. In each
+ * of them, from the oldest to the newest. While the service changes its version nothing can be answered, and there is none.
  */
 export function noticeQueue(state: ClientState, newcomers: readonly Device[]): readonly Notice[] {
+  if (isChanging(state)) return [];
   const sent = new Set<FolderNoticeId>([...state.pending.values()].flatMap((c) => (c.type === "noticeBots" ? c.notices.map((n) => n.noticeId) : [])));
   const byDevice = new Map<string, [HeldNotice, ...HeldNotice[]]>();
   for (const held of folderNotices(state)) {
@@ -76,8 +89,27 @@ export function noticeQueue(state: ClientState, newcomers: readonly Device[]): r
     else group.push(held);
   }
   const folders = [...byDevice].map(([clientId, held]) => ({ kind: "folder" as const, held, own: clientId === state.clientId }));
-  const devices = newcomers.toSorted((a, b) => Date.parse(a.addedAt) - Date.parse(b.addedAt)).map((device) => ({ kind: "device" as const, device }));
-  return [...devices, ...folders.filter((f) => !f.own), ...folders.filter((f) => f.own)];
+  const update = updateNotice(state);
+  const alarms = [
+    ...newcomers.map((device) => ({ at: Date.parse(device.addedAt), notice: { kind: "device" as const, device } })),
+    ...(update === null || update.behindOwn ? [] : [{ at: Date.parse(update.notice.at), notice: update }]),
+  ].toSorted((a, b) => a.at - b.at);
+  const how = ownEnd(state.update);
+  return [
+    ...alarms.map((a) => a.notice),
+    ...(how === null ? [] : [{ kind: "ended" as const, how }]),
+    ...folders.filter((f) => !f.own),
+    ...(update?.behindOwn === true ? [update] : []),
+    ...folders.filter((f) => f.own),
+  ];
+}
+
+/** The notice of an update that this device shows, unless the owner just dismissed it here. */
+function updateNotice(state: ClientState): Extract<Notice, { kind: "update" }> | null {
+  const shown = shownNotice(state);
+  if (shown === null || [...state.pending.values()].some((c) => c.type === "dismissUpdateNotice" && c.noticeId === shown.notice.noticeId)) return null;
+  const notice = ofOther(shown, state.clientId);
+  return notice && { kind: "update", notice, behindOwn: shown.own, waiting: notice.waiting };
 }
 
 /** The first notice of each of these bots that this device did not leave, as far as it was read. */

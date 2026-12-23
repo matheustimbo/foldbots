@@ -95,6 +95,28 @@ export function lastSeen(at: Timestamp, now: Date): string | null {
   return days < 7 ? format(weekday, at).replace(/-feira$/, "") : date(at, now);
 }
 
+// A version of FoldBots
+
+const wholeMonth = new Intl.DateTimeFormat(t.locale, { month: "long" });
+
+/**
+ * "23 de dezembro", never broken over two lines, with the year when it is not this one. Two versions of one day have the
+ * hour too, or nothing would tell them apart: `other` is the one it is said beside.
+ */
+export function versionDate(at: Timestamp, now: Date, other?: Timestamp): string {
+  const when = new Date(at);
+  if (Number.isNaN(when.getTime())) return "";
+  const year = when.getFullYear() === now.getFullYear() ? null : when.getFullYear();
+  const date = t.time.dayOfMonth(when.getDate(), wholeMonth.format(when), year);
+  return (other !== undefined && sameDay(at, other) ? `${date}, ${format(clock, at)}` : date).replaceAll(" ", "\u00a0");
+}
+
+/** After "Começou": "às 14:20", "em 27 dez, 23:50". */
+export const beganAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.byClock(format(clock, at)) : t.time.onDay(addedAt(at, now)));
+
+/** "Hoje, 14:20", "27 dez, 23:50". */
+export const noticedAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? `${t.time.today}, ${format(clock, at)}` : addedAt(at, now));
+
 /** "0:42", from whole seconds. */
 export const minutesLeft = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 

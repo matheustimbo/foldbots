@@ -10,23 +10,28 @@ export interface SettingsProps {
   devices: number | null;
   /** The plus button, when it is at the top. */
   plus: ReactNode;
-  /** The devices are open beside the list. */
-  open: boolean;
-  /** The owner comes back from the devices. */
-  back: boolean;
+  /** What the row of updates says under its name, and whether a newer version is known. Null: the service does not update from here. */
+  update: { readonly says: string; readonly fresh: boolean } | null;
+  /** What is open beside the list. */
+  open: "devices" | "update" | null;
+  /** The row whose page the owner comes back from. */
+  back: "devices" | "update" | null;
   onDevices: () => void;
+  onUpdate: () => void;
   notice: ReactNode;
 }
 
-export function Settings({ devices, plus, open, back, onDevices, notice }: SettingsProps) {
-  const row = useRef<HTMLButtonElement>(null);
+export function Settings({ devices, update, plus, open, back, onDevices, onUpdate, notice }: SettingsProps) {
+  const devicesRow = useRef<HTMLButtonElement>(null);
+  const updateRow = useRef<HTMLButtonElement>(null);
   const [look, setLook] = useState(false);
   const dark = useSyncExternalStore(subscribeDark, darkChoice);
   const light = useSyncExternalStore(subscribeDark, isLight);
   const [arrivedBack] = useState(back);
   useEffect(() => {
     // It was in what went away, and not on the place that was pressed.
-    if (arrivedBack && document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+    if (arrivedBack === null || document.activeElement !== document.body) return;
+    (arrivedBack === "devices" ? devicesRow : updateRow).current?.focus({ preventScroll: true });
   }, [arrivedBack]);
   return (
     <>
@@ -39,8 +44,15 @@ export function Settings({ devices, plus, open, back, onDevices, notice }: Setti
         <ul className="rows">
           {devices !== null && (
             <li>
-              <button type="button" ref={row} className="row setting" data-bot="channel" aria-current={open ? "true" : undefined} onClick={onDevices}>
+              <button type="button" ref={devicesRow} className="row setting" data-bot="channel" aria-current={open === "devices" ? "true" : undefined} onClick={onDevices}>
                 <Inside icon="phone" name={t.settings.devices} says={t.settings.canOpen(devices)} />
+              </button>
+            </li>
+          )}
+          {update !== null && (
+            <li>
+              <button type="button" ref={updateRow} className="row setting" data-bot="channel" aria-current={open === "update" ? "true" : undefined} onClick={onUpdate}>
+                <Inside icon="update" name={t.update.title} says={update.says} aside={update.fresh && t.update.row.fresh} />
               </button>
             </li>
           )}
@@ -56,7 +68,7 @@ export function Settings({ devices, plus, open, back, onDevices, notice }: Setti
   );
 }
 
-const Inside = ({ icon, name, says, arrow = "chevronRight" }: { icon: IconName; name: string; says: string; arrow?: IconName }) => (
+const Inside = ({ icon, name, says, aside, arrow = "chevronRight" }: { icon: IconName; name: string; says: string; aside?: ReactNode; arrow?: IconName }) => (
   <>
     <span className="row-face">
       <Plate icon={icon} />
@@ -65,6 +77,7 @@ const Inside = ({ icon, name, says, arrow = "chevronRight" }: { icon: IconName; 
       <span className="fb-text-strong wraps">{name}</span>
       <span className="row-hint fb-text-hint wraps">{says}</span>
     </span>
+    {aside !== undefined && aside !== false && <span className="setting-aside fb-text-hint-strong">{aside}</span>}
     <Icon name={arrow} size={18} stroke={2.2} className="setting-arrow" />
   </>
 );

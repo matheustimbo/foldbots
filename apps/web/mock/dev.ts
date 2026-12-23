@@ -9,7 +9,9 @@
 // `?placed=<1 to 3>` has as many bots that another device put in folders of the owner's, and `&moved=<1 or 2>` the first
 // one in as many more. `?filled=<bots|conversations>` has
 // as many as there can be, and `?long` calls bots by the longest names. `?version=<n>` is the contract version of the
-// service, and `?abilities=<one>,<another>` what it does of version 5.
+// service, and `?abilities=<one>,<another>` what it does of version 5 and on.
+// `?update=<name>` is what a service of version 6 says of updates, one of `updateNames` in update.ts, and `&pace=<ms>` how long
+// each part of one takes: without it `mock.service.updater` moves it on. The version that came runs after the page loads again.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
 import { decodeAbility, decodeCommandRejection } from "@foldbots/client-contract";
@@ -21,6 +23,7 @@ import { filled, longNames, withPlaced } from "./making.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
 import { MockService, type MockOptions } from "./service.ts";
+import { ELSEWHERE, PHONE, isUpdateName, updateOf, type UpdateSeed } from "./update.ts";
 
 /** How each one readies the door, and the browser when it is not one that is in. */
 const ENTRIES: Readonly<Record<string, (door: MockDoor, key: string, service: MockService) => MockBrowser | undefined>> = {
@@ -93,25 +96,46 @@ function left(door: MockDoor, key: string, why: "deviceRemoved" | "deviceExpired
 const NOTEBOOK = 840;
 const ADDRESS = "https://lume.example";
 
+const UPDATED = "foldbots.mock.updated";
+
+/** What it says of updates: as named, or as it was when the page left to load the version that came. */
+function updateSeed(name: string | null, me: string): UpdateSeed | null {
+  if (!isUpdateName(name)) return null;
+  const kept = sessionStorage.getItem(UPDATED);
+  sessionStorage.removeItem(UPDATED);
+  return kept === null ? updateOf(name, new Date(), me === "note" ? PHONE : ELSEWHERE) : (JSON.parse(kept) as UpdateSeed);
+}
+
+function keepVersion({ updater }: MockService, { running }: UpdateSeed): void {
+  window.addEventListener("pagehide", () => {
+    if (updater.update.running.versionId !== running.versionId) sessionStorage.setItem(UPDATED, JSON.stringify(updater.update));
+  });
+}
+
 export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey; origin: string } {
   const named = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const full = params.get("filled");
   const more = full === "bots" || full === "conversations" ? filled(named, full) : params.has("long") ? longNames(named) : named;
   const seed = params.has("placed") ? withPlaced(more, Number(params.get("placed")), Number(params.get("moved"))) : more;
-  const version = [2, 3, 4, 5].find((v) => String(v) === params.get("version")) as MockOptions["version"];
+  const version = [2, 3, 4, 5, 6].find((v) => String(v) === params.get("version")) as MockOptions["version"];
   const abilities = params.get("abilities")?.split(",").map((ability) => decodeAbility(ability));
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const set = params.get("devices");
-  const devices = devicesOf(isDeviceSet(set) ? set : "four", params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note"));
+  const me = params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note");
+  const devices = devicesOf(isDeviceSet(set) ? set : "four", me);
   const lasts = params.get("lasts");
   const address = params.get("address") ?? ADDRESS;
   const door = new MockDoor();
-  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
+  const updateName = params.get("update");
+  const update = updateSeed(updateName, me);
+  const pace = params.has("pace") ? Number(params.get("pace")) : null;
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }), ...(update && { update }), ...(pace !== null && { updatePace: { looking: pace, fetching: pace, building: pace, changing: pace } }) });
+  if (update !== null) keepVersion(service, update);
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.
   if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));
   if (params.has("full")) service.fill(true);
-  if (params.has("offline")) {
+  if (params.has("offline") || updateName === "changingAway" || updateName === "lateAway") {
     setTimeout(() => {
       service.refuseConnections(true);
       service.dropConnections();

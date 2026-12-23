@@ -34,4 +34,26 @@ export const hasUnsent = ({ drafts, filled }: Memory, state: ClientState): boole
     return letter !== undefined && (!isBlank(letter.note) || letter.drafts.some((draft) => !isEmpty(draft)));
   });
 
+/** All of what the owner wrote or chose and did not send, to copy before the page goes. Each text is a paragraph. */
+export function unsentText({ drafts, filled }: Memory, state: ClientState): string {
+  const { outgoing, answers, requests, draft } = state;
+  const chosen = ({ chosen: labels, ownWords }: { readonly chosen: readonly string[]; readonly ownWords?: string }) => [...labels, ownWords ?? ""].join("\n");
+  return [
+    ...[...drafts.values()].map(({ text }) => text),
+    ...outgoing.flatMap(({ status, text }) => (status === "accepted" ? [] : [text])),
+    ...[...answers.values()].flatMap(({ status, reply }) => {
+      if (status === "accepted") return [];
+      return reply.answer === "reply" ? reply.replies.map(chosen) : reply.answer === "denyWithNote" ? [reply.note] : [];
+    }),
+    ...requests.flatMap(({ requestId }) => {
+      const letter = filled.get(requestId);
+      return letter === undefined ? [] : [letter.note, ...letter.drafts.map(chosen)];
+    }),
+    ...(draft?.touched === true ? [draft.name, draft.job] : []),
+  ]
+    .map((text) => text.trim())
+    .filter((text) => text !== "")
+    .join("\n\n");
+}
+
 export const MemoryContext = createContext<Memory>(newMemory());
