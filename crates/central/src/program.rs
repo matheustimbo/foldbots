@@ -3,7 +3,6 @@
 use crate::ask;
 use crate::bots::Bots;
 use crate::config::{Config, EngineSection};
-use crate::core::OnStep;
 use crate::courier::Reports;
 use crate::engine::Engine;
 use crate::server::{Central, Options, ServeError, serve_on};
@@ -101,7 +100,7 @@ where
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
-        let (central, folder) = start(config, None, None, make).await.map_err(|e| {
+        let (central, folder) = start(config, None, |_| {}, make).await.map_err(|e| {
             if e.is::<NoList>() && has_lab {
                 format!("{e}. A space the lab made goes on with `--lab`").into()
             } else {
@@ -116,7 +115,7 @@ const LAB_PROGRAM: &str = "foldbots-central";
 
 fn usage(program: &str, has_lab: bool) -> ExitCode {
     let lab = if has_lab {
-        " [--lab [--lab-kill-at <step>]]"
+        " [--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]"
     } else {
         ""
     };
@@ -201,11 +200,13 @@ struct NoList;
 /// The control socket comes between the lock on the store's folder and the store's file. So a second
 /// process hears of the store, and a socket that cannot be had leaves the file as it was.
 ///
+/// `change` has the last word on the options but for what the configuration says.
+///
 /// It gives the store's folder too, with no link in its path.
 pub(crate) async fn start<E: Engine>(
     mut config: Config,
     seed: Option<Seed>,
-    on_step: Option<OnStep>,
+    change: impl FnOnce(&mut Options),
     engine: impl FnOnce(Reports) -> E,
 ) -> Result<(Central, PathBuf), Failure> {
     let web = config.web.as_deref();
@@ -229,7 +230,7 @@ pub(crate) async fn start<E: Engine>(
     options.web = web;
     options.address = config.address;
     options.bots = config.bots;
-    options.on_step = on_step;
+    change(&mut options);
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;
     }
