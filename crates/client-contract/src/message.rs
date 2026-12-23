@@ -5,7 +5,7 @@ use crate::bounds::{ATTACHMENTS_MAX, CHANNEL_BOTS_MAX, MESSAGE_TEXT_MAX, NAME_MA
 use crate::command::AttachmentRef;
 use crate::event::Author;
 use crate::open::open_enum;
-use crate::scalar::{BotId, ChannelId, CommandId, MessageId, Timestamp};
+use crate::scalar::{BotId, ChannelId, CommandId, MessageId, SpaceId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,8 @@ pub struct Channel {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schemars(required, schema_with = "crate::scalar::nullable::<Text<NAME_MAX>>")]
     pub name: Option<Text<NAME_MAX>>,
+    /// A channel the owner made is left with one bot, or none, when the others are removed. It stays
+    /// to be read, and with none it takes no message: `postMessage` gets `notFound`.
     pub bot_ids: List<BotId, CHANNEL_BOTS_MAX>,
     /// Messages the owner has not read, as the service counts them. A client shows this number
     /// and never counts on its own.
@@ -31,6 +33,9 @@ pub struct Channel {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schemars(required, schema_with = "crate::scalar::nullable::<MessagePreview>")]
     pub last_message: Option<MessagePreview>,
+    /// The space it is in, which is that of its bots. Absent from a service older than version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<SpaceId>,
 }
 
 /// A channel's newest message that is not being written, cut to its first characters.

@@ -85,6 +85,11 @@ async fn a_bot_of_the_file_is_there_idle_with_one_empty_channel() {
         },
         pinned: false,
         activity: BotActivity::Idle,
+        space_id: None,
+        paused: None,
+        made_in_file: None,
+        trouble: None,
+        folder_notice: None,
     };
     assert_eq!(*lia, expected);
     let [channel] = &state.channels[..] else {

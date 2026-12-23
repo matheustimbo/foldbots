@@ -242,6 +242,23 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "noticeDevice":
     case "makeDeviceLink":
     case "endDeviceLink":
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
   }
@@ -313,6 +330,23 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "noticeDevice":
     case "makeDeviceLink":
     case "endDeviceLink":
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
   }
@@ -351,6 +385,23 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "noticeDevice":
     case "makeDeviceLink":
     case "endDeviceLink":
+    case "readFolders":
+    case "makeBot":
+    case "readBotSettings":
+    case "editBot":
+    case "noticeBots":
+    case "pauseBot":
+    case "resumeBot":
+    case "removeBot":
+    case "readRemovedBots":
+    case "readFolderNotices":
+    case "readRemovedBotNotices":
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
     case "$unknown":
       return next;
   }
@@ -395,10 +446,19 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       // Only a busy service takes the same command again: it stays pending until the caller gives
       // up. A ping has its answer: the service is there.
       return reply.reason === "busy" && command.type !== "ping" ? state : refused(state, commandId, reply.reason);
-    // Of version 4 this app shows neither the devices nor their links yet, and asks for none.
+    // Of version 4 this app shows neither the devices nor their links yet, and of version 5 nothing.
+    // It asks for none of it.
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
+    case "foldersRead":
+    case "botMade":
+    case "botSettingsRead":
+    case "removedBotsRead":
+    case "folderNoticesRead":
+    case "removedBotNoticesRead":
+    case "channelMade":
+    case "spaceMade":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
@@ -588,14 +648,19 @@ function withEvent(state: ClientState, event: Event): ClientState {
       return state.away?.since === event.since ? { ...state, away: { ...state.away, dismissed: true } } : state;
     case "spaceFullChanged":
       return state.spaceFull === event.full ? state : { ...state, spaceFull: event.full };
-    // Version 1 kinds, which a service from version 2 on does not send, version 4 kinds, whose
-    // devices and links this app does not show yet, and kinds this build does not know.
+    // Version 1 kinds, which a service from version 2 on does not send, version 4 and 5 kinds, which
+    // this app does not show yet, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
     case "authorizationPending":
     case "devicesChanged":
     case "deviceLinkEnded":
+    case "channelChanged":
+    case "channelRemoved":
+    case "botRemoved":
+    case "spacesChanged":
+    case "computerChanged":
     case "$unknown":
       return state;
   }

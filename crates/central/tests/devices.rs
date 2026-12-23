@@ -223,6 +223,7 @@ async fn a_link_lets_one_device_in_and_the_device_is_the_client() {
         // It had no other to show a notice.
         noticed: true,
         added_by: None,
+        author_removed: None,
     };
     assert_eq!(devices(&mut client).await, [expected]);
 

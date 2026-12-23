@@ -1,0 +1,141 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "1",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "spaces": [
+      {
+        "spaceId": "sp_1",
+        "name": "Lume"
+      }
+    ],
+    "removedBots": [],
+    "olderRemovedBots": false,
+    "hadBots": false,
+    "computer": "reachable",
+    "abilities": [
+      "makeBots"
+    ],
+    "removedBotNotices": [
+      {
+        "bot": {
+          "botId": "bot_1",
+          "name": "Gota",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "round",
+            "mouth": "smile",
+            "cheek": "plain",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T10:00:00Z",
+          "waiting": 0
+        }
+      },
+      {
+        "bot": {
+          "botId": "bot_2",
+          "name": "Gota",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "round",
+            "mouth": "smile",
+            "cheek": "plain",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_2",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T10:00:00Z",
+          "waiting": 0
+        }
+      },
+      {
+        "bot": {
+          "botId": "bot_3",
+          "name": "Gota",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "round",
+            "mouth": "smile",
+            "cheek": "plain",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_3",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T10:00:00Z",
+          "waiting": 0
+        }
+      },
+      {
+        "bot": {
+          "botId": "bot_4",
+          "name": "Gota",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "round",
+            "mouth": "smile",
+            "cheek": "plain",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_4",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T10:00:00Z",
+          "waiting": 0
+        }
+      },
+      {
+        "bot": {
+          "botId": "bot_5",
+          "name": "Gota",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "round",
+            "mouth": "smile",
+            "cheek": "plain",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_5",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T10:00:00Z",
+          "waiting": 0
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "messagesRead",
+    "position": "1",
+    "channelId": "ch_1",
+    "messages": [],
+    "hasOlder": false,
+    "removedBots": [
+      {
+        "botId": "bot_1",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_2",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_3",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_4",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      },
+      {
+        "botId": "bot_5",
+        "name": "Gota",
+        "look": {
+          "shape": "cat",
+          "color": "peach",
+          "eyes": "round",
+          "mouth": "smile",
+          "cheek": "plain",
+          "temperament": "calm"
+        }
+      }
+    ]
+  }
+}

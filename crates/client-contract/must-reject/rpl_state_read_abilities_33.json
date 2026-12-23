@@ -1,0 +1,61 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "at": "2026-12-23T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "1",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "spaces": [
+      {
+        "spaceId": "sp_1",
+        "name": "Lume"
+      }
+    ],
+    "removedBots": [],
+    "olderRemovedBots": false,
+    "hadBots": false,
+    "computer": "reachable",
+    "abilities": [
+      "x-unknown-1",
+      "x-unknown-2",
+      "x-unknown-3",
+      "x-unknown-4",
+      "x-unknown-5",
+      "x-unknown-6",
+      "x-unknown-7",
+      "x-unknown-8",
+      "x-unknown-9",
+      "x-unknown-10",
+      "x-unknown-11",
+      "x-unknown-12",
+      "x-unknown-13",
+      "x-unknown-14",
+      "x-unknown-15",
+      "x-unknown-16",
+      "x-unknown-17",
+      "x-unknown-18",
+      "x-unknown-19",
+      "x-unknown-20",
+      "x-unknown-21",
+      "x-unknown-22",
+      "x-unknown-23",
+      "x-unknown-24",
+      "x-unknown-25",
+      "x-unknown-26",
+      "x-unknown-27",
+      "x-unknown-28",
+      "x-unknown-29",
+      "x-unknown-30",
+      "x-unknown-31",
+      "x-unknown-32",
+      "x-unknown-33"
+    ]
+  }
+}

@@ -1,7 +1,8 @@
 // The rules no frame carries, against cases.json: which texts are blank, which close reasons this
 // build knows, which devices are left when one is removed, which have an author the list does not
-// hold, what a client says of a link that ended while it was away, and what it does with the answer
-// to `makeDeviceLink`. The last four read their devices and replies with the generated decoder.
+// hold, what a client says of a link that ended while it was away, what it does with the answer to
+// `makeDeviceLink`, which commands it may send to a service, and which bots answer a message. The
+// devices, the replies, and the commands are read with the generated decoder.
 //
 //   dart run tool/cases.dart <cases.json>
 
@@ -10,7 +11,8 @@ import 'dart:io';
 
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
-/// The list after [named] is removed: without it, and what it authorised under its own author.
+/// The list after [named] is removed: without it, and what it authorised under its own author, which
+/// says so in a list that tells (version 5).
 List<Device> left(List<Device> devices, String named) {
   final author = devices.firstWhere((d) => d.clientId.value == named).addedBy;
   return [
@@ -24,6 +26,9 @@ List<Device> left(List<Device> devices, String named) {
           way: d.way,
           noticed: d.noticed,
           addedBy: d.addedBy?.value == named ? author : d.addedBy,
+          authorRemoved: d.addedBy?.value == named && d.authorRemoved != null
+              ? true
+              : d.authorRemoved,
         ),
   ];
 }
@@ -84,6 +89,82 @@ String next(Reply reply, bool waiting) => switch (reply) {
   _ => 'sayWhy',
 };
 
+/// What a command takes of a service of version 5, or null when an older one does it too.
+List<Ability>? takes(Command command) {
+  List<Ability> chosen(
+    FolderChoice? folder,
+    Acts? acts,
+    Publishes? publishes,
+  ) => [
+    if (folder is UseFolder) AbilityKnown.existingFolders,
+    if (acts == ActsKnown.asksFirst) AbilityKnown.asksFirst,
+    if (publishes == PublishesKnown.onItsOwn) AbilityKnown.publishOnItsOwn,
+  ];
+  return switch (command) {
+    ReadFolders() || ReadBotSettings() => [AbilityKnown.makeBots],
+    MakeBot(:final folder, :final acts, :final publishes) => [
+      AbilityKnown.makeBots,
+      ...chosen(folder, acts, publishes),
+    ],
+    EditBot(:final folder, :final acts, :final publishes) => [
+      if ([
+        command.name,
+        command.job,
+        command.look,
+        acts,
+        publishes,
+        command.strength,
+      ].any((given) => given != null))
+        AbilityKnown.editBots,
+      if (folder != null) AbilityKnown.changeFolder,
+      ...chosen(folder, acts, publishes),
+    ],
+    PauseBot() || ResumeBot() => [AbilityKnown.pauseBots],
+    RemoveBot() || ReadRemovedBots() => [AbilityKnown.removeBots],
+    MakeChannel() ||
+    EditChannel() ||
+    RemoveChannel() => [AbilityKnown.channels],
+    MakeSpace() || RenameSpace() || RemoveSpace() => [AbilityKnown.spaces],
+    NoticeBots() || ReadFolderNotices() || ReadRemovedBotNotices() => [],
+    PostMessage(:final to?) when to.isNotEmpty => [],
+    _ => null,
+  };
+}
+
+/// Whether a client sends [command] to a service of [version] that lists [abilities].
+bool offered(Command command, int version, List<Ability> abilities) =>
+    switch (takes(command)) {
+      null => true,
+      final taken => version >= 5 && taken.every(abilities.contains),
+    };
+
+/// The bots of a channel that answer a message for [to], or why it is refused.
+Object hearing(List<String> botIds, List<String> to) {
+  if (botIds.isEmpty) return 'notFound';
+  if (to.toSet().length < to.length || !to.every(botIds.contains)) {
+    return 'invalid';
+  }
+  return to.isEmpty ? botIds : botIds.where(to.contains).toList();
+}
+
+/// A page of the folders inside one whose folders are [names], and whether there are more.
+(List<String>, bool) folderPage(
+  List<String> names, {
+  required bool home,
+  required String? after,
+  required int size,
+}) {
+  final others = [
+    for (final name in names)
+      if (!home || name != 'FoldBots') name,
+  ];
+  final list = switch (after) {
+    final last? => others.sublist(others.indexOf(last) + 1),
+    null => [if (home) 'FoldBots', ...others],
+  };
+  return (list.take(size).toList(), list.length > size);
+}
+
 void main(List<String> args) {
   if (args.length != 1) {
     stderr.writeln('usage: dart run tool/cases.dart <cases.json>');
@@ -103,6 +184,14 @@ void main(List<String> args) {
       .cast<Map<String, Object?>>();
   final answers = (cases['linkAnswers']! as List<Object?>)
       .cast<Map<String, Object?>>();
+  final offers = (cases['offers']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final hearers = (cases['hearers']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final folderPages = (cases['folderPages']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  List<String> ids(Object? list) =>
+      (list as List<Object?>? ?? const []).cast<String>();
   List<Device> devicesOf(Object? list) => [
     for (final d in list! as List<Object?>) Device.fromJson(d),
   ];
@@ -114,6 +203,9 @@ void main(List<String> args) {
       authors,
       links,
       answers,
+      offers,
+      hearers,
+      folderPages,
     ].any((list) => list.isEmpty))
       'no case',
     for (final one in blank)
@@ -154,6 +246,28 @@ void main(List<String> args) {
       if (next(Reply.fromJson(one['reply']), one['waiting']! as bool) !=
           one['then'])
         'answer: ${one['about']}',
+    for (final one in offers)
+      if (offered(Command.fromJson(one['command']), one['version']! as int, [
+            for (final ability in ids(one['abilities']))
+              Ability.fromJson(ability),
+          ]) !=
+          one['offered'])
+        'offer: ${one['about']}',
+    for (final one in hearers)
+      if (jsonEncode(hearing(ids(one['botIds']), ids(one['to']))) !=
+          jsonEncode(one['then']))
+        'hearers: ${one['about']}',
+    for (final one in folderPages)
+      if (folderPage(
+            ids(one['names']),
+            home: one['home']! as bool,
+            after: one['after'] as String?,
+            size: one['size']! as int,
+          )
+          case (final page, final more)
+          when jsonEncode(page) != jsonEncode(one['then']) ||
+              more != one['more'])
+        'folders: ${one['about']}',
   ];
   if (wrong.isNotEmpty) {
     stderr.writeln('FAIL dart cases: ${wrong.join(', ')}');
@@ -162,6 +276,8 @@ void main(List<String> args) {
   print(
     '   ok: dart agrees on ${blank.length} texts, ${known.length} close reasons, '
     '${removals.length} removals, ${authors.length} lists of authors, '
-    '${links.length} links that ended, and ${answers.length} answers to makeDeviceLink',
+    '${links.length} links that ended, ${answers.length} answers to makeDeviceLink, '
+    '${offers.length} commands offered or not, ${hearers.length} lists of who answers, '
+    'and ${folderPages.length} pages of folders',
   );
 }

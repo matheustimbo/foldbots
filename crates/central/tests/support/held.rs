@@ -180,6 +180,7 @@ impl Held {
                 format!("rejected {}", wire(&r.reason).as_str().expect("a word"))
             }
             Reply::Unknown(_) => "answered".into(),
+            other => panic!("not a reply this service gives: {other:?}"),
         };
         self.commands.insert(id.to_owned(), outcome);
     }
@@ -410,6 +411,10 @@ impl Held {
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
             "devices": self.devices,
             "links": self.links,
+            // Of version 5, which this service does not serve.
+            "removedBots": null,
+            "notices": {},
+            "made": {},
             "commands": self.commands,
         })
     }
