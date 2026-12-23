@@ -158,7 +158,14 @@ You see what the bot wrote.
 
 > Ask me which colour I like, with your question tool.
 
-A card shows the question and what you can pick. Pick one, and the bot goes on with your answer.
+The word under the bot's name changes to `Espera sua resposta`, and a card comes: `Pedido de Code Lia`, the bot's question, and `Abrir`. Press `Abrir`. The card now shows what you can pick, one button each. Press a colour: that sends it. A press in the first second after the card appears or opens does nothing.
+
+The card goes away. In its place stays `Respondido`, with the question, and your answer under it. The bot goes on, and its next message shows that it heard you.
+
+The card has two more buttons:
+
+- `Responder com suas palavras`: what you write in the field below then goes to the bot as the answer.
+- `Cancelar a tarefa`: the bot stops what it was doing. It asks you to press it twice.
 
 **Four. A second message while it works.** Send the first, and send the second before the answer ends:
 
@@ -190,7 +197,11 @@ Open `~/foldbots-test/central.json` and add this line right below `"engine": {`:
     "asksFirst": ["lia"],
 ```
 
-Then run `scripts/first-bot.sh restart-server`. From then on a card shows you each command that Claude Code does not run by itself, whole, and nothing of it happens before you approve. What the bot was doing without asking is stopped.
+Then run `scripts/first-bot.sh restart-server`. What the bot was doing without asking is stopped. From then on each command that Claude Code does not run by itself comes to you as a card, and nothing of it happens before you answer. To see one, type:
+
+> Make a file called allowed.txt with a command.
+
+The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que vai rodar` is the whole command. `Aprovar` lets it run, once. When it is too long for the screen, `Aprovar` works only after you saw all of it. `Negar` does not let it run, and the bot goes on without it. `Negar com um recado` does the same, and lets you write to the bot why. `Cancelar a tarefa` stops the bot. None of these three is done at the first press: you confirm it with a second one.
 
 - The bot cannot use its tools for editing files then: T3 Code does not say what would change, so you could not read it. The bot is told to use a command.
 - The command on the card is whole. What T3 Code does not say is what the bot set beside it, such as a time limit, or that it goes on in the background.
