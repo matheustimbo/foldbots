@@ -248,7 +248,11 @@ scripts/first-bot.sh update
 It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
-2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it. The page connects by itself. Load it again to get the new page.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself. Load it again to get the new page. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+   - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
+   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
+   - **It had not begun to answer your message.** That message waits until you write another one.
 
 At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
@@ -260,7 +264,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. No page of the app asks it yet: until one does, type `update`.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. No page of the app asks it yet: until one does, type `update`.
 
 ## 11. Go back
 
