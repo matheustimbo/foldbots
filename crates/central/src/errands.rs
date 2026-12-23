@@ -5,10 +5,11 @@ use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Make};
 use crate::core::{Job, Lane, Shared};
 use crate::making::say;
 use client_contract::{BotId, ReadFolders};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 /// What the core wants of the computer, sent once the commit that asks for it is on the disk.
@@ -47,8 +48,10 @@ pub(crate) async fn run(
     let mut is_there = true;
     // The core takes it to be out of reach until told otherwise.
     let mut told = false;
-    // Those that a client waits for. Each ends in its time.
+    // Those of the folders a client waits for. Each ends in its time.
     let mut asking = JoinSet::new();
+    // The one of each wish. It ends once what came of the wish is written, or with the wish.
+    let mut making = HashMap::<BotId, JoinHandle<()>>::new();
     // Those of one meeting. The next one starts them over, by what each side has then.
     let mut settling = JoinSet::new();
     loop {
@@ -57,7 +60,24 @@ pub(crate) async fn run(
                 let (shared, computer) = (shared.clone(), computer.clone());
                 match errand {
                     None => break,
-                    Some(Errand::Make(make)) => drop(asking.spawn(ask_make(shared, computer, *make))),
+                    Some(Errand::Make(make)) => {
+                        making.retain(|_, asks| !asks.is_finished());
+                        let bot = make.at.bot.clone();
+                        making.insert(bot, tokio::spawn(ask_make(shared, computer, *make)));
+                    }
+                    Some(Errand::TakeBack(at)) => {
+                        let asks = making.remove(&at.bot);
+                        if let Some(asks) = &asks {
+                            asks.abort();
+                        }
+                        settling.spawn(async move {
+                            // Only once nobody asks for the bot: the computer would make it anew.
+                            if let Some(asks) = asks {
+                                asks.await.ok();
+                            }
+                            settle(shared, computer, Errand::TakeBack(at)).await;
+                        });
+                    }
                     Some(Errand::Folders(number, read)) => {
                         asking.spawn(ask_folders(shared, computer, number, read));
                     }
@@ -83,6 +103,10 @@ pub(crate) async fn run(
         }
     }
     asking.shutdown().await;
+    for asks in making.into_values() {
+        asks.abort();
+        asks.await.ok();
+    }
     settling.shutdown().await;
 }
 

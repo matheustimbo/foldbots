@@ -6,6 +6,7 @@
 use crate::clock::{Now, millis};
 use crate::limits::Limits;
 use crate::links::{Fate, Guest, Hash, Link, Verdict};
+use crate::making;
 use crate::roll::{Authorised, Credential, Credentials, Standing};
 use crate::space::{Tx, base64url, digest, fits, named, new_id, random, word};
 use client_contract::bounds::{DEVICE_NAME_MAX, DEVICES_MAX};
@@ -338,6 +339,7 @@ fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> S
             params![client, why.as_str(), tx.age],
         )?;
     }
+    making::end_those_of_the_gone(tx)?;
     forget(tx, limits)?;
     tx.credentials = Some(credentials(tx)?);
     tell(tx)?;

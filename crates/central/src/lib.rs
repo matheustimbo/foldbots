@@ -104,8 +104,11 @@
 //! that bot, each time after a longer wait, and at the end of the same 20 seconds the wish ends in this way
 //! too. The same command sent again, meanwhile or later, hears the one answer.
 //!
-//! What a removed device sent does nothing unless the service had come to it before the removal. Once the wish
-//! is written, it goes on: the bot is made, the device hears nothing of it, and the notice names it.
+//! **No bot is born of a removed device.** What it sent and the service had not come to does nothing. A wish of
+//! it with no result ends with its removal as one whose time ran out: the computer is not asked again, and
+//! takes back what it did. It is so for a device that was forgotten too, and at a start for any wish whose
+//! device is no longer authorised. A bot that was in the space before the removal stays, with its notice. A
+//! folder that was there before the bot is the owner's, and to take a bot back removes nothing of it.
 //!
 //! When the two meet, at a start and each time the computer comes back within reach, the service compares
 //! what each has ([`computer::Standing`]):

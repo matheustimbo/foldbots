@@ -65,8 +65,26 @@ fn open(tx: &Tx<'_>) -> Sql<Vec<Wish>> {
         .collect()
 }
 
+/// Ends every open wish of a device that is no longer authorised, as if the computer had not answered: no
+/// bot is born of one that was removed or forgotten. A bot that is in the space already stays.
+pub(crate) fn end_those_of_the_gone(tx: &mut Tx<'_>) -> Sql<()> {
+    let gone = tx
+        .sql
+        .prepare(&format!(
+            "{WISH} WHERE NOT off AND client_id NOT IN
+               (SELECT client_id FROM devices WHERE gone IS NULL) ORDER BY ord"
+        ))?
+        .query_map([], read_wish)?
+        .collect::<Sql<Vec<_>>>()?;
+    for wish in gone {
+        turn_off(tx, wish, rejected(CommandRejection::ComputerUnreachable))?;
+    }
+    Ok(())
+}
+
 /// Asks the computer again for each bot that the last run asked for and heard nothing of.
 pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
+    end_those_of_the_gone(tx)?;
     let errands = open(tx)?;
     tx.errands.extend(errands.iter().map(Wish::errand));
     Ok(())

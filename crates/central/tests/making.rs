@@ -952,46 +952,91 @@ async fn what_a_removed_device_had_on_its_way_makes_nothing_and_dismisses_nothin
     assert_eq!(tower.asked(), asked);
 }
 
-/// A bot the computer was already asked for is made, as a message that was already taken is delivered. The
-/// device hears nothing of it. Its notice names the device, and another dismisses it.
+/// No bot is born of a removed device. What the computer did for it is taken back, also when its answer is on
+/// the way, and it is not asked again. The folder was there before, so it stays. Nobody else's bot is
+/// touched.
 #[tokio::test]
-async fn a_bot_asked_for_before_its_device_was_removed_is_made_and_says_who_asked() {
+async fn a_bot_asked_for_by_a_device_that_is_then_removed_is_taken_back() {
     let tower = Tower::default();
     let world = world(&tower).await;
     let mut web = world.client("web").await;
     let mut phone = world.client("phone").await;
-    let asked = asks_for(&mut phone, "Pipa", uses("Projetos/cartazes")).await;
-    let asked = envelope(Command::MakeBot(asked));
     tower.makes(Makes::Late);
-    phone.send(&asked).await;
-    let bot = tower.until_made(1).await;
+    let others = asks_for(&mut web, "Bento", uses("Projetos/notas")).await;
+    let others = envelope(Command::MakeBot(others));
+    web.send(&others).await;
+    let other = tower.until_made(1).await;
+    let asked = asks_for(&mut phone, "Pipa", uses("Projetos/cartazes")).await;
+    phone.send(&envelope(Command::MakeBot(asked))).await;
+    let bot = tower.until_made(2).await;
     let told = removes_phone(&world).await.expect("answered");
     assert_eq!(told["told"], "removed");
     assert_removed(&mut phone).await;
-    assert!(web.state().await.bots.is_empty());
+    tower.until_asked(&Question::TakeBack(bot.clone()), 1).await;
 
+    // The answers come now. The computer goes and comes too, after which what is still wished is asked again.
     tower.makes(Makes::Says);
-    let shown = web.event(|e| match e {
-        Event::BotChanged(e) => Some(e.bot.clone()),
-        _ => None,
-    });
-    let shown = shown.await;
-    assert_eq!(shown.bot_id, bot);
-    let notice = shown.folder_notice.expect("a notice");
-    assert_eq!(notice.client_id.0, "client_phone");
-    let replies = phone.frames.iter().filter(|frame| match frame {
-        ServiceFrame::Reply(reply) => reply.command_id == asked.command_id,
-        ServiceFrame::Event(_) => false,
-    });
-    assert_eq!(replies.count(), 0);
-    let seen = SeenNotice {
-        bot_id: bot,
-        notice_id: notice.notice_id,
-    };
-    let seen = NoticeBots {
-        notices: list(vec![seen]),
-    };
-    assert_eq!(web.ask(Command::NoticeBots(seen)).await, ACCEPTED);
+    let before = times(&tower, &Question::List);
+    tower.go();
+    tower.come();
+    tower.until_asked(&Question::List, before + 1).await;
+    assert_eq!(made(web.reply_to(&others.command_id).await).bot_id, other);
+    tower.until_asked(&Question::Keep(other.clone()), 1).await;
+    // The name is free, and so is the folder.
+    let mine = made(make(&mut web, "Pipa", uses("Projetos/cartazes")).await).bot_id;
+    tower.until_asked(&Question::Keep(mine.clone()), 1).await;
+    assert_eq!(times(&tower, &Question::Make(bot)), 1);
+    let mut left = states(&tower);
+    left.sort_by_key(|(bot, _)| *bot != other);
+    assert_eq!(left, [(other, State::Kept), (mine, State::Kept)]);
+    assert!(tower.has_folder("Projetos/cartazes"));
+    assert_eq!(web.state().await.bots.len(), 2);
+}
+
+/// The same over a restart: whether the device left before the service stopped, with the computer out of
+/// reach, or the next one finds a wish of a device that is no longer authorised.
+#[tokio::test]
+async fn a_wish_of_a_device_that_left_is_undone_and_never_asked_again_by_the_next_service() {
+    for by_hand in [None, Some("removed"), Some("expired")] {
+        let tower = Tower::default();
+        tower.makes(Makes::Mute);
+        let mut world = world(&tower).await;
+        let mut phone = world.client("phone").await;
+        let asked = asks_for(&mut phone, "Pipa", fresh("a")).await;
+        phone.send(&envelope(Command::MakeBot(asked))).await;
+        let bot = tower.until_made(1).await;
+        phone.state().await;
+        tower.go();
+        if by_hand.is_none() {
+            removes_phone(&world).await.expect("answered");
+            assert_removed(&mut phone).await;
+        }
+        drop(phone);
+        world.stop().await;
+        let undo = Question::TakeBack(bot.clone());
+        assert_eq!(times(&tower, &undo), 0, "it was out of reach");
+        if let Some(why) = by_hand {
+            let sql = rusqlite::Connection::open(world.path()).expect("the store");
+            let leaves =
+                "UPDATE devices SET gone = ?1, gone_age = 0 WHERE client_id = 'client_phone'";
+            assert_eq!(sql.execute(leaves, [why]).expect("it leaves"), 1);
+        }
+        tower.makes(Makes::Says);
+        world.start().await;
+        let mut web = world.client("web").await;
+        tower.come();
+        tower.until_asked(&undo, 1).await;
+        assert_eq!(states(&tower), [], "{by_hand:?}");
+        assert!(!tower.has_folder("FoldBots/a"));
+        assert!(web.state().await.bots.is_empty());
+        soon(async {
+            while as_killed(&world).count("SELECT count(*) FROM wishes") > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert_eq!(times(&tower, &Question::Make(bot)), 1, "{by_hand:?}");
+    }
 }
 
 // ---------- when the two meet again ----------
@@ -1111,6 +1156,8 @@ async fn a_wish_for_a_bot_the_computer_has_and_does_not_make_ends_and_the_bot_is
         let asked = envelope(Command::MakeBot(asked));
         client.send(&asked).await;
         let bot = tower.until_made(1).await;
+        client.state().await;
+        drop(client);
         world.stop().await;
         tower.alter(&bot, |bot| (bot.state, bot.runs) = (had, false));
         tower.makes(Makes::Says);
