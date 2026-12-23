@@ -46,10 +46,12 @@ export const isolate = (text: string): string => `\u2068${text}\u2069`;
  */
 export function forDisplay(state: ClientState, unnamed: string, unnamedDevice: string): ClientState {
   const cleanDevice = <T extends { readonly name: string }>(device: T): T => ({ ...device, name: displayName(device.name) || unnamedDevice });
-  const cleanBot = ({ job = "", ...bot }: Bot): Bot => {
+  const cleanFace = <T extends { readonly name: string; readonly job?: string }>(bot: T): T => {
+    const { job = "", ...rest } = bot;
     const does = displayName(job);
-    return { ...bot, name: displayName(bot.name) || unnamed, role: displayName(bot.role), ...(does === "" ? {} : { job: does }) };
+    return { ...rest, name: displayName(bot.name) || unnamed, ...(does === "" ? {} : { job: does }) } as T;
   };
+  const cleanBot = (bot: Bot): Bot => ({ ...cleanFace(bot), role: displayName(bot.role) });
   const cleanChannel = (channel: Channel): Channel => ({ ...channel, name: channel.name === null ? null : displayName(channel.name) });
   return {
     ...state,
@@ -58,10 +60,13 @@ export function forDisplay(state: ClientState, unnamed: string, unnamedDevice: s
     channels: state.channels.map(cleanChannel),
     devices: state.devices && state.devices.map(cleanDevice),
     removed: state.removed.map(cleanDevice),
+    spaces: state.spaces.map((space) => ({ ...space, name: displayName(space.name) })),
+    removedBots: state.removedBots && state.removedBots.map(cleanFace),
+    removedNotices: state.removedNotices.map((each) => ({ ...each, bot: cleanFace(each.bot) })),
   };
 }
 
-type SaidProps = { as?: ElementType; className?: string; ref?: Ref<HTMLElement> } & HTMLAttributes<HTMLElement>;
+type SaidProps = { as?: ElementType; className?: string | undefined; ref?: Ref<HTMLElement> } & HTMLAttributes<HTMLElement>;
 
 /**
  * An element that holds text a bot or the service chose: its direction comes from its own

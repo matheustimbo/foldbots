@@ -5,11 +5,13 @@ import { CommandId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MS, decodeCommandEnvelope, ty
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { BENTO, PENDING, channelOf, scenario } from "../../mock/scenario.ts";
-import { noteLink, recorded, sequences } from "../../mock/sequences.ts";
+import { noteLink, noteMade, recorded, sequences } from "../../mock/sequences.ts";
 import { MockService } from "../../mock/service.ts";
 import { serveSilence, serveSockets, type ConnectionHandlers, type ServerConnection, type SocketServer } from "../../mock/socket-server.mjs";
+import { freshFolderName } from "./bots.ts";
 import { BUSY_FIRST_MS, CONNECT_TIMEOUT_MS, FoldClient, RECONNECT_FIRST_MS, REPLY_TIMEOUT_MS } from "./client.ts";
 import { shownHistory } from "./model.ts";
+import type { HeldNotice } from "./notices.ts";
 import { webSocketTransport } from "./socket.ts";
 import type { Connection, Transport } from "./transport.ts";
 
@@ -61,8 +63,20 @@ function start(address: string, setTimer = hurried) {
 const until = <T>(check: () => T) => vi.waitFor(check, { timeout: 4000, interval: 5 });
 
 describe("the recorded sequences over a socket", () => {
-  /** Commands of the sequences this client cannot make: it checks them itself before sending. It removes no device that already left. */
-  const neverMade = new Set(["answer-1 approve_with_token", "answer-3 approve_with_token", "unknown-1 lost_piece", "remove-2 device_chain"]);
+  /**
+   * Commands of the sequences this client cannot make: it checks them itself before sending. It removes no device that already
+   * left. No page of it removes a bot, changes one, or shows the bots removed before those of the state.
+   */
+  const neverMade = new Set([
+    "answer-1 approve_with_token",
+    "answer-3 approve_with_token",
+    "unknown-1 lost_piece",
+    "remove-2 device_chain",
+    "remove-1 bot_removed_while_read",
+    "removed-1 bot_removed_while_read",
+    "edit-1 notice_seen_late",
+    "removed-1 notices_of_removed_bots",
+  ]);
 
   it.each(Object.entries(sequences))("%s: the client sends each command of it, and ends in its recorded state", async (path, { steps, expected }) => {
     const name = path.split("/").at(-1)?.replace(".json", "") ?? "";
@@ -89,8 +103,10 @@ describe("the recorded sequences over a socket", () => {
     let taken = 0;
     let told = 0;
     const links: Record<string, string> = {};
+    const made: Record<string, string> = {};
 
     for (const { step, envelope, ms = 0 } of steps) {
+      if (step === "holds") continue; // for the contract's own replay
       if (step === "silence") {
         const { status } = client.getState();
         await clock.advance(ms);
@@ -115,7 +131,8 @@ describe("the recorded sequences over a socket", () => {
         else await clock.advance(BUSY_FIRST_MS); // the wait after a busy answer
         await until(() => expect(arrived.length).toBeGreaterThan(taken));
         const made = arrived[taken++];
-        expect(made?.command).toEqual(command);
+        // The client names the folder of a new bot itself, after what it does.
+        expect(made?.command).toEqual(command.type === "makeBot" ? { ...command, folder: { kind: "fresh", name: freshFolderName(command.job) } } : command);
         if (command.type === "ping") liveness.pings++;
         if (resent !== undefined) expect(made?.commandId).toBe(resent);
         ids.set(commandId, made?.commandId ?? null);
@@ -131,10 +148,17 @@ describe("the recorded sequences over a socket", () => {
         await until(() => expect(frames()).toBe(told));
       }
       noteLink(links, client.getState());
+      noteMade(made, client.getState());
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored, removedBots, notices, made } = expected;
-    expect({ ...recorded(client.getState()), liveness, commands, ignored, links, removedBots, notices, made }).toEqual(expected);
+    const { commands, ignored } = expected;
+    const theirs: Record<string, string | undefined> = Object.fromEntries([...ids].flatMap(([id, own]) => (own !== null && own in made ? [[id, made[own]]] : [])));
+    const ended = recorded(client.getState());
+    // The page of older removed bots, which this client does not ask for, goes before the ones it holds.
+    const wholeList = { removedBots: expected.removedBots };
+    const readOlder = [...ids].some(([id, own]) => own === null && id.startsWith("removed-"));
+    if (readOlder) expect((expected.removedBots as unknown[]).slice(-(ended.removedBots?.length ?? 0))).toEqual(ended.removedBots);
+    expect({ ...ended, liveness, commands, ignored, links, made: theirs, ...(readOlder ? wholeList : {}) }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */
@@ -167,6 +191,22 @@ describe("the recorded sequences over a socket", () => {
         return;
       case "endDeviceLink":
         client.endLink();
+        return;
+      case "postMessage":
+        client.postMessage(command.channelId, command.text);
+        return;
+      case "makeBot": {
+        const { name, job, look, acts, publishes, strength } = command;
+        client.openDraft();
+        client.changeDraft((draft) => ({ ...draft, name, job, look, acts, publishes, strength }));
+        client.makeBot(null);
+        return;
+      }
+      case "noticeBots":
+        client.noticeBots(command.notices.map(({ botId, noticeId }) => ({ bot: { botId }, notice: { noticeId } }) as unknown as HeldNotice));
+        return;
+      case "readFolderNotices":
+        client.showNotices(command.botId);
         return;
       default:
     }

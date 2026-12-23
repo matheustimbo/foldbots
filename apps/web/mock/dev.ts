@@ -6,16 +6,21 @@
 // address of one, `/pair?entry=<name>#CCCCCCCCCCCCCCCCCCCCCC`: 22 times the letter C.
 // `?devices=<name>` is one of the sets of devices.ts, `&this=<device>` says which of them this browser is, and
 // `&lasts=<seconds>` how long a link for another one is open. `&address=<url>` is the address the service names for it.
+// `?placed=<1 to 3>` has as many bots that another device put in folders of the owner's, and `&moved=<1 or 2>` the first
+// one in as many more. `?filled=<bots|conversations>` has
+// as many as there can be, and `?long` calls bots by the longest names. `?version=<n>` is the contract version of the
+// service, and `?abilities=<one>,<another>` what it does of version 5.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
-import { decodeCommandRejection } from "@foldbots/client-contract";
+import { decodeAbility, decodeCommandRejection } from "@foldbots/client-contract";
 import type { Door } from "../src/core/entry.ts";
 import type { BrowserKey } from "../src/core/key.ts";
 import type { Transport } from "../src/core/transport.ts";
 import { devicesOf, isDeviceSet } from "./devices.ts";
+import { filled, longNames, withPlaced } from "./making.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
-import { MockService } from "./service.ts";
+import { MockService, type MockOptions } from "./service.ts";
 
 /** How each one readies the door, and the browser when it is not one that is in. */
 const ENTRIES: Readonly<Record<string, (door: MockDoor, key: string, service: MockService) => MockBrowser | undefined>> = {
@@ -89,14 +94,19 @@ const NOTEBOOK = 840;
 const ADDRESS = "https://lume.example";
 
 export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey; origin: string } {
-  const seed = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
+  const named = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
+  const full = params.get("filled");
+  const more = full === "bots" || full === "conversations" ? filled(named, full) : params.has("long") ? longNames(named) : named;
+  const seed = params.has("placed") ? withPlaced(more, Number(params.get("placed")), Number(params.get("moved"))) : more;
+  const version = [2, 3, 4, 5].find((v) => String(v) === params.get("version")) as MockOptions["version"];
+  const abilities = params.get("abilities")?.split(",").map((ability) => decodeAbility(ability));
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const set = params.get("devices");
   const devices = devicesOf(isDeviceSet(set) ? set : "four", params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note"));
   const lasts = params.get("lasts");
   const address = params.get("address") ?? ADDRESS;
   const door = new MockDoor();
-  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }) });
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.
   if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));

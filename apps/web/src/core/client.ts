@@ -16,6 +16,7 @@ import {
   encodeCommandEnvelope,
   isBlank,
   type BotRequestId,
+  type BotId,
   type ChannelId,
   type ClientId,
   type CloseReason,
@@ -27,9 +28,11 @@ import {
   type RequestReply,
   type ServiceFrame,
 } from "@foldbots/client-contract";
+import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
-import { TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type Outgoing, type Refusing } from "./model.ts";
+import { ABILITIES_SINCE, TEXT_MAX, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
+import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
 
 /** What the client gets this device in with. */
@@ -62,7 +65,12 @@ export interface ClientOptions {
   readonly origin?: string;
   /** Where this browser keeps what the client noted of the devices it removed (`keptNotes`). */
   readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void; /** Tells when another tab of this browser wrote. */ readonly watch?: (changed: () => void) => void };
+  /** Where this browser keeps the bot the owner is filling in, and the one it asked for while the answer is not here. */
+  readonly newBot?: { readonly read: () => string | null; readonly write: (kept: string | null) => void };
 }
+
+/** The most notices that one command dismisses (the contract's bound). */
+const NOTICES_MAX = 50;
 
 /** The owner's answer to a request, before the client adds the approval token. */
 export type Choice =
@@ -144,6 +152,7 @@ export class FoldClient {
   #linkTimer: Cancel | null = null;
   readonly origin: string | undefined;
   readonly #keepRemoved: (removed: readonly RemovedDevice[]) => void;
+  readonly #keepNewBot: (kept: string | null) => void;
   readonly #unsent = new Set<() => boolean>();
   /** Gives up a connection still being made, or a question to the door. */
   #connecting: AbortController | null = null;
@@ -177,6 +186,8 @@ export class FoldClient {
   // What the screen shows, counted, because two views can show the same thing.
   readonly #shownChannels = new Map<ChannelId, number>();
   readonly #shownRequests = new Map<BotRequestId, number>();
+  readonly #shownFolders = new Map<FolderKey, number>();
+  readonly #shownNotices = new Map<BotId, number>();
 
   #rereads = REREADS;
   #refill: Cancel | null = null;
@@ -195,8 +206,10 @@ export class FoldClient {
     this.#random = options.random ?? Math.random;
     this.origin = options.origin;
     this.#keepRemoved = options.removed?.write ?? (() => {});
+    this.#keepNewBot = options.newBot?.write ?? (() => {});
     const { removed } = options; // `options` has the code of a link: what is called later must not hold it
     this.#state = { ...initialState, removed: removed?.read() ?? [] };
+    this.#restoreNewBot(options.newBot?.read() ?? null);
     removed?.watch?.(() => {
       // Not by `#set`, which would write it back, over what the other tab wrote since.
       this.#state = { ...this.#state, removed: removed.read() };
@@ -288,6 +301,22 @@ export class FoldClient {
   /** Keeps a request's detail read while it is on screen. Returns the release. */
   showRequest(requestId: BotRequestId): () => void {
     return this.#hold(this.#shownRequests, requestId);
+  }
+
+  /** Keeps a folder's list read while it is on screen. Returns the release. */
+  showFolder(path: FolderKey): () => void {
+    return this.#hold(this.#shownFolders, path);
+  }
+
+  /** Forgets the lists of folders: no event says that one came or went, so each page that shows them reads them again. */
+  forgetFolders(): void {
+    if (this.#state.folders.size > 0) this.#set({ ...this.#state, folders: new Map() });
+    this.#pump();
+  }
+
+  /** Keeps every notice of a bot read, those that wait too, while they are on screen. Returns the release. */
+  showNotices(botId: BotId): () => void {
+    return this.#hold(this.#shownNotices, botId);
   }
 
   #hold<K>(shown: Map<K, number>, key: K): () => void {
@@ -427,6 +456,86 @@ export class FoldClient {
   noticeDevice(clientId: ClientId): void {
     const known = this.#state.devices?.find((d) => d.clientId === clientId)?.noticed ?? true;
     if (!known && !this.#reading((c) => c.type === "noticeDevice" && c.clientId === clientId)) this.#make({ type: "noticeDevice", clientId });
+  }
+
+  /** The owner knows the bots in folders of theirs. It names each notice they saw, and no other. */
+  noticeBots(held: readonly HeldNotice[]): void {
+    for (let from = 0; from < held.length; from += NOTICES_MAX) {
+      this.#make({ type: "noticeBots", notices: held.slice(from, from + NOTICES_MAX).map(({ bot, notice }) => ({ botId: bot.botId, noticeId: notice.noticeId })) });
+    }
+  }
+
+  // The bot the owner makes
+
+  /** The page that makes a bot opens: on what the owner had filled in, or on a new one. */
+  openDraft(): void {
+    const state = this.#state;
+    if (state.draft !== null || !canMakeBots(state)) return;
+    this.#set({ ...state, draft: newDraft(pageFor(state), this.#random, lastMade(state)), making: state.making?.status === "sending" ? state.making : null });
+    this.#pump();
+  }
+
+  /** The owner changes what they filled in. What the last try came to is over with it. While a bot is being made it stays as it was asked for. */
+  changeDraft(change: (draft: BotDraft, random: () => number) => BotDraft): void {
+    const { draft, making } = this.#state;
+    if (draft === null || making?.status === "sending") return;
+    const next = change(draft, this.#random);
+    const work = next.acts !== draft.acts || next.publishes !== draft.publishes || next.strength !== draft.strength;
+    this.#set({ ...this.#state, draft: { ...next, touched: true, follows: work ? null : next.follows }, making: null });
+  }
+
+  /** The owner leaves the page. Only what they changed is kept. Returns whether something was. */
+  leaveDraft(): boolean {
+    const { draft, making } = this.#state;
+    if (draft === null) return false;
+    if (making?.status === "sending") return true;
+    this.#set({ ...this.#state, making: null, draft: draft.touched ? draft : null });
+    return draft.touched;
+  }
+
+  /** The owner begins again. Returns whether they do: a bot that is being made comes all the same. */
+  dropDraft(): boolean {
+    if (this.#state.making?.status === "sending") return false;
+    this.#set({ ...this.#state, draft: null, making: null });
+    return true;
+  }
+
+  /**
+   * Asks for the bot. The service answers a second time under the same id with the same bot, so the command waits for
+   * a connection, and for the page to load again. `role`: what it is for, in a sentence the owner saw. Returns whether it was made.
+   */
+  makeBot(role: string | null): boolean {
+    const { draft, making } = this.#state;
+    if (draft === null || making?.status === "sending") return false;
+    const command = makeCommand(this.#state, draft, role);
+    if (command === null) return false;
+    this.#make(command);
+    return true;
+  }
+
+  /** The page went to the bot that was made. */
+  leaveMade(): void {
+    if (this.#state.making?.status === "made") this.#set({ ...this.#state, making: null });
+  }
+
+  #restoreNewBot(text: string | null): void {
+    const { draft, asked } = decodeKept(text);
+    this.#state = { ...this.#state, draft };
+    if (asked === null) return;
+    try {
+      const envelope = decodeCommandEnvelope(asked.text);
+      if (envelope.command.type !== "makeBot") return;
+      this.#texts.set(envelope.commandId, asked.text);
+      this.#state = sent(this.#state, envelope);
+    } catch {
+      // Written by another version of the app: what was asked for shows in the space, if it was made.
+    }
+  }
+
+  /** The browser keeps what is filled in, and the exact text of a bot that has no answer yet. */
+  #keptNewBot({ draft, making }: ClientState): string | null {
+    const text = making?.status === "sending" ? this.#texts.get(making.commandId) : undefined;
+    return encodeKept({ draft: draft?.touched === true || text !== undefined ? draft : null, asked: text === undefined ? null : { text } });
   }
 
   /** Makes a link for another device, unless one is open or on its way. It ends any other link of the space. */
@@ -600,6 +709,7 @@ export class FoldClient {
         wanted.push({ type: "readRequest", requestId });
         room--;
       }
+      wanted.push(...this.#wantOfBots(commands));
     }
     for (const [channelId, upTo] of this.#toMark) {
       if (commands.some((c) => c.type === "markRead" && c.channelId === channelId)) continue;
@@ -612,6 +722,29 @@ export class FoldClient {
       this.#texts.set(envelope.commandId, JSON.stringify(encodeCommandEnvelope(envelope)));
       this.#set(sent(this.#state, envelope));
     }
+  }
+
+  /** The reads of version 5: folders, how a bot works, and notices. */
+  #wantOfBots(commands: readonly Command[]): Command[] {
+    const { draft, folders, folderNotices, noticesBefore } = this.#state;
+    const wanted: Command[] = [];
+    if (noticesBefore !== null && !commands.some((c) => c.type === "readRemovedBotNotices")) wanted.push({ type: "readRemovedBotNotices", before: noticesBefore });
+    for (const botId of this.#shownNotices.keys()) {
+      const notice = noticeOf(this.#state, botId);
+      if (notice === undefined || folderNotices.get(botId)?.asked === noticeKey(notice) || commands.some((c) => c.type === "readFolderNotices" && c.botId === botId)) continue;
+      wanted.push({ type: "readFolderNotices", botId });
+    }
+    if (!canMakeBots(this.#state)) return wanted;
+    const follows = draft?.follows ?? null;
+    if (follows !== null && !commands.some((c) => c.type === "readBotSettings")) wanted.push({ type: "readBotSettings", botId: follows });
+    for (const path of this.#shownFolders.keys()) {
+      const list = folders.get(path);
+      if (list !== undefined && (!list.more || list.refused !== null)) continue;
+      if (commands.some((c) => c.type === "readFolders" && (c.path ?? "") === path)) continue;
+      const after = list?.folders.at(-1)?.name;
+      wanted.push({ type: "readFolders", ...(path === "" ? {} : { path }), ...(after === undefined ? {} : { after }) });
+    }
+    return wanted;
   }
 
   /** Takes one of the reads allowed after a loss. Out of them, the pump runs again when one is back. */
@@ -741,7 +874,8 @@ export class FoldClient {
     const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
     if (!canPass(why)) this.#link = null;
-    for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#marked, this.#toMark]) held.clear();
+    for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
+    this.#keepNewBot(null);
     if (this.#state.removed.length > 0) this.#keepRemoved([]);
     this.#state = shutOut(why, lostText, others); // `#set` would take a request that is gone for one that was answered
     this.#publish();
@@ -875,6 +1009,13 @@ export class FoldClient {
         return;
       }
       this.#connectionTimer ??= this.#timer(() => (this.#stable = true), STABLE_MS);
+      const { making } = this.#state;
+      if (making?.status === "sending" && (this.#state.serviceVersion ?? 0) < ABILITIES_SINCE) {
+        // It would close the connection over a command it cannot read. One of version 5 that offers less is asked
+        // again: it can have made the bot before, and then gives the answer it kept.
+        this.#set(refused(this.#state, making.commandId, "notOffered"));
+        this.#forget(making.commandId);
+      }
     }
     this.#pump();
   }
@@ -971,8 +1112,9 @@ export class FoldClient {
       // The answered request leaves, and what is below it moves up.
       if (status !== "failed" && !state.requests.some((r) => r.requestId === requestId)) this.#guard(requestId);
     }
-    const { link, removed } = this.#state;
+    const { link, removed, draft, making } = this.#state;
     this.#state = state;
+    if (state.draft !== draft || state.making !== making) this.#keepNewBot(this.#keptNewBot(state));
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
     const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);
     if (endsAt(state.link) !== endsAt(link)) {

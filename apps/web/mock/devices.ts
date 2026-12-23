@@ -26,6 +26,8 @@ const examples = {
   spare: { name: "Celular reserva da equipe de montagem", by: "officeCel", added: [6, 10, 18], seen: [3, 17, 0] },
   monitor: { name: "Monitor da recepção", by: "officeNote", added: [4, 13, 27], seen: [0, 9, 0] },
   new: { name: "Celular novo", by: "pc", added: [0, 10, 26], seen: null, fresh: true },
+  blue: { name: "Telefone azul", by: "note", added: [0, 14, 12], seen: null },
+  blueNew: { name: "Telefone azul", by: "note", added: [0, 14, 12], seen: null, fresh: true },
   lent: { name: "Tablet emprestado", by: "note", added: [0, 10, 41], seen: null, fresh: true },
   bedroom: { name: "TV do quarto", by: "pc", added: [0, 11, 3], seen: null, fresh: true },
 } satisfies Record<string, Example>;
@@ -38,6 +40,9 @@ const sets = {
   /** Five in a row, each let in by the one before. */
   deep: ["pc", "note", "cel", "office", "officeNote", "officeCel", "show", "spare"],
   new: [...four, "new"],
+  /** The one that put bots in folders of the owner's: known already, and just in. */
+  blue: [...four, "blue"],
+  blueNew: [...four, "blueNew"],
   threeNew: [...four, "new", "lent", "bedroom"],
 } satisfies Record<string, readonly (keyof typeof examples)[]>;
 
@@ -47,7 +52,7 @@ export const isDeviceSet = (name: string | null): name is DeviceSet => name !== 
 /** `me`: which of them this browser is. */
 export function devicesOf(set: DeviceSet, me: string, now: Date = new Date()): Device[] {
   const at = ([daysAgo, hour, minute]: When) => Timestamp(new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, minute).toISOString());
-  const idOf = (key: string) => (key === me ? THIS_CLIENT : ClientId(`client-${key}`));
+  const idOf = (key: string) => (key === me ? THIS_CLIENT : ClientId(`client-${key.replace(/New$/, "")}`));
   return sets[set].map((key) => {
     const { name, added, seen, by, fresh }: Example = examples[key];
     const author = set === "deep" && key === "spare" ? "show" : by;
