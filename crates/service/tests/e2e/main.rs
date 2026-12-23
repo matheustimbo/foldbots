@@ -6,7 +6,8 @@
 //! This binary is also the service (`serve CONFIG ENGINE`), with the lab engine, and the
 //! providers: the jail's probe (`probe PLAN`), the broker's hostile client (`client ME OTHER`),
 //! a peek at the other bot (`peek PLAN`), a provider that keeps calling (`calling-decoy BOT
-//! MARK`), the launcher's targets (`reach`), a record of what it gets (`session`) and a barrier
+//! MARK`), the launcher's targets (`reach`), a record of what it gets (`session`), a provider that calls
+//! the model (`model-calls NAME`) and a barrier
 //! around any of them (`barrier STEP ...`), and the service's verdict on a configuration
 //! (`load-config PATH`). It needs FUSE, bubblewrap
 //! and unprivileged user namespaces, so it runs only when asked: `mise run node`.
@@ -18,6 +19,7 @@ mod client;
 mod jailprobe;
 mod labnet;
 mod lifecycle;
+mod login;
 mod peek;
 mod provider;
 mod reach;
@@ -45,6 +47,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_refused_run_ends_alone",
         refused::a_refused_run_ends_alone,
+    ),
+    (
+        "one_bot_on_the_owners_login",
+        login::one_bot_on_the_owners_login,
+    ),
+    (
+        "a_hard_core_limit_of_0_refuses_the_login_alone",
+        login::a_hard_core_limit_of_0_refuses_the_login_alone,
     ),
     ("binds_are_judged_on_disk", bound::binds_are_judged_on_disk),
     ("real_provider", provider::real_provider),
@@ -80,6 +90,7 @@ fn main() -> std::process::ExitCode {
         Some("calling-decoy") => world::decoy(&args[1..]),
         Some("reach") => reach::run(&args[1..]),
         Some("session") => reach::session(&args[1..]),
+        Some("model-calls") => login::provider(&args[1]),
         Some("barrier") => reach::barrier(&args[1..]),
         Some("load-config") => bound::load(&args[1..]),
         _ => {

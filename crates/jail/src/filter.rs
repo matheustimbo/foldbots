@@ -1,4 +1,4 @@
-//! The jail's system call filter: the kernel keyring is out of reach.
+//! The jail's system call filter: the kernel keyring is out of reach, and the core limit stays.
 //!
 //! Keys are found by serial number, not by namespace, so a process inside can read the caller's
 //! session keyring it inherits and link the caller's user keyring, whose permissions give the
@@ -29,6 +29,13 @@
 //! they pass. The filter compares the low 32 bits of the request, which the kernel reads as an
 //! `unsigned int`.
 //!
+//! `setrlimit` and `prlimit64` that would set `RLIMIT_CORE` return 0 and the kernel does nothing.
+//! The jail starts with that limit at 1 byte, the one value at which a crash is not handed to a
+//! crash handler that is a program, or at 0 where the host allows no more
+//! ([`crate::lower_core_limit`]). Any process may lower its own to 0. An error would end programs that turn their cores off and check, gpg among them, and what
+//! they ask for already holds. `prlimit64` with no new limit only reads, and passes; with both a
+//! new and an old one, the old one is not written.
+//!
 //! The filter allows every other call. The same rules hold on x86_64, on 32-bit x86 calls
 //! (`int 0x80`), and on aarch64; every x32 call fails with `ENOSYS`, and a call from any other
 //! architecture kills the process.
@@ -55,9 +62,12 @@ const NR: u32 = 0;
 const ARCH: u32 = 4;
 /// The low 32 bits of `args[0]` and `args[1]`, on a little-endian machine, which every
 /// architecture here is. The kernel reads `socket`'s family and `socketcall`'s call as an
-/// `int`, and `ioctl`'s request as an `unsigned int`: those 32 bits.
+/// `int`, and `ioctl`'s request and a limit's resource as an `unsigned int`: those 32 bits.
 const ARG0: u32 = 16;
 const ARG1: u32 = 24;
+/// Both halves of `args[2]`, `prlimit64`'s pointer to the new limit.
+const ARG2_LOW: u32 = 32;
+const ARG2_HIGH: u32 = 36;
 
 const ALLOW: u32 = 0x7fff_0000;
 const KILL_PROCESS: u32 = 0x8000_0000;
@@ -67,6 +77,8 @@ const NO_SUCH_CALL: u32 = 0x0005_0000 | 38;
 const NO_SUCH_FAMILY: u32 = 0x0005_0000 | 97;
 /// `SECCOMP_RET_ERRNO | ENOTTY`.
 const NO_SUCH_IOCTL: u32 = 0x0005_0000 | 25;
+/// `SECCOMP_RET_ERRNO` with no error: the call returns 0, and the kernel does not run it.
+const DONE_NOTHING: u32 = 0x0005_0000;
 
 /// `AF_RXRPC` and `AF_ALG`.
 const REFUSED_FAMILIES: [u32; 2] = [33, 38];
@@ -75,6 +87,8 @@ const SYS_SOCKET: u32 = 1;
 /// `FS_IOC_ADD_ENCRYPTION_KEY`, `_IOWR('f', 23, struct fscrypt_add_key_arg)`: the same on every
 /// architecture here, since the struct is 80 bytes on each.
 const ADD_ENCRYPTION_KEY: u32 = 0xc050_6617;
+/// `RLIMIT_CORE`, the same on every architecture here (`asm-generic/resource.h`).
+const CORE_LIMIT: u32 = 4;
 
 /// One way into the kernel: its audit architecture and the numbers of the calls the filter
 /// looks at there.
@@ -89,6 +103,8 @@ struct Abi {
     socket: u32,
     socketcall: Option<u32>,
     ioctl: u32,
+    setrlimit: u32,
+    prlimit64: u32,
 }
 
 const X32_BIT: u32 = 0x4000_0000;
@@ -103,6 +119,8 @@ const ABIS: &[Abi] = &[
         socket: 41,
         socketcall: None,
         ioctl: 16,
+        setrlimit: 160,
+        prlimit64: 302,
     },
     Abi {
         // AUDIT_ARCH_I386: EM_386 (3) | __AUDIT_ARCH_LE. 32-bit calls through `int 0x80`.
@@ -112,6 +130,8 @@ const ABIS: &[Abi] = &[
         socket: 359,
         socketcall: Some(102),
         ioctl: 54,
+        setrlimit: 75,
+        prlimit64: 340,
     },
 ];
 
@@ -125,6 +145,8 @@ const AARCH64: Abi = Abi {
     socket: 198,
     socketcall: None,
     ioctl: 29,
+    setrlimit: 164,
+    prlimit64: 261,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -169,6 +191,12 @@ enum Label {
     Socket,
     Socketcall,
     Ioctl,
+    Setrlimit,
+    Prlimit,
+    PrlimitCore,
+    PrlimitCoreLowZero,
+    Allow,
+    DoneNothing,
     NoSuchCall,
     NoSuchFamily,
     NoSuchIoctl,
@@ -225,8 +253,8 @@ impl Assembler {
 
 /// Loads the architecture and jumps to its block, or kills the process on an unknown one. Each
 /// block loads the call's number, refuses a keyring or `io_uring` call, and sends `socket` and
-/// `socketcall` to the checks of their first argument and `ioctl` to the check of its second,
-/// shared by every block.
+/// `socketcall` to the checks of their first argument, `ioctl` to the check of its second, and
+/// `setrlimit` and `prlimit64` to theirs of the resource, shared by every block.
 fn instructions(abis: &[Abi]) -> Vec<Insn> {
     let mut asm = Assembler::default();
     if abis.is_empty() {
@@ -252,6 +280,8 @@ fn instructions(abis: &[Abi]) -> Vec<Insn> {
             asm.jump(JUMP_IF_EQUAL, socketcall, Label::Socketcall);
         }
         asm.jump(JUMP_IF_EQUAL, abi.ioctl, Label::Ioctl);
+        asm.jump(JUMP_IF_EQUAL, abi.setrlimit, Label::Setrlimit);
+        asm.jump(JUMP_IF_EQUAL, abi.prlimit64, Label::Prlimit);
         asm.op(RETURN, ALLOW);
     }
     asm.place(Label::Socket);
@@ -269,6 +299,26 @@ fn instructions(abis: &[Abi]) -> Vec<Insn> {
     asm.place(Label::Ioctl);
     asm.op(LOAD, ARG1);
     asm.jump(JUMP_IF_EQUAL, ADD_ENCRYPTION_KEY, Label::NoSuchIoctl);
+    asm.op(RETURN, ALLOW);
+    asm.place(Label::Setrlimit);
+    asm.op(LOAD, ARG0);
+    asm.jump(JUMP_IF_EQUAL, CORE_LIMIT, Label::DoneNothing);
+    asm.op(RETURN, ALLOW);
+    asm.place(Label::Prlimit);
+    asm.op(LOAD, ARG1);
+    asm.jump(JUMP_IF_EQUAL, CORE_LIMIT, Label::PrlimitCore);
+    asm.op(RETURN, ALLOW);
+    // A null pointer to the new limit, in both halves, is a read.
+    asm.place(Label::PrlimitCore);
+    asm.op(LOAD, ARG2_LOW);
+    asm.jump(JUMP_IF_EQUAL, 0, Label::PrlimitCoreLowZero);
+    asm.op(RETURN, DONE_NOTHING);
+    asm.place(Label::PrlimitCoreLowZero);
+    asm.op(LOAD, ARG2_HIGH);
+    asm.jump(JUMP_IF_EQUAL, 0, Label::Allow);
+    asm.place(Label::DoneNothing);
+    asm.op(RETURN, DONE_NOTHING);
+    asm.place(Label::Allow);
     asm.op(RETURN, ALLOW);
     asm.place(Label::NoSuchFamily);
     asm.op(RETURN, NO_SUCH_FAMILY);
@@ -316,7 +366,13 @@ mod tests {
     }
 
     /// The same, on any program and the low 32 bits of the first two arguments.
-    fn run(insns: &[(u16, u8, u8, u32)], arch: u32, nr: u32, args: [u32; 2]) -> u32 {
+    fn run(insns: &[(u16, u8, u8, u32)], arch: u32, nr: u32, [a, b]: [u32; 2]) -> u32 {
+        run_whole(insns, arch, nr, [a.into(), b.into(), 0])
+    }
+
+    /// The same, on the first three arguments whole.
+    fn run_whole(insns: &[(u16, u8, u8, u32)], arch: u32, nr: u32, args: [u64; 3]) -> u32 {
+        let half = |at: usize, high: bool| (args[at] >> if high { 32 } else { 0 }) as u32;
         let (mut pc, mut acc) = (0, 0);
         loop {
             let (code, jt, jf, k) = insns[pc];
@@ -326,8 +382,10 @@ mod tests {
                     acc = match k {
                         0 => nr,
                         4 => arch,
-                        16 => args[0],
-                        24 => args[1],
+                        16 => half(0, false),
+                        24 => half(1, false),
+                        32 => half(2, false),
+                        36 => half(2, true),
                         other => panic!("a load at {other}"),
                     }
                 }
@@ -465,6 +523,41 @@ mod tests {
         assert_eq!(run(&program, i386, 16, [3, ADD_KEY]), ALLOW);
     }
 
+    /// `SECCOMP_RET_ERRNO` with no error: the call returns 0 and the kernel does nothing.
+    const DONE_NOTHING: u32 = 0x0005_0000;
+    /// `RLIMIT_CORE`, then the limits beside it, `RLIMIT_NOFILE` and `RLIMIT_CPU`.
+    const CORE: u64 = 4;
+    const OTHER_LIMITS: [u64; 4] = [3, 5, 7, 0];
+
+    /// `setrlimit` and `prlimit64` of `RLIMIT_CORE` change nothing, on the numbers of one table;
+    /// reading it and setting any other limit pass.
+    fn the_core_limit_stays(insns: &[(u16, u8, u8, u32)], arch: u32, set: u32, prlimit: u32) {
+        let at = |nr, args| run_whole(insns, arch, nr, args);
+        assert_eq!(at(set, [CORE, 0x1000, 0]), DONE_NOTHING, "{arch:#x}");
+        // The kernel reads the resource as an `unsigned int`.
+        assert_eq!(at(set, [CORE | 1 << 32, 0x1000, 0]), DONE_NOTHING);
+        for new in [0x1000, 0x7f00_0000_0000, 0xffff_f000] {
+            assert_eq!(at(prlimit, [0, CORE, new]), DONE_NOTHING, "{new:#x}");
+            assert_eq!(at(prlimit, [7, CORE, new]), DONE_NOTHING, "{new:#x}");
+        }
+        assert_eq!(at(prlimit, [0, CORE, 0]), ALLOW, "a read");
+        for other in OTHER_LIMITS {
+            assert_eq!(at(set, [other, 0x1000, 0]), ALLOW, "{other}");
+            assert_eq!(at(prlimit, [CORE, other, 0x1000]), ALLOW, "{other}");
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_core_limit_cannot_be_changed_on_either_table() {
+        let program = decode();
+        the_core_limit_stays(&program, 0xc000_003e, 160, 302);
+        the_core_limit_stays(&program, 0x4000_0003, 75, 340);
+        // x86_64's 75 is fdatasync and i386's 160 is sched_get_priority_min.
+        assert_eq!(run_whole(&program, 0xc000_003e, 75, [CORE, 0, 0]), ALLOW);
+        assert_eq!(run_whole(&program, 0x4000_0003, 160, [CORE, 0, 0]), ALLOW);
+    }
+
     /// aarch64's block, run through the interpreter on any machine: the generic table's
     /// numbers (`asm-generic/unistd.h`).
     #[test]
@@ -489,6 +582,8 @@ mod tests {
         for nr in [63, 56, 216, 220, 424, 428] {
             assert_eq!(run(&program, aarch64, nr, [38, ADD_KEY]), ALLOW, "{nr}");
         }
+        // setrlimit (164) and prlimit64 (261).
+        the_core_limit_stays(&program, aarch64, 164, 261);
         // x86_64's audit architecture against this block alone is killed.
         assert_eq!(run(&program, 0xc000_003e, 0, [0, 0]), KILL_PROCESS);
     }

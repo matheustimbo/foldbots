@@ -10,6 +10,7 @@ use std::process::{Child, Command, Stdio};
 use command_fds::{CommandFdExt, FdMapping};
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
+use crate::core_limit::lower_core_limit;
 use crate::filter::program;
 
 /// The descriptor bubblewrap reads the system call filter from, which [`Jail::args`] names.
@@ -83,6 +84,8 @@ impl JailCommand {
 /// Both descriptors are bubblewrap's alone: they are close-on-exec in this process, and
 /// bubblewrap closes each once it has read it, before the provider starts.
 ///
+/// It sets this process's own core limit first ([`lower_core_limit`]), which bubblewrap inherits.
+///
 /// [`Jail::command`](crate::Jail::command) is this with [`Jail::args`]. It is here for a caller
 /// that must change the list first, such as the probe's mutations, or build it in one process
 /// and start it in another. It knows every option [`Jail::args`] emits, and `--dev-bind`; a
@@ -91,6 +94,7 @@ impl JailCommand {
 /// [`Jail::args`]: crate::Jail::args
 pub fn bwrap_command(bwrap: &Path, args: &[OsString]) -> io::Result<JailCommand> {
     let (options, command) = split(args)?;
+    lower_core_limit()?;
     let mut list = Vec::new();
     for option in options {
         list.extend_from_slice(option.as_encoded_bytes());

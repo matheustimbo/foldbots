@@ -1,0 +1,23 @@
+[package]
+name = "claude-login"
+version = "0.0.0"
+description = "Reads the access token, and nothing else, of the Claude Code login on this computer"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+# Every dependency here is already in the workspace's lock file.
+[dependencies]
+# The open flags, and this process's user.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+tempfile = "3.27.0"

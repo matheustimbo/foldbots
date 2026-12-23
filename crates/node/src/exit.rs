@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use http::header::{ACCEPT, CONTENT_TYPE, HeaderName};
-use http::{HeaderMap, Request, Response, StatusCode};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body as _, Frame, Incoming};
@@ -23,7 +23,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
 use crate::error::ExitError;
-use crate::judge::{self, ModelPolicy, Refusal, Stop};
+use crate::judge::{self, LoginRefusal, ModelPolicy, Refusal, Stop};
 use crate::limits::{
     ACCEPT_ERROR_PAUSE, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT, JUDGING_BUDGET,
     Limits, MAX_HEAD, MAX_MODEL_BODY, MAX_TOOLS_BODY,
@@ -283,7 +283,9 @@ async fn handle<T: ToolsEndpoint>(
 }
 
 /// Judges a model call whole, sends what was judged upstream, and streams the answer back as it
-/// arrives. A call the rule refuses gets 403 and an empty body, and its decision the reason.
+/// arrives. A call the rule refuses gets 403 and an empty body, and its decision the reason. One
+/// without the owner's current Claude login, where the bot must carry it, gets
+/// [`login_refused`]'s answer.
 /// Dropping the returned body, as hyper does when the bot hangs up, drops the upstream
 /// connection. An upstream silent for longer than the exit's [`Limits::upstream_silence`] ends
 /// the call: with 504 before the answer starts, by cutting the answer after.
@@ -302,10 +304,14 @@ async fn forward<T>(
         Ok(query) => query,
         Err(refusal) => return refuse(refusal),
     };
-    let beta = match judge::headers(&shared.policy, &parts.headers) {
+    let beta = match judge::headers(&shared.policy, shared.upstream.betas(), &parts.headers) {
         Ok(beta) => beta,
         Err(refusal) => return refuse(refusal),
     };
+    if let Err(refusal) = shared.upstream.admits(&parts.headers).await {
+        shared.log.refuse(entry, Refusal::Login(refusal));
+        return login_refused(refusal);
+    }
     let held = match read_body(shared, incoming, MAX_MODEL_BODY).await {
         Ok(held) => held,
         Err(answer) => return answer,
@@ -541,6 +547,22 @@ fn tools_headers(from_bot: &HeaderMap) -> HeaderMap {
         }
     }
     kept
+}
+
+/// The answer to a call without the owner's current Claude login: 401 and the API's own form of an
+/// error, whose message the provider shows in the conversation. Measured with Claude Code 2.1.354:
+/// it tries a 401 twice more, and a 403 or a 400 with other models too.
+fn login_refused(why: LoginRefusal) -> Response<ExitBody> {
+    let error = serde_json::json!({
+        "type": "error",
+        "error": { "type": "authentication_error", "message": why.sentence() },
+    });
+    let mut response = Response::new(body(error.to_string()));
+    *response.status_mut() = StatusCode::UNAUTHORIZED;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response
 }
 
 fn status(code: StatusCode) -> Response<ExitBody> {

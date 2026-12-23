@@ -135,13 +135,13 @@ pub fn barrier(args: &[String]) {
 
 /// Writes a barrier file whole: under another name first, so whoever waits for it never reads
 /// it empty.
-fn say(path: &Path, text: &str) {
+pub fn say(path: &Path, text: &str) {
     let new = path.with_extension("new");
     fs::write(&new, text).expect("a barrier file");
     fs::rename(&new, path).expect("its name");
 }
 
-fn wait_for(path: &Path) -> bool {
+pub fn wait_for(path: &Path) -> bool {
     let deadline = Instant::now() + BARRIER_LIMIT;
     while !path.exists() {
         if Instant::now() > deadline {

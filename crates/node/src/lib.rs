@@ -23,6 +23,16 @@
 //!   regular file that belongs to this process's user and allows no access to group or others,
 //!   opened without following a symlink and without blocking on a FIFO or acting on a device,
 //!   and its `Debug` shows only the header name. It is never logged or put in a response.
+//! - **A bot with the owner's Claude login uses that login alone.** With
+//!   [`UpstreamAuth::ClaudeLogin`] the bot holds the login's access token, and the exit adds
+//!   nothing. Each model call must carry exactly one `authorization`, `Bearer` and the token the
+//!   login's file holds at that moment, not expired by what the file says. Any other call goes
+//!   nowhere and gets 401 with the API's own error form and [`LoginRefusal::sentence`], which the
+//!   provider shows in the conversation. The bot's `x-api-key` stays behind. The file is read anew
+//!   at each call, only for the access token, by the rules of [`claude_login`], and never written.
+//!   Such an exit's origin is [`MODEL_API`] or a loopback address, or it does not open. The beta
+//!   `oauth-2025-04-20`, which goes with such a token, passes on such an exit alone
+//!   (`tests/claude_login.rs`).
 //! - **Model calls go to one origin.** The exit sends them to the [`Upstream`] origin and nowhere
 //!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
 //!   from the environment is used. HTTPS is required unless the origin is a loopback address.
@@ -30,7 +40,8 @@
 //!   features the workspace turns on for reqwest, the client uses rustls, speaks HTTP/1 only,
 //!   never retries a call on its own, and never decompresses an answer.
 //! - **Model calls carry only allowed headers.** From the bot, only the names in [`FORWARDED`]
-//!   go upstream as sent, plus the bot's own key with [`UpstreamAuth::BotSupplied`]. The exit
+//!   go upstream as sent, plus the bot's own key with [`UpstreamAuth::BotSupplied`] and the
+//!   judged `authorization` with [`UpstreamAuth::ClaudeLogin`]. The exit
 //!   sets `content-type: application/json` itself, and `anthropic-beta` as one value holding the
 //!   items it judged, in the order sent. The answer never carries `authorization` or
 //!   `x-api-key`, and never a trailer, so an upstream that echoes request headers cannot hand
@@ -199,6 +210,12 @@
 //! - **With [`UpstreamAuth::BotSupplied`]**, the bot's own `authorization` and `x-api-key` go
 //!   upstream as sent. The key then lives in the sandbox, where the model can read it and copy it
 //!   anywhere it can send text, and the exit can neither see nor revoke it.
+//! - **With [`UpstreamAuth::ClaudeLogin`]**, the owner's access token lives in the sandbox, where
+//!   the bot can read it and put it in any text it sends: a model call's body, a tool call, a file
+//!   of its project. The exit keeps it from no text, and whoever gets it has what the owner's whole
+//!   login has, not model calls alone, until the token expires. The exit renews nothing: once the
+//!   owner's Claude Code has renewed the login, the token a running session holds is refused, and a
+//!   new session takes the new one.
 //! - **Cancel on hang-up has an exception.** hyper does not see a hang-up while bytes the bot
 //!   sent after its request sit unread in its buffer, until it next writes to the connection. A
 //!   bot that pipelines a second request, or sends a single byte more, and then hangs up leaves
@@ -231,7 +248,7 @@
 //!   case under Limits counts them, and the host must size its descriptor limit for the number
 //!   of bots it runs.
 //! - **Checks run once, at open.** A host process that later swaps the socket's directory or the
-//!   credential file is not detected.
+//!   credential file is not detected. A Claude login is the exception, checked at each call.
 //! - **The checks on the socket's place read owner and mode bits only.** An access control list
 //!   that lets another user write a directory is not seen, and neither is a filesystem whose
 //!   owner and mode are made up at mount, such as FAT, exFAT, 9p or NFS with squashed ids. Keep
@@ -260,7 +277,8 @@ pub use exit::{
     BotId, Exit, ExitBody, ExitConfig, SOCKET_NAME, TOOLS_HEADERS, ToolsEndpoint, body,
 };
 pub use judge::{
-    API_VERSION, BETAS, MAX_JSON_DEPTH, MAX_JSON_VALUES, ModelPolicy, QUERY, Refusal, ServerTool,
+    API_VERSION, BETAS, LoginRefusal, MAX_JSON_DEPTH, MAX_JSON_VALUES, ModelPolicy, QUERY, Refusal,
+    ServerTool,
 };
 pub use limits::{
     ACCEPT_ERROR_PAUSE, BODY_BUDGET, BODY_READ_TIMEOUT, BUDGET_WAIT, HEADER_READ_TIMEOUT,
@@ -270,4 +288,4 @@ pub use limits::{
 pub use log::{DECISIONS_KEPT, Decision, LOGGED_PATH_LEN};
 pub use private_socket::MAX_SOCKET_PATH;
 pub use route::{Route, TOOLS_PATH, route};
-pub use upstream::{Credential, CredentialKind, FORWARDED, Upstream, UpstreamAuth};
+pub use upstream::{Credential, CredentialKind, FORWARDED, MODEL_API, Upstream, UpstreamAuth};
