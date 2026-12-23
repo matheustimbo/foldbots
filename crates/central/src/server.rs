@@ -338,12 +338,14 @@ enum Pass {
 }
 
 impl Door {
-    /// Answers the one request of a connection. One that opens the WebSocket leaves its pass in `pass`.
+    /// Answers the one request of a connection. One that opens the WebSocket leaves its pass in `pass`. One
+    /// that waits for the core says in `stage` first that it came whole.
     async fn answer(
         self: &Arc<Self>,
         request: Request<Incoming>,
         place: &Place,
         pass: &Mutex<Option<Pass>>,
+        stage: &watch::Sender<Stage>,
     ) -> Response<Answer> {
         let (head, body) = request.into_parts();
         let called = Called::judge(&head.headers, self.shared.address.as_ref());
@@ -366,8 +368,8 @@ impl Door {
                     let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
                     self.upgrade(&Request::from_parts(head.clone(), ()), called, &mut pass)
                 }
-                Route::Pair => self.pair(&head.headers, called, body).await,
-                Route::Session => self.session(&head.headers, called, body).await,
+                Route::Pair => self.pair(&head.headers, called, body, stage).await,
+                Route::Session => self.session(&head.headers, called, body, stage).await,
                 Route::NotAllowed(allowed) => Ok(http::not_allowed(allowed)),
                 Route::Unknown => Err((StatusCode::NOT_FOUND, "there is nothing here")),
             },
@@ -383,10 +385,12 @@ impl Door {
         headers: &HeaderMap,
         called: Called<'_>,
         body: Incoming,
+        stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
+        stage.send_replace(Stage::Arrived);
         let asked = PairRequest::from_text(&text).ok();
         let Some(asked) = asked.filter(|asked| !is_blank(&asked.name)) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
@@ -423,10 +427,12 @@ impl Door {
         headers: &HeaderMap,
         called: Called<'_>,
         body: Incoming,
+        stage: &watch::Sender<Stage>,
     ) -> Result<Response<Answer>, Refused> {
         let is_page = self.page(headers, called)?;
         let limits = &self.shared.limits;
         let text = entry::read(body, limits.entry_body).await?;
+        stage.send_replace(Stage::Arrived);
         let Ok(SessionRequest { key }) = SessionRequest::from_text(&text) else {
             return Ok(entry::refuse(EntryRefusal::Invalid));
         };
@@ -435,6 +441,13 @@ impl Door {
         let known = || self.shared.roll.best(&carried, &key, called);
         let device = match known() {
             Ok((device, _)) => device,
+            // Another tab of its browser got a new credential since this one left. "Never authorised" would
+            // have the page stop. Asked again, the browser brings the new one.
+            Err(EntryRefusal::NotPaired)
+                if (self.shared.roll).was_replaced(&carried, &key, called, self.clock.steady()) =>
+            {
+                return Ok(entry::busy());
+            }
             Err(why) => return Ok(entry::refuse(why)),
         };
         if self.ask(|answer| Job::Seen(device, answer)).await.is_none() {
@@ -449,8 +462,8 @@ impl Door {
                 }
                 Ok(answer)
             }
-            // It was known a moment ago, so another tab of its browser got a new credential. The one it
-            // brought is not to go back over that. Asked again, the browser brings the new one.
+            // It was known when it came, so it was replaced while it waited, however long that was. It is
+            // not to go back over the new one.
             Err(EntryRefusal::NotPaired) => Ok(entry::busy()),
             Err(why) => Ok(entry::refuse(why)),
         }
@@ -645,7 +658,7 @@ async fn asked(
     );
     let pass = Mutex::new(None);
     let answer = service_fn(async |request: Request<Incoming>| {
-        let answer = door.answer(request, &place, &pass).await;
+        let answer = door.answer(request, &place, &pass, &stage).await;
         let is_refusal = answer.status().is_client_error() || answer.status().is_server_error();
         stage.send_replace(if is_refusal {
             Stage::Refused
@@ -721,14 +734,19 @@ async fn asked(
     None
 }
 
-/// Resolves when a connection took too long over its request, or its client over the answer.
+/// Resolves when a connection took too long over its request, the service over the answer, or its client
+/// over taking that.
 async fn too_slow(mut heard: watch::Receiver<Stage>, pace: &Pace, timing: &Timing) {
     let asks = heard.wait_for(|stage| *stage != Stage::Silent);
     if timeout(timing.asks_within, asks).await.is_err() {
         return;
     }
-    let arrives = heard.wait_for(|stage| stage.is_answered());
+    let arrives = heard.wait_for(|stage| stage.has_arrived());
     if timeout(timing.request_within, arrives).await.is_err() {
+        return;
+    }
+    let answered = heard.wait_for(|stage| stage.is_answered());
+    if timeout(timing.answered_within, answered).await.is_err() {
         return;
     }
     stalled(pace, timing.takes_within).await;
@@ -814,8 +832,14 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
                 }
             }
         };
-        // However long the core took to answer those, the client's time starts now.
-        let mut time_is_up = Box::pin(time_is_up(why.is_patient(), timing, stopped));
+        // However long the core took to answer those, the client's time starts now. The core let go of
+        // this connection by here, so its device may be removed and no one else cuts it.
+        let conn = &conn;
+        let is_out = async move {
+            let why = shared.roll.until_ends(&conn.seat.device).await;
+            conn.out.cut(Ending::Closed(why));
+        };
+        let mut time_is_up = Box::pin(time_is_up(why.is_patient(), timing, stopped, is_out));
         if !writing.is_terminated() {
             tokio::select! {
                 () = &mut writing => {}
@@ -845,12 +869,18 @@ async fn connection(stream: TcpStream, door: Arc<Door>, place: Place) {
 }
 
 /// Resolves when a client whose connection ends had the time it may take, or soon after the
-/// service began to stop.
-async fn time_is_up(patient: bool, timing: &Timing, mut stopped: watch::Receiver<bool>) {
+/// service began to stop or its device `is_out`.
+async fn time_is_up(
+    patient: bool,
+    timing: &Timing,
+    mut stopped: watch::Receiver<bool>,
+    is_out: impl Future<Output = ()>,
+) {
     if patient {
         tokio::select! {
             () = sleep(timing.close_within) => return,
             _ = stopped.wait_for(|stop| *stop) => {}
+            () = is_out => {}
         }
     }
     sleep(timing.close_hurried).await;

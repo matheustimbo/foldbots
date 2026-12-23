@@ -8,8 +8,10 @@ use central::{Clock, Limits, Options, ServeError, Store, Timing, serve};
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::*;
 use futures_util::{SinkExt, StreamExt};
+use serde_json::json;
 use std::time::{Duration, Instant};
 use support::client::*;
+use support::device::order;
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream};
@@ -1066,6 +1068,51 @@ async fn a_stop_does_not_wait_for_a_close_that_is_under_way() {
     until("it is closing", || world.connected() == 0).await;
     // It fails here when the stop waits for longer than it may.
     world.stop().await;
+}
+
+/// A long time for a client that takes what is due, far past what a test waits.
+fn patient() -> Timing {
+    Timing {
+        takes_within: Duration::from_secs(600),
+        close_within: Duration::from_secs(600),
+        ..Timing::default()
+    }
+}
+
+/// Takes the guest called `name` out, as the computer's own command does.
+async fn remove(world: &World, name: &str) {
+    let one = json!({ "order": "remove", "clientId": format!("client_{name}") });
+    assert_eq!(order(&world.socket(), one).await["told"], "removed");
+}
+
+/// It was told `undecodableFrame`, and has the time to take what is due. The core let go of it by then.
+#[tokio::test]
+async fn a_device_removed_while_its_connection_closes_loses_what_was_due() {
+    let one_seat = fast_bots(Limits {
+        connections: 1,
+        ..Limits::default()
+    });
+    let world = World::with(seed(), one_seat, patient()).await;
+    worst_page(&world).await;
+    let _deaf = due_and_deaf(&world, "deaf").await;
+    until("it is closing", || world.connected() == 0).await;
+    assert!(world.waiting() > 0, "the kernel took all of it");
+    remove(&world, "deaf").await;
+    until("what was due is let go", || world.waiting() == 0).await;
+    seated(&world, "next").await;
+}
+
+/// The service does not wait for it: it neither reads nor leaves.
+#[tokio::test]
+async fn a_removed_device_keeps_no_seat() {
+    let one_seat = Limits {
+        connections: 1,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), one_seat, patient()).await;
+    let _stays = world.client("stays").await;
+    remove(&world, "stays").await;
+    seated(&world, "next").await;
 }
 
 /// What a client on a slow line does for longer than the service bears silence.

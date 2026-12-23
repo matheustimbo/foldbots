@@ -275,7 +275,10 @@ impl Core {
         // No client is connected yet, so only the door and the computer have to hear of what this did.
         let (started, done) = started?;
         let (served, left) = started?;
-        facts.roll.publish(done.links, done.credentials);
+        let now = store.clock.steady();
+        facts
+            .roll
+            .publish(done.links, done.credentials, now, &limits);
         around.send(done.errands);
         if left > 0 {
             eprintln!(
@@ -327,7 +330,7 @@ impl Core {
         match job {
             Job::Command(conn, envelope) => {
                 if let Some(why) = self.shared.roll.ends(&conn.seat.device) {
-                    // Its credential ended between its upgrade and its `hello`.
+                    // Its credential ended before its `hello`, and its own task did not cut it yet.
                     conn.out.cut(Ending::Closed(why));
                 }
                 // The one rule for a connection that is ending, whoever ends it: what it still had
@@ -668,7 +671,8 @@ impl Core {
         let (links, credentials) = (done.links.take(), done.credentials.take());
         if links.is_some() || credentials.is_some() {
             let roll = &self.shared.roll;
-            roll.publish(links, credentials);
+            let now = self.store.clock.steady();
+            roll.publish(links, credentials, now, &self.shared.limits);
             for conn in self.conns.values() {
                 if let Some(why) = roll.ends(&conn.seat.device) {
                     conn.out.cut(Ending::Closed(why));

@@ -2,7 +2,7 @@
 //! The door reads it, so a stranger costs the core no job and the disk no read.
 
 use crate::called::Called;
-use crate::clock::Moment;
+use crate::clock::{Moment, millis};
 use crate::entry::Carried;
 use crate::limits::Limits;
 use crate::links::{Fate, Hash, Links, Verdict};
@@ -32,6 +32,18 @@ pub(crate) struct Credential {
     pub standing: Standing,
 }
 
+impl Credential {
+    /// Whether its token counts beside this key, for who called the service so.
+    ///
+    /// A browser sends its cookie to every port of the computer, so on a loopback name the token alone says
+    /// nothing. By the outside name it is enough, if it was given there: Safari clears the key and keeps
+    /// the cookie, and that must not log a phone out. One given on the loopback needs its key there too, or
+    /// a program that caught its cookie would call the service by the other name.
+    fn fits(&self, key: &Hash, called: Called<'_>) -> bool {
+        self.key == *key || (self.outside && matches!(called, Called::Outside(_)))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum Standing {
     In(Authorised),
@@ -53,6 +65,9 @@ pub(crate) struct Roll {
 struct Inner {
     links: Links,
     credentials: Credentials,
+    /// A credential whose device just got another, by its token, and until when on the steady clock it is
+    /// remembered.
+    replaced: Vec<(Hash, Credential, i64)>,
     /// When a wrong code came in the last minute, on the steady clock.
     wrong: VecDeque<i64>,
 }
@@ -66,11 +81,26 @@ impl Roll {
         self.lock().links.clone()
     }
 
-    /// Takes what a commit changed.
-    pub fn publish(&self, links: Option<Links>, credentials: Option<Credentials>) {
+    /// Takes what a commit changed, at `now` on the steady clock.
+    pub fn publish(
+        &self,
+        links: Option<Links>,
+        credentials: Option<Credentials>,
+        now: i64,
+        limits: &Limits,
+    ) {
         let mut inner = self.lock();
         if let Some(credentials) = credentials {
-            inner.credentials = credentials;
+            let before = std::mem::replace(&mut inner.credentials, credentials);
+            inner.replaced.retain(|(.., until)| now < *until);
+            for (token, known) in before {
+                if let Standing::In(device) = &known.standing
+                    && inner.ends(device) == Some(CloseReason::GoingAway)
+                {
+                    let until = now.saturating_add(millis(limits.replaced_for));
+                    inner.replaced.push((token, known, until));
+                }
+            }
         }
         if let Some(links) = links {
             inner.links = links;
@@ -79,21 +109,15 @@ impl Roll {
         self.changed.notify_waiters();
     }
 
-    /// Whom a token with this hash belongs to, when it comes with its key.
-    ///
-    /// A browser sends its cookie to every port of the computer, so on a loopback name the token alone says
-    /// nothing. By the outside name it is enough, if it was given there: Safari clears the key and keeps
-    /// the cookie, and that must not log a phone out. One given on the loopback needs its key there too, or
-    /// a program that caught its cookie would call the service by the other name.
+    /// Whom a token with this hash belongs to, when what came with it fits.
     fn whose(
         &self,
         token: &Hash,
         key: &Hash,
         called: Called<'_>,
     ) -> Result<Authorised, EntryRefusal> {
-        let alone = |known: &Credential| known.outside && matches!(called, Called::Outside(_));
         match self.lock().credentials.get(token) {
-            Some(known) if known.key == *key || alone(known) => match &known.standing {
+            Some(known) if known.fits(key, called) => match &known.standing {
                 Standing::In(device) => Ok(device.clone()),
                 Standing::Removed => Err(EntryRefusal::DeviceRemoved),
                 Standing::Expired => Err(EntryRefusal::DeviceExpired),
@@ -119,6 +143,21 @@ impl Roll {
             }
         }
         Err(why)
+    }
+
+    /// Whether one of these was as good as `whose` says until its device got another a moment before `now`.
+    pub fn was_replaced(
+        &self,
+        carried: &[Carried<'_>],
+        key: &Hash,
+        called: Called<'_>,
+        now: i64,
+    ) -> bool {
+        let inner = self.lock();
+        let mut replaced = inner.replaced.iter();
+        replaced.any(|(token, known, until)| {
+            now < *until && known.fits(key, called) && carried.iter().any(|one| one.hash == *token)
+        })
     }
 
     /// The device one of these is the credential of, when it is in and the credential good without its key.

@@ -396,8 +396,10 @@ async fn the_program_shows_the_bots_of_its_file_and_keeps_what_is_said_to_them()
 
 /// Everything the program says on the standard error, from its start to a stop by signal.
 async fn said_in_a_run(install: &Install) -> String {
+    // Without a home folder it would say that no command finds it.
+    let home = tempfile::tempdir().expect("a home");
     let mut command = install.command(&[]);
-    command.stderr(Stdio::piped());
+    command.env("HOME", home.path()).stderr(Stdio::piped());
     let mut service = Process::listening(command).await;
     service.signal(Signal::TERM);
     let mut said = String::new();
