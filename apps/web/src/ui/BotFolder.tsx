@@ -12,6 +12,7 @@ import { useClient } from "./client-context.ts";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
 import { folderText } from "./making.ts";
+import { useTyped } from "./memory.ts";
 import { Page } from "./Page.tsx";
 import { Plate } from "./Settings.tsx";
 import { displayName, isolate } from "./text.tsx";
@@ -28,10 +29,14 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
   const say = useToast();
   const chosen = draft.folder === null || draft.folder.kind === "fresh" ? HOME_FOLDER : draft.folder.path;
   const [text, setText] = useState<string>(chosen);
+  /** The path is as the owner wrote it, and not as a tap in the list did. */
+  const [byHand, setByHand] = useState(false);
   const [written, setWritten] = useState<Written>({ is: "path", path: chosen });
   /** The folders the owner named here. They are made with the bot. */
   const [named, setNamed] = useState<readonly FolderPath[]>(draft.folder?.kind === "make" ? [draft.folder.path] : []);
   const [naming, setNaming] = useState(false);
+  useTyped("folder path", byHand ? text : "");
+  useTyped("folders named", named.filter((path) => path !== chosen).join("\n"));
   const scroll = useRef<HTMLDivElement>(null);
   const reading = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(reading.current), []);
@@ -40,6 +45,7 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
 
   const write = (next: string) => {
     setText(next);
+    setByHand(next !== chosen);
     clearTimeout(reading.current);
     reading.current = setTimeout(() => {
       setWritten(readWritten(next));
@@ -49,6 +55,7 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
   const go = (path: FolderKey) => {
     clearTimeout(reading.current);
     setText(path);
+    setByHand(false);
     setWritten({ is: "path", path });
     setNaming(false);
     // The row that was pressed is gone.
@@ -220,6 +227,7 @@ function FolderRow({ entry: { name, state }, first, bot, onOpen }: { entry: Fold
 function NameFolder({ onName }: { onName: (name: string) => void }) {
   const id = useId();
   const [name, setName] = useState("");
+  useTyped("folder name", name);
   const submit = (e: SubmitEvent<HTMLFormElement>) => {
     e.preventDefault();
     onName(name);

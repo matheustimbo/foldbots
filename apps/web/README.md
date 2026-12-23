@@ -266,6 +266,8 @@ settings, and nothing is looked for. No command of version 6 goes to an older se
   last thing the service said was that it changes. The owner reads and writes on. What they send stays in the field. After twelve minutes the band says what to run at the computer.
 - **The page loads itself again** when the service is back on another version than the one the page came with: by itself
   when nothing is lost, and else once the owner sent it. A message counts as sent when the service took it. "Recarregar" asks first, unless all was copied.
+  `hasUnsent` in `memory.ts` alone says whether anything is lost. A field whose text lives in its component tells of it by `useTyped`, and
+  `update.test.tsx` counts the fields of every file, so a new one that is left out fails there. A search holds nothing back.
   This tab keeps in `sessionStorage` (`foldbots.updated`) that it did, to say so once.
 - **The other devices are told who began it**, in the queue of the notices, by the hour of each. The device that began it sees no
   notice of its own, and says on any page when its update failed, until the owner reads why. "1 de 2" counts only what is known to come: `waiting` can count notices of this device.

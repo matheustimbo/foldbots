@@ -246,7 +246,7 @@ function Space() {
   /** Where the page was before. The settings give the focus back to the row of the devices, whatever led back. */
   const [[at, before], setAt] = useState<readonly [Route["at"], Route["at"] | null]>([route.at, null]);
   if (at !== route.at) setAt([route.at, at]);
-  useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client.getState())), [client, memory]);
+  useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client)), [client, memory]);
   useEffect(
     () =>
       client.subscribe(() => {
@@ -269,7 +269,7 @@ function Space() {
       <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
       {/* What was written and not sent lives in the page. */}
       {state.status === "outdated" && (
-        <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} loses={() => hasUnsent(memory, state)} onConfirm={reloadPage} />
+        <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} loses={() => hasUnsent(memory, client)} onConfirm={reloadPage} />
       )}
     </div>
   );

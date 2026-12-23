@@ -724,6 +724,80 @@ describe("the service back on another version", () => {
     expect(reloaded).toHaveBeenCalledTimes(1);
   });
 
+  /** Every field where the owner writes, by its file. A field that is new goes here, or the count below fails. */
+  interface Field { readonly called: string; readonly how: Opened; readonly find: () => Promise<HTMLElement> | HTMLElement }
+  const box = (name: string | RegExp) => () => screen.getByRole("textbox", { name });
+  const folderPath = box("Escreva o caminho ou escolha abaixo");
+  const FIELDS: Record<string, readonly Field[]> = {
+    "Conversation.tsx": [{ called: "a message", how: { at: talk(CORAL) }, find: field }],
+    "Letter.tsx": [{ called: "the note of a refusal", how: { at: talk(BENTO), day: "away" }, find: async () => { await press("Negar com um recado"); return box(/^Recado para/)(); } }],
+    "Questions.tsx": [{ called: "the owner's own answer", how: { at: talk(CORAL), day: "requests" }, find: () => screen.getAllByRole("textbox", { name: /^Outra resposta para/ })[0] as HTMLElement }],
+    "QuickBot.tsx": [
+      { called: "a bot's name", how: { at: "#/novo-bot" }, find: () => document.querySelector("#bot-name") as HTMLElement },
+      { called: "a bot's job", how: { at: "#/novo-bot" }, find: () => document.querySelector("#bot-job") as HTMLElement },
+    ],
+    "GuidedBot.tsx": [
+      { called: "the first bot's name", how: { at: "#/novo-bot", day: "empty" }, find: async () => { await press("Continuar"); return document.querySelector("#bot-name") as HTMLElement; } },
+      { called: "the first bot's job", how: { at: "#/novo-bot", day: "empty" }, find: async () => { await press("Continuar"); type(document.querySelector("#bot-name") as HTMLElement, "Revisora"); await press("Continuar"); return document.querySelector("#bot-job") as HTMLElement; } },
+    ],
+    "BotFolder.tsx": [
+      { called: "the path of a folder", how: { at: "#/novo-bot/pasta" }, find: folderPath },
+      { called: "the name of a new folder", how: { at: "#/novo-bot/pasta" }, find: async () => { await press(/^Projetos/); await press("Criar uma pasta aqui"); return box("Nome da pasta nova")(); } },
+    ],
+  };
+  /** Fields that hold nothing the owner would send: why each does not hold the page. */
+  const NOT_SENT: Record<string, string> = {
+    "BotFields.tsx": "it draws the lines that the pages of a bot count for themselves",
+    "Home.tsx": "a search finds what is on screen, and goes nowhere",
+    "EntryPage.tsx": "a device names itself before there is a space, and a page with no space does not load itself again",
+  };
+
+  it("knows every field where the owner writes", () => {
+    const sources = import.meta.glob<string>(["./*.tsx", "!./*.test.tsx"], { query: "?raw", import: "default", eager: true });
+    const isChoice = (tag: string) => /type=("radio"|"checkbox"|\{multiple \? "checkbox" : "radio"\})/.test(tag);
+    const found = Object.entries(sources).flatMap(([path, source]) => {
+      const tags = [...source.matchAll(/<(?:input|textarea|Line)\b[^]*?\/>|contentEditable/g)].filter(([tag]) => !isChoice(tag));
+      return tags.length === 0 ? [] : [[path.replace("./", ""), tags.length] as const];
+    });
+    expect(Object.fromEntries(found)).toEqual({ ...Object.fromEntries(Object.entries(FIELDS).map(([file, fields]) => [file, fields.length])), ...Object.fromEntries(Object.keys(NOT_SENT).map((file) => [file, 1])) });
+  });
+
+  it.each(Object.values(FIELDS).flat().map((f) => [f.called, f] as const))("does not take from the owner %s, typed and not sent", async (_, { how, find }) => {
+    const opened = await open("building", how);
+    await pass(1_000);
+    type(await find(), "o que eu escrevi");
+    await pass(1_000);
+    await change(opened);
+    await looksPass();
+    expect(reloaded).not.toHaveBeenCalled();
+    expect(bandSays()).toBe("O FoldBots foi atualizado");
+    await press("Copiar o texto");
+    expect(copied.mock.lastCall?.[0]).toContain("o que eu escrevi");
+  });
+
+  it("does not take a folder that the owner named and did not choose yet, and lets go of a path they gave up", async () => {
+    const opened = await open("building", { at: "#/novo-bot/pasta" });
+    await pass(1_000);
+    await press(/^Projetos/);
+    await press("Criar uma pasta aqui");
+    const name = box("Nome da pasta nova")();
+    type(name, "revisões");
+    send(name);
+    await change(opened);
+    await looksPass();
+    expect(reloaded).not.toHaveBeenCalled();
+    await press("Copiar o texto");
+    expect(copied).toHaveBeenLastCalledWith("Projetos/revisões");
+    cleanup();
+    const other = await open("building", { at: "#/novo-bot/pasta" });
+    await pass(1_000);
+    type(folderPath(), "Projetos/meia palavra");
+    await press(/^Projetos/); // a tap in the list writes over it
+    await change(other);
+    await looksPass();
+    expect(reloaded).toHaveBeenCalledTimes(1);
+  });
+
   it("loses the text only at a second press", async () => {
     const opened = await open("building", { at: talk(CORAL) });
     type(field(), "Quase pronto");

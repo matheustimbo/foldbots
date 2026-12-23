@@ -26,7 +26,7 @@ export function useNewPage(state: ClientState, memory: Memory): boolean {
   const [waits, setWaits] = useState(false);
   useEffect(() => {
     if (!isNew) return;
-    const loses = () => hasUnsent(memory, client.getState()) || client.losesDraft();
+    const loses = () => hasUnsent(memory, client);
     /** An answer on its way is not a text, and would be lost with no word. */
     const isBusy = () => awaitsAnswer(client.getState());
     if (!loses() && !isBusy()) {
