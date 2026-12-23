@@ -54,6 +54,10 @@ import {
   type SuspendReason,
   type TaskState,
   type Temperament,
+  type Update,
+  type UpdatePhase,
+  type UpdateProblem,
+  type UpdateResult,
 } from "../src/index.ts";
 
 const exhaustive = (value: never): never => {
@@ -102,6 +106,11 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "lookForUpdate":
+    case "startUpdate":
+    case "leaveUpdate":
+    case "dismissUpdateNotice":
+    case "readUpdateNotices":
       return command.type;
     case "makeBot":
       return `makeBot ${look(command.look)} ${folderChoice(command.folder)} ${settings(command)}`;
@@ -148,6 +157,8 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `botRemoved ${removedBot(event.bot)}`;
     case "computerChanged":
       return `computerChanged ${computer(event.computer)}`;
+    case "updateChanged":
+      return `updateChanged ${update(event.update)}`;
     case "deviceLinkEnded":
       return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
@@ -179,6 +190,7 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "botMade": // never the name of a folder
     case "channelMade":
     case "spaceMade":
+    case "updateNoticesRead":
       return reply.type;
     case "stateRead":
       return [
@@ -192,6 +204,7 @@ export function describeReply(envelope: ReplyEnvelope): string {
         ...(reply.removedBotNotices ?? []).map(removedBotNotice),
         ...(reply.computer === undefined ? [] : [computer(reply.computer)]),
         ...(reply.abilities ?? []).map(ability),
+        ...(reply.update === undefined ? [] : [update(reply.update)]),
       ].join(" ");
     case "messagesRead":
       return ["messagesRead", ...reply.messages.map(message), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
@@ -424,6 +437,57 @@ function ability(value: Ability): string {
     case "spaces":
     case "asksFirst":
     case "publishOnItsOwn":
+    case "updates":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function update({ phase, last }: Update): string {
+  return [
+    "update",
+    updatePhase(phase),
+    ...(last === undefined ? [] : [updateResult(last.result)]),
+    ...(last?.problem === undefined ? [] : [updateProblem(last.problem)]),
+  ].join(" ");
+}
+
+function updatePhase(value: UpdatePhase): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "idle":
+    case "looking":
+    case "fetching":
+    case "building":
+    case "changing":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function updateResult(value: UpdateResult): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "updated":
+    case "failed":
+    case "wentBack":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function updateProblem(value: UpdateProblem): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "noRoom":
+    case "networkLost":
+    case "cannotBuild":
+    case "interrupted":
+    case "historyChanged":
+    case "needsComputer":
       return value;
     default:
       return exhaustive(value);
@@ -721,6 +785,10 @@ function rejection(value: CommandRejection): string {
     case "waitingFull":
     case "noticesFull":
     case "spaceNotEmpty":
+    case "offerGone":
+    case "updateOpen":
+    case "updateChanging":
+    case "needsComputer":
       return value;
     default:
       return exhaustive(value);

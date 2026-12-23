@@ -1,0 +1,42 @@
+{
+  "seq": "160",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "updateChanged",
+    "update": {
+      "running": {
+        "versionId": "version_23",
+        "madeAt": "2026-12-23T18:00:00Z"
+      },
+      "phase": "idle",
+      "since": "2026-12-28T14:20:00Z",
+      "look": {
+        "at": "2026-12-28T14:10:00Z",
+        "failed": false
+      },
+      "offer": {
+        "offerId": "offer_28",
+        "madeAt": "2026-12-28T12:00:00Z",
+        "changes": [
+          "Os bots aceitam fotos grandes.",
+          "A lista de canais abre mais rápido.",
+          "Um aviso novo diz quando o computador fica sem espaço."
+        ],
+        "moreChanges": 4,
+        "needsComputer": false
+      },
+      "last": {
+        "offerId": "offer_28",
+        "result": "wentBack",
+        "at": "2026-12-28T14:40:00Z"
+      },
+      "notice": {
+        "noticeId": "update_notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Chrome on Android",
+        "at": "2026-12-28T14:20:00Z",
+        "waiting": 0
+      }
+    }
+  }
+}

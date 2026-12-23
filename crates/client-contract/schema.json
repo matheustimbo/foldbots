@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 5,
+  "x-contract-version": 6,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -87,7 +87,7 @@
         "commandId",
         "command"
       ],
-      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,\n  `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without\n  it, a client that lost the answer could not open it.\n- Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an\n  `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other\n  commands meanwhile. The same id sent again while the first is under way gets the same answer,\n  once there is one. When the computer does not answer, the client hears `computerUnreachable`, and\n  then nothing changed.\n- A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a\n  field one of them brought, only to a service whose `welcome` says version 5 or later and whose\n  state lists the [`Ability`](crate::Ability) it takes.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
+      "description": "One command from a client.\n\n- A connection starts with `hello`. The service answers every other command sent before it\n  with `commandRejected` and `helloFirst`.\n- Every command gets exactly one reply on the connection that sent it, a\n  [`ReplyEnvelope`](crate::ReplyEnvelope) with the same `commandId`: the reply its kind names,\n  `commandAccepted`, or `commandRejected`.\n- The client picks the command id (see [`CommandId`]). Sending the same envelope again, after\n  a lost connection or a timeout, has the effect of sending it once: the service recognizes\n  the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,\n  `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without\n  it, a client that lost the answer could not open it.\n- Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an\n  `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other\n  commands meanwhile. The same id sent again while the first is under way gets the same answer,\n  once there is one. When the computer does not answer, the client hears `computerUnreachable`, and\n  then nothing changed.\n- A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or\n  a field one of them brought, only to a service whose `welcome` says that version or a later one and\n  whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.\n- A frame the service cannot decode, by the scan or by the types, gets no reply: the service\n  never answers by a command id it read from a frame it refused. It closes the connection,\n  with the reason `undecodableFrame`. The client must not send the same bytes again, on that\n  connection or a later one: they are refused the same way."
     },
     "CommandId": {
       "type": "string",
@@ -527,6 +527,71 @@
         },
         {
           "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "lookForUpdate"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "description": "Look for a newer version. The owner opened the page of updates, or asked there: a client never\nsends it by itself. The service answers `commandAccepted` once the look began, and `updateChanged`\nbrings its end.\n\nWhile a look is under way, or when the last one ended less than a minute ago, the answer is\n`commandAccepted` with `alreadyApplied`, and the state has what it found. While an update is under\nway it is `updateOpen`. When the updater does not answer it is `computerUnreachable`."
+        },
+        {
+          "$ref": "#/$defs/StartUpdate",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "startUpdate"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/LeaveUpdate",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "leaveUpdate"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/DismissUpdateNotice",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "dismissUpdateNotice"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadUpdateNotices",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readUpdateNotices"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
           "required": [
@@ -569,7 +634,12 @@
                   "removeChannel",
                   "makeSpace",
                   "renameSpace",
-                  "removeSpace"
+                  "removeSpace",
+                  "lookForUpdate",
+                  "startUpdate",
+                  "leaveUpdate",
+                  "dismissUpdateNotice",
+                  "readUpdateNotices"
                 ]
               }
             }
@@ -1878,6 +1948,69 @@
       ],
       "description": "Remove a space. The service sends `spacesChanged`. One with a bot or a channel, or the last one,\ngets `spaceNotEmpty`, and one that is not there `notFound`. The conversations of its removed bots\nmove to the first space, with no event of their own: see `spaceId` in\n[`RemovedBot`](crate::RemovedBot)."
     },
+    "UpdateOfferId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [newer version](crate::UpdateOffer) as it was shown to the owner. It says which offer they\nanswer, and chooses no version: the service refuses every one but the offer it shows now."
+    },
+    "StartUpdate": {
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "$ref": "#/$defs/UpdateOfferId"
+        }
+      },
+      "required": [
+        "offerId"
+      ],
+      "description": "Bring the newer version the owner saw, all the way: the computer fetches it, builds it, and changes to\nit as soon as it is whole, whatever the bots are doing. No other command says when to change, because\nnothing waits for one. The owner said yes to all of it, and until `changing` they can leave it with\n[`LeaveUpdate`].\n\nIt names an offer, not a version: see [`UpdateOfferId`]. Any device may send it. The service writes\nthe [notice](crate::UpdateNotice) for the others, sends `updateChanged`, and answers\n`commandAccepted`. Otherwise it answers with the first of these that holds: `updateOpen`,\n`offerGone`, `needsComputer`, `computerUnreachable`.\n\nSent again after the service came back, by a client that lost the answer, it gets `alreadyApplied` as\nevery command does, and starts nothing."
+    },
+    "LeaveUpdate": {
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "$ref": "#/$defs/UpdateOfferId"
+        }
+      },
+      "required": [
+        "offerId"
+      ],
+      "description": "Leave an update that is being fetched or built. Nothing changed, and the offer stays. Any device may.\n\nOnce the phase is `changing` it gets `updateChanging`. An offer that is shown and that no update brings\ngets `commandAccepted` with `alreadyApplied`, another one `offerGone`."
+    },
+    "UpdateNoticeId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "One [notice of an update](crate::UpdateNotice). The service gives each its own, and never the\nsame twice."
+    },
+    "DismissUpdateNotice": {
+      "type": "object",
+      "properties": {
+        "noticeId": {
+          "$ref": "#/$defs/UpdateNoticeId"
+        }
+      },
+      "required": [
+        "noticeId"
+      ],
+      "description": "The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every\nclient, and `updateChanged` brings the next that waited, or none.\n\nThe service dismisses it only while it is the one shown. Any other gets `commandAccepted` with\n`alreadyApplied`, so one sent again late never dismisses what the owner did not see. The device that\nbegan the update gets `invalid`, and the client says to do it on another."
+    },
+    "ReadUpdateNotices": {
+      "type": "object",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateNoticeId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The notice the page comes after, and absent for the first page, which begins with the one shown.\nOne that no longer waits gets `notFound`, and the client begins again."
+        }
+      },
+      "description": "Read the [notices](crate::UpdateNotice) of updates that wait, the oldest first, at most\n[`UPDATE_NOTICES_PAGE_MAX`](crate::bounds::UPDATE_NOTICES_PAGE_MAX) of them. The service answers with\n`updateNoticesRead`. To read dismisses nothing.\n\nEvery device may, the one that left the notice shown too: it cannot dismiss its own, and would not\nlearn of what another device began after it."
+    },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
       "oneOf": [
@@ -2215,6 +2348,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/UpdateChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "updateChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -2248,7 +2394,8 @@
                   "channelRemoved",
                   "botRemoved",
                   "spacesChanged",
-                  "computerChanged"
+                  "computerChanged",
+                  "updateChanged"
                 ]
               }
             }
@@ -3898,6 +4045,329 @@
       ],
       "description": "The computer the bots run on came within reach of the service, or went out of it."
     },
+    "Update": {
+      "type": "object",
+      "properties": {
+        "running": {
+          "$ref": "#/$defs/RunningVersion"
+        },
+        "phase": {
+          "$ref": "#/$defs/UpdatePhase"
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When this phase began. A client that finds `changing` old, against the `at` of the frame that\nbrought it, says that it takes longer than it should."
+        },
+        "look": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateLook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the last look for a newer version ended. Absent when nobody looked since the service\nstarted. One that got an answer and left no `offer` means that nothing is newer."
+        },
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The newer version there is. While an update is under way it is the one being brought, and it does\nnot change. Absent when none is known, and once it runs."
+        },
+        "last": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndedUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the last update ended. Absent when there was none, and while one is under way. An update that\nwas left leaves none."
+        },
+        "notice": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateNotice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The oldest notice that waits. Absent when none does."
+        }
+      },
+      "required": [
+        "running",
+        "phase",
+        "since"
+      ],
+      "description": "What a client knows of the version that runs and of a newer one. The state has it, and\n[`UpdateChanged`](crate::UpdateChanged) replaces it whole.\n\nIt fits [`UPDATE_BYTES_MAX`](crate::bounds::UPDATE_BYTES_MAX) at its worst."
+    },
+    "RunningVersion": {
+      "type": "object",
+      "properties": {
+        "versionId": {
+          "$ref": "#/$defs/RunningVersionId",
+          "description": "Another one after an update means that the page a client shows came with the version before. It\nloads itself again, at once when nothing the owner wrote would be lost, and else when they say."
+        },
+        "madeAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the version was made, not when it was brought. The owner knows a version by this date."
+        }
+      },
+      "required": [
+        "versionId",
+        "madeAt"
+      ],
+      "description": "The version of FoldBots that runs now."
+    },
+    "RunningVersionId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "The version of FoldBots that runs. It tells one from another, and nothing else: it is no commit,\nand no command takes it."
+    },
+    "UpdatePhase": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "idle",
+          "description": "Nothing. `offer`, `look`, and `last` say the rest."
+        },
+        {
+          "type": "string",
+          "const": "looking",
+          "description": "The computer looks for a newer version."
+        },
+        {
+          "type": "string",
+          "const": "fetching",
+          "description": "The computer brings the new version. Everything works, and the owner can leave the update."
+        },
+        {
+          "type": "string",
+          "const": "building",
+          "description": "The computer builds it, which takes longest. Everything works, and the owner can leave it."
+        },
+        {
+          "type": "string",
+          "const": "changing",
+          "description": "The service stops, and starts again in the new version or in the one before. This cannot be\nleft. A client that loses the connection now says so, and not that it has no connection. It\nconnects again as always, and reads in the state how it ended."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What is being done about a newer version. An update is under way from `fetching` to `changing`.\n\nA client offers to look for a version only while this is `idle`, and to start the update then\ntoo, when there is an offer that does not need the computer. It offers to leave the update only\nwhile this is `fetching` or `building`. It takes a phase it does not know as one more of an update\nunder way, and offers nothing."
+    },
+    "UpdateLook": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "failed": {
+          "type": "boolean",
+          "description": "The computer got no answer from where the versions come. An `offer` from before stays."
+        }
+      },
+      "required": [
+        "at",
+        "failed"
+      ],
+      "description": "A look for a newer version that ended."
+    },
+    "UpdateOffer": {
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "$ref": "#/$defs/UpdateOfferId"
+        },
+        "madeAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the version was made."
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "maxItems": 3,
+          "description": "What the owner will notice, a sentence each, in the language of the owner. Shown as plain text:\nno markup, and no link. Empty when nothing of it shows."
+        },
+        "moreChanges": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many more there are than `changes` holds."
+        },
+        "needsComputer": {
+          "type": "boolean",
+          "description": "This one is brought at the computer, and not from a client: it failed three times, it asks what\nonly somebody at the computer can answer, or the versions the computer follows no longer lead to\nit. `startUpdate` gets `needsComputer`."
+        }
+      },
+      "required": [
+        "offerId",
+        "madeAt",
+        "changes",
+        "moreChanges",
+        "needsComputer"
+      ],
+      "description": "A newer version, as the owner is told of it before they say yes.\n\nThe update that [`StartUpdate`](crate::StartUpdate) begins stops for no bot. So before the second tap\na client says that a bot at work then stops in the middle, and how many are at work now. It counts\nthem in the bots it holds: every one whose activity is `thinking`, `working`, `writing`,\n`awaitingApproval`, `asking`, or one it does not know. The number is of now, and no promise about the\nmoment of the change."
+    },
+    "EndedUpdate": {
+      "type": "object",
+      "properties": {
+        "offerId": {
+          "$ref": "#/$defs/UpdateOfferId",
+          "description": "The offer it was of. One that failed can be the offer still, and a newer one can have come."
+        },
+        "result": {
+          "$ref": "#/$defs/UpdateResult"
+        },
+        "problem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdateProblem"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why it failed. There when the result is `failed`, and absent otherwise."
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "required": [
+        "offerId",
+        "result",
+        "at"
+      ],
+      "description": "How an update ended."
+    },
+    "UpdateResult": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "updated",
+          "description": "The new version runs."
+        },
+        {
+          "type": "string",
+          "const": "failed",
+          "description": "It ended before the change. Nothing stopped, and nothing changed."
+        },
+        {
+          "type": "string",
+          "const": "wentBack",
+          "description": "The new version did not start, and the one before runs again. No conversation was lost."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "How an update ended. `running` is the version that runs since. Of one it does not know, a client\nsays only that the update ended, and which version runs."
+    },
+    "UpdateProblem": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "noRoom",
+          "description": "The computer has no room for it."
+        },
+        {
+          "type": "string",
+          "const": "networkLost",
+          "description": "The computer lost the network on the way."
+        },
+        {
+          "type": "string",
+          "const": "cannotBuild",
+          "description": "The new version could not be built."
+        },
+        {
+          "type": "string",
+          "const": "interrupted",
+          "description": "The computer went off, or the updater stopped, on the way."
+        },
+        {
+          "type": "string",
+          "const": "historyChanged",
+          "description": "The versions the computer follows no longer lead from the one that runs to this one. The owner\nlooks at the computer first."
+        },
+        {
+          "type": "string",
+          "const": "needsComputer",
+          "description": "The new version asks what only somebody at the computer can answer, which nobody knew before it\nwas fetched. The offer has `needsComputer` from then on."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "Why an update failed. Of one it does not know, a client says only that it failed."
+    },
+    "UpdateNotice": {
+      "type": "object",
+      "properties": {
+        "noticeId": {
+          "$ref": "#/$defs/UpdateNoticeId",
+          "description": "What `dismissUpdateNotice` names it by."
+        },
+        "clientId": {
+          "$ref": "#/$defs/ClientId",
+          "description": "The device that began the update. It cannot dismiss the notice."
+        },
+        "deviceName": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "What that device called itself then. It may have left the list of devices since. A claim, as\nin [`Device`](crate::Device)."
+        },
+        "at": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "waiting": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "How many wait behind this one."
+        }
+      },
+      "required": [
+        "noticeId",
+        "clientId",
+        "deviceName",
+        "at",
+        "waiting"
+      ],
+      "description": "A device began an update. The service writes it before anything else happens, so it is there however\nthe update ends, and also when it was left. Every other device shows it, until one of them dismisses\nit with [`DismissUpdateNotice`](crate::DismissUpdateNotice) or 30 days pass.\n\nNo notice takes the place of another. The wire shows the oldest that waits, and how many wait behind\nit. A device that begins the same offer again while its notice of it waits leaves no second one.\n\nAs with a [`FolderNotice`](crate::FolderNotice), the device that left the one shown shows it only\nwhile others wait behind it, because another device can have left those. It reads them with\n[`ReadUpdateNotices`](crate::ReadUpdateNotices). An update begun at the computer leaves none."
+    },
+    "UpdateChanged": {
+      "type": "object",
+      "properties": {
+        "update": {
+          "$ref": "#/$defs/Update"
+        }
+      },
+      "required": [
+        "update"
+      ],
+      "description": "Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update\nmoved on, was left, or ended, or a notice came or went. Replaces what the client held, whole."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -4143,6 +4613,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/UpdateNoticesRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "updateNoticesRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -4170,7 +4653,8 @@
                   "removedBotsRead",
                   "removedBotNoticesRead",
                   "channelMade",
-                  "spaceMade"
+                  "spaceMade",
+                  "updateNoticesRead"
                 ]
               }
             }
@@ -4393,11 +4877,16 @@
         },
         {
           "type": "string",
+          "const": "updates",
+          "description": "`lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it\nanswers. From version 6."
+        },
+        {
+          "type": "string",
           "maxLength": 64,
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
       ],
-      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command of version 5 takes one, but three that work where a state shows a notice:\n`noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,\nand works where a channel has more than one bot.\n\nA service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:\nthe pages that use them begin with `readFolders` and `readBotSettings`."
+      "description": "A part of the contract that a service does now, so that parts can arrive one at a time. A\nclient shows closed what it takes and the service does not list. The service answers\n`notOffered` to a command, or to a value in one, whose ability it does not list.\n\nEvery command from version 5 on takes one, but those that work where a state shows a notice:\n`noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, `dismissUpdateNotice`, and\n`readUpdateNotices`. The field `to` of `postMessage` takes none either,\nand works where a channel has more than one bot.\n\nA service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:\nthe pages that use them begin with `readFolders` and `readBotSettings`."
     },
     "StateRead": {
       "type": "object",
@@ -4549,7 +5038,18 @@
             "$ref": "#/$defs/Ability"
           },
           "maxItems": 32,
-          "description": "The parts of version 5 that the service does, each once. Absent from an older service, which\ndoes none: a client offers what takes an [`Ability`] only when it is here. No event changes\nit: a service that comes to do more starts again, and the client reads the state again."
+          "description": "The parts of the contract from version 5 on that the service does, each once. Absent from an older service, which\ndoes none: a client offers what takes an [`Ability`] only when it is here. No event changes\nit: a service that comes to do more starts again, and the client reads the state again."
+        },
+        "update": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Update"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The version that runs, and a newer one. A client offers to update only when `abilities` has\n`updates` too. Without it, this still tells a page that it is of another version, and still\nbrings a notice. Absent from a service older than version 6, and from one that does not tell."
         }
       },
       "required": [
@@ -5273,6 +5773,26 @@
         },
         {
           "type": "string",
+          "const": "offerGone",
+          "description": "The offer named is not the one the service shows now. A newer one came, or it runs already."
+        },
+        {
+          "type": "string",
+          "const": "updateOpen",
+          "description": "An update is under way, from this device or another."
+        },
+        {
+          "type": "string",
+          "const": "updateChanging",
+          "description": "The change to the new version began, and it cannot be left any more."
+        },
+        {
+          "type": "string",
+          "const": "needsComputer",
+          "description": "This version is brought at the computer, and not from a client."
+        },
+        {
+          "type": "string",
           "const": "busy",
           "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
         },
@@ -5719,6 +6239,23 @@
         "spaceId"
       ],
       "description": "The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again."
+    },
+    "UpdateNoticesRead": {
+      "type": "object",
+      "properties": {
+        "notices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UpdateNotice"
+          },
+          "maxItems": 20,
+          "description": "The oldest first. Each says how many wait behind it, so there are more after this page when the\nlast one here does not say 0."
+        }
+      },
+      "required": [
+        "notices"
+      ],
+      "description": "A page of the notices of updates that wait, in answer to `readUpdateNotices`.\n\nThe client puts it behind the one it was asked after, or in place of all it held when it was asked\nafter none. When what it holds does not end in that one, it leaves the page out. It drops what it\nholds of them once the notice in the state, or its `waiting`, is another."
     },
     "CloseReason": {
       "anyOf": [

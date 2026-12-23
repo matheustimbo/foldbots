@@ -72,6 +72,14 @@
       "envelope": "command",
       "why": "The owner's note holds at most 4000 code points."
     },
+    "cmd_dismiss_update_notice_id_65_characters": {
+      "envelope": "command",
+      "why": "The id of a notice holds at most 64 characters."
+    },
+    "cmd_dismiss_update_notice_without_notice_id": {
+      "envelope": "command",
+      "why": "A dismissal names the notice the owner saw."
+    },
     "cmd_edit_bot_use_real_path": {
       "envelope": "command",
       "why": "A folder's path starts at the owner's home, and never at the computer's root."
@@ -159,6 +167,14 @@
     "cmd_invalid_utf8": {
       "envelope": "command",
       "why": "A frame is UTF-8 text. TypeScript read the byte as U+FFFD."
+    },
+    "cmd_leave_update_offer_65_characters": {
+      "envelope": "command",
+      "why": "The id of an offer holds at most 64 characters."
+    },
+    "cmd_leave_update_without_offer": {
+      "envelope": "command",
+      "why": "An update is left by the offer it brings."
     },
     "cmd_lone_surrogate_in_ignored_key": {
       "envelope": "command",
@@ -260,6 +276,14 @@
       "envelope": "command",
       "why": "A folder's path starts at the owner's home, and never at the computer's root."
     },
+    "cmd_read_update_notices_after_65_characters": {
+      "envelope": "command",
+      "why": "The id of a notice holds at most 64 characters."
+    },
+    "cmd_read_update_notices_after_number": {
+      "envelope": "command",
+      "why": "A page comes after a notice named by its id."
+    },
     "cmd_remove_device_without_client": {
       "envelope": "command",
       "why": "A removal names the device."
@@ -283,6 +307,38 @@
     "cmd_space_id_65_characters": {
       "envelope": "command",
       "why": "An id holds at most 64 characters."
+    },
+    "cmd_start_update_address_for_offer": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: an address in place of the offer starts nothing."
+    },
+    "cmd_start_update_branch_for_offer": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a branch in place of the offer starts nothing."
+    },
+    "cmd_start_update_commit_for_offer": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a commit in place of the offer starts nothing."
+    },
+    "cmd_start_update_offer_65_characters": {
+      "envelope": "command",
+      "why": "The id of an offer holds at most 64 characters."
+    },
+    "cmd_start_update_offer_object": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: an offer is an id, and holds nothing."
+    },
+    "cmd_start_update_path_for_offer": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a path in place of the offer starts nothing."
+    },
+    "cmd_start_update_version_for_offer": {
+      "envelope": "command",
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a version in place of the offer starts nothing."
+    },
+    "cmd_start_update_without_offer": {
+      "envelope": "command",
+      "why": "An update is started from an offer the owner saw."
     },
     "cmd_tag_as_number": {
       "envelope": "command",
@@ -800,6 +856,134 @@
       "envelope": "event",
       "why": "Zero is written 0, without a fraction."
     },
+    "evt_update_4_changes": {
+      "envelope": "event",
+      "why": "An offer lists at most 3 changes, and counts the others."
+    },
+    "evt_update_change_201_characters": {
+      "envelope": "event",
+      "why": "A sentence of what changes holds at most 200 characters."
+    },
+    "evt_update_change_object": {
+      "envelope": "event",
+      "why": "A sentence of what changes is plain text."
+    },
+    "evt_update_changed_without_update": {
+      "envelope": "event",
+      "why": "The event carries all there is to say of an update."
+    },
+    "evt_update_more_changes_negative": {
+      "envelope": "event",
+      "why": "A count is never below zero."
+    },
+    "evt_update_notice_device_name_41_characters": {
+      "envelope": "event",
+      "why": "The device's name in a notice holds at most 40 characters."
+    },
+    "evt_update_notice_id_65_characters": {
+      "envelope": "event",
+      "why": "The id of a notice holds at most 64 characters."
+    },
+    "evt_update_offer_id_65_characters": {
+      "envelope": "event",
+      "why": "The id of an offer holds at most 64 characters."
+    },
+    "evt_update_phase_65_characters": {
+      "envelope": "event",
+      "why": "A value the reader does not know holds at most 64 characters."
+    },
+    "evt_update_problem_65_characters": {
+      "envelope": "event",
+      "why": "A value the reader does not know holds at most 64 characters."
+    },
+    "evt_update_result_65_characters": {
+      "envelope": "event",
+      "why": "A value the reader does not know holds at most 64 characters."
+    },
+    "evt_update_version_id_65_characters": {
+      "envelope": "event",
+      "why": "The id of a version holds at most 64 characters."
+    },
+    "evt_update_without_changes": {
+      "envelope": "event",
+      "why": "An offer says what changes, or an empty list."
+    },
+    "evt_update_without_last_offer": {
+      "envelope": "event",
+      "why": "An update that ended says which offer it was of."
+    },
+    "evt_update_without_last_time": {
+      "envelope": "event",
+      "why": "An update that ended says when."
+    },
+    "evt_update_without_look_failed": {
+      "envelope": "event",
+      "why": "A look says whether it got an answer: no offer means nothing newer only then."
+    },
+    "evt_update_without_look_time": {
+      "envelope": "event",
+      "why": "A look says when it ended."
+    },
+    "evt_update_without_more_changes": {
+      "envelope": "event",
+      "why": "An offer says how many changes it does not list."
+    },
+    "evt_update_without_needs_computer": {
+      "envelope": "event",
+      "why": "An offer says whether a client can start it."
+    },
+    "evt_update_without_notice_client": {
+      "envelope": "event",
+      "why": "A notice says which device left it, which cannot dismiss it."
+    },
+    "evt_update_without_notice_device_name": {
+      "envelope": "event",
+      "why": "A notice says what the device called itself: it may have left the list since."
+    },
+    "evt_update_without_notice_id": {
+      "envelope": "event",
+      "why": "A notice has an id, which its dismissal names."
+    },
+    "evt_update_without_notice_time": {
+      "envelope": "event",
+      "why": "A notice says when the update was started."
+    },
+    "evt_update_without_notice_waiting": {
+      "envelope": "event",
+      "why": "A notice says how many wait behind it."
+    },
+    "evt_update_without_offer_date": {
+      "envelope": "event",
+      "why": "The owner knows a version by its date."
+    },
+    "evt_update_without_offer_id": {
+      "envelope": "event",
+      "why": "An offer has an id, which the command that starts it names."
+    },
+    "evt_update_without_phase": {
+      "envelope": "event",
+      "why": "What is said of an update says what is being done."
+    },
+    "evt_update_without_result": {
+      "envelope": "event",
+      "why": "An update that ended says how."
+    },
+    "evt_update_without_running": {
+      "envelope": "event",
+      "why": "What is said of an update says which version runs."
+    },
+    "evt_update_without_since": {
+      "envelope": "event",
+      "why": "A phase says when it began."
+    },
+    "evt_update_without_version_date": {
+      "envelope": "event",
+      "why": "The owner knows a version by its date."
+    },
+    "evt_update_without_version_id": {
+      "envelope": "event",
+      "why": "The version that runs has an id, which tells a page that it is of another."
+    },
     "http_pair_answer_token_42_characters": {
       "envelope": "pairAnswer",
       "why": "A token holds exactly 43 characters."
@@ -1076,9 +1260,21 @@
       "envelope": "reply",
       "why": "A known kind with a missing field fails, here a new one: a state read names the owner, so a client knows its own messages."
     },
+    "rpl_state_update_without_phase": {
+      "envelope": "reply",
+      "why": "What a state says of an update is held to the same rules as the event."
+    },
     "rpl_type_twice": {
       "envelope": "reply",
       "why": "A key appears once in an object: two kinds for one reply."
+    },
+    "rpl_update_notices_21": {
+      "envelope": "reply",
+      "why": "A page holds at most 20 notices."
+    },
+    "rpl_update_notices_without_notices": {
+      "envelope": "reply",
+      "why": "A page of notices has a list, which may be empty."
     },
     "rpl_welcome_without_client_id": {
       "envelope": "reply",

@@ -760,6 +760,11 @@ export class MockService {
       case "renameSpace":
       case "removeSpace":
         return rejected(this.#version >= 5 ? "notOffered" : "unknownCommand");
+      case "lookForUpdate":
+      case "startUpdate":
+      case "leaveUpdate":
+      case "dismissUpdateNotice":
+      case "readUpdateNotices":
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
@@ -928,6 +933,7 @@ export class MockService {
       case "computerChanged": // `loseComputer` holds it
       case "channelRemoved":
       case "spacesChanged":
+      case "updateChanged":
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":

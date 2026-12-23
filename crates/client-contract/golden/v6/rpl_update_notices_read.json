@@ -1,0 +1,23 @@
+{
+  "commandId": "cmd_read_update_notices-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "updateNoticesRead",
+    "notices": [
+      {
+        "noticeId": "update_notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Chrome on Android",
+        "at": "2026-12-28T14:20:00Z",
+        "waiting": 1
+      },
+      {
+        "noticeId": "update_notice_2",
+        "clientId": "cl_tablet",
+        "deviceName": "Safari on iPad",
+        "at": "2026-12-23T15:00:00Z",
+        "waiting": 0
+      }
+    ]
+  }
+}

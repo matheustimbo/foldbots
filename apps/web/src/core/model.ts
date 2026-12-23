@@ -380,6 +380,11 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "lookForUpdate":
+    case "startUpdate":
+    case "leaveUpdate":
+    case "dismissUpdateNotice":
+    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "removeDevice": {
@@ -406,7 +411,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
   }
 }
 
-const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices"]);
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readUpdateNotices"]);
 /** The answer of a read, or of a ping, matters only on the connection that asked. */
 const isRead = (command: Command) => readKinds.has(command.type);
 
@@ -492,6 +497,11 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "lookForUpdate":
+    case "startUpdate":
+    case "leaveUpdate":
+    case "dismissUpdateNotice":
+    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "makeBot": {
@@ -583,6 +593,11 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "lookForUpdate":
+    case "startUpdate":
+    case "leaveUpdate":
+    case "dismissUpdateNotice":
+    case "readUpdateNotices":
     case "$unknown":
       return next;
     case "endDeviceLink":
@@ -697,6 +712,7 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
     case "deviceLinkMade":
     case "channelMade":
     case "spaceMade":
+    case "updateNoticesRead":
     case "$unknown": // answered, and not rejected
       return applied(state, commandId, command);
   }
@@ -969,7 +985,9 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       return { ...state, spaces: event.spaces };
     case "computerChanged":
       return { ...state, computerAway: event.computer === "unreachable" };
-    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
+    // An update, of version 6, which this app does not show yet. Version 1 kinds, which a service from version 2 on does not send,
+    // and kinds this build does not know.
+    case "updateChanged":
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":

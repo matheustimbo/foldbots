@@ -232,8 +232,9 @@ fn a_client_answers_each_link_reply_as_recorded() {
     }
 }
 
-/// What a command takes of a service of version 5, or `None` when an older one does it too.
-fn takes(command: &Command) -> Option<Vec<Ability>> {
+/// The version that brought a command, and what it takes of the service. `None` when one older than
+/// version 5 does it too.
+fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
     let chosen = |folder: Option<&FolderChoice>, acts: Option<&Acts>, sends: Option<&Publishes>| {
         [
             matches!(folder, Some(FolderChoice::Use(_))).then_some(Ability::ExistingFolders),
@@ -243,7 +244,15 @@ fn takes(command: &Command) -> Option<Vec<Ability>> {
         .into_iter()
         .flatten()
     };
-    Some(match command {
+    let since = match command {
+        Command::LookForUpdate
+        | Command::StartUpdate(_)
+        | Command::LeaveUpdate(_)
+        | Command::DismissUpdateNotice(_)
+        | Command::ReadUpdateNotices(_) => 6,
+        _ => 5,
+    };
+    let taken = match command {
         Command::ReadFolders(_) | Command::ReadBotSettings(_) => vec![Ability::MakeBots],
         Command::MakeBot(m) => {
             let chosen = chosen(Some(&m.folder), Some(&m.acts), Some(&m.publishes));
@@ -267,10 +276,16 @@ fn takes(command: &Command) -> Option<Vec<Ability>> {
         }
         Command::NoticeBots(_)
         | Command::ReadFolderNotices(_)
-        | Command::ReadRemovedBotNotices(_) => vec![],
+        | Command::ReadRemovedBotNotices(_)
+        | Command::DismissUpdateNotice(_)
+        | Command::ReadUpdateNotices(_) => vec![],
+        Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_) => {
+            vec![Ability::Updates]
+        }
         Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
         _ => return None,
-    })
+    };
+    Some((since, taken))
 }
 
 #[test]
@@ -286,8 +301,9 @@ fn a_client_sends_only_what_the_service_does() {
             .map(|a| serde_json::from_value(a.clone()).expect("abilities"))
             .unwrap_or_default();
         let version = case["version"].as_u64().expect("version");
-        let offered = takes(&command)
-            .is_none_or(|taken| version >= 5 && taken.iter().all(|a| listed.contains(a)));
+        let offered = takes(&command).is_none_or(|(since, taken)| {
+            version >= since && taken.iter().all(|a| listed.contains(a))
+        });
         if offered != case["offered"] {
             wrong.push(case["about"].to_string());
         }
@@ -355,5 +371,57 @@ fn the_folder_of_the_bots_comes_first_and_once() {
         assert_eq!(more, case["more"], "{}", case["about"]);
         // What a client sends next is never the folder that comes out of its place.
         assert!(!(home && more && page.last().is_some_and(|n| n == "FoldBots")));
+    }
+}
+
+/// What the owner can press on the page of updates.
+fn presses(abilities: &[Ability], update: Option<&Update>) -> Vec<&'static str> {
+    let Some(update) = update.filter(|_| abilities.contains(&Ability::Updates)) else {
+        return vec![];
+    };
+    let startable = update.offer.as_ref().is_some_and(|o| !o.needs_computer);
+    match update.phase {
+        UpdatePhase::Idle if startable => vec!["look", "start"],
+        UpdatePhase::Idle => vec!["look"],
+        UpdatePhase::Fetching | UpdatePhase::Building => vec!["leave"],
+        UpdatePhase::Looking | UpdatePhase::Changing | UpdatePhase::Unknown(_) => vec![],
+    }
+}
+
+#[test]
+fn the_page_of_updates_offers_what_the_phase_lets() {
+    let cases = cases();
+    let pages = cases["updatePages"].as_array().expect("updatePages");
+    assert!(!pages.is_empty());
+    for case in pages {
+        let abilities: Vec<Ability> =
+            serde_json::from_value(case["abilities"].clone()).expect("abilities");
+        let update: Option<Update> = case
+            .get("update")
+            .map(|u| serde_json::from_value(u.clone()).expect("an update"));
+        let then = presses(&abilities, update.as_ref());
+        assert_eq!(json!(then), case["then"], "{}", case["about"]);
+    }
+}
+
+/// A bot that stops in the middle when the version changes now.
+fn is_at_work(activity: &BotActivity) -> bool {
+    use BotActivity::*;
+    match activity {
+        Thinking | Working | Writing | AwaitingApproval | Asking | Unknown(_) => true,
+        Idle | Done | Paused | Error | RateLimited => false,
+    }
+}
+
+#[test]
+fn the_bots_at_work_are_counted_as_recorded() {
+    let cases = cases();
+    let lists = cases["botsAtWork"].as_array().expect("botsAtWork");
+    assert!(!lists.is_empty());
+    for case in lists {
+        let activities: Vec<BotActivity> =
+            serde_json::from_value(case["activities"].clone()).expect("activities");
+        let count = activities.iter().filter(|a| is_at_work(a)).count();
+        assert_eq!(json!(count), case["then"], "{}", case["about"]);
     }
 }

@@ -126,6 +126,15 @@ branded_strings!(
     /// One [notice of a folder](crate::FolderNotice). The service gives each its own, and never the
     /// same twice.
     FolderNoticeId: ID_MAX,
+    /// The version of FoldBots that runs. It tells one from another, and nothing else: it is no commit,
+    /// and no command takes it.
+    RunningVersionId: ID_MAX,
+    /// One [newer version](crate::UpdateOffer) as it was shown to the owner. It says which offer they
+    /// answer, and chooses no version: the service refuses every one but the offer it shows now.
+    UpdateOfferId: ID_MAX,
+    /// One [notice of an update](crate::UpdateNotice). The service gives each its own, and never the
+    /// same twice.
+    UpdateNoticeId: ID_MAX,
     /// A person who uses the service.
     PersonId: ID_MAX,
     /// An [Authorization](crate#glossary).

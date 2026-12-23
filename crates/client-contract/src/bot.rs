@@ -176,8 +176,9 @@ open_enum!(
     /// client shows closed what it takes and the service does not list. The service answers
     /// `notOffered` to a command, or to a value in one, whose ability it does not list.
     ///
-    /// Every command of version 5 takes one, but three that work where a state shows a notice:
-    /// `noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
+    /// Every command from version 5 on takes one, but those that work where a state shows a notice:
+    /// `noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, `dismissUpdateNotice`, and
+    /// `readUpdateNotices`. The field `to` of `postMessage` takes none either,
     /// and works where a channel has more than one bot.
     ///
     /// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
@@ -204,6 +205,9 @@ open_enum!(
         AsksFirst = "asksFirst",
         /// The value `onItsOwn` of [`Publishes`].
         PublishOnItsOwn = "publishOnItsOwn",
+        /// `lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it
+        /// answers. From version 6.
+        Updates = "updates",
     }
 );
 

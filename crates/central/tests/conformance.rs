@@ -14,7 +14,7 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
-use central::{Limits, Seed, SeedChannel, Timing};
+use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1073,7 +1073,18 @@ async fn play(path: &Path) -> (Value, Value) {
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
     let steps = recorded["steps"].as_array().expect("steps");
-    let others = run.differ;
+    // The recording is of a service that speaks the contract's own version. This one says at each
+    // `hello` that it speaks the one before.
+    let (versions, others): (Differences, Differences) = run
+        .differ
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/reply/contractVersion"));
+    let hellos = steps
+        .iter()
+        .filter(|step| step["envelope"]["command"]["type"] == "hello")
+        .count();
+    let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
+    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
     // The recorded service has an outside address, which this one does not have yet.
     let (outside, others): (Differences, Differences) = others
         .into_iter()
@@ -1154,12 +1165,18 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
-/// Runs of a service that removes bots, or moves one to another folder, which this one does not do yet: it
-/// answers those commands with `notOffered`. The slices that do play them, and empty the list.
-const NOT_SERVED: [&str; 3] = [
+/// Runs of a service that removes bots, or moves one to another folder, or updates itself, which this one
+/// does not do yet: it answers those commands with `notOffered`, and those of an update with `unknownCommand`.
+/// The slices that do play them, and empty the list.
+const NOT_SERVED: [&str; 8] = [
     "bot_removed_while_read",
     "notice_seen_late",
     "notices_of_removed_bots",
+    "update_changes_while_away",
+    "update_fails_and_nothing_changed",
+    "update_goes_back",
+    "update_offer_gone",
+    "update_two_devices",
 ];
 
 /// The recorded sequences this service can play.
@@ -1263,6 +1280,7 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
         "golden/v3",
         "golden/v4",
         "golden/v5",
+        "golden/v6",
     ] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {

@@ -20,7 +20,8 @@ use client_contract::{
     EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
     Look, Message, MessageState, Mouth, Publishes, Refusal, RemovedBot, RemovedBotNotice, Reply,
     ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind, RequestReply, RequestSummary,
-    Resolution, Shape, Strength, SuspendReason, TaskState, Temperament,
+    Resolution, Shape, Strength, SuspendReason, TaskState, Temperament, Update, UpdatePhase,
+    UpdateProblem, UpdateResult,
 };
 use serde_json::{Map, Value};
 
@@ -82,6 +83,11 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::MakeSpace(_) => "makeSpace".into(),
         Command::RenameSpace(_) => "renameSpace".into(),
         Command::RemoveSpace(_) => "removeSpace".into(),
+        Command::LookForUpdate => "lookForUpdate".into(),
+        Command::StartUpdate(_) => "startUpdate".into(),
+        Command::LeaveUpdate(_) => "leaveUpdate".into(),
+        Command::DismissUpdateNotice(_) => "dismissUpdateNotice".into(),
+        Command::ReadUpdateNotices(_) => "readUpdateNotices".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -126,6 +132,7 @@ pub fn event(envelope: &EventEnvelope) -> String {
         Event::ComputerChanged(changed) => {
             format!("computerChanged {}", computer(&changed.computer))
         }
+        Event::UpdateChanged(changed) => format!("updateChanged {}", update(&changed.update)),
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -146,6 +153,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
             words.extend(notices.map(removed_bot_notice));
             words.extend(state.computer.as_ref().map(computer));
             words.extend(state.abilities.iter().flat_map(|a| a.iter()).map(ability));
+            words.extend(state.update.as_deref().map(update));
             words.join(" ")
         }
         Reply::MessagesRead(read) => {
@@ -206,6 +214,7 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         }
         Reply::ChannelMade(_) => "channelMade".into(),
         Reply::SpaceMade(_) => "spaceMade".into(),
+        Reply::UpdateNoticesRead(_) => "updateNoticesRead".into(),
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -371,8 +380,39 @@ fn ability(ability: &Ability) -> String {
         Ability::Spaces => "spaces".into(),
         Ability::AsksFirst => "asksFirst".into(),
         Ability::PublishOnItsOwn => "publishOnItsOwn".into(),
+        Ability::Updates => "updates".into(),
         Ability::Unknown(value) => format!("?{}", value.as_str()),
     }
+}
+
+fn update(update: &Update) -> String {
+    let phase = match &update.phase {
+        UpdatePhase::Idle => "idle".into(),
+        UpdatePhase::Looking => "looking".into(),
+        UpdatePhase::Fetching => "fetching".into(),
+        UpdatePhase::Building => "building".into(),
+        UpdatePhase::Changing => "changing".into(),
+        UpdatePhase::Unknown(value) => format!("?{}", value.as_str()),
+    };
+    let mut words = vec!["update".into(), phase];
+    if let Some(last) = &update.last {
+        words.push(match &last.result {
+            UpdateResult::Updated => "updated".into(),
+            UpdateResult::Failed => "failed".into(),
+            UpdateResult::WentBack => "wentBack".into(),
+            UpdateResult::Unknown(value) => format!("?{}", value.as_str()),
+        });
+        words.extend(last.problem.as_ref().map(|problem| match problem {
+            UpdateProblem::NoRoom => "noRoom".into(),
+            UpdateProblem::NetworkLost => "networkLost".into(),
+            UpdateProblem::CannotBuild => "cannotBuild".into(),
+            UpdateProblem::Interrupted => "interrupted".into(),
+            UpdateProblem::HistoryChanged => "historyChanged".into(),
+            UpdateProblem::NeedsComputer => "needsComputer".into(),
+            UpdateProblem::Unknown(value) => format!("?{}", value.as_str()),
+        }));
+    }
+    words.join(" ")
 }
 
 fn look(look: &Look) -> String {
@@ -633,6 +673,10 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::WaitingFull => "waitingFull".into(),
         CommandRejection::NoticesFull => "noticesFull".into(),
         CommandRejection::SpaceNotEmpty => "spaceNotEmpty".into(),
+        CommandRejection::OfferGone => "offerGone".into(),
+        CommandRejection::UpdateOpen => "updateOpen".into(),
+        CommandRejection::UpdateChanging => "updateChanging".into(),
+        CommandRejection::NeedsComputer => "needsComputer".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }

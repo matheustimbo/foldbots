@@ -543,12 +543,12 @@ pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     }
 }
 
-/// A recorded command of each kind version 5 added.
-pub fn commands_of_version_five() -> Vec<Command> {
-    let kinds = |version: &str| {
+/// A recorded command of each kind that `version` added to the one before it.
+pub fn commands_added_by(version: u32) -> Vec<Command> {
+    let kinds = |version: u32| {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../client-contract/golden")
-            .join(version);
+            .join(format!("v{version}"));
         let files = std::fs::read_dir(folder).expect("the fixtures");
         let mut found = std::collections::BTreeMap::new();
         for file in files {
@@ -561,9 +561,9 @@ pub fn commands_of_version_five() -> Vec<Command> {
         }
         found
     };
-    let mut new = kinds("v5");
-    new.retain(|kind, _| !kinds("v4").contains_key(kind));
-    assert_eq!(new.len(), 17, "{:?}", new.keys());
+    let before = kinds(version - 1);
+    let mut new = kinds(version);
+    new.retain(|kind, _| !before.contains_key(kind));
     new.into_values().collect()
 }
 

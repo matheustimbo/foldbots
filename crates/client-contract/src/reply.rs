@@ -8,7 +8,7 @@ use crate::bounds::{
     ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDER_NOTICES_MAX,
     FOLDERS_MAX, OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX, REMOVED_BOT_NOTICES_MAX,
     REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX, SERVICE_ADDRESS_MAX,
-    SPACES_MAX,
+    SPACES_MAX, UPDATE_NOTICES_PAGE_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
@@ -20,6 +20,7 @@ use crate::scalar::{
     ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
     PersonId, SpaceId, Timestamp, Uint64,
 };
+use crate::update::{Update, UpdateNotice};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -109,6 +110,7 @@ pub enum Reply {
     RemovedBotNoticesRead(RemovedBotNoticesRead),
     ChannelMade(ChannelMade),
     SpaceMade(SpaceMade),
+    UpdateNoticesRead(UpdateNoticesRead),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -212,11 +214,16 @@ pub struct StateRead {
     /// version 5, which does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<ComputerState>,
-    /// The parts of version 5 that the service does, each once. Absent from an older service, which
+    /// The parts of the contract from version 5 on that the service does, each once. Absent from an older service, which
     /// does none: a client offers what takes an [`Ability`] only when it is here. No event changes
     /// it: a service that comes to do more starts again, and the client reads the state again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abilities: Option<List<Ability, ABILITIES_MAX>>,
+    /// The version that runs, and a newer one. A client offers to update only when `abilities` has
+    /// `updates` too. Without it, this still tells a page that it is of another version, and still
+    /// brings a notice. Absent from a service older than version 6, and from one that does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<Box<Update>>,
 }
 
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
@@ -407,6 +414,19 @@ pub struct SpaceMade {
     pub space_id: SpaceId,
 }
 
+/// A page of the notices of updates that wait, in answer to `readUpdateNotices`.
+///
+/// The client puts it behind the one it was asked after, or in place of all it held when it was asked
+/// after none. When what it holds does not end in that one, it leaves the page out. It drops what it
+/// holds of them once the notice in the state, or its `waiting`, is another.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateNoticesRead {
+    /// The oldest first. Each says how many wait behind it, so there are more after this page when the
+    /// last one here does not say 0.
+    pub notices: List<UpdateNotice, UPDATE_NOTICES_PAGE_MAX>,
+}
+
 /// The service applied the command, or had applied it already.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -502,6 +522,14 @@ open_enum!(
         NoticesFull = "noticesFull",
         /// The space has a bot or a channel, or is the last one.
         SpaceNotEmpty = "spaceNotEmpty",
+        /// The offer named is not the one the service shows now. A newer one came, or it runs already.
+        OfferGone = "offerGone",
+        /// An update is under way, from this device or another.
+        UpdateOpen = "updateOpen",
+        /// The change to the new version began, and it cannot be left any more.
+        UpdateChanging = "updateChanging",
+        /// This version is brought at the computer, and not from a client.
+        NeedsComputer = "needsComputer",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",
@@ -558,6 +586,7 @@ impl<'de> Deserialize<'de> for Reply {
             "removedBotNoticesRead" => Self::RemovedBotNoticesRead(member.known()?),
             "channelMade" => Self::ChannelMade(member.known()?),
             "spaceMade" => Self::SpaceMade(member.known()?),
+            "updateNoticesRead" => Self::UpdateNoticesRead(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

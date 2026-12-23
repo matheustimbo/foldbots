@@ -1,0 +1,26 @@
+{
+  "seq": "160",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "updateChanged",
+    "update": {
+      "running": {
+        "versionId": "version_23",
+        "madeAt": "2026-12-23T18:00:00Z"
+      },
+      "phase": "idle",
+      "since": "2026-12-28T14:00:00Z",
+      "look": {
+        "at": "2026-12-28T14:10:00Z",
+        "failed": false
+      },
+      "offer": {
+        "offerId": "offer_28",
+        "madeAt": "2026-12-28T12:00:00Z",
+        "changes": [],
+        "moreChanges": 0,
+        "needsComputer": false
+      }
+    }
+  }
+}

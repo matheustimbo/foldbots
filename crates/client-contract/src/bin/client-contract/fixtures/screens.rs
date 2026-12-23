@@ -125,6 +125,7 @@ pub fn all() -> Vec<Fixture> {
                 had_bots: None,
                 computer: None,
                 abilities: None,
+                update: None,
             }),
         ),
         reply(
@@ -150,6 +151,7 @@ pub fn all() -> Vec<Fixture> {
                 had_bots: None,
                 computer: None,
                 abilities: None,
+                update: None,
             }),
         ),
         reply(
@@ -180,6 +182,7 @@ pub fn all() -> Vec<Fixture> {
                 had_bots: None,
                 computer: None,
                 abilities: None,
+                update: None,
             }),
         ),
         command(

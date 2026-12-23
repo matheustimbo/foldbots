@@ -89,7 +89,7 @@ String next(Reply reply, bool waiting) => switch (reply) {
   _ => 'sayWhy',
 };
 
-/// What a command takes of a service of version 5, or null when an older one does it too.
+/// What a command takes of the service, or null when one older than version 5 does it too.
 List<Ability>? takes(Command command) {
   List<Ability> chosen(
     FolderChoice? folder,
@@ -125,17 +125,35 @@ List<Ability>? takes(Command command) {
     EditChannel() ||
     RemoveChannel() => [AbilityKnown.channels],
     MakeSpace() || RenameSpace() || RemoveSpace() => [AbilityKnown.spaces],
-    NoticeBots() || ReadFolderNotices() || ReadRemovedBotNotices() => [],
+    NoticeBots() ||
+    ReadFolderNotices() ||
+    ReadRemovedBotNotices() ||
+    DismissUpdateNotice() ||
+    ReadUpdateNotices() => [],
+    CommandLookForUpdate() ||
+    StartUpdate() ||
+    LeaveUpdate() => [AbilityKnown.updates],
     PostMessage(:final to?) when to.isNotEmpty => [],
     _ => null,
   };
 }
 
+/// The version that brought a command that takes something.
+int since(Command command) => switch (command) {
+  CommandLookForUpdate() ||
+  StartUpdate() ||
+  LeaveUpdate() ||
+  DismissUpdateNotice() ||
+  ReadUpdateNotices() => 6,
+  _ => 5,
+};
+
 /// Whether a client sends [command] to a service of [version] that lists [abilities].
 bool offered(Command command, int version, List<Ability> abilities) =>
     switch (takes(command)) {
       null => true,
-      final taken => version >= 5 && taken.every(abilities.contains),
+      final taken =>
+        version >= since(command) && taken.every(abilities.contains),
     };
 
 /// The bots of a channel that answer a message for [to], or why it is refused.
@@ -146,6 +164,31 @@ Object hearing(List<String> botIds, List<String> to) {
   }
   return to.isEmpty ? botIds : botIds.where(to.contains).toList();
 }
+
+/// What the owner can press on the page of updates.
+List<String> presses(List<Ability> abilities, Update? update) {
+  if (update == null || !abilities.contains(AbilityKnown.updates)) return [];
+  return switch (update.phase) {
+    UpdatePhaseKnown.idle => [
+      'look',
+      if (update.offer?.needsComputer == false) 'start',
+    ],
+    UpdatePhaseKnown.fetching || UpdatePhaseKnown.building => ['leave'],
+    UpdatePhaseKnown.looking ||
+    UpdatePhaseKnown.changing ||
+    UpdatePhaseUnknown() => [],
+  };
+}
+
+/// Whether a bot stops in the middle when the version changes now.
+bool isAtWork(BotActivity activity) => switch (activity) {
+  BotActivityKnown.idle ||
+  BotActivityKnown.done ||
+  BotActivityKnown.paused ||
+  BotActivityKnown.error ||
+  BotActivityKnown.rateLimited => false,
+  _ => true,
+};
 
 /// A page of the folders inside one whose folders are [names], and whether there are more.
 (List<String>, bool) folderPage(
@@ -190,6 +233,10 @@ void main(List<String> args) {
       .cast<Map<String, Object?>>();
   final folderPages = (cases['folderPages']! as List<Object?>)
       .cast<Map<String, Object?>>();
+  final updatePages = (cases['updatePages']! as List<Object?>)
+      .cast<Map<String, Object?>>();
+  final botsAtWork = (cases['botsAtWork']! as List<Object?>)
+      .cast<Map<String, Object?>>();
   List<String> ids(Object? list) =>
       (list as List<Object?>? ?? const []).cast<String>();
   List<Device> devicesOf(Object? list) => [
@@ -206,6 +253,8 @@ void main(List<String> args) {
       offers,
       hearers,
       folderPages,
+      updatePages,
+      botsAtWork,
     ].any((list) => list.isEmpty))
       'no case',
     for (final one in blank)
@@ -268,6 +317,25 @@ void main(List<String> args) {
           when jsonEncode(page) != jsonEncode(one['then']) ||
               more != one['more'])
         'folders: ${one['about']}',
+    for (final one in updatePages)
+      if (jsonEncode(
+            presses(
+              ids(one['abilities']).map(Ability.fromJson).toList(),
+              switch (one['update']) {
+                null => null,
+                final update => Update.fromJson(update),
+              },
+            ),
+          ) !=
+          jsonEncode(one['then']))
+        'updates: ${one['about']}',
+    for (final one in botsAtWork)
+      if (ids(one['activities'])
+              .map(BotActivity.fromJson)
+              .where(isAtWork)
+              .length !=
+          one['then'])
+        'at work: ${one['about']}',
   ];
   if (wrong.isNotEmpty) {
     stderr.writeln('FAIL dart cases: ${wrong.join(', ')}');
@@ -278,6 +346,7 @@ void main(List<String> args) {
     '${removals.length} removals, ${authors.length} lists of authors, '
     '${links.length} links that ended, ${answers.length} answers to makeDeviceLink, '
     '${offers.length} commands offered or not, ${hearers.length} lists of who answers, '
-    'and ${folderPages.length} pages of folders',
+    '${folderPages.length} pages of folders, ${updatePages.length} pages of updates, '
+    'and ${botsAtWork.length} counts of bots at work',
   );
 }

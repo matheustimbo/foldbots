@@ -151,14 +151,14 @@ describe("the recorded sequences over a socket", () => {
       noteMade(made, client.getState());
     }
     // What the server saw is checked above; what the client ignored shows in its state.
-    const { commands, ignored } = expected;
+    const { commands, ignored, update } = expected;
     const theirs: Record<string, string | undefined> = Object.fromEntries([...ids].flatMap(([id, own]) => (own !== null && own in made ? [[id, made[own]]] : [])));
     const ended = recorded(client.getState());
     // The page of older removed bots, which this client does not ask for, goes before the ones it holds.
     const wholeList = { removedBots: expected.removedBots };
     const readOlder = [...ids].some(([id, own]) => own === null && id.startsWith("removed-"));
     if (readOlder) expect((expected.removedBots as unknown[]).slice(-(ended.removedBots?.length ?? 0))).toEqual(ended.removedBots);
-    expect({ ...ended, liveness, commands, ignored, links, made: theirs, ...(readOlder ? wholeList : {}) }).toEqual(expected);
+    expect({ ...ended, liveness, commands, ignored, links, made: theirs, update, ...(readOlder ? wholeList : {}) }).toEqual(expected);
   });
 
   /** What the owner or the screen does for the client to make `command`. Hello, the state and what is already shown need nothing. */

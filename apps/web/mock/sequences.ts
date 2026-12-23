@@ -5,13 +5,21 @@ import { folderNotices } from "../src/core/notices.ts";
 
 export interface Sequence {
   readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number }[];
-  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly notices: unknown; readonly made: unknown } & Record<string, unknown>;
+  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly notices: unknown; readonly made: unknown; readonly update: unknown } & Record<string, unknown>;
 }
 const all = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
 
+/** The updates of version 6. This app shows none yet, and no service it reaches sends them. */
+export const notYetPlayed: readonly string[] = [
+  "update_changes_while_away.json",
+  "update_fails_and_nothing_changed.json",
+  "update_goes_back.json",
+  "update_offer_gone.json",
+  "update_two_devices.json",
+];
 const nameOf = (path: string) => path.split("/").at(-1) ?? "";
 export const recordedNames = Object.keys(all).map(nameOf).sort();
-export const sequences = all;
+export const sequences = Object.fromEntries(Object.entries(all).filter(([path]) => !notYetPlayed.includes(nameOf(path))));
 
 const asked = ({ requestId, kind, place }: RequestSummary) => ({ requestId, kind: kind === undefined ? null : encodeRequestKind(kind), place: place ?? null });
 

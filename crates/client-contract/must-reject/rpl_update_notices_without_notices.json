@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_1",
+  "at": "2026-12-28T14:20:00Z",
+  "reply": {
+    "type": "updateNoticesRead"
+  }
+}

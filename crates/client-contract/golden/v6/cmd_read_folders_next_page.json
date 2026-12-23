@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_read_folders_next_page-0f3a9c2e7b5d",
+  "command": {
+    "type": "readFolders",
+    "path": "Projetos/cartazes de São João",
+    "after": "fotos"
+  }
+}

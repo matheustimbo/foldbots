@@ -1,0 +1,581 @@
+{
+  "contractVersion": 6,
+  "about": "The answer to the start is lost, and the same envelope again starts nothing more. The new version cannot be built, and the one that runs goes on. The owner starts it again and leaves it: the offer stays, with nothing said of how the one before ended.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 6
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 6,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1400",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": null,
+              "lastMessage": null,
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "updates"
+          ],
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "idle",
+            "since": "2026-12-28T14:00:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "start-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "startUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1401",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "fetching",
+            "since": "2026-12-28T14:02:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            },
+            "notice": {
+              "noticeId": "update_notice_1",
+              "clientId": "client_web_1",
+              "deviceName": "Chrome on Linux",
+              "at": "2026-12-28T14:02:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 6
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 6,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1402",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": null,
+              "lastMessage": null,
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "updates"
+          ],
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "building",
+            "since": "2026-12-28T14:02:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            },
+            "notice": {
+              "noticeId": "update_notice_1",
+              "clientId": "client_web_1",
+              "deviceName": "Chrome on Linux",
+              "at": "2026-12-28T14:02:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "start-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "startUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "start-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": true
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1403",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "idle",
+            "since": "2026-12-28T14:02:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            },
+            "last": {
+              "offerId": "offer_28",
+              "result": "failed",
+              "problem": "cannotBuild",
+              "at": "2026-12-28T14:20:00Z"
+            },
+            "notice": {
+              "noticeId": "update_notice_1",
+              "clientId": "client_web_1",
+              "deviceName": "Chrome on Linux",
+              "at": "2026-12-28T14:02:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "holds",
+      "state": {
+        "update": {
+          "version": "version_23",
+          "newPage": false,
+          "phase": "idle",
+          "look": "answered",
+          "offer": {
+            "offerId": "offer_28",
+            "needsComputer": false
+          },
+          "last": "failed cannotBuild",
+          "notice": null
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "start-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "startUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1404",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "fetching",
+            "since": "2026-12-28T14:02:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            },
+            "notice": {
+              "noticeId": "update_notice_1",
+              "clientId": "client_web_1",
+              "deviceName": "Chrome on Linux",
+              "at": "2026-12-28T14:02:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "start-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "leave-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "leaveUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1405",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "idle",
+            "since": "2026-12-28T14:02:00Z",
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": false
+            },
+            "notice": {
+              "noticeId": "update_notice_1",
+              "clientId": "client_web_1",
+              "deviceName": "Chrome on Linux",
+              "at": "2026-12-28T14:02:00Z",
+              "waiting": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "leave-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": false
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "leave-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "leaveUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "leave-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandAccepted",
+          "alreadyApplied": true
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "1405",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "idle"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": null,
+        "lastMessageId": null,
+        "page": null,
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": null,
+    "links": {},
+    "removedBots": [],
+    "notices": {},
+    "update": {
+      "version": "version_23",
+      "newPage": false,
+      "phase": "idle",
+      "look": "answered",
+      "offer": {
+        "offerId": "offer_28",
+        "needsComputer": false
+      },
+      "last": null,
+      "notice": null
+    },
+    "made": {},
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "hello-2-7c1e44b09a2d4f63": "answered",
+      "state-2-7c1e44b09a2d4f63": "answered",
+      "start-1-7c1e44b09a2d4f63": "alreadyApplied",
+      "start-2-7c1e44b09a2d4f63": "accepted",
+      "leave-1-7c1e44b09a2d4f63": "accepted",
+      "leave-2-7c1e44b09a2d4f63": "alreadyApplied"
+    }
+  }
+}

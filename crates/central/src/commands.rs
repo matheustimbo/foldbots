@@ -126,6 +126,7 @@ pub(crate) fn answer(
             | Command::ReadRemovedBots(_)
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
+            | Command::ReadUpdateNotices(_)
     );
     let reply = match (before, command) {
         _ if early => rejected(CommandRejection::HelloFirst),
@@ -372,7 +373,13 @@ fn apply(
         | Command::MakeSpace(_)
         | Command::RenameSpace(_)
         | Command::RemoveSpace(_) => Ok(rejected(CommandRejection::NotOffered)),
-        Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
+        // Version 6, which this service does not serve yet.
+        Command::LookForUpdate
+        | Command::StartUpdate(_)
+        | Command::LeaveUpdate(_)
+        | Command::DismissUpdateNotice(_)
+        | Command::ReadUpdateNotices(_)
+        | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }
 

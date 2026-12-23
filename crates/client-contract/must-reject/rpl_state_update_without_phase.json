@@ -1,0 +1,52 @@
+{
+  "commandId": "cmd_1",
+  "at": "2026-12-28T14:20:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "150",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "abilities": [
+      "updates"
+    ],
+    "update": {
+      "running": {
+        "versionId": "version_23",
+        "madeAt": "2026-12-23T18:00:00Z"
+      },
+      "since": "2026-12-28T14:20:00Z",
+      "look": {
+        "at": "2026-12-28T14:20:00Z",
+        "failed": false
+      },
+      "offer": {
+        "offerId": "offer_28",
+        "madeAt": "2026-12-28T12:00:00Z",
+        "changes": [
+          "Os bots aceitam fotos grandes."
+        ],
+        "moreChanges": 0,
+        "needsComputer": false
+      },
+      "last": {
+        "offerId": "offer_28",
+        "result": "failed",
+        "problem": "cannotBuild",
+        "at": "2026-12-28T14:20:00Z"
+      },
+      "notice": {
+        "noticeId": "update_notice_1",
+        "clientId": "cl_phone",
+        "deviceName": "Chrome on Android",
+        "at": "2026-12-28T14:20:00Z",
+        "waiting": 0
+      }
+    }
+  }
+}

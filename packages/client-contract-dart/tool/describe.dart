@@ -39,6 +39,11 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   MakeSpace() => 'makeSpace',
   RenameSpace() => 'renameSpace',
   RemoveSpace() => 'removeSpace',
+  CommandLookForUpdate() => 'lookForUpdate',
+  StartUpdate() => 'startUpdate',
+  LeaveUpdate() => 'leaveUpdate',
+  DismissUpdateNotice() => 'dismissUpdateNotice',
+  ReadUpdateNotices() => 'readUpdateNotices',
   MakeBot(
     :final look,
     :final folder,
@@ -93,6 +98,7 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
   SpacesChanged() => 'spacesChanged',
   ComputerChanged(:final computer) =>
     'computerChanged ${_computer(computer)}',
+  UpdateChanged(:final update) => 'updateChanged ${_update(update)}',
   DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
@@ -109,6 +115,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     :final removedBotNotices,
     :final computer,
     :final abilities,
+    :final update,
   ) =>
     [
     'stateRead',
@@ -121,6 +128,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     ...?removedBotNotices?.map(_removedBotNotice),
     if (computer case final computer?) _computer(computer),
     ...?abilities?.map(_ability),
+    if (update case final update?) _update(update),
   ].join(' '),
   MessagesRead(:final messages, :final removedBots) => [
     'messagesRead',
@@ -162,6 +170,7 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   ].join(' '),
   ChannelMade() => 'channelMade',
   SpaceMade() => 'spaceMade',
+  UpdateNoticesRead() => 'updateNoticesRead',
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
@@ -308,8 +317,39 @@ String _ability(Ability value) => switch (value) {
   AbilityKnown.spaces => 'spaces',
   AbilityKnown.asksFirst => 'asksFirst',
   AbilityKnown.publishOnItsOwn => 'publishOnItsOwn',
+  AbilityKnown.updates => 'updates',
   AbilityUnknown(:final raw) => '?$raw',
 };
+
+String _update(Update update) => [
+  'update',
+  switch (update.phase) {
+    UpdatePhaseKnown.idle => 'idle',
+    UpdatePhaseKnown.looking => 'looking',
+    UpdatePhaseKnown.fetching => 'fetching',
+    UpdatePhaseKnown.building => 'building',
+    UpdatePhaseKnown.changing => 'changing',
+    UpdatePhaseUnknown(:final raw) => '?$raw',
+  },
+  if (update.last case final last?) ...[
+    switch (last.result) {
+      UpdateResultKnown.updated => 'updated',
+      UpdateResultKnown.failed => 'failed',
+      UpdateResultKnown.wentBack => 'wentBack',
+      UpdateResultUnknown(:final raw) => '?$raw',
+    },
+    if (last.problem case final problem?)
+      switch (problem) {
+        UpdateProblemKnown.noRoom => 'noRoom',
+        UpdateProblemKnown.networkLost => 'networkLost',
+        UpdateProblemKnown.cannotBuild => 'cannotBuild',
+        UpdateProblemKnown.interrupted => 'interrupted',
+        UpdateProblemKnown.historyChanged => 'historyChanged',
+        UpdateProblemKnown.needsComputer => 'needsComputer',
+        UpdateProblemUnknown(:final raw) => '?$raw',
+      },
+  ],
+].join(' ');
 
 String _look(Look look) => [
   switch (look.shape) {
@@ -518,6 +558,10 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.waitingFull => 'waitingFull',
   CommandRejectionKnown.noticesFull => 'noticesFull',
   CommandRejectionKnown.spaceNotEmpty => 'spaceNotEmpty',
+  CommandRejectionKnown.offerGone => 'offerGone',
+  CommandRejectionKnown.updateOpen => 'updateOpen',
+  CommandRejectionKnown.updateChanging => 'updateChanging',
+  CommandRejectionKnown.needsComputer => 'needsComputer',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };
 

@@ -478,6 +478,8 @@ impl Held {
             "removedBots": self.removed.map(|()| json!([])),
             "notices": notices,
             "made": self.made,
+            // Of version 6, which this service does not serve.
+            "update": null,
             "commands": self.commands,
         })
     }

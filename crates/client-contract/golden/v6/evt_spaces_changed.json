@@ -1,0 +1,17 @@
+{
+  "seq": "152",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "spacesChanged",
+    "spaces": [
+      {
+        "spaceId": "sp_lume",
+        "name": "Lume"
+      },
+      {
+        "spaceId": "sp_casa",
+        "name": "Casa"
+      }
+    ]
+  }
+}

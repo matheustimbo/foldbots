@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_leave_update_bounds-0f3a9c2e7b5d",
+  "command": {
+    "type": "leaveUpdate",
+    "offerId": "offer_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

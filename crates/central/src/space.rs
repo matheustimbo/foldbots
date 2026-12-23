@@ -479,6 +479,8 @@ impl<'a> Tx<'a> {
             // A service with no computer to ask has nothing to say of one.
             computer: (!abilities.is_empty()).then_some(computer),
             abilities: Some(fits(List::new(abilities.clone()))?),
+            // This service has no updater yet.
+            update: None,
         })
     }
 

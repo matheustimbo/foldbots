@@ -30,7 +30,7 @@ import {
   type StateRead,
 } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
-import { noteLink, noteMade, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
+import { noteLink, noteMade, notYetPlayed, recorded, recordedNames, sequences } from "../../mock/sequences.ts";
 import { aftermath } from "./devices.ts";
 import { ENDED_HELD, MESSAGES_HELD, disconnected, endedBefore, endedLines, initialState, linkTimeOver, newcomers, received, refused, sent, shownHistory, shutOut, type ClientState, type LinkEnding } from "./model.ts";
 
@@ -53,7 +53,13 @@ describe("the recorded sequences", () => {
       "reconnect_mid_stream.json",
       "request_place.json",
       "silent_peer.json",
+      "update_changes_while_away.json",
+      "update_fails_and_nothing_changed.json",
+      "update_goes_back.json",
+      "update_offer_gone.json",
+      "update_two_devices.json",
     ]);
+    expect(Object.keys(sequences)).toHaveLength(recordedNames.length - notYetPlayed.length);
   });
 
   it.each(Object.entries(sequences))("%s ends in its recorded state", (_, { steps, expected }) => {
@@ -76,8 +82,9 @@ describe("the recorded sequences", () => {
       noteMade(made, state);
     }
     // The time that passes with nothing said is the client's, not the state's: socket.test.ts plays it.
-    const { liveness } = expected;
-    expect({ ...recorded(state), ignored, commands, liveness, links, made }).toEqual(expected);
+    // The update is of version 6, and this app holds none yet.
+    const { liveness, update } = expected;
+    expect({ ...recorded(state), ignored, commands, liveness, links, made, update }).toEqual(expected);
     // Every command had its final answer, so nothing is left waiting for one.
     expect([...state.pending.keys()]).toEqual([]);
   });
