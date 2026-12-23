@@ -23,8 +23,9 @@ guard first-bot-check
 lab() {
   at="$LAB/$2"
   test="$at/test"
-  # What the case types, the programs that are built already, and the step at which an update is to stay.
-  script="$root/scripts/first-bot.sh" built="$at/built" hold=
+  # What the case types, the programs that are built already, the step at which an update is to stay, and
+  # after how many seconds old versions go. Then what the first version says that it changed.
+  script="$root/scripts/first-bot.sh" built="$at/built" hold='' keep='' first_changes=''
   mkdir -m 700 "$at" "$at/home" "$at/home/.claude" "$at/orders" "$at/path"
   mkdir -p "$at/built/bin" "$at/built/engine-program" "$at/built/web"
   printf 'MADE-UP-LOGIN-%s\n' "$1" >"$at/home/.claude/.credentials.json"
@@ -108,7 +109,7 @@ as_owner() {
   exec env -i --default-signal HOME="$at/home" PATH="$at/path:$at/path/system:/usr/bin:/bin" LANG=C.UTF-8 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 OWNERS_OWN=MADE-UP-word FOLDBOTS_TEST="$test" FOLDBOTS_TEST_BUILT="$built" \
     FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$at/published" \
-    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} "$@"
+    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} ${keep:+FOLDBOTS_TEST_KEEP="$keep"} "$@"
 }
 
 # The script as a person runs it, with no terminal. What it says goes to $said, how it ended to $code.
@@ -145,7 +146,8 @@ until_true() {
 }
 # What the script started in this case, and the script itself.
 pieces() { naming "FOLDBOTS_FIRST_BOT=$test"; }
-no_script() { [ -z "$(naming "FOLDBOTS_TEST=$test")" ]; }
+# The updater names the test too, and stays.
+no_script() { [ -z "$(comm -23 <(naming "FOLDBOTS_TEST=$test" | sort) <(naming "FOLDBOTS_UPDATER=$test" | sort))" ]; }
 
 # --- The cases --------------------------------------------------------------------------------------
 
@@ -336,7 +338,7 @@ setup_makes_a_copy_that_stands_alone() {
 set_up_from_a_build() {
   local repo="$at/repo" name
   mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
-  cp scripts/first-bot.sh scripts/first-bot-update.sh "$repo/scripts/"
+  cp scripts/first-bot.sh scripts/first-bot-update.sh scripts/first-bot-updater.sh "$repo/scripts/"
   cp -R "$at/built/web" "$repo/apps/web/dist"
   printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
   for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
@@ -1029,7 +1031,7 @@ versions() {
   mkdir -p "$tree/scripts" "$tree/apps/web"
   own_git -C "$tree" init -q
   printf '%s\n' dist target .cache >"$tree/.gitignore"
-  cp scripts/first-bot-update.sh "$tree/scripts/"
+  cp scripts/first-bot-update.sh scripts/first-bot-updater.sh "$tree/scripts/"
   # shellcheck disable=SC2016 # It is the other script's.
   printf '#!/bin/bash\ncd "$(dirname "$0")/.."\nmkdir -p .cache/engine\nprintf "#!/bin/bash\\nexec %%q %%q engine@%%s %%q \\"\\$@\\"\\n" %q %q "$(cat tag)" %q >.cache/engine/t3\nchmod 755 .cache/engine/t3\necho "$PWD/.cache/engine/t3"\n' \
     "$node" "$root/scripts/first-bot-stand-in.mjs" "$at/orders" >"$tree/scripts/fetch-t3.sh"
@@ -1042,13 +1044,13 @@ MISE
 [ "$*" = "run first-bot-build" ] || exit 1
 # What each process of an update's build has in its environment, from this one up.
 at=$$
-while grep -qaz '^FOLDBOTS_UPDATE=' "/proc/$at/environ"; do
+while grep -qazE '^FOLDBOTS_UPDATER?=' "/proc/$at/environ"; do
   tr '\0' '\n' <"/proc/$at/environ" >>"$orders/build-environment"
   at="$(sed -n 's/^PPid:\t//p' "/proc/$at/status")"
 done
 touch "$orders/build-began"
 while [ -e "$orders/build-waits" ]; do sleep 0.05; done
-[ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile"; exit 1; }
+[ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile: /home/planted/main.rs"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
 mkdir -p "$out" apps/web/dist
 echo "the page of $tag" >apps/web/dist/index.html
@@ -1059,6 +1061,7 @@ for role in node server; do
 done
 MISE
   chmod 755 "$at/path/mise"
+  [ -z "$first_changes" ] || printf '%s' "$first_changes" >"$tree/apps/web/changes.pt-BR.json"
   publish 1
   own_git clone -q "$at/published" "$at/checkout"
   script="$at/checkout/scripts/first-bot.sh" built=
@@ -1137,7 +1140,7 @@ update_changes_the_version_and_keeps_the_conversation() {
   after="$(whole "$test/v/1")"
   [ "$before" = "$after" ] || die "the old version changed: $(diff <(echo "$before") <(echo "$after"))"
   hides "The bot is at work"
-  # The third brings the first to an end: two versions are kept. A bot that works now stops, and it says so.
+  # The third leaves the first for a while: see updater_deletes_old_versions_later. A bot that works now stops, and it says so.
   publish 3
   (exec setsid env -i HOME="$test/bots/lia/state" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
   local bot=$!
@@ -1146,7 +1149,7 @@ update_changes_the_version_and_keeps_the_conversation() {
   is 0
   says "The bot is at work"
   ! runs "$bot" || die "the bot of the old version still works"
-  [ "$(cd "$test/v" && echo *)" = "2 3" ] || die "these versions are there: $(ls "$test/v")"
+  [ "$(cd "$test/v" && echo *)" = "1 2 3" ] || die "these versions are there: $(ls "$test/v")"
   page_says "{\"version\":\"3\",$all_of_it"
   run stop
   is 0
@@ -1165,6 +1168,7 @@ as_before_versions() {
 }
 
 update_takes_a_test_from_before_there_were_versions() {
+  keep=1
   talked
   run stop
   is 0
@@ -1202,7 +1206,8 @@ update_takes_a_test_from_before_there_were_versions() {
   publish 3
   run update --yes
   is 0
-  [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ] || die "the version from before the last is still there"
+  gone_from_there() { [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ]; }
+  until_true gone_from_there
   page_says '{"version":"3","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
@@ -1595,7 +1600,9 @@ END
 
 # --- All of them, at once --------------------------------------------------------------------------
 
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back)_' | grep -vxE 'stop_tests|clean_lab' || true)"
+# shellcheck source=scripts/first-bot-updater-cases.sh
+source scripts/first-bot-updater-cases.sh
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
 # All the cases, or those that are named.
 wanted="$*"
 hold_ports "$LAB/ports" &

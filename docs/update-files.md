@@ -161,7 +161,7 @@ An answer comes within some two seconds, and within ten when a command is at wor
 |---|---|
 | `failures` | Three updates to this commit ended badly |
 | `question` | This version asks what only `setup` asks |
-| `history` | The followed branch does not lead from the version that runs to this commit |
+| `history` | The followed branch does not lead from the version that runs to this commit. It can be an older one, when the branch went back |
 
 In each case the owner runs `scripts/first-bot.sh update` on the computer, which says what to do. A newer commit is a new offer, and begins without this.
 
@@ -229,7 +229,7 @@ The sentences come from this file of the offered commit. The updater reads it as
 - It is one JSON array of strings, with the newest first. It is UTF-8 and has at most 65,536 bytes. Delete the oldest ones when it gets long.
 - A sentence has 1 to 200 characters. It holds no control character and no line break, and it does not begin or end with a space.
 - The only escapes are `\"` and `\\`. Write every other character as itself.
-- A sentence holds no path and no address: no `://`, no `www.`, and no word that begins with `/` or `~/`.
+- A sentence holds no path and no address: no `://`, no `www.`, and no `/` but right after a letter or a digit, as in `e/ou`.
 
 The updater shows the sentences that the file of the running commit does not have, compared letter by letter. So a sentence that is corrected later shows once more. A sentence that is in the file twice shows once.
 

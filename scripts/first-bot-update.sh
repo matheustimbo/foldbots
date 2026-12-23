@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154 # What scripts/first-bot.sh sets before it sources this.
+# shellcheck disable=SC2154,SC2119,SC2120 # What scripts/first-bot.sh and first-bot-updater.sh set.
 # The part of scripts/first-bot.sh that changes the version: `update` and `back`.
 #
 # An update has two halves. While it prepares, everything runs and nothing that runs is touched: it fetches
@@ -13,9 +13,12 @@
 #
 # One version's script calls another's by two commands, and these are a promise between versions:
 #   version-make N    makes version N from the repository this script is in, by the answers of the last setup
-#   version-start N   starts version N, and makes it the one that runs. It fails with nothing left running
+#   version-start N   starts version N with its updater, and makes it the one that runs. It fails with nothing
+#                     of the version left running
 # Both get the test folder in FOLDBOTS_TEST and an environment with nothing of the owner's in it, and answer
 # with an exit status: 0, 3 for "this needs an answer that only `setup` asks", or another for a failure.
+#
+# Every step is written down in the state that docs/update-files.md tells of: see first-bot-updater.sh.
 
 updates="$folder/update"
 source="$updates/source"
@@ -26,20 +29,10 @@ BUILD="FOLDBOTS_UPDATE=$folder"
 step() {
   [ "$command" = update ] || [ -n "${FOLDBOTS_UPDATE-}" ] || return 0
   say "$1" >"$updates/step"
-  [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] || return 0
+  # Once: whoever puts right what was killed here goes through the same steps.
+  { [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] && [ ! -e "$updates/held" ]; } || return 0
   touch "$updates/held"
-  while :; do sleep 1; done
-}
-
-builds() { { grep -lazxF -e "$BUILD" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
-no_builds() { [ -z "$(builds)" ]; }
-end_builds() {
-  no_builds && return
-  # shellcheck disable=SC2046 # PIDs, one per word.
-  kill -TERM $(builds) 2>/dev/null || true
-  # shellcheck disable=SC2046
-  within 5 no_builds || kill -KILL $(builds) 2>/dev/null || true
-  within 5 no_builds || true
+  while [ -e "$updates/held" ]; do sleep 1; done
 }
 
 # --- What it knows of itself ------------------------------------------------------------------------
@@ -90,8 +83,8 @@ show_version() {
     say "Version $version: of $(dated "$commit")$([ -z "$(fact changed)" ] || say ", with changes that are in no commit")"
   fi
   # Whoever holds the lock wrote what it is.
-  if [ -e "$folder/lock" ] && ! (flock -n 8) 8<"$folder/lock" && [[ "$(cat "$folder/lock")" = update\ * ]]; then
-    say "An update is at work. The last step it ended: $(cat "$updates/step" 2>/dev/null || say none)"
+  if locked && [[ "$(cat "$folder/lock")" = update\ * ]]; then
+    say "An update$([[ "$(cat "$folder/lock")" != *\ app ]] || say " that was asked for in the app") is at work. The last step it ended: $(cat "$updates/step" 2>/dev/null || say none)"
   fi
 }
 
@@ -127,7 +120,7 @@ of_version() {
   # owner's: they are what `setup` builds with. mise trusts the settings of this one folder, for this one
   # run, and what it writes down it writes here.
   exec env -i "$BUILD" FOLDBOTS_TEST="$folder" FOLDBOTS_TEST_HOME="$(known home)" FOLDBOTS_TEST_UPSTREAM="$(known upstream)" \
-    ${FOLDBOTS_TEST_HOLD:+FOLDBOTS_TEST_HOLD="$FOLDBOTS_TEST_HOLD"} \
+    ${FOLDBOTS_TEST_HOLD:+FOLDBOTS_TEST_HOLD="$FOLDBOTS_TEST_HOLD"} ${FOLDBOTS_TEST_KEEP:+FOLDBOTS_TEST_KEEP="$FOLDBOTS_TEST_KEEP"} \
     HOME="$updates/home" PATH="${mise:+$(dirname -- "$mise"):}/usr/bin:/bin" LANG=C.UTF-8 \
     CARGO_HOME="$tools/.cargo" RUSTUP_HOME="$tools/.rustup" CARGO_TARGET_DIR="$updates/target" \
     GIT_CONFIG_NOSYSTEM=1 MISE_DATA_DIR="$tools/.local/share/mise" MISE_CONFIG_DIR="$updates/mise/config" \
@@ -160,6 +153,7 @@ version_start() {
   start_pieces
   rm -f -- "$updates/trial"
   trap - INT TERM HUP PIPE EXIT
+  start_updater
 }
 
 # --- A version that never ran yet -------------------------------------------------------------------
@@ -167,27 +161,37 @@ version_start() {
 # Whether the version in use is one that an update began to start, and nobody knows yet if it does.
 on_trial() { [ "$version" != 0 ] && [ "$(cat -- "$updates/trial" 2>/dev/null)" = "$version" ]; }
 
-# For a `start` after an update that was killed in its last steps: tries the new version once, and goes back
-# if it does not start.
-start_on_trial() {
-  local before now
+# Starts the version that `current` names, by its own script. One that is on trial gets one try: if it does
+# not start, the version from before it does. It fails if neither does, or if there is no other.
+bring_up() {
+  local before
   before="$(fact before)"
+  : >"$folder/logs/update.log"
+  ! heed of_version "$(script_of "$version")" version-start "$version" || return 0
+  on_trial && [ -n "$before" ] && is_whole "$before" || return 1
+  say "It did not start. Going back to the version from before..."
+  set_current "$before"
+  rm -f -- "$updates/trial"
+  heed of_version "$(script_of "$before")" version-start "$before" || return 1
+  say "The version from before runs again. No conversation was lost."
+}
+
+# For a `start` after an update that was killed in its last steps.
+start_on_trial() {
   trap 'let_go' INT TERM HUP PIPE
   say "The last update was cut off while it changed to version $version. Starting that version..."
-  : >"$folder/logs/update.log"
-  if ! heed of_version "$self" version-start "$version"; then
-    { [ -n "$before" ] && is_whole "$before"; } ||
-      fail "It did not start, and there is no other version to go back to. Why is in $folder/logs/update.log"
-    say "It did not start. Going back to the version from before..."
-    set_current "$before"
-    rm -f -- "$updates/trial"
-    heed of_version "$(script_of "$before")" version-start "$before" ||
-      fail "That one did not start either. Its conversations are all there. Why is in $folder/logs/update.log. When it is cured: $ME start"
-    say "The version from before runs again. No conversation was lost."
-  fi
-  now="$(current)" || exit 1
+  bring_up ||
+    fail "Nothing runs, and every conversation is there. Why is in $folder/logs/update.log. When it is cured: $ME start"
+  now_uses
+  settle
   exec 9>&-
-  exec "$BASH" "$(script_of "$now")" link
+  exec "$BASH" "$(script_of "$version")" link
+}
+
+now_uses() {
+  local now
+  now="$(current)" || exit 1
+  use_version "$now"
 }
 
 # A `start` that was told to end while another version's script starts things: that one stops them.
@@ -226,7 +230,11 @@ fetch() {
   in_source fetch -q --no-tags --no-write-fetch-head -- "$address" "+refs/heads/$branch:refs/remotes/new"
 }
 
-nothing_changed() { fail "$1 Nothing changed: everything goes on as it was."; }
+# Ends an update that changed nothing. $1 is why, in a word of docs/update-files.md, and $2 in a sentence.
+nothing_changed() {
+  case "${state[phase]}" in fetching | building) update_ended failed "$1" ;; esac
+  fail "$2 Nothing changed: everything goes on as it was."
+}
 
 # The room that is missing on the disk for an update, in MB. Nothing, when there is enough.
 lacks_room() {
@@ -238,23 +246,20 @@ lacks_room() {
   [ "$free" -ge "$need" ] || say "$((need - free))"
 }
 
-# An update that is told to end while it prepares.
+# An update, or a look, that is told to end while nothing changed yet. $1 is `left` when the owner said so to
+# this very update, here or in the app.
 called_off() {
-  trap '' INT TERM HUP PIPE
+  trap '' INT TERM HUP PIPE USR1
   [ -z "$child" ] || kill -TERM -- "-$child" 2>/dev/null || true
-  end_builds
-  # shellcheck disable=SC2046 # Numbers.
-  prune $(kept)
+  end_all "$BUILD"
+  tidy new
+  case "$1/${state[phase]}" in
+    */looking) note_state phase=idle looked="$(stamp)" look_failed=yes ;;
+    left/fetching | left/building) note_state phase=idle ;;
+    */fetching | */building) update_ended failed interrupted ;;
+  esac
   say "The update was ended before it changed anything. Everything goes on as it was."
   exit 130
-}
-
-# The version that runs and the one from before it, if that is still there.
-kept() {
-  local before
-  before="$(fact before)"
-  say "$version"
-  if [ -n "$before" ] && is_whole "$before"; then say "$before"; fi
 }
 
 at_work() { grep -qazxF -e "HOME=$folder/bots/$BOT/state" /proc/[0-9]*/environ 2>/dev/null; }
@@ -268,75 +273,110 @@ confirm() {
   [ "$answer" = yes ] || fail "Nothing was done."
 }
 
-update() {
-  local address branch running commit date log="$folder/logs/update.log" room code=0
-  need_set_up
-  old="$version"
-  mkdir -p "$updates/home" "$folder/v"
-  [ -n "$(known address)" ] || note_source
-  address="$(known address)" branch="$(known branch)"
-  [[ "$address" =~ ^(https:/)?/[^[:cntrl:]]+$ ]] ||
-    fail "There is no address to get a newer version from. Write one that begins with https:// after \"address=\" in $updates/from. Nothing changed."
-  # What an update that was killed left.
-  # shellcheck disable=SC2046 # Numbers.
-  prune $(kept)
-  trap called_off INT TERM
-
-  say "Looking for a newer version..."
+# Asks for the newest version, and writes down what it is: the offer. Then $commit and $date are of it, and
+# $barred says why it cannot be brought, if it cannot. $commit is empty when nothing is newer. What is in "$@"
+# goes to the state in the same write that says that the look began.
+commit='' date='' barred=''
+look() {
+  local address branch running log="$folder/logs/update.log"
+  address="$(known address)" branch="$(known branch)" commit='' date='' barred=''
+  note_state phase=looking "$@"
   : >"$log"
+  [[ "$address" =~ ^(https:/)?/[^[:cntrl:]]+$ ]] || {
+    note_state phase=idle looked="$(stamp)" look_failed=yes
+    nothing_changed networkLost "There is no address to get a newer version from. Write one that begins with https:// after \"address=\" in $updates/from."
+  }
   heed fetch "$address" "$branch" || {
+    note_state phase=idle looked="$(stamp)" look_failed=yes
     last_lines update 5 >&2
-    nothing_changed "It could not be fetched from $address. git's own words are above."
+    nothing_changed networkLost "It could not be fetched from $address. git's own words are above."
   }
   step fetched
   commit="$(in_source rev-parse -q --verify refs/remotes/new)"
   date="$(in_source show -s --format=%cs "$commit")"
   running="$(fact commit)"
   if [ "$running" = "$commit" ]; then
-    say "You have the newest version, of $(dated "$commit")."
+    commit=
+  elif ! comes_after "$running" "$commit"; then
+    barred="The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on. To take what is in this folder instead: $ME stop, then setup and start."
+    note_offer "$commit" history
+    return
+  elif ! in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log"; then
+    barred="The version at $address, of $date (${commit:0:7}), is from before \`update\` was there."
+  fi
+  if [ -n "$commit" ] && [ -z "$barred" ]; then
+    note_offer "$commit"
+  else
+    note_state phase=idle looked="$(stamp)" look_failed= "${NO_OFFER[@]}"
+  fi
+}
+
+# Whether commit $2 is $1 or comes after it. Of a version whose commit nobody knows, every commit does.
+comes_after() { [ -z "$1" ] || in_source merge-base --is-ancestor "$1" "$2" 2>>"$folder/logs/update.log"; }
+
+update() {
+  local room running
+  need_set_up
+  mkdir -p "$updates/home"
+  [ -n "$(known address)" ] || note_source
+  trap 'called_off left' INT USR1
+  trap 'called_off interrupted' TERM
+  # What an update that was killed left.
+  mend || fail "The last update was cut off while it changed the version, and nothing starts now. Every conversation is there. Why is in $folder/logs/update.log. When it is cured: $ME start"
+  tidy new
+
+  say "Looking for a newer version..."
+  look
+  [ -z "$barred" ] || nothing_changed historyChanged "$barred"
+  running="$(fact commit)"
+  if [ -z "$commit" ]; then
+    say "You have the newest version, of $(dated "$running")."
     return
   fi
-  # Forward only. What runs may not even be in there: it was set up from work that was never published, or
-  # the history was written again.
-  [ -z "$running" ] || in_source merge-base --is-ancestor "$running" "$commit" 2>>"$log" ||
-    nothing_changed "The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on. To take what is in this folder instead: $ME stop, then setup and start."
-  in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log" ||
-    nothing_changed "The version at $address, of $date (${commit:0:7}), is from before \`update\` was there."
   room="$(lacks_room)"
-  [ -z "$room" ] || nothing_changed "There is not enough room on the disk: $room MB more are needed."
+  [ -z "$room" ] || nothing_changed noRoom "There is not enough room on the disk: $room MB more are needed."
   step checked
 
-  if [ "$old" = 0 ]; then
+  if [ "$version" = 0 ]; then
     say "There is a newer version, of $date (${commit:0:7}). What runs is from before there were versions."
   else
     say "There is a newer version, of $date (${commit:0:7}). The one that runs is of $(dated "$running")."
   fi
   say "It is prepared while everything runs, which takes some minutes. Then everything stops, and starts again with every conversation."
-  ! at_work || say "The bot is at work, or was in the last two minutes. What it does when the new version is ready stops in the middle, and you have to ask it again."
+  ! at_work || say "The bot is at work, or was in the last two minutes. What it does when the new version is ready stops in the middle, and goes on by itself after that."
   confirm "Update?"
 
   # From here on it goes on by itself when the connection drops, though its words reach nobody.
   trap 'heard=yes' HUP PIPE
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   say "Preparing the new version. If you close this, it goes on. To end it: Ctrl-C, or $ME stop"
+  note_state phase=fetching "${NO_LAST[@]}"
+  bring
+  say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
+  say "To go back to the one from before: $ME back"
+}
+
+# Brings the version of $commit, all the way. The phase is `fetching` already.
+bring() {
+  local code=0 log="$folder/logs/update.log"
+  old="$version"
+  mkdir -p "$folder/v"
   heed check_out "$commit" || {
     # A clone that a power cut broke would fail for ever.
     rm -rf -- "${updates:?}/source"
-    nothing_changed "The files of the new version could not be written. Run it once more: $ME update. Why is in $log."
+    nothing_changed cannotBuild "The files of the new version could not be written. Run it once more: $ME update. Why is in $log."
   }
+  note_state phase=building
   new="$(next_version)" || exit 1
   heed prepare "$new" || code=$?
   if [ "$code" != 0 ] || ! is_whole "$new"; then
-    # shellcheck disable=SC2046 # Numbers.
-    prune $(kept)
-    [ "$code" != 3 ] || nothing_changed "The new version needs an answer that only setup asks. Take it by hand: git pull, and then $ME stop, setup and start."
+    tidy new
+    [ "$code" != 3 ] || nothing_changed needsComputer "The new version needs an answer that only setup asks. Take it by hand: git pull, and then $ME stop, setup and start."
     last_lines update 25 >&2
-    nothing_changed "The new version could not be built. The last lines are above, and all of them in $log."
+    nothing_changed cannotBuild "The new version could not be built. The last lines are above, and all of them in $log."
   fi
   step made
   change
-  say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
-  say "To go back to the one from before: $ME back"
 }
 
 check_out() {
@@ -358,10 +398,12 @@ prepare() {
 old='' new=''
 
 # From here to the end of the change no signal ends this script, and an error that nothing looks for goes
-# back too. The handlers do something, since what this starts would inherit a signal that is ignored.
+# back too. The handlers do something, since what this starts would inherit a signal that is ignored. The
+# state gets what is in "$@" too.
 change_begins() {
   trap 'heard=yes; say "It is changing the version now, and goes on to its end. That is some minutes at most."' INT TERM
-  trap 'heard=yes' HUP PIPE
+  trap 'heard=yes' HUP PIPE USR1
+  note_state phase=changing "$@"
   trap 'go_back "The change of version failed."' EXIT
   say "Stopping everything..."
   heed stop_all || go_back "Something of the version that ran did not stop."
@@ -381,7 +423,7 @@ change() {
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The new version did not start."
   change_ends
   step changed
-  prune "$new" "$old"
+  update_ended updated
 }
 
 # Brings the version that ran back, as it was, and says why.
@@ -398,6 +440,7 @@ go_back() {
   last_lines update 15 >&2 2>/dev/null || true
   heed of_version "$(script_of "$old")" version-start "$old" ||
     fail "$1 The version that ran before did not start again either. It is whole, with every conversation. Why is in $folder/logs/update.log. When it is cured: $ME start"
+  if [ "$command" = update ]; then update_ended wentBack; else note_state phase=idle; fi
   fail "$1 So the version from before runs again, and no conversation was lost. Why is above, and in $folder/logs/update.log"
 }
 
@@ -433,12 +476,14 @@ back() {
   confirm "Go back?"
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   : >"$folder/logs/update.log"
-  change_begins
+  # What was offered to the version that runs is not for the other.
+  change_begins "${NO_OFFER[@]}" "${NO_LAST[@]}"
   say "Taking every device out..."
   heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."
   say "Starting the version from before..."
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The version from before did not start."
   change_ends
+  note_state phase=idle
   say "Went back. What you left is kept until the next update, which brings the newest version again."
   trap - INT TERM HUP PIPE
   exec 9>&-
