@@ -47,8 +47,13 @@ pub(super) struct Stranger {
 pub(super) enum Stands {
     /// That instance got nothing yet.
     Waits,
+    /// It waits no longer, and that instance still got nothing: T3 Code writes when a turn started
+    /// just before it gives the turn to its provider.
+    Begins,
     Runs,
     Over,
+    /// It ended before that instance got anything.
+    Never,
 }
 
 /// What a record that cannot be read does to the rest.
@@ -236,23 +241,28 @@ impl Story {
         turns.filter(|(id, _)| !id.as_ref().is_some_and(|id| self.at.contains_key(id)))
     }
 
-    /// The turns that are not the bot's, but for one that ended before it began.
+    /// The turns that are not the bot's, those that wait first: T3 Code begins the next of them as
+    /// soon as the one that runs is stopped.
     pub fn strangers(&self) -> Vec<Stranger> {
         let strangers = self.all().filter(|(_, told)| !self.owns(told));
         let stands = |told: &Told| match &told.status {
-            Some(RunStatus::Queued) => Some(Stands::Waits),
-            Some(RunStatus::Cancelled) if told.started_at.is_none() => None,
-            Some(status) if status.ended() => Some(Stands::Over),
-            _ => Some(Stands::Runs),
+            Some(RunStatus::Queued) => Stands::Waits,
+            Some(RunStatus::Completed) => Stands::Over,
+            Some(RunStatus::Preparing | RunStatus::Starting) if told.started_at.is_none() => {
+                Stands::Begins
+            }
+            Some(status) if status.ended() && told.started_at.is_none() => Stands::Never,
+            Some(status) if status.ended() => Stands::Over,
+            _ => Stands::Runs,
         };
-        let told = strangers.filter_map(|(id, told)| {
-            Some(Stranger {
-                id,
-                stands: stands(&told)?,
-                ended_at: told.completed_at,
-            })
+        let told = strangers.map(|(id, told)| Stranger {
+            id,
+            stands: stands(&told),
+            ended_at: told.completed_at,
         });
-        told.collect()
+        let mut told: Vec<_> = told.collect();
+        told.sort_by_key(|stranger| stranger.stands != Stands::Waits);
+        told
     }
 
     /// What the bot said in turns that began after `then`, the last first.
@@ -754,16 +764,21 @@ mod tests {
         let other = || json!("other");
         let mut began = turn("cut", other(), "cancelled");
         began["startedAt"] = json!("2026");
+        let mut again = turn("again", other(), "starting");
+        again["startedAt"] = json!("2026");
         let mut hidden = turn("hidden", other(), "running");
         hidden["userMessageId"] = Value::Null;
         let strange = [
             (turn("own", json!("own"), "running"), None),
+            (turn("broke", other(), "failed"), Some(Stands::Never)),
+            (turn("early", other(), "interrupted"), Some(Stands::Never)),
             (turn("waits", other(), "queued"), Some(Stands::Waits)),
-            (turn("prepares", other(), "preparing"), Some(Stands::Runs)),
-            (turn("starts", other(), "starting"), Some(Stands::Runs)),
+            (turn("prepares", other(), "preparing"), Some(Stands::Begins)),
+            (turn("starts", other(), "starting"), Some(Stands::Begins)),
+            (again, Some(Stands::Runs)),
             (turn("new", other(), "a new word"), Some(Stands::Runs)),
             (turn("done", other(), "completed"), Some(Stands::Over)),
-            (turn("back", other(), "cancelled"), None),
+            (turn("back", other(), "cancelled"), Some(Stands::Never)),
             (began, Some(Stands::Over)),
             (turn("unnamed", Value::Null, "running"), Some(Stands::Runs)),
             (hidden, Some(Stands::Runs)),
@@ -791,6 +806,23 @@ mod tests {
         let moved = json!({ "id": "r", "status": "running", "providerInstanceId": "other" });
         sees(&mut story, event_of("run.updated", moved));
         assert_eq!(story.strangers()[0].stands, Stands::Runs);
+    }
+
+    #[test]
+    fn what_waits_elsewhere_comes_before_what_runs() {
+        let turns = ["running", "queued", "starting", "queued"].map(|status| {
+            let mut run = run(&format!("{status}-{}", status.len()), status);
+            run["providerInstanceId"] = json!("other");
+            run
+        });
+        let mut turns = turns.to_vec();
+        turns[3]["id"] = json!("last");
+        let mut story = Story::new(own());
+        snapshot(&mut story, &turns, &[], &[]);
+        let strangers = story.strangers();
+        let ids = strangers.iter().filter_map(|s| s.id.as_ref());
+        let ids: Vec<_> = ids.map(RunId::as_str).collect();
+        assert_eq!(ids, ["queued-6", "last", "running-7", "starting-8"]);
     }
 
     /// What is said in a turn that does not read is shown once that turn is known to be the bot's.

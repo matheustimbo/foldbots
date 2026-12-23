@@ -107,8 +107,20 @@ impl Thread {
     }
 }
 
+/// It waits no longer. Its provider may still have got nothing: `startedAt` says when it did.
 fn began(run: &Value) -> bool {
-    run["status"] != "queued" && !run["startedAt"].is_null()
+    run["status"] != "queued"
+}
+
+/// Whether a turn that stands so had its provider begin. The real one writes `startedAt` with
+/// `running`, just before the provider gets anything, and never for a turn that ended before.
+fn at_the_provider(run: &Value) -> bool {
+    let before = ["queued", "preparing", "starting"];
+    let may_be = ["interrupted", "failed", "cancelled", "rolled_back"];
+    !before
+        .iter()
+        .chain(&may_be)
+        .any(|status| run["status"] == *status)
 }
 
 fn ended(run: &Value) -> bool {
@@ -356,8 +368,8 @@ impl Shared {
         self.news.send(News { at, thread, item }).ok();
     }
 
-    /// Keeps the record and tells of it. When a turn begins and ends is written on it, and the
-    /// thread moves to the selection of one that begins.
+    /// Keeps the record and tells of it. When a turn's provider began and when the turn ended is
+    /// written on it, and the thread moves to the selection of one that waits no longer.
     fn tell(&self, state: &mut State, thread: &str, kind: &str, mut record: Value) {
         let now = moment(state.at);
         let held = state.threads.get_mut(thread).expect("a thread");
@@ -376,9 +388,10 @@ impl Shared {
                     record[field] = known.map_or(Value::Null, |known| known[field].clone());
                 }
             }
-            let waits = record["status"] == "queued" || record["status"] == "cancelled";
-            if !waits && record["startedAt"].is_null() {
+            if at_the_provider(&record) && record["startedAt"].is_null() {
                 record["startedAt"] = now.clone();
+            }
+            if began(&record) && record["status"] != "cancelled" {
                 moves = held.moves.remove(record["id"].as_str().unwrap_or_default());
             }
             if ended(&record) && record["completedAt"].is_null() {
@@ -570,7 +583,10 @@ impl Shared {
                     self.tell(state, &thread, "run.updated", run);
                 }
             }
-            "run.interrupt" => self.end_turn(state, &thread, Some(&command["runId"])),
+            "run.interrupt" => {
+                self.end_turn(state, &thread, Some(&command["runId"]));
+                self.begin_next(state, &thread);
+            }
             "runtime-request.respond" | "thread.user-input.dismiss" => {
                 let requests = &state.threads[&thread].requests;
                 let asked = requests.iter().find(|r| r["id"] == command["requestId"]);
@@ -595,6 +611,17 @@ impl Shared {
         };
         run["status"] = json!("interrupted");
         self.tell(state, thread, "run.updated", run);
+    }
+
+    /// The first turn that waits and is not held begins by itself.
+    fn begin_next(&self, state: &mut State, thread: &str) {
+        let held = &state.threads[thread];
+        let waits = |run: &&Value| run["status"] == "queued" && run["queueHeld"] != true;
+        let next = held.runs.iter().find(waits).cloned();
+        if let (None, Some(mut run)) = (held.under_way(), next) {
+            run["status"] = json!("starting");
+            self.tell(state, thread, "run.updated", run);
+        }
     }
 }
 

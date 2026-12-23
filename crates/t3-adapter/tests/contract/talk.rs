@@ -28,6 +28,10 @@ const SCRIPT: &str = include_str!("../support/scripted_claude.sh");
 /// pick for a thread. It keeps every word it gets, and must get none of the owner's.
 const OUTSIDE: &str = "outside";
 
+/// What the terminal says of a turn on the other instance: that one ran, or that it never began.
+const RAN_ELSEWHERE: &str = "a turn ran in its thread on another provider instance than its own";
+const STOPPED_EARLY: &str = "was stopped before it began: that instance got nothing";
+
 /// Any call, in T3 Code's own words.
 macro_rules! raw {
     ($name:ident, $tag:literal) => {
@@ -914,10 +918,7 @@ async fn a_turn_someone_begins_on_another_instance_is_stopped() {
         );
         let elsewhere = json!({ "modelSelection": outside() });
         talk.other_says(&thread, "lab-play:away", elsewhere).await;
-        server
-            .says("a turn ran in its thread on another provider instance than its own")
-            .await;
-        soon(async {
+        let began = soon(async {
             loop {
                 let raw = talk.raw_thread(&thread).await;
                 let back = raw["thread"]["modelSelection"] == talk.own();
@@ -927,19 +928,52 @@ async fn a_turn_someone_begins_on_another_instance_is_stopped() {
                     .to_owned();
                 if back && ["interrupted", "cancelled", "failed"].contains(&status.as_str()) {
                     println!("the turn on another instance: {status}");
-                    break;
+                    break !raw["runs"][1]["startedAt"].is_null();
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         })
         .await;
-        println!("that instance heard {} bytes", talk.outside_heard().len());
+        // Whether it began before it was stopped is T3 Code's to say, and what is told follows that.
+        println!("it began: {began}");
+        server
+            .says(if began { RAN_ELSEWHERE } else { STOPPED_EARLY })
+            .await;
+        assert!(began || !talk.outside_heard().contains("lab-play:away"));
         owner.write(BOT, "and you?").await;
         read.push(Said::whole("ok"));
         owner
             .until_reads(BOT, |now| whole(now) == whole(&read))
             .await;
         talk.outside_may_hear = true;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// A turn that waits for a folder to be made ready, as when a client asks for a worktree. It has no
+/// `startedAt`, and is stopped before it gets one.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_turn_that_never_began_gave_its_instance_nothing() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        let mut early = on_outside();
+        early["dispatchMode"] = json!({ "type": "defer_start" });
+        talk.other_says(&thread, "for another", early).await;
+        server.says(STOPPED_EARLY).await;
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["runs"][1]["status"], "interrupted");
+        assert_eq!(raw["runs"][1]["startedAt"], Value::Null);
+        owner.write(BOT, "and you?").await;
+        let both = [Said::whole("ok"), Said::whole("ok")];
+        owner.until_reads_just(BOT, &both).await;
+        assert!(!server.said().contains(RAN_ELSEWHERE), "{}", server.said());
+        // It sees too that the other instance heard nothing at all.
         talk.finish(server).await;
     })
     .await;
@@ -969,7 +1003,7 @@ async fn a_turn_elsewhere_while_the_server_was_off_is_told() {
 
         let server = talk.server().await;
         let mut owner = Owner::open(server.addr()).await;
-        let line = "a turn ran in its thread on another provider instance than its own";
+        let line = RAN_ELSEWHERE;
         server.says_times(line, 2).await;
         let said = server.said();
         assert_eq!(said.matches("It ended before").count(), 1, "{said}");
@@ -998,8 +1032,8 @@ async fn a_turn_elsewhere_while_the_server_was_off_is_told() {
     .await;
 }
 
-/// The owner's message waits in T3 Code behind a turn elsewhere. That turn is stopped, and the
-/// message is answered without another.
+/// The owner's message waits in T3 Code behind a turn elsewhere and another that waits for the same
+/// place. The first is stopped, the second never begins, and the message is answered without another.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_message_behind_a_turn_elsewhere_is_answered() {
@@ -1015,6 +1049,7 @@ async fn a_message_behind_a_turn_elsewhere_is_answered() {
         talk.other_says(&thread, "lab-play:away", on_outside())
             .await;
         talk.until_run(&thread, 1, "running").await;
+        talk.other_says(&thread, "for another", on_outside()).await;
         talk.other_says(&thread, "and you?", talk.on_own()).await;
         let server = talk.server().await;
         let mut owner = Owner::open(server.addr()).await;
@@ -1022,6 +1057,9 @@ async fn a_message_behind_a_turn_elsewhere_is_answered() {
         owner.until_reads_just(BOT, &both).await;
         let raw = talk.raw_thread(&thread).await;
         assert_eq!(raw["runs"][1]["status"], "interrupted");
+        assert_eq!(raw["runs"][2]["status"], "cancelled");
+        assert_eq!(raw["runs"][2]["startedAt"], Value::Null);
+        assert!(!talk.outside_heard().contains("for another"));
         assert_eq!(raw["thread"]["modelSelection"], talk.own());
         assert!(!server.said().contains("T3 Code holds a message"));
         talk.outside_may_hear = true;

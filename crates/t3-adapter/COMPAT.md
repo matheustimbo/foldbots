@@ -512,8 +512,9 @@ Claude Code (`talk` in `tests/contract.rs`).
 - A command id belongs to the thread it was first used in. In that thread the same id is answered with
   the first receipt and does nothing. For another it is refused with `Command … was already handled for
   thread … and cannot be replayed for ….`, also once the first thread was deleted. The connector makes
-  the id of a message from the owner's message, so that answer means that the bot got the message in a
-  thread that is gone. It tells the owner so and goes on with the next message.
+  the id of a message from the owner's message, so that answer means that T3 Code took the message in
+  a thread that is gone. Whether the bot ever got it, or it only waited there, the answer does not say.
+  The connector tells the owner so and goes on with the next message.
   (`a_command_id_is_of_the_thread_it_was_used_in`,
   `a_message_t3_code_took_in_a_deleted_thread_stops_no_other`)
 
@@ -527,12 +528,20 @@ Claude Code (`talk` in `tests/contract.rs`).
 | A turn that waits | refused: `Run … is not interruptible.` | stays, with `queueHeld: true` | ends as `cancelled`, without a `startedAt` |
 | A turn that is over, with something in the background, and no other began since | what is in the background ends | the same (read in the source) | not for this |
 | A turn that is over, with nothing there | refused, as above | taken, and does nothing (read in the source) | not for this |
+| A turn that has no `startedAt` yet | ends as `interrupted`, still without one | not checked | not for this |
 | Messages that wait behind it | go on by themselves | are held until the owner writes another | go on |
 
 The connector ends every turn with `run.interrupt`, the bot's own too, and takes a waiting one back
 with `queued-run.cancel`. A `thread.stop` would also end a turn that began between the look and the
 command, and hold a message of the owner's. It is sent only for a turn that comes without an id, which
 0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
+
+An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
+another instance before it interrupts one.
+
+T3 Code writes `startedAt` with the status `running`, before it gives the turn to the provider, and
+gives it nothing when the turn is no longer `starting` by then (read in the source). A turn that ended
+without one gave its instance nothing. (`a_turn_that_never_began_gave_its_instance_nothing`)
 
 A refusal is for ever under its id, so each later try goes under the next of the chain.
 
@@ -559,8 +568,10 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   be out and something done. **While the connector is off, or has no connection, nothing stops it**: the
   turn can run to its end, and others after it. Nothing in this program closes that. At the next
   connection it tells of each on the terminal, stops what the last one left in the background, and puts
-  the thread back. The app shows none of what was said there, since the contract has no author for it but
-  the bot. (`a_turn_someone_begins_on_another_instance_is_stopped`,
+  the thread back. **If the thread was deleted meanwhile, only the deletion is told**, and not that a
+  turn ran outside the confinement: no turn of a deleted thread can be read. The app shows none of what
+  was said there, since the contract has no author for it but the bot.
+  (`a_turn_someone_begins_on_another_instance_is_stopped`,
   `a_turn_elsewhere_while_the_server_was_off_is_told`, `a_message_behind_a_turn_elsewhere_is_answered`)
 - **What a client asks for by name**: a new title, a commit message, a branch name, a review guide,
   a fork. The connector asks for none, and nothing begins them by itself.

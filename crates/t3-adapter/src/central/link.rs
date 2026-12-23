@@ -438,7 +438,7 @@ impl Link {
         let id = ids::command(Does::Send, &message.0);
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
-            // The bot got it there, and must not get it again.
+            // T3 Code took it there, and must not get it again. The bot may have had no turn for it.
             Err(Trouble::Elsewhere(_)) => {
                 let line = "T3 Code took a message you wrote in the thread that was then deleted, \
                             and does not take it again. If the app shows no answer to it, the answer \
