@@ -134,7 +134,7 @@ const HIDING: [RangeInclusive<char>; 6] = [
 
 /// No control character but a line feed, since a terminal could obey one, and none of [`HIDING`]. It is
 /// not all that shows nothing: U+200D, which joins emoji, is taken, and so are rarer ones such as U+2060.
-fn is_plain(text: &str) -> bool {
+pub(crate) fn is_plain(text: &str) -> bool {
     let bad = |c: char| (c.is_control() && c != '\n') || HIDING.iter().any(|r| r.contains(&c));
     !text.chars().any(bad)
 }

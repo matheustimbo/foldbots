@@ -174,7 +174,7 @@ pub(crate) mod tests {
     use client_contract::MessageId;
     use std::collections::BTreeMap;
     use std::sync::RwLock;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use tokio::sync::mpsc;
 
     fn bot() -> BotId {
@@ -195,6 +195,7 @@ pub(crate) mod tests {
             welcomed: AtomicUsize::new(0),
             address: None,
             roll: Arc::default(),
+            updating: AtomicBool::new(false),
             served: RwLock::new(BTreeMap::from([(
                 bot(),
                 Served::new(vec![], &Limits::default()),

@@ -14,6 +14,7 @@
 mod support;
 
 use central::engine::{Ended, Refused, Report};
+use central::updater::OrderAnswer;
 use central::{Limits, SERVED_VERSION, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
@@ -24,6 +25,7 @@ use support::client::*;
 use support::computer::Tower;
 use support::device::{Machine, key_of, paired};
 use support::held::Held;
+use support::updater::{Desk, offer};
 use support::*;
 use tokio_tungstenite::tungstenite::Message as Ws;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
@@ -68,6 +70,10 @@ fn names(key: &str) -> Option<&'static str> {
         "spaceId" => "space",
         "approvalToken" => "token",
         "since" => "since",
+        "runId" => "run",
+        "offerId" => "offer",
+        "noticeId" => "notice",
+        "versionId" | "version" => "version",
         "seq" | "position" => "seq",
         _ => return None,
     })
@@ -200,6 +206,8 @@ impl Names {
     /// Compares a recorded value with the service's, and lists the places where they differ with
     /// what the service has there: null where it has nothing.
     fn compare(&mut self, at: &str, recorded: &Value, actual: &Value, differ: &mut Differences) {
+        // The test plays the updates by the recorded clock, so their times are the recorded ones.
+        let by_the_clock = at.contains("/update");
         match (recorded, actual) {
             (Value::Object(r), Value::Object(a)) => {
                 let keys: BTreeSet<&String> = r.keys().chain(a.keys()).collect();
@@ -209,10 +217,13 @@ impl Names {
                     let same = match (r, a) {
                         // When something happened: each service has its own clock, and the
                         // contract's decoder checked the shape.
-                        (Some(_), Some(_)) if ["at", "sentAt", "openedAt"].contains(&&**key) => {
+                        (Some(_), Some(_))
+                            if !by_the_clock && ["at", "sentAt", "openedAt"].contains(&&**key) =>
+                        {
                             true
                         }
                         (Some(Value::String(r)), Some(Value::String(a))) => match names(key) {
+                            Some("since") if by_the_clock && r != a => false,
                             Some(kind) => self.is(kind, r, a),
                             None => r == a,
                         },
@@ -275,6 +286,12 @@ struct Run {
     steps: Vec<Value>,
     differ: Differences,
     lost: Vec<String>,
+    /// The updater the service asks.
+    desk: Option<Desk>,
+    /// The other devices of a run of updates, by their names.
+    others: BTreeMap<&'static str, Client>,
+    /// The place of the step in the recording.
+    at: usize,
     /// The devices of `device_chain`, by their keys. The first is the client's own.
     devices: BTreeMap<&'static str, Machine>,
 }
@@ -419,6 +436,274 @@ impl Run {
         at(0);
     }
 
+    fn desk(&self) -> &Desk {
+        self.desk.as_ref().expect("an updater")
+    }
+
+    /// It is this time of the day of the recorded updates.
+    fn clock(&self, time: &str) {
+        self.world
+            .now
+            .store(millis_at(time), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// It is half a minute before.
+    fn clock_before(&self, time: &str) {
+        let at = millis_at(time) - 30_000;
+        self.world
+            .now
+            .store(at, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn other(&mut self, name: &str) -> &mut Client {
+        self.others.get_mut(name).expect("connected")
+    }
+
+    async fn come(&mut self, name: &'static str) {
+        let client = self.world.client(name).await;
+        self.others.insert(name, client);
+    }
+
+    /// Another device looks half a minute before `at`, when the updater finds this.
+    async fn looks(&mut self, name: &str, at: &str, found: central::updater::Offer) {
+        self.clock_before(at);
+        let looked = self.other(name).ask(Command::LookForUpdate).await;
+        assert_eq!(looked, ACCEPTED);
+        self.clock(at);
+        self.desk().found(Some(found));
+        self.other(name)
+            .until(|update| update.phase == UpdatePhase::Idle)
+            .await;
+    }
+
+    /// Another device starts the offer there is.
+    async fn starts(&mut self, name: &str) {
+        let offer = self.other(name).update().await.offer.expect("an offer");
+        let start = Command::StartUpdate(StartUpdate {
+            offer_id: offer.offer_id,
+        });
+        assert_eq!(self.other(name).ask(start).await, ACCEPTED);
+    }
+
+    /// Another device leaves the update that is under way, half a minute before the updater says at `at` that
+    /// it did.
+    async fn leaves(&mut self, name: &str, at: &str) {
+        self.clock_before(at);
+        let run = self.other(name).update().await.run.expect("an update");
+        let leave = envelope(Command::LeaveUpdate(LeaveUpdate { run_id: run.run_id }));
+        let given = self.desk().orders().len();
+        self.desk().is_quick(false);
+        self.other(name).send(&leave).await;
+        self.desk().until_ordered(given + 1).await;
+        self.desk().at(millis_at(at)).reads();
+        self.desk().is_quick(true);
+        let left = self.other(name).reply_to(&leave.command_id).await;
+        assert_eq!(left, ACCEPTED);
+    }
+
+    /// The updater goes on to a phase, and the service hears it.
+    async fn reaches(&mut self, name: &str, phase: UpdatePhase) {
+        self.desk().goes(phase.clone());
+        self.other(name).until(|update| update.phase == phase).await;
+    }
+
+    /// The time before a run of updates: what the first state it reads tells of.
+    async fn updates_begin(&mut self) {
+        self.world.stop().await;
+        device::authorise(&self.world.path(), &["tablet"]);
+        let sql = rusqlite::Connection::open(self.world.path()).expect("the store");
+        for (device, name) in [
+            ("client_web", "Chrome on Linux"),
+            ("client_phone", "Chrome on Android"),
+            ("client_tablet", "Safari on iPad"),
+        ] {
+            sql.execute(
+                "UPDATE devices SET name = ?2 WHERE client_id = ?1",
+                [device, name],
+            )
+            .expect("named");
+        }
+        drop(sql);
+        self.clock("14:00");
+        self.desk().idles();
+        self.world.start().await;
+        for name in ["web", "phone", "tablet"] {
+            self.come(name).await;
+        }
+        let name = self.name.clone();
+        match name.as_str() {
+            "update_changes_while_away" => {
+                self.desk().says(|state| state.offer = None);
+                let phone = self.other("phone");
+                phone.until(|update| update.offer.is_none()).await;
+                self.activity(bento(), BotActivity::Working).await;
+            }
+            "update_goes_back" => {
+                let mut twice = offer("28");
+                twice.failures = 2;
+                self.looks("phone", "14:01", twice).await;
+                self.clock("14:02");
+                self.starts("web").await;
+                self.clock("14:05");
+                self.reaches("web", UpdatePhase::Building).await;
+            }
+            "update_at_the_computer" => {
+                self.looks("phone", "14:01", offer("28")).await;
+                self.clock("14:02");
+                self.reaches("phone", UpdatePhase::Fetching).await;
+                self.clock("14:05");
+                self.reaches("phone", UpdatePhase::Building).await;
+            }
+            _ => self.looks("phone", "14:01", offer("28")).await,
+        }
+        self.others.remove("web");
+    }
+
+    /// Makes happen what the recording of an update has happen before this step.
+    async fn before_of_an_update(&mut self, step: &str) {
+        let name = self.name.clone();
+        match (name.as_str(), step) {
+            ("update_at_the_computer", "send leave-1") => {
+                self.clock("14:06");
+                self.desk().is_quick(false);
+            }
+            // The updater says in one write that it left, by a clock of its own.
+            ("update_at_the_computer", "receive 1801") => {
+                self.desk().until_ordered(2).await;
+                self.desk().at(millis_at("14:07")).reads();
+                self.desk().is_quick(true);
+            }
+            ("update_at_the_computer", "send look-1") => self.clock("14:20"),
+            ("update_at_the_computer", "receive 1804") => {
+                self.clock("14:21");
+                let mut elsewhere = offer("29");
+                elsewhere.needs_computer = Some(NeedsComputer::HistoryChanged);
+                self.desk().found(Some(elsewhere));
+            }
+
+            ("update_changes_while_away", "send look-1") => {
+                self.clock("14:00");
+                self.world.pass(Duration::from_secs(40));
+            }
+            ("update_changes_while_away", "receive 1302") => {
+                self.clock("14:01");
+                self.desk().found(Some(offer("28")));
+            }
+            ("update_changes_while_away", "send start-1") => self.clock("14:02"),
+            ("update_changes_while_away", "receive 1304") => {
+                self.clock("14:05");
+                self.desk().goes(UpdatePhase::Building);
+            }
+            ("update_changes_while_away", "receive 1305") => {
+                self.clock("14:10");
+                self.desk().goes(UpdatePhase::Changing);
+            }
+            ("update_changes_while_away", "connect") if self.held.position.is_some() => {
+                self.world.stop().await;
+                self.clock("14:12");
+                self.desk().updated();
+                self.world.start().await;
+                self.activity(bento(), BotActivity::Idle).await;
+            }
+
+            ("update_fails_and_nothing_changed", "send start-1")
+                if self.held.commands.len() == 2 =>
+            {
+                self.clock("14:02");
+            }
+            ("update_fails_and_nothing_changed", "connect") if self.held.position.is_some() => {
+                self.clock("14:05");
+                self.reaches("phone", UpdatePhase::Building).await;
+            }
+            ("update_fails_and_nothing_changed", "receive 1403") => {
+                self.clock("14:20");
+                self.desk().fails(UpdateProblem::CannotBuild);
+            }
+            ("update_fails_and_nothing_changed", "send start-2") => self.clock("14:21"),
+            ("update_fails_and_nothing_changed", "send leave-1") => {
+                self.clock("14:22");
+                self.desk().is_quick(false);
+            }
+            // It takes the order, and needs a minute to end what it does.
+            ("update_fails_and_nothing_changed", "receive 1405") => {
+                let given = self.desk().orders().len();
+                self.desk().until_ordered(given.max(4)).await;
+                self.desk().answers(OrderAnswer::Taken);
+            }
+            ("update_fails_and_nothing_changed", "receive 1406") => {
+                self.clock("14:23");
+                self.desk().idles();
+                self.desk().is_quick(true);
+            }
+            ("update_fails_and_nothing_changed", "send start-3") => self.clock("14:24"),
+
+            ("update_goes_back", "send leave-1") => {
+                self.clock("14:10");
+                self.desk().is_quick(false);
+            }
+            ("update_goes_back", "receive 1501") => {
+                self.desk().until_ordered(3).await;
+                self.desk().goes(UpdatePhase::Changing);
+                self.desk().reads();
+                self.desk().is_quick(true);
+            }
+            ("update_goes_back", "connect") if self.held.position.is_some() => {
+                self.world.stop().await;
+                self.clock("14:14");
+                self.desk().goes_back();
+                self.world.start().await;
+                // Something happens while the client is away.
+                self.activity(bento(), BotActivity::Working).await;
+                self.activity(bento(), BotActivity::Idle).await;
+                self.come("tablet").await;
+            }
+            ("update_goes_back", "receive 1504") => {
+                self.looks("tablet", "14:30", offer("29")).await;
+                self.lose("updateChanged").await;
+                self.lose("updateChanged").await;
+                self.clock("14:31");
+                self.starts("tablet").await;
+            }
+            ("update_goes_back", "receive 1505") => {
+                self.leaves("tablet", "14:32").await;
+                self.lose("updateChanged").await;
+            }
+
+            ("update_offer_gone", "send start-1") => {
+                self.clock("14:03");
+                self.desk().found(Some(offer("29")));
+            }
+            ("update_offer_gone", "send start-2") => self.clock("14:04"),
+
+            ("update_two_devices", "send start-1") => {
+                self.clock("14:02");
+                self.starts("phone").await;
+            }
+            ("update_two_devices", "receive 1603") => {
+                self.leaves("phone", "14:04").await;
+                self.lose("updateChanged").await;
+            }
+            ("update_two_devices", "send start-2") => self.clock("14:05"),
+            ("update_two_devices", "receive 1605") => {
+                self.leaves("tablet", "14:07").await;
+                self.lose("updateChanged").await;
+            }
+            ("update_two_devices", "receive 1606") => {
+                self.clock("14:08");
+                self.starts("phone").await;
+            }
+            ("update_two_devices", "receive 1607") => {
+                self.clock("14:09");
+                self.desk().fails(UpdateProblem::NetworkLost);
+            }
+            ("update_two_devices", "receive 1608") => {
+                self.clock("14:10");
+                self.starts("tablet").await;
+            }
+            _ => {}
+        }
+    }
+
     async fn activity(&self, bot: BotId, activity: BotActivity) {
         let report = Report::Activity(activity);
         let reports = self.world.reports();
@@ -428,6 +713,10 @@ impl Run {
     /// Makes happen in the space what the recording has happen before this step.
     async fn before(&mut self, step: &str) -> Arrives {
         let name = self.name.clone();
+        if is_of_updates(&name) {
+            self.before_of_an_update(step).await;
+            return Arrives::Sent;
+        }
         match (name.as_str(), step) {
             ("reconnect_mid_stream", "send page-1") => {
                 self.world.wrote("m_2", 0, "Running").await;
@@ -731,6 +1020,17 @@ impl Run {
                 self.steps.push(step.clone());
             }
             "receive" => self.receive(envelope, &label).await,
+            "holds" => {
+                let mut expected = self.names.translate(&step["state"]);
+                for (at, member, here) in known(&self.name).holds {
+                    if at == self.at {
+                        *expected.pointer_mut(member).expect("the member") = here;
+                    }
+                }
+                let held = self.held.recorded_update();
+                let at = format!("{}: step {}", self.name, self.at);
+                assert_eq!(json!({ "update": held }), expected, "{at}");
+            }
             other => panic!("no such step: {other}"),
         }
     }
@@ -745,8 +1045,13 @@ impl Run {
             Arrives::Sent => {
                 let actual = self.sent(&recorded).await;
                 let mut wire = serde_json::to_value(&actual).expect("json");
-                if self.name != "bot_made_again" {
-                    as_before_version_five(&mut wire);
+                if !is_of_updates(&self.name) {
+                    if self.desk.is_some() {
+                        as_before_version_six(&mut wire);
+                    }
+                    if self.name != "bot_made_again" {
+                        as_before_version_five(&mut wire);
+                    }
                 }
                 let mut differ = vec![];
                 self.names.compare(&name, envelope, &wire, &mut differ);
@@ -767,6 +1072,30 @@ impl Run {
             self.events.insert(name, actual);
         }
     }
+}
+
+fn is_of_updates(sequence: &str) -> bool {
+    sequence.starts_with("update_")
+}
+
+/// The milliseconds of a time of the day of the recorded updates.
+fn millis_at(time: &str) -> i64 {
+    let (hours, minutes) = time.split_once(':').expect("a time");
+    let number = |digits: &str| digits.parse::<i64>().expect("a number");
+    let seven_days_before = 7 * 24 * 60 + number(hours) * 60 + number(minutes) - (7 * 60 + 45);
+    START + seven_days_before * 60_000
+}
+
+/// Takes out what a service with an updater adds to a frame of the older recordings.
+fn as_before_version_six(frame: &mut Value) {
+    if frame["reply"]["type"] != "stateRead" {
+        return;
+    }
+    let state = frame["reply"].as_object_mut().expect("a state");
+    let update = state.remove("update").expect("the updates");
+    assert_eq!(update["phase"], "idle");
+    let abilities = state["abilities"].as_array_mut().expect("a list");
+    assert_eq!(abilities.pop(), Some(json!("updates")));
 }
 
 /// Takes out what version 5 adds to a frame, which the older recordings do not have, and checks that it is
@@ -817,6 +1146,8 @@ struct Known {
     lost: &'static [&'static str],
     /// Members of the final state that differ, as JSON pointers with the value they have here.
     ends: Vec<(&'static str, Value)>,
+    /// Members of the state on the way that differ: the step, the member, and the value here.
+    holds: Vec<(usize, &'static str, Value)>,
 }
 
 fn known(sequence: &str) -> Known {
@@ -840,6 +1171,7 @@ fn known(sequence: &str) -> Known {
             // the others are told that it is back.
             lost: &["unreadChanged", "devicesChanged"],
             ends: vec![],
+            holds: vec![],
         },
         "lost_piece" => Known {
             differs: vec![],
@@ -850,11 +1182,13 @@ fn known(sequence: &str) -> Known {
                 "unreadChanged",
             ],
             ends: vec![],
+            holds: vec![],
         },
         "approve_with_token" => Known {
             differs: vec![],
             lost: &[],
             ends: vec![],
+            holds: vec![],
         },
         // The recorded pages hold two messages, then one. This service's pages here hold one.
         "older_page_after_state" => Known {
@@ -869,6 +1203,7 @@ fn known(sequence: &str) -> Known {
             ],
             lost: &[],
             ends: vec![],
+            holds: vec![],
         },
         "failed_message" => {
             let long = a_message("m_long", Some("bot_lola"), &"x".repeat(bounds::PREVIEW_MAX));
@@ -894,6 +1229,7 @@ fn known(sequence: &str) -> Known {
                     "botActivityChanged",
                 ],
                 ends: vec![],
+                holds: vec![],
             }
         }
         // The recorded old request ended under version 2, which kept neither.
@@ -918,6 +1254,7 @@ fn known(sequence: &str) -> Known {
                     json!({ "after": "m_1" }),
                 ),
             ],
+            holds: vec![],
         },
         // The recorded service removes bots too. Its bot has a role that no command gave it, and lacks the
         // job that one did.
@@ -932,13 +1269,53 @@ fn known(sequence: &str) -> Known {
             ],
             lost: &[],
             ends: vec![],
+            holds: vec![],
         },
         "device_chain" | "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
             ends: vec![],
+            holds: vec![],
         },
+        updates if is_of_updates(updates) => known_of_updates(updates),
         other => panic!("{other}: a new sequence, which this test must learn to play"),
+    }
+}
+
+fn known_of_updates(sequence: &str) -> Known {
+    let mut differs = vec![
+        // The bot of this space was declared in the file, and the service has no computer to ask.
+        ("state-1/reply/bots/0/madeInFile", json!(true)),
+        ("state-1/reply/computer", Value::Null),
+    ];
+    if matches!(
+        sequence,
+        "update_changes_while_away" | "update_fails_and_nothing_changed" | "update_goes_back"
+    ) {
+        differs.extend([
+            ("state-2/reply/bots/0/madeInFile", json!(true)),
+            ("state-2/reply/computer", Value::Null),
+        ]);
+    }
+    if sequence == "update_goes_back" {
+        // The contract says of `look` that it is one since the service started. This one started again.
+        differs.push(("state-2/reply/update/look", Value::Null));
+    }
+    let (lost, holds): (&[&str], _) = match sequence {
+        // How the tablet came to the offer it starts, and that it leaves it before it left.
+        "update_goes_back" => (
+            &["updateChanged"; 3],
+            vec![(16, "/update/look", Value::Null)],
+        ),
+        // Each device leaves its update before it left.
+        "update_two_devices" => (&["updateChanged"; 2], vec![]),
+        _ => (&[], vec![]),
+    };
+    Known {
+        differs,
+        lost,
+        ends: vec![],
+        holds,
     }
 }
 
@@ -962,6 +1339,9 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
         ..a_message("m_1", None, "Can you fix the HEIC test?")
     };
     let mut history = vec![asked];
+    if is_of_updates(sequence) {
+        history.clear();
+    }
     if sequence == "older_page_after_state" {
         let earlier = |id, text| a_message(id, Some("bot_bento"), text);
         history.splice(
@@ -991,8 +1371,8 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
         channel_id: ch("ch_bento"),
         name: None,
         bots: vec![bento()],
+        read_up_to: history.last().map(|last| last.message_id.clone()),
         history,
-        read_up_to: Some(MessageId("m_1".into())),
     }];
     if fills {
         channels.push(SeedChannel {
@@ -1016,7 +1396,10 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
 
 /// Plays a recorded sequence, checks every frame and the final state, and returns the steps as
 /// they went with the state they led to.
-async fn play(path: &Path) -> (Value, Value) {
+///
+/// With an updater, the service says of the older recordings what it says without one, and of the updates
+/// besides.
+async fn play(path: &Path, has_updater: bool) -> (Value, Value) {
     let name = stem(path);
     let recorded = read_json(path);
     assert_eq!(recorded["contractVersion"], CONTRACT_VERSION);
@@ -1046,6 +1429,17 @@ async fn play(path: &Path) -> (Value, Value) {
         }
         _ => World::with(seed, limits, timing).await,
     };
+    let mut world = world;
+    let desk = has_updater.then(|| Desk::new(&world.now));
+    if has_updater {
+        world.stop().await;
+        world.desk.clone_from(&desk);
+        world.timing.updater_heard = support::updater::HEARD;
+        world.start().await;
+    }
+    if is_of_updates(&name) {
+        world.timing = updating();
+    }
     let mut run = Run {
         name: name.clone(),
         world,
@@ -1058,12 +1452,24 @@ async fn play(path: &Path) -> (Value, Value) {
         steps: vec![],
         differ: vec![],
         lost: vec![],
+        desk,
+        others: BTreeMap::new(),
+        at: 0,
         devices: BTreeMap::new(),
     };
+    if is_of_updates(&name) {
+        run.updates_begin().await;
+    }
     if name == "device_chain" {
         run.chain_begins().await;
     }
-    for step in recorded["steps"].as_array().expect("steps") {
+    for (at, step) in recorded["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .enumerate()
+    {
+        run.at = at;
         run.step(step).await;
     }
     let known = known(&name);
@@ -1084,6 +1490,7 @@ async fn play(path: &Path) -> (Value, Value) {
         .filter(|step| step["envelope"]["command"]["type"] == "hello")
         .count();
     let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
+    let hellos = if has_updater { 0 } else { hellos };
     assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
     // The recorded service has an outside address, which this one does not have yet.
     let (outside, others): (Differences, Differences) = others
@@ -1127,7 +1534,8 @@ async fn play(path: &Path) -> (Value, Value) {
     assert_eq!(devices.len(), told, "{name}: lists of devices");
     for (place, here) in &devices {
         let listed = here.as_array().expect("a list").len();
-        assert_eq!(listed, GUESTS.len(), "{name}: {place}");
+        let tablet = usize::from(is_of_updates(&name));
+        assert_eq!(listed, GUESTS.len() + tablet, "{name}: {place}");
     }
     assert_eq!(others, differs, "{name}: other differences");
     assert_eq!(run.lost, known.lost, "{name}: other events");
@@ -1144,7 +1552,7 @@ async fn play(path: &Path) -> (Value, Value) {
         }
     }
     let mut expected = run.names.translate(&expected);
-    if name != "bot_made_again" {
+    if name != "bot_made_again" && !is_of_updates(&name) {
         // The older recordings are of a service that told of no removed bot.
         assert_eq!(expected["removedBots"].take(), Value::Null, "{name}");
         expected["removedBots"] = json!([]);
@@ -1160,24 +1568,21 @@ async fn play(path: &Path) -> (Value, Value) {
             expected[of][id] = theirs[of][id].clone();
         }
     }
+    if has_updater && !is_of_updates(&name) {
+        assert_eq!(expected["update"].take(), Value::Null, "{name}");
+        expected["update"] = run.held.recorded_update();
+    }
     let ended = run.held.recorded();
     assert_eq!(ended, expected, "{name}: the client ends elsewhere");
     (json!(run.steps), ended)
 }
 
-/// Runs of a service that removes bots, or moves one to another folder, or updates itself, which this one
-/// does not do yet: it answers those commands with `notOffered`, and those of an update with `unknownCommand`.
-/// The slices that do play them, and empty the list.
-const NOT_SERVED: [&str; 9] = [
+/// Runs of a service that removes bots, or moves one to another folder, which this one does not do yet: it
+/// answers those commands with `notOffered`. The slices that do play them, and empty the list.
+const NOT_SERVED: [&str; 3] = [
     "bot_removed_while_read",
     "notice_seen_late",
     "notices_of_removed_bots",
-    "update_at_the_computer",
-    "update_changes_while_away",
-    "update_fails_and_nothing_changed",
-    "update_goes_back",
-    "update_offer_gone",
-    "update_two_devices",
 ];
 
 /// The recorded sequences this service can play.
@@ -1189,14 +1594,28 @@ fn sequences() -> Vec<PathBuf> {
     played
 }
 
+/// Plays them side by side: each has a service of its own, and mostly waits for the disk.
+async fn play_all(paths: &[PathBuf], has_updater: impl Fn(&Path) -> bool) {
+    let played = paths.iter().map(|path| play(path, has_updater(path)));
+    futures_util::future::join_all(played).await;
+}
+
 #[tokio::test]
 async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
     let sequences = sequences();
-    for path in &sequences {
-        play(path).await;
-    }
+    play_all(&sequences, |path| is_of_updates(&stem(path))).await;
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 10);
+    assert_eq!(sequences.len(), 16);
+}
+
+/// What a client of the versions before is told is the same with an updater, but for what it does not know:
+/// the ability, and the member of the state.
+#[tokio::test]
+async fn the_older_sequences_go_the_same_on_a_service_with_an_updater() {
+    let mut older = sequences();
+    older.retain(|path| !is_of_updates(&stem(path)));
+    play_all(&older, |_| true).await;
+    assert_eq!(older.len(), 10);
 }
 
 /// The same frames, to the contract's own TypeScript client.
@@ -1204,7 +1623,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
 #[ignore = "needs Node: run it with `mise run central`"]
 async fn the_contracts_own_client_ends_in_the_same_state() {
     for path in sequences() {
-        let (steps, ended) = play(&path).await;
+        let (steps, ended) = play(&path, is_of_updates(&stem(&path))).await;
         let dir = tempfile::tempdir().expect("a scratch folder");
         let file = dir.path().join("steps.json");
         std::fs::write(&file, steps.to_string()).expect("written");

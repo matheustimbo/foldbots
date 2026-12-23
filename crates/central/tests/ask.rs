@@ -869,7 +869,7 @@ async fn a_service_refused_its_control_socket_leaves_an_older_store_at_its_versi
     assert!(service.addr.is_some());
     service.signal(Signal::TERM);
     soon(service.child.wait()).await.expect("ended");
-    assert_eq!(version(), 7);
+    assert_eq!(version(), 8);
 }
 
 /// Every refusal that comes once the socket is there takes it away, but for one of another service.
@@ -1252,7 +1252,7 @@ async fn the_link_of_the_command_opens_on_a_phone_and_on_this_computer() {
 }
 
 /// What `docs/install.md` tells the owner to write is what the service takes, with the line of the second part
-/// and without it. With that line in another place the service says what the page says it does.
+/// or that of the update button, and without them. With the first of the two in another place the service says what the page says it does.
 #[tokio::test]
 async fn the_settings_of_the_install_page_start_the_service() {
     let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/install.md");
@@ -1262,7 +1262,7 @@ async fn the_settings_of_the_install_page_start_the_service() {
         .skip(1)
         .map(|after| after.split("```").next().expect("its end"))
         .collect();
-    let [settings, line, with_line] = blocks[..] else {
+    let [settings, line, with_line, update] = blocks[..] else {
         panic!("{} blocks", blocks.len());
     };
     let first = settings.replacen("{\n", &format!("{{\n{line}"), 1);
@@ -1288,7 +1288,8 @@ async fn the_settings_of_the_install_page_start_the_service() {
         assert!(!ok && said.contains(&format!("{why} at line ")), "{said}");
         assert!(page.contains(&format!("`` {why} ``")) || page.contains(&format!("`{why}`")));
     }
-    for (settings, has_address) in [(settings, false), (with_line, true)] {
+    let with_update = settings.replacen("{\n", &format!("{{\n{update}"), 1);
+    for (settings, has_address) in [(settings, false), (with_line, true), (&with_update, false)] {
         let install = laid(settings);
         let service = install.start(&[]).await;
         assert_eq!(get(service.addr(), "/").await.status, 200);

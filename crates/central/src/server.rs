@@ -20,6 +20,7 @@ use crate::places::{Place, Places};
 use crate::roll::Authorised;
 use crate::space::digest;
 use crate::store::{Store, StoreError};
+use crate::updater::Updater;
 use crate::web::Web;
 use client_contract::bounds::FRAME_BYTES_MAX;
 use client_contract::{
@@ -72,6 +73,9 @@ pub struct Options {
     pub bots: Option<Bots>,
     /// The computer the bots work on, for the owner to make one from the app.
     pub computer: Arc<dyn Computer>,
+    /// What brings a newer version when a device asks for it. Without one no client hears of version 6 of the
+    /// contract, and of nothing it added.
+    pub updater: Option<Box<dyn Updater>>,
     pub limits: Limits,
     pub timing: Timing,
     /// Called on the core's thread at each step of each unit of work, for tests of crashes.
@@ -86,6 +90,7 @@ impl Options {
             address: None,
             bots: None,
             computer: Arc::new(OutOfReach),
+            updater: None,
             limits: Limits::default(),
             timing: Timing::default(),
             on_step: None,
@@ -159,6 +164,7 @@ pub(crate) async fn serve_on<E: Engine>(
         address,
         bots,
         computer,
+        updater,
         limits,
         timing,
         on_step,
@@ -167,12 +173,13 @@ pub(crate) async fn serve_on<E: Engine>(
         return Err(ServeError::NotLoopback(listen));
     }
     let clock = store.clock.clone();
+    let has_updater = updater.is_some();
     let (errands, asked) = mpsc::unbounded_channel();
     let (joined, mut joins) = mpsc::unbounded_channel();
     let core = Core::start(
         store,
         bots.as_ref(),
-        abilities(&*computer),
+        (abilities(&*computer), updater),
         address,
         (limits, timing),
         Around { errands, joined },
@@ -233,6 +240,18 @@ pub(crate) async fn serve_on<E: Engine>(
             }
         }
     });
+    if has_updater {
+        let hearing = shared.clone();
+        around.spawn(async move {
+            loop {
+                sleep(hearing.timing.updater_heard).await;
+                let is_due = hearing.updating.load(Ordering::Relaxed);
+                if is_due && hearing.queue.push(Lane::House, Job::Updater(None)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
     let door = Arc::new(Door {
         connections: Arc::new(Semaphore::new(shared.limits.connections)),
         refusals: Arc::new(Semaphore::new(shared.limits.refusals)),
@@ -292,6 +311,7 @@ impl Central {
     /// reports already queued; the commands still queued are dropped, so a full queue does not
     /// hold the stop up, and their clients send them again to the next run.
     pub async fn stop(mut self) {
+        self.hear_updater().await;
         self.stop.send_replace(true);
         (&mut self.listening).await.ok();
         for beside in &mut self.beside {
@@ -302,6 +322,26 @@ impl Central {
         tokio::task::spawn_blocking(move || self.core.join().ok())
             .await
             .ok();
+    }
+
+    /// Hears the updater once more while an update is under way: it may be what stops the service, and then the
+    /// clients are told that the version changes before their connections end.
+    async fn hear_updater(&self) {
+        if !self.shared.updating.load(Ordering::Relaxed) {
+            return;
+        }
+        let (heard, is_heard) = oneshot::channel();
+        if self
+            .shared
+            .queue
+            .push(Lane::House, Job::Updater(Some(heard)))
+            .is_ok()
+        {
+            // A stop does not wait for a core that is held up.
+            tokio::time::timeout(self.shared.timing.updater_heard, is_heard)
+                .await
+                .ok();
+        }
     }
 }
 

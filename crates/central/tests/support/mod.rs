@@ -9,6 +9,7 @@ pub mod held;
 pub mod http;
 pub mod process;
 pub mod proxy;
+pub mod updater;
 
 use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
 use central::{
@@ -232,6 +233,10 @@ pub struct World {
     pub address: Option<Address>,
     /// The bots of the configuration, read at each start.
     pub bots: Option<Bots>,
+    /// The updater it asks, at each start. Without one it has none, as a configuration without the section.
+    pub desk: Option<updater::Desk>,
+    /// The folder of the two files, in place of the desk.
+    pub update_folder: Option<PathBuf>,
     /// The computer it asks, at each start. Without one it has none, as the program has.
     pub tower: Option<Tower>,
     central: Option<Central>,
@@ -289,6 +294,8 @@ impl World {
             web: None,
             address: None,
             bots: None,
+            desk: None,
+            update_folder: None,
             tower: None,
             central: None,
         };
@@ -303,6 +310,20 @@ impl World {
         world.tower = Some(tower.clone());
         world.start().await;
         world
+    }
+
+    /// A service that has an updater to ask, which runs version 23 and offers version 28.
+    pub async fn with_desk(limits: Limits) -> (Self, updater::Desk) {
+        let limits = Limits {
+            hello_within: HANG,
+            ..limits
+        };
+        let mut world = Self::over(seed(), limits, updating());
+        device::authorise(&world.path(), &GUESTS);
+        let desk = updater::Desk::new(&world.now);
+        world.desk = Some(desk.clone());
+        world.start().await;
+        (world, desk)
     }
 
     /// A stopped service over a space with no bots.
@@ -414,6 +435,12 @@ impl World {
         if let Some(tower) = &self.tower {
             options.computer = Arc::new(tower.clone());
         }
+        if let Some(desk) = &self.desk {
+            options.updater = Some(Box::new(desk.clone()));
+        }
+        if let Some(folder) = &self.update_folder {
+            options.updater = Some(Box::new(central::UpdateFiles::new(folder.clone())));
+        }
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();
@@ -494,6 +521,17 @@ impl World {
     pub fn count(&self, sql: &str) -> i64 {
         assert!(self.central.is_none(), "the service holds the store");
         count(&self.path(), sql)
+    }
+}
+
+/// The times of a service that hears its updater without a wait.
+pub fn updating() -> Timing {
+    Timing {
+        updater_heard: updater::HEARD,
+        tick: Duration::from_millis(20),
+        // The test's clock jumps days ahead.
+        silence: Duration::from_secs(1 << 30),
+        ..Timing::default()
     }
 }
 

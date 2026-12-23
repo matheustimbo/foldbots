@@ -1,0 +1,1215 @@
+//! Bringing a newer version of FoldBots: what a device may ask, what the updater is told, and what the
+//! clients hear of it.
+//!
+//! The updater ([`crate::updater`]) knows which version runs, which is newer and how far an update is. The
+//! service knows which device asked and when, and that is in its store before the updater is asked: the
+//! update stops the service in the middle. When it starts again, in the new version or in the one before,
+//! [`settle`] reads the two against each other.
+
+use crate::commands::{accepted, rejected};
+use crate::limits::{Limits, Timing};
+use crate::roll::Authorised;
+use crate::space::{Tx, broken, fits, is_one_line, json, new_id, parse};
+use crate::updater::{Commit, Ended, Heard, Mark, Order, OrderAnswer, Running, State, Word};
+use client_contract::bounds::{UPDATE_CHANGE_MAX, UPDATE_CHANGES_MAX, UPDATE_NOTICES_MAX};
+use client_contract::*;
+use rusqlite::{OptionalExtension, Row, params};
+
+type Sql<T> = rusqlite::Result<T>;
+
+/// What the service holds in memory of its updater. A service that starts again hears it all anew.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Watch {
+    /// What the updater last said that could be read.
+    state: Option<State>,
+    /// It is there, and can be asked.
+    pub there: bool,
+    /// The [`Updater::mark`](crate::updater::Updater::mark) that goes with `state`.
+    pub mark: Option<Mark>,
+    /// The space's age when what it says could first not be read.
+    garbled: Option<i64>,
+    look: Option<Look>,
+    /// How the last look ended that a device asked for since the service started.
+    looked: Option<UpdateLook>,
+    /// No phase that has no update is told to begin before this.
+    not_before: Option<Timestamp>,
+    /// The space's age when an order that was refused for now is given again.
+    again: Option<i64>,
+    /// What the clients were last told.
+    shown: Option<Update>,
+}
+
+/// A look that a device asked for and that has no answer yet.
+#[derive(Clone, Debug)]
+struct Look {
+    /// Of the order that asked for it. 0 for one from the computer, which a device joined.
+    number: u64,
+    since: Timestamp,
+    /// The space's age then.
+    age: i64,
+}
+
+impl Watch {
+    /// Takes in what was heard. An updater whose words cannot be read for a while is taken to be gone.
+    pub fn hear(&mut self, heard: Heard, mark: Option<Mark>, age: i64, timing: &Timing) {
+        self.garbled = match heard {
+            Heard::Garbled => self.garbled.or(Some(age)),
+            _ => None,
+        };
+        match heard {
+            Heard::Here(state) => (self.state, self.there) = (Some(*state), true),
+            Heard::Gone(state) => (self.state, self.there) = (Some(*state), false),
+            Heard::Garbled => {
+                let since = self.garbled.unwrap_or(age);
+                self.there &= age.saturating_sub(since) < millis(timing.updater_silent);
+            }
+            Heard::Nobody => self.there = false,
+        }
+        self.mark = mark;
+    }
+
+    /// Whether this says anything that was not heard before, or something waits for its time.
+    pub fn is_news(&self, heard: &Heard) -> bool {
+        let same = match heard {
+            Heard::Here(state) => self.there && self.state.as_ref() == Some(state),
+            Heard::Gone(state) => !self.there && self.state.as_ref() == Some(state),
+            Heard::Nobody => !self.there,
+            Heard::Garbled => false,
+        };
+        !same || self.garbled.is_some() || self.look.is_some() || self.again.is_some()
+    }
+}
+
+fn millis(time: std::time::Duration) -> i64 {
+    crate::clock::millis(time)
+}
+
+/// The update under way, as the store holds it.
+struct Run {
+    run: UpdateRun,
+    commit: Commit,
+    offer: UpdateOffer,
+    phase: UpdatePhase,
+    since: Timestamp,
+    /// The number of the order that asked for it, and whether the updater took that.
+    asked: Option<u64>,
+    taken: bool,
+    leave: Option<Leave>,
+}
+
+/// An order to leave the update, with the device that asked for it.
+struct Leave {
+    number: u64,
+    by: UpdateDevice,
+}
+
+/// The rest of what the store holds.
+struct Kept {
+    running: Option<String>,
+    taken_down: Option<String>,
+    last: Option<EndedUpdate>,
+    left: Option<LeftUpdate>,
+}
+
+// ---------- the store ----------
+
+fn device(client: Option<String>, name: Option<String>) -> Sql<Option<UpdateDevice>> {
+    let Some((client, name)) = client.zip(name) else {
+        return Ok(None);
+    };
+    Ok(Some(UpdateDevice {
+        client_id: ClientId(client),
+        device_name: fits(Text::new(name))?,
+    }))
+}
+
+fn open(tx: &Tx<'_>) -> Sql<Option<Run>> {
+    let number = |r: &Row<'_>, name| r.get::<_, Option<i64>>(name);
+    tx.sql
+        .query_row("SELECT * FROM update_run", [], |r| {
+            let leave = number(r, "leave")?;
+            let by = device(r.get("leave_client_id")?, r.get("leave_device_name")?)?;
+            Ok(Run {
+                run: UpdateRun {
+                    run_id: UpdateRunId(r.get("run_id")?),
+                    by: device(r.get("client_id")?, r.get("device_name")?)?,
+                    at: Timestamp(r.get("at")?),
+                },
+                commit: Commit(r.get("offer_commit")?),
+                offer: parse(&r.get::<_, String>("offer")?)?,
+                phase: parse(&r.get::<_, String>("phase")?)?,
+                since: Timestamp(r.get("since")?),
+                asked: number(r, "asked")?.map(i64::unsigned_abs),
+                taken: r.get("taken")?,
+                leave: leave.zip(by).map(|(number, by)| Leave {
+                    number: number.unsigned_abs(),
+                    by,
+                }),
+            })
+        })
+        .optional()
+}
+
+fn begin(tx: &Tx<'_>, begun: &Run) -> Sql<()> {
+    let by = begun.run.by.as_ref();
+    tx.sql
+        .execute(
+            "INSERT INTO update_run
+               (id, run_id, client_id, device_name, at, offer_commit, offer, phase, since, asked)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                begun.run.run_id.0,
+                by.map(|by| &by.client_id.0),
+                by.map(|by| by.device_name.as_str()),
+                begun.run.at.0,
+                begun.commit.0,
+                json(&begun.offer)?,
+                json(&begun.phase)?,
+                begun.since.0,
+                begun.asked.map(crate::space::signed),
+            ],
+        )
+        .map(drop)
+}
+
+fn forget_run(tx: &Tx<'_>) -> Sql<()> {
+    tx.sql.execute("DELETE FROM update_run", []).map(drop)
+}
+
+fn set_phase(tx: &Tx<'_>, phase: &UpdatePhase, since: &Timestamp) -> Sql<()> {
+    tx.sql
+        .execute(
+            "UPDATE update_run SET phase = ?1, since = ?2",
+            [&json(phase)?, &since.0],
+        )
+        .map(drop)
+}
+
+fn forget_leave(tx: &Tx<'_>) -> Sql<()> {
+    let none =
+        "UPDATE update_run SET leave = NULL, leave_client_id = NULL, leave_device_name = NULL";
+    tx.sql.execute(none, []).map(drop)
+}
+
+fn kept(tx: &Tx<'_>) -> Sql<Kept> {
+    let whole = |text: Option<String>| text.map(|text| parse(&text)).transpose();
+    tx.sql.query_row("SELECT * FROM updates", [], |r| {
+        Ok(Kept {
+            running: r.get("running")?,
+            taken_down: r.get("taken_down")?,
+            last: whole(r.get("last")?)?,
+            left: r
+                .get::<_, Option<String>>("gone")?
+                .map(|text| parse(&text))
+                .transpose()?,
+        })
+    })
+}
+
+/// The number of the next order: greater than every one given, and than every one the updater answered. A
+/// store that is an older copy does not know them all.
+fn next_number(tx: &Tx<'_>) -> Sql<u64> {
+    let answered = tx.watch().and_then(|w| w.state.as_ref());
+    let answered = answered.map_or(0, |state| state.order);
+    let number: i64 = tx.sql.query_row(
+        "UPDATE updates SET number = max(number, ?1) + 1 RETURNING number",
+        [crate::space::signed(answered)],
+        |r| r.get(0),
+    )?;
+    Ok(number.unsigned_abs())
+}
+
+// ---------- names and times ----------
+
+/// What the clients call a version or an offer. It says nothing of the commit, and is the same in every copy
+/// of the store.
+fn told(tx: &Tx<'_>, kind: &str, what: &str) -> Sql<String> {
+    let mac = tx.seal(&format!("{kind} {what}"))?;
+    Ok(format!("{kind}_{}", crate::space::base64url(&mac[..18])))
+}
+
+fn offer_id(tx: &Tx<'_>, commit: &Commit) -> Sql<UpdateOfferId> {
+    told(tx, "offer", &commit.0).map(UpdateOfferId)
+}
+
+fn name(running: &Running) -> String {
+    let commit = running.commit.as_ref().map_or("", |commit| &commit.0);
+    format!("{} {commit}", running.number)
+}
+
+/// Now, in whole seconds as the updater's times are, so that the two sort as text.
+fn now(tx: &Tx<'_>) -> Timestamp {
+    crate::clock::Now(tx.now.0 / 1000 * 1000).timestamp()
+}
+
+fn later<'a>(times: impl IntoIterator<Item = &'a Timestamp>, than: &Timestamp) -> Timestamp {
+    times.into_iter().fold(than, |a, b| a.max(b)).clone()
+}
+
+/// `at`, or the second after `before` when that is not later. The updater's times are of whole seconds, and
+/// what comes after something is told so by its time.
+fn after(at: &Timestamp, before: &Timestamp) -> Sql<Timestamp> {
+    if at.0 > before.0 {
+        return Ok(at.clone());
+    }
+    let second = crate::clock::parse(before).ok_or_else(|| broken("a time"))?;
+    Ok(crate::clock::Now(second.0 / 1000 * 1000 + 1000).timestamp())
+}
+
+/// When the phase began that the clients were last told of.
+fn told_since(tx: &Tx<'_>) -> Sql<Timestamp> {
+    Ok(match tx.watch().and_then(|w| w.shown.as_ref()) {
+        Some(shown) => shown.since.clone(),
+        None => update(tx)?.map_or_else(|| Timestamp(String::new()), |now| now.since),
+    })
+}
+
+/// How far ahead of now a time may be that [`after`] made later.
+const AHEAD: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether it was less than `within` ago. One of much later than now is of a clock that was set back.
+fn is_recent(tx: &Tx<'_>, at: &Timestamp, within: std::time::Duration) -> bool {
+    let from_now = |by: i64| crate::clock::Now(tx.now.0.saturating_add(by)).timestamp();
+    at.0 > from_now(-millis(within)).0 && at.0 <= from_now(millis(AHEAD)).0
+}
+
+/// When the version was made, when the updater does not know. The contract needs a time here.
+const NOBODY_KNOWS_WHEN: &str = "1970-01-01T00:00:00Z";
+
+// ---------- what goes to a client ----------
+
+/// A sentence that can be shown: one line that says something, of the contract's length, and with nothing
+/// in it that looks like a path, an address, or a line of a log. The updater holds the first of these rules.
+/// This is what stands between its file and every device.
+fn is_showable(sentence: &str) -> bool {
+    // As in `e/ou` and in `23/12/2026`.
+    let is_path = |word: &str| {
+        let parts: Vec<&str> = word.split('/').collect();
+        let is_between = |pair: &[&str]| {
+            pair[0].ends_with(char::is_alphanumeric) && pair[1].starts_with(char::is_alphanumeric)
+        };
+        let is_date = word.chars().all(|c| !c.is_alphabetic());
+        !parts.windows(2).all(is_between) || (parts.len() > 2 && !is_date)
+    };
+    let is_address = |word: &str| {
+        // A name with a dot in it, as `a.b` is, and a number of four parts.
+        let parts: Vec<&str> = word.split(['.', ':', '@']).collect();
+        let inner = parts.windows(2).any(|pair| {
+            pair[0].ends_with(char::is_alphanumeric) && pair[1].starts_with(char::is_alphabetic)
+        });
+        let numbers = parts.iter().filter(|p| p.parse::<u16>().is_ok()).count();
+        inner || numbers >= 4
+    };
+    let is_name_of_a_commit = |word: &str| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        word.len() >= 12
+            && word.bytes().all(|b| b.is_ascii_hexdigit())
+            && word.bytes().any(|b| b.is_ascii_digit())
+    };
+    let is_time_of_a_log = |word: &str| {
+        let parts: Vec<&str> = word.split(':').collect();
+        parts.len() >= 3 && parts[1].len() == 2 && parts[1].parse::<u8>().is_ok()
+    };
+    let small = sentence.to_lowercase();
+    let of_a_log = [
+        "error:",
+        "error[",
+        "warning:",
+        "fatal:",
+        "panicked at",
+        "npm err",
+        "exit code",
+    ];
+    sentence.trim() == sentence
+        && is_one_line(sentence)
+        && crate::bots::is_plain(sentence)
+        && sentence.chars().count() <= UPDATE_CHANGE_MAX
+        && !small.contains("://")
+        && !small.contains("www.")
+        && !sentence.contains('\\')
+        && !of_a_log.iter().any(|mark| small.contains(mark))
+        && !sentence.split_whitespace().any(|word| {
+            is_path(word) || is_address(word) || is_name_of_a_commit(word) || is_time_of_a_log(word)
+        })
+}
+
+/// How many updates to one offer may end badly before it needs the computer.
+const FAILURES_MAX: u32 = 3;
+
+/// Why the offer of `state` needs the computer. Of two reasons, the one with a warning is told.
+fn needs_computer(tx: &Tx<'_>, offer: &crate::updater::Offer) -> Sql<Option<NeedsComputer>> {
+    let failed_so = |last: EndedUpdate| {
+        let of_history = last.problem == Some(UpdateProblem::HistoryChanged);
+        Ok::<_, rusqlite::Error>(of_history && last.offer_id == offer_id(tx, &offer.commit)?)
+    };
+    if offer.needs_computer == Some(NeedsComputer::HistoryChanged)
+        || kept(tx)?.last.map_or(Ok(false), failed_so)?
+    {
+        return Ok(Some(NeedsComputer::HistoryChanged));
+    }
+    Ok(match &offer.needs_computer {
+        Some(why) => Some(why.clone()),
+        None => {
+            let failures: Option<u32> = tx
+                .sql
+                .query_row(
+                    "SELECT count FROM update_failures WHERE offer_commit = ?1",
+                    [&offer.commit.0],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let failures = failures.unwrap_or(0).max(offer.failures);
+            (failures >= FAILURES_MAX).then_some(NeedsComputer::FailedThreeTimes)
+        }
+    })
+}
+
+/// The offer there is, with the updater's name for it. The version that runs is none.
+fn offer(tx: &Tx<'_>, state: &State) -> Sql<Option<(Commit, UpdateOffer)>> {
+    let newer =
+        |offer: &&crate::updater::Offer| state.running.commit.as_ref() != Some(&offer.commit);
+    let Some(offer) = state.offer.as_ref().filter(newer) else {
+        return Ok(None);
+    };
+    let changes: Vec<_> = offer
+        .changes
+        .iter()
+        .filter(|sentence| is_showable(sentence))
+        .take(UPDATE_CHANGES_MAX)
+        .map(|sentence| fits(Text::new(sentence.clone())))
+        .collect::<Sql<_>>()?;
+    let hidden = offer.changes.len() - changes.len();
+    let told = UpdateOffer {
+        offer_id: offer_id(tx, &offer.commit)?,
+        made_at: offer.made.clone(),
+        changes: fits(List::new(changes))?,
+        more_changes: offer.more.saturating_add(hidden as u32),
+        needs_computer: needs_computer(tx, offer)?,
+    };
+    Ok(Some((offer.commit.clone(), told)))
+}
+
+fn notices(tx: &Tx<'_>) -> Sql<Vec<UpdateNotice>> {
+    let mut all: Vec<UpdateNotice> = tx
+        .sql
+        .prepare("SELECT * FROM update_notices ORDER BY ord")?
+        .query_map([], |r| {
+            Ok(UpdateNotice {
+                notice_id: UpdateNoticeId(r.get("notice_id")?),
+                client_id: ClientId(r.get("client_id")?),
+                device_name: fits(Text::new(r.get::<_, String>("device_name")?))?,
+                at: Timestamp(r.get("at")?),
+                waiting: 0,
+            })
+        })?
+        .collect::<Sql<_>>()?;
+    for (waiting, notice) in (0..).zip(all.iter_mut().rev()) {
+        notice.waiting = waiting;
+    }
+    Ok(all)
+}
+
+/// The oldest notice, and behind it the oldest of another device than that one's: whoever reads, the first
+/// of the two that they did not leave is the oldest that another device left.
+fn shown(all: Vec<UpdateNotice>) -> Sql<List<UpdateNotice, UPDATE_NOTICES_MAX>> {
+    let mut all = all.into_iter();
+    let first = all.next();
+    let second = first.as_ref().and_then(|first| {
+        let first = &first.client_id;
+        all.find(|notice| notice.client_id != *first)
+    });
+    fits(List::new(first.into_iter().chain(second).collect()))
+}
+
+/// What a client hears of the updates, or `None` while the service never heard its updater.
+pub(crate) fn update(tx: &Tx<'_>) -> Sql<Option<Update>> {
+    let Some(watch) = tx.watch() else {
+        return Ok(None);
+    };
+    let Some(state) = &watch.state else {
+        return Ok(None);
+    };
+    let kept = kept(tx)?;
+    let open = open(tx)?;
+    // Once a device asked, a later look from the computer is told too.
+    let look = watch.looked.as_ref().map(|asked| match &state.looked {
+        Some((at, failed)) if at.0 > asked.at.0 => UpdateLook {
+            at: at.clone(),
+            failed: *failed,
+        },
+        _ => asked.clone(),
+    });
+    let notices = notices(tx)?;
+    let (phase, since, run, offer) = match (open, &watch.look) {
+        (Some(open), _) => (open.phase, open.since, Some(open.run), Some(open.offer)),
+        (None, Some(look)) => {
+            let offer = offer(tx, state)?.map(|(_, offer)| offer);
+            (UpdatePhase::Looking, look.since.clone(), None, offer)
+        }
+        (None, None) => {
+            // Nothing began before the end it came after.
+            let ends = [
+                kept.last.as_ref().map(|last| &last.at),
+                kept.left.as_ref().map(|left| &left.at),
+                look.as_ref().map(|look| &look.at),
+                notices.last().map(|notice| &notice.at),
+                watch.not_before.as_ref(),
+            ];
+            let since = later(ends.into_iter().flatten(), &state.since);
+            let phase = match state.phase {
+                UpdatePhase::Looking if watch.there => UpdatePhase::Looking,
+                // One under way has its row, from the moment it is heard.
+                _ => UpdatePhase::Idle,
+            };
+            let offer = offer(tx, state)?.map(|(_, offer)| offer);
+            (phase, since, None, offer)
+        }
+    };
+    Ok(Some(Update {
+        running: RunningVersion {
+            version_id: RunningVersionId(told(tx, "version", &name(&state.running))?),
+            made_at: state
+                .running
+                .made
+                .clone()
+                .unwrap_or_else(|| Timestamp(NOBODY_KNOWS_WHEN.into())),
+        },
+        phase,
+        since,
+        run,
+        look,
+        offer,
+        last: kept.last,
+        left: kept.left,
+        notices: shown(notices)?,
+    }))
+}
+
+/// Tells every client, when what they hear is another than they were told. Before the first time nobody was
+/// told anything, and a client reads it in its state.
+pub(crate) fn tell(tx: &mut Tx<'_>) -> Sql<()> {
+    let Some(mut now) = update(tx)? else {
+        return Ok(());
+    };
+    let before = tx.watch().and_then(|w| w.shown.clone());
+    if before.as_ref() == Some(&now) {
+        return Ok(());
+    }
+    if let Some(before) = &before
+        && before.phase != now.phase
+        && now.since.0 <= before.since.0
+    {
+        // The phases of an update are after each other in the store. This is one of the others.
+        now.since = after(&now.since, &before.since)?;
+        if let Some(watch) = tx.watch_mut() {
+            watch.not_before = Some(now.since.clone());
+        }
+    }
+    if before.is_some() {
+        tx.emit(Event::UpdateChanged(UpdateChanged {
+            update: Box::new(now.clone()),
+        }))?;
+    }
+    if let Some(watch) = tx.watch_mut() {
+        watch.shown = Some(now);
+    }
+    Ok(())
+}
+
+// ---------- the updater and the store, read against each other ----------
+
+/// Brings the store to what the updater says, one step at a time, and tells the clients of it. Says whether
+/// there is another step to do, which is one more unit of work: every phase is told.
+pub(crate) fn settle(tx: &mut Tx<'_>, timing: &Timing) -> Sql<bool> {
+    let Some(state) = tx.watch().and_then(|w| w.state.clone()) else {
+        return Ok(false);
+    };
+    end_look(tx, &state, timing)?;
+    let ended = kept(tx)?.taken_down;
+    let more = go_on(tx, &state, timing)?;
+    // While one is under way, what is said of the version that runs can be of either.
+    if open(tx)?.is_none() {
+        let took_down = kept(tx)?.taken_down != ended;
+        another_version(tx, &state, took_down)?;
+    }
+    tell(tx)?;
+    Ok(more)
+}
+
+/// A look ends once the updater answered, once it had its time to, or when it goes.
+fn end_look(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<()> {
+    let (at, age) = (now(tx), tx.age);
+    let Some(watch) = tx.watch_mut() else {
+        return Ok(());
+    };
+    let Some(look) = &watch.look else {
+        return Ok(());
+    };
+    if state.phase == UpdatePhase::Looking && watch.there {
+        return Ok(());
+    }
+    let is_over = !watch.there || age.saturating_sub(look.age) >= millis(timing.updater_silent);
+    if state.order < look.number && !is_over {
+        return Ok(());
+    }
+    let refused = state.order == look.number
+        && matches!(
+            state.answer,
+            Some(OrderAnswer::Busy | OrderAnswer::OfferGone | OrderAnswer::NeedsComputer)
+        );
+    let (at, failed) = match &state.looked {
+        Some(looked) if !refused && state.order >= look.number => looked.clone(),
+        _ => (at, true),
+    };
+    watch.looked = Some(UpdateLook {
+        at: after(&at, &look.since)?,
+        failed,
+    });
+    watch.look = None;
+    Ok(())
+}
+
+fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
+    let under_way = !matches!(state.phase, UpdatePhase::Idle | UpdatePhase::Looking);
+    let Some(open) = open(tx)? else {
+        if under_way {
+            begin_at_the_computer(tx, state)?;
+        } else if let Some(ended) = news(tx, state)? {
+            // Nobody saw it begin.
+            let run = UpdateRun {
+                run_id: UpdateRunId(new_id("update")),
+                by: None,
+                at: ended.at.clone(),
+            };
+            let at = ended.at.clone();
+            end(tx, run, ended, at)?;
+        }
+        return Ok(false);
+    };
+    let answer = |number| state.answer.filter(|_| state.order == number);
+    let waits = !open.taken && open.phase != UpdatePhase::Leaving;
+    if let Some(asked) = open.asked.filter(|_| waits) {
+        // However long it takes. It may be at work with something else, or away.
+        if state.order < asked {
+            return Ok(false);
+        }
+        match answer(asked) {
+            None | Some(OrderAnswer::Taken) => {
+                tx.sql.execute("UPDATE update_run SET taken = 1", [])?;
+            }
+            Some(why) => return refused(tx, open, state, why, timing),
+        }
+    }
+    if let Some(leave) = open
+        .leave
+        .as_ref()
+        .filter(|leave| state.order >= leave.number)
+    {
+        match answer(leave.number) {
+            _ if open.phase == UpdatePhase::Leaving => {}
+            // It ended before the updater read this.
+            _ if !under_way && news(tx, state)?.is_some_and(|e| e.offer == open.commit) => {}
+            // Another order came after it, from a copy of the store that is newer than this one.
+            None if !under_way => {}
+            Some(OrderAnswer::Taken) => {
+                let since = after(&now(tx), &open.since)?;
+                set_phase(tx, &UpdatePhase::Leaving, &since)?;
+                return Ok(true);
+            }
+            Some(OrderAnswer::TooLate) => {
+                if open.phase != UpdatePhase::Changing {
+                    let since = after(&state.since, &open.since)?;
+                    set_phase(tx, &UpdatePhase::Changing, &since)?;
+                }
+                forget_leave(tx)?;
+                return Ok(true);
+            }
+            _ => {
+                forget_leave(tx)?;
+                return Ok(true);
+            }
+        }
+    }
+    if under_way {
+        if state
+            .offer
+            .as_ref()
+            .is_some_and(|o| o.commit != open.commit)
+        {
+            // Another one is under way. This one ended, and nobody can say how any more.
+            forget_run(tx)?;
+            return Ok(true);
+        }
+        // What was left never goes on, whatever comes in between.
+        if open.phase != UpdatePhase::Leaving && state.phase != open.phase {
+            set_phase(tx, &state.phase, &after(&state.since, &open.since)?)?;
+        }
+        return Ok(false);
+    }
+    end_open(tx, open, state)?;
+    // An end of another one may stand there still.
+    Ok(true)
+}
+
+/// The end that the updater tells, when it was not taken down yet.
+fn news(tx: &Tx<'_>, state: &State) -> Sql<Option<Ended>> {
+    let Some(ended) = &state.ended else {
+        return Ok(None);
+    };
+    let known = kept(tx)?.taken_down == Some(mark_of(ended)?);
+    Ok((!known).then(|| ended.clone()))
+}
+
+fn mark_of(ended: &Ended) -> Sql<String> {
+    Ok(format!(
+        "{} {} {}",
+        ended.offer.0,
+        json(&ended.result)?,
+        ended.at.0
+    ))
+}
+
+fn begin_at_the_computer(tx: &Tx<'_>, state: &State) -> Sql<()> {
+    let Some((commit, offer)) = offer(tx, state)? else {
+        return Ok(());
+    };
+    let since = after(&state.since, &told_since(tx)?)?;
+    let begun = Run {
+        run: UpdateRun {
+            run_id: UpdateRunId(new_id("update")),
+            by: None,
+            at: since.clone(),
+        },
+        commit,
+        offer,
+        phase: state.phase.clone(),
+        since,
+        asked: None,
+        taken: false,
+        leave: None,
+    };
+    begin(tx, &begun)
+}
+
+/// The updater did not take the order to begin. The clients know this one as begun, so it ends.
+fn refused(
+    tx: &mut Tx<'_>,
+    open: Run,
+    state: &State,
+    why: OrderAnswer,
+    timing: &Timing,
+) -> Sql<bool> {
+    let age = tx.age;
+    if open.leave.is_some() {
+        // Whoever asked to leave it has what they asked for.
+        set_phase(tx, &UpdatePhase::Leaving, &after(&now(tx), &open.since)?)?;
+        return Ok(true);
+    }
+    if why == OrderAnswer::Busy {
+        let begun = &open.run.at;
+        if is_recent(tx, begun, timing.update_begins_within) {
+            let again = tx.watch().and_then(|w| w.again);
+            let due = again.is_some_and(|again| age >= again);
+            if due {
+                let number = next_number(tx)?;
+                let given = "UPDATE update_run SET asked = ?1";
+                tx.sql.execute(given, [crate::space::signed(number)])?;
+            }
+            if let Some(watch) = tx.watch_mut() {
+                let next = age.saturating_add(millis(timing.update_again));
+                watch.again = if due { None } else { again.or(Some(next)) };
+            }
+            return Ok(false);
+        }
+    }
+    if let Some(watch) = tx.watch_mut() {
+        watch.again = None;
+    }
+    let needs = state.offer.as_ref().and_then(|o| o.needs_computer.as_ref());
+    let problem = match (why, needs) {
+        (OrderAnswer::NeedsComputer, Some(NeedsComputer::HistoryChanged)) => {
+            UpdateProblem::HistoryChanged
+        }
+        (OrderAnswer::NeedsComputer, _) => UpdateProblem::NeedsComputer,
+        _ => UpdateProblem::Interrupted,
+    };
+    forget_run(tx)?;
+    came_to_nothing(tx, open, problem)?;
+    Ok(true)
+}
+
+/// Ends an update that the updater never ended: it is none of the times that this offer failed.
+fn came_to_nothing(tx: &Tx<'_>, open: Run, problem: UpdateProblem) -> Sql<()> {
+    let last = EndedUpdate {
+        offer_id: open.offer.offer_id,
+        result: UpdateResult::Failed,
+        problem: Some(problem),
+        at: after(&now(tx), &open.since)?,
+        run: open.run,
+    };
+    keep_last(tx, &last)
+}
+
+/// The update that was open is no more. Says how it ended, as far as anybody knows.
+fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
+    forget_run(tx)?;
+    let was_left = open.phase == UpdatePhase::Leaving;
+    if let Some(ended) = news(tx, state)?.filter(|e| e.offer == open.commit && !was_left) {
+        let at = after(&ended.at, &open.since)?;
+        return end(tx, open.run, ended, at);
+    }
+    let same = |commit: Option<&Commit>| commit == Some(&open.commit);
+    if !was_left && same(state.running.commit.as_ref()) {
+        let ended = Ended {
+            offer: open.commit,
+            result: UpdateResult::Updated,
+            problem: None,
+            at: after(&state.since, &open.since)?,
+        };
+        let at = ended.at.clone();
+        return end(tx, open.run, ended, at);
+    }
+    // An updater that knows less than it did, or that took this order and says that it did not, lost what it
+    // had to say. Nobody left this one.
+    let is_lost = |asked: u64| {
+        let refused = state.answer.is_some_and(|a| a != OrderAnswer::Taken);
+        state.order < asked || (state.order == asked && refused)
+    };
+    if !was_left && open.taken && open.asked.is_some_and(is_lost) {
+        return came_to_nothing(tx, open, UpdateProblem::Interrupted);
+    }
+    // One that was left leaves its offer behind. Where that is gone too, an older copy of the store came
+    // back, or the computer was set up again, and nobody left anything.
+    if !was_left && !same(state.offer.as_ref().map(|o| &o.commit)) {
+        return Ok(());
+    }
+    let left = LeftUpdate {
+        run: open.run,
+        by: open.leave.map(|leave| leave.by),
+        at: after(&state.since, &open.since)?,
+    };
+    if let Some(ended) = &state.ended {
+        take_down(tx, ended)?;
+    }
+    tx.sql
+        .execute("UPDATE updates SET gone = ?1", [json(&left)?])
+        .map(drop)
+}
+
+fn take_down(tx: &Tx<'_>, ended: &Ended) -> Sql<()> {
+    tx.sql
+        .execute("UPDATE updates SET taken_down = ?1", [mark_of(ended)?])
+        .map(drop)
+}
+
+/// Takes down how an update ended, and tells that it was at `at`.
+fn end(tx: &Tx<'_>, run: UpdateRun, ended: Ended, at: Timestamp) -> Sql<()> {
+    take_down(tx, &ended)?;
+    match ended.result {
+        UpdateResult::Updated => drop(tx.sql.execute("DELETE FROM update_failures", [])?),
+        UpdateResult::Failed | UpdateResult::WentBack => {
+            tx.sql.execute(
+                "INSERT INTO update_failures VALUES (?1, 1)
+                 ON CONFLICT DO UPDATE SET count = count + 1",
+                [&ended.offer.0],
+            )?;
+        }
+        UpdateResult::Unknown(_) => {}
+    }
+    let last = EndedUpdate {
+        offer_id: offer_id(tx, &ended.offer)?,
+        result: ended.result,
+        problem: ended.problem,
+        at,
+        run,
+    };
+    keep_last(tx, &last)
+}
+
+fn keep_last(tx: &Tx<'_>, last: &EndedUpdate) -> Sql<()> {
+    tx.sql
+        .execute("UPDATE updates SET last = ?1, gone = NULL", [json(last)?])
+        .map(drop)
+}
+
+/// Notes which version runs. When it is another and no update says so, somebody changed it at the computer,
+/// and what is told of the updates before is of a version that runs no more.
+fn another_version(tx: &Tx<'_>, state: &State, took_down: bool) -> Sql<()> {
+    let runs = name(&state.running);
+    let before = kept(tx)?.running;
+    if before.as_ref() == Some(&runs) {
+        return Ok(());
+    }
+    // A commit that is not known makes no other version.
+    let is_other = |before: &String| {
+        let (number, commit) = before.split_once(' ').unwrap_or((before, ""));
+        let known = state.running.commit.as_ref().filter(|_| !commit.is_empty());
+        number != state.running.number.to_string() || known.is_some_and(|c| c.0 != commit)
+    };
+    if before.as_ref().is_some_and(is_other) && !took_down {
+        tx.sql
+            .execute("UPDATE updates SET last = NULL, gone = NULL", [])?;
+    }
+    tx.sql
+        .execute("UPDATE updates SET running = ?1", [runs])
+        .map(drop)
+}
+
+/// The order that the updater has not answered yet, if any.
+pub(crate) fn due(tx: &Tx<'_>) -> Sql<Option<Order>> {
+    let Some(watch) = tx.watch() else {
+        return Ok(None);
+    };
+    // Until it is heard, nobody can tell what it has answered.
+    let Some(state) = &watch.state else {
+        return Ok(None);
+    };
+    let order = match open(tx)? {
+        // One that was taken is never given again, also when the updater forgot that it took it.
+        Some(open) => match (open.leave, open.asked) {
+            _ if open.phase == UpdatePhase::Leaving => None,
+            (Some(leave), _) => Some((leave.number, Word::Leave(open.commit))),
+            (None, Some(asked)) if !open.taken => Some((asked, Word::Start(open.commit))),
+            _ => None,
+        },
+        None => watch.look.as_ref().map(|look| (look.number, Word::Look)),
+    };
+    Ok(order
+        .filter(|(number, _)| *number > state.order)
+        .map(|(number, word)| Order { number, word }))
+}
+
+/// Whether the updater is to be heard again soon: something is under way, or it could not be read.
+pub(crate) fn is_open(tx: &Tx<'_>) -> Sql<bool> {
+    let Some(watch) = tx.watch() else {
+        return Ok(false);
+    };
+    let at_work = |state: &State| watch.there && state.phase != UpdatePhase::Idle;
+    Ok(watch.look.is_some()
+        || watch.garbled.is_some()
+        || watch.state.as_ref().is_some_and(at_work)
+        || open(tx)?.is_some())
+}
+
+// ---------- the commands ----------
+
+/// What a client hears of its command.
+pub(crate) enum Heeded {
+    Now(Box<Reply>),
+    /// Once the updater said whether this run can still be left.
+    WithRun(UpdateRunId),
+}
+
+/// What the updater last said, and whether it is there. The caller heard it just before.
+fn heard(tx: &Tx<'_>) -> (Option<State>, bool) {
+    let watch = tx.watch();
+    let state = watch.and_then(|w| w.state.clone());
+    (state, watch.is_some_and(|w| w.there))
+}
+
+pub(crate) fn look(tx: &mut Tx<'_>, timing: &Timing) -> Sql<Reply> {
+    if open(tx)?.is_some() {
+        return Ok(rejected(CommandRejection::UpdateOpen));
+    }
+    let (state, there) = heard(tx);
+    let is_looking = tx.watch().is_some_and(|w| w.look.is_some());
+    let looks = state
+        .as_ref()
+        .is_some_and(|state| state.phase == UpdatePhase::Looking);
+    let asked = tx.watch().and_then(|w| w.looked.clone());
+    let ended = state.and_then(|state| state.looked);
+    let is_recent =
+        |at: Option<Timestamp>| at.is_some_and(|at| is_recent(tx, &at, timing.look_every));
+    if is_looking || is_recent(asked.map(|look| look.at)) {
+        return Ok(accepted(true));
+    }
+    // Somebody asks now, so what a look from the computer finds or found is told.
+    if looks {
+        let since = told_since(tx)?;
+        let age = tx.age;
+        if let Some(watch) = tx.watch_mut() {
+            let number = 0;
+            watch.look = Some(Look { number, since, age });
+        }
+        return Ok(accepted(true));
+    }
+    if is_recent(ended.as_ref().map(|(at, _)| at.clone())) {
+        if let Some(watch) = tx.watch_mut() {
+            watch.looked = ended.map(|(at, failed)| UpdateLook { at, failed });
+        }
+        tell(tx)?;
+        return Ok(accepted(true));
+    }
+    if !there {
+        return Ok(rejected(CommandRejection::ComputerUnreachable));
+    }
+    let look = Look {
+        number: next_number(tx)?,
+        since: after(&now(tx), &told_since(tx)?)?,
+        age: tx.age,
+    };
+    if let Some(watch) = tx.watch_mut() {
+        watch.look = Some(look);
+    }
+    tell(tx)?;
+    Ok(accepted(false))
+}
+
+pub(crate) fn start(
+    tx: &mut Tx<'_>,
+    device: &Authorised,
+    limits: &Limits,
+    start: &StartUpdate,
+) -> Sql<Reply> {
+    if open(tx)?.is_some() {
+        return Ok(rejected(CommandRejection::UpdateOpen));
+    }
+    let (state, there) = heard(tx);
+    let offer = state.as_ref().map_or(Ok(None), |state| offer(tx, state))?;
+    let Some((commit, offer)) = offer.filter(|(_, o)| o.offer_id == start.offer_id) else {
+        return Ok(rejected(CommandRejection::OfferGone));
+    };
+    if offer.needs_computer.is_some() {
+        return Ok(rejected(CommandRejection::NeedsComputer));
+    }
+    if !there {
+        return Ok(rejected(CommandRejection::ComputerUnreachable));
+    }
+    let looks = state.is_some_and(|state| state.phase == UpdatePhase::Looking);
+    if looks || tx.watch().is_some_and(|w| w.look.is_some()) || !may_begin(tx, device, limits)? {
+        return Ok(rejected(CommandRejection::Busy));
+    }
+    let at = after(&now(tx), &told_since(tx)?)?;
+    let by = named(tx, device)?;
+    let run = UpdateRun {
+        run_id: UpdateRunId(new_id("update")),
+        by: Some(by.clone()),
+        at: at.clone(),
+    };
+    leave_notice(tx, &by, &commit, &at)?;
+    let begun = Run {
+        run,
+        commit,
+        offer,
+        phase: UpdatePhase::Fetching,
+        since: at,
+        asked: Some(next_number(tx)?),
+        taken: false,
+        leave: None,
+    };
+    begin(tx, &begun)?;
+    tell(tx)?;
+    Ok(accepted(false))
+}
+
+/// The device as it calls itself now.
+fn named(tx: &Tx<'_>, device: &Authorised) -> Sql<UpdateDevice> {
+    let name = "SELECT name FROM devices WHERE client_id = ?1";
+    let name: String = tx.sql.query_row(name, [&device.client.0], |r| r.get(0))?;
+    Ok(UpdateDevice {
+        client_id: device.client.clone(),
+        device_name: fits(Text::new(name))?,
+    })
+}
+
+/// A device that begins the same offer again leaves no second notice while the first waits.
+fn leave_notice(tx: &Tx<'_>, by: &UpdateDevice, commit: &Commit, at: &Timestamp) -> Sql<()> {
+    tx.sql
+        .execute(
+            "INSERT INTO update_notices (notice_id, client_id, device_name, offer_commit, at, age)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS
+               (SELECT 1 FROM update_notices WHERE client_id = ?2 AND offer_commit = ?4)",
+            params![
+                new_id("notice"),
+                by.client_id.0,
+                by.device_name.as_str(),
+                commit.0,
+                at.0,
+                tx.age
+            ],
+        )
+        .map(drop)
+}
+
+/// Whether the device may begin one more now, and counts it when it may.
+fn may_begin(tx: &Tx<'_>, device: &Authorised, limits: &Limits) -> Sql<bool> {
+    let since = tx.age.saturating_sub(millis(limits.update_starts_within));
+    tx.sql
+        .execute("DELETE FROM update_starts WHERE age <= ?1", [since])?;
+    let (all, own): (i64, i64) = tx.sql.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE client_id = ?1) FROM update_starts",
+        [&device.client.0],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if all >= limits.update_starts as i64 || own >= limits.update_starts_per_device as i64 {
+        return Ok(false);
+    }
+    tx.sql.execute(
+        "INSERT INTO update_starts VALUES (?1, ?2)",
+        params![device.client.0, tx.age],
+    )?;
+    Ok(true)
+}
+
+/// Asks the updater to leave the update. Only it knows whether the change began, so the client hears once it
+/// answered.
+pub(crate) fn leave(tx: &mut Tx<'_>, device: &Authorised, leave: &LeaveUpdate) -> Sql<Heeded> {
+    let run = leave.run_id.clone();
+    let now = |reply| Ok(Heeded::Now(Box::new(reply)));
+    let Some(open) = open(tx)?.filter(|open| open.run.run_id == run) else {
+        let left = kept(tx)?.left.is_some_and(|left| left.run.run_id == run);
+        return now(if left {
+            accepted(true)
+        } else {
+            rejected(CommandRejection::NotFound)
+        });
+    };
+    match open.phase {
+        UpdatePhase::Leaving => return now(accepted(true)),
+        UpdatePhase::Changing => return now(rejected(CommandRejection::UpdateChanging)),
+        _ => {}
+    }
+    if open.leave.is_some() {
+        return Ok(Heeded::WithRun(run));
+    }
+    if !heard(tx).1 {
+        return now(rejected(CommandRejection::ComputerUnreachable));
+    }
+    let (number, by) = (next_number(tx)?, named(tx, device)?);
+    tx.sql.execute(
+        "UPDATE update_run SET leave = ?1, leave_client_id = ?2, leave_device_name = ?3",
+        params![
+            crate::space::signed(number),
+            by.client_id.0,
+            by.device_name.as_str()
+        ],
+    )?;
+    // Nothing to tell yet, and an order to give.
+    tx.watch_mut();
+    Ok(Heeded::WithRun(run))
+}
+
+/// What a client that asked to leave this run hears now, or `None` while the updater did not answer.
+pub(crate) fn left(tx: &Tx<'_>, run: &UpdateRunId) -> Sql<Option<Reply>> {
+    if let Some(open) = open(tx)?.filter(|open| open.run.run_id == *run) {
+        return Ok(match open.phase {
+            UpdatePhase::Leaving => Some(accepted(false)),
+            UpdatePhase::Changing => Some(rejected(CommandRejection::UpdateChanging)),
+            // The updater did not know what to do with the order.
+            _ if open.leave.is_none() => Some(rejected(CommandRejection::ComputerUnreachable)),
+            _ => None,
+        });
+    }
+    let kept = kept(tx)?;
+    let is = |of: &UpdateRun| of.run_id == *run;
+    if kept.left.is_some_and(|left| is(&left.run)) {
+        return Ok(Some(accepted(false)));
+    }
+    let changed = |last: &EndedUpdate| {
+        is(&last.run) && matches!(last.result, UpdateResult::Updated | UpdateResult::WentBack)
+    };
+    Ok(Some(rejected(if kept.last.as_ref().is_some_and(changed) {
+        CommandRejection::UpdateChanging
+    } else {
+        CommandRejection::NotFound
+    })))
+}
+
+pub(crate) fn dismiss(
+    tx: &mut Tx<'_>,
+    client: &ClientId,
+    seen: &DismissUpdateNotice,
+) -> Sql<Reply> {
+    let all = notices(tx)?;
+    let named = |notice: &&UpdateNotice| notice.notice_id == seen.notice_id;
+    if all
+        .iter()
+        .find(named)
+        .is_some_and(|n| n.client_id == *client)
+    {
+        return Ok(rejected(CommandRejection::Invalid));
+    }
+    // Any other was dismissed already, or waits where the owner did not see it.
+    let is_shown = all
+        .iter()
+        .find(|notice| notice.client_id != *client)
+        .is_some_and(|notice| named(&notice));
+    if is_shown {
+        tx.sql.execute(
+            "DELETE FROM update_notices WHERE notice_id = ?1",
+            [&seen.notice_id.0],
+        )?;
+        tell(tx)?;
+    }
+    Ok(accepted(!is_shown))
+}
+
+// ---------- the notices that nobody dismissed ----------
+
+fn old(age: i64, limits: &Limits) -> i64 {
+    age.saturating_sub(millis(limits.update_notice_life))
+}
+
+/// Whether [`tick`] has something to do.
+pub(crate) fn is_due(sql: &rusqlite::Connection, age: i64, limits: &Limits) -> Sql<bool> {
+    let due = "SELECT EXISTS (SELECT 1 FROM update_notices WHERE age <= ?1)";
+    sql.query_row(due, [old(age, limits)], |r| r.get(0))
+}
+
+pub(crate) fn tick(tx: &mut Tx<'_>, limits: &Limits) -> Sql<()> {
+    let gone = tx.sql.execute(
+        "DELETE FROM update_notices WHERE age <= ?1",
+        [old(tx.age, limits)],
+    )?;
+    if gone > 0 {
+        tell(tx)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_showable;
+
+    #[test]
+    fn a_sentence_with_a_path_an_address_or_a_line_of_a_log_is_not_shown() {
+        for shown in [
+            "O FoldBots agora se atualiza por um botão em Ajustes.",
+            "A lista de conversas abre mais rápido.",
+            "Cores para macOS e/ou Linux, na versão 2.5.",
+            "Bots respondem em 24h: menos espera.",
+            "Lembretes às 14:30.",
+            "Desde 23/12/2026, tudo por aqui.",
+        ] {
+            assert!(is_showable(shown), "{shown}");
+        }
+        for hidden in [
+            "",
+            " Bots.",
+            "Veja /home/ana/foldbots-test.",
+            "Veja ~/foldbots-test.",
+            "Veja ./v/3.",
+            "Veja crates/central/src agora.",
+            "Veja target/.",
+            r"Veja C:\bots.",
+            "Veja https://example.invalid.",
+            "Veja WWW.example.",
+            "Chame machine.example-tailnet.ts.net agora.",
+            "Chame 100.64.0.1:4780 agora.",
+            "Escreva a ana@example.invalid.",
+            "error: could not compile `central`",
+            "error[E0308]: mismatched types",
+            "npm ERR! code ELIFECYCLE",
+            "Versão 4f0c1e6b5a7d8c9b0a1f.",
+            "12:00:01 built",
+            "2026-12-28T12:00:01Z built",
+            "Bots\nerror",
+            "Bots\u{1b}[31m",
+            "Bots\u{202e}",
+        ] {
+            assert!(!is_showable(hidden), "{hidden}");
+        }
+        assert!(is_showable(&"é".repeat(200)));
+        assert!(!is_showable(&"é".repeat(201)));
+    }
+}
