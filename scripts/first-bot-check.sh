@@ -773,6 +773,9 @@ start_gives_the_engine_nothing_of_the_owner() {
   for piece in engine node server; do
     ! grep -qaF -e OWNERS_OWN -e ANTHROPIC_BASE_URL "/proc/$(pid "$piece")/environ" || die "$piece has the owner's environment"
   done
+  # It lists itself below its home, and a command looks for it there. Neither may be the owner's.
+  [ "$(sort -u "$at/orders/server-home")" = "pair $test/central"$'\n'"serve $test/central" ] ||
+    die "the page's service has another home: $(cat "$at/orders/server-home")"
   run stop
   is 0
 }

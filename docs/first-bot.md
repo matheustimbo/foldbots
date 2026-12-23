@@ -2,7 +2,7 @@
 
 This page takes you from nothing to a conversation with one bot, and back to nothing. You can do all of it from a phone, over SSH. Every command runs on the computer, in the folder of this repository, unless the page says "on the other device".
 
-Plan for 20 minutes. The first `setup` is the longest wait: it builds the programs.
+Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools and builds the programs. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
 
 ## What this test is
 

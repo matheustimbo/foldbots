@@ -873,8 +873,10 @@ session() {
   mv -fT -- "$file.new" "$file"
 }
 
+# The page's service lists itself below its home while it runs, and `pair` looks there. So both have one
+# in the test folder: nothing is written in the owner's, and no service of theirs is found.
 start_server() {
-  launch server "$folder/bin/foldbots-server" --config "$folder/central.json"
+  launch server HOME="$folder/central" "$folder/bin/foldbots-server" --config "$folder/central.json"
   began server '^listening on '
 }
 
@@ -885,7 +887,7 @@ make_link() {
   local words="$folder/pids/link.words" line=
   rm -f -- "$words"
   mkfifo "$words"
-  (apart "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
+  (apart HOME="$folder/central" "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
   exec 3<"$words"
   rm -f -- "$words"
   IFS= read -r -t 30 line <&3 || true

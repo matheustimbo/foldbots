@@ -68,6 +68,7 @@ const node = () => {
 const server = () => {
   const { listen, store } = JSON.parse(readFileSync(after("--config"), "utf8"));
   const socket = join(store, "../control.sock");
+  note("server-home", `${args[0] === "pair" ? "pair" : "serve"} ${process.env.HOME}`);
   if (args[0] === "pair") {
     const asked = connect(socket);
     asked.on("data", (code) => console.log(`On this computer:   http://${listen}/pair#${code}\n\nWaiting...`));
