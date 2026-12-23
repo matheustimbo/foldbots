@@ -786,6 +786,8 @@ mod running;
 mod server;
 mod space;
 mod store;
+mod update_files;
+pub mod updater;
 mod web;
 
 pub use crate::core::Step;
@@ -801,4 +803,5 @@ pub use program::{Setup, run};
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};
+pub use update_files::UpdateFiles;
 pub use web::{Web, WebError};
