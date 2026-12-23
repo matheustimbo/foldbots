@@ -8,9 +8,12 @@
 //! | The commands that make both | the thread |
 //! | Message, and the command that sends it | the message's id |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
-//! | The answer to a request, and the stop when none is taken | T3 Code's id of the request |
-//! | The end of a turn on an instance that is not the bot's | T3 Code's id of the turn |
-//! | The stop when the space is full | the key of the text that found it full |
+//! | The answer to a request | T3 Code's id of the request |
+//! | The end of a turn, for whatever reason | T3 Code's id of the turn |
+//! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
+//!
+//! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
+//! message says that the bot got the message in a thread it was in before.
 //!
 //! In the other direction a [`Key`] is made from T3 Code's id of the message, which can be longer
 //! than a key.

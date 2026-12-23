@@ -14,6 +14,11 @@ pub enum Command {
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
     ThreadStop { thread_id: ThreadId },
+    /// Ends one run, and what it left in the background. What waits behind it goes on, which
+    /// [`ThreadStop`](Self::ThreadStop) would hold. T3 Code refuses it for a run that waits and for
+    /// one that is over.
+    #[serde(rename = "run.interrupt", rename_all = "camelCase")]
+    RunInterrupt { thread_id: ThreadId, run_id: RunId },
     /// How the thread's next turns act. The mode stays with the thread.
     ///
     /// T3 Code refuses it while a turn runs. Making the thread again does not change its mode.

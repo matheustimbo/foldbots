@@ -1,27 +1,42 @@
 //! Follows one bot's thread for as long as the program runs: what the bot writes and does goes to
 //! its owner, and what it asks is refused.
+//!
+//! **The wall.** The bot's confinement is that of its own instance. T3 Code lets any client with a
+//! session of `orchestration:operate` write in the thread for another instance, which then has the
+//! whole conversation and no confinement. Nothing here prevents that. What is done:
+//!
+//! | The turn | What this program does |
+//! |---|---|
+//! | waits | takes it back: that instance got nothing |
+//! | began | interrupts it, and only it |
+//! | ended before this program looked, as while it was off or reconnecting | nothing is left to stop but what it left in the background |
+//!
+//! Each is told on the terminal, once. A turn is judged by the instance it names, so one that names
+//! none, or does not read, is not taken for the bot's. What it said is not shown in the app.
+//!
+//! After a start of this program, a turn that ended before is told again unless the app has something
+//! the bot said in a later one: nothing keeps what the terminal said.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use central::Reports;
-use central::engine::Key;
 use client_contract::BotActivity;
 use futures_util::FutureExt;
 use tokio::time::Instant;
 
-use super::link::{Link, Place, Trouble, View};
+use super::link::{Held, Link, Place, Trouble, View};
 use super::refuse::Refuser;
 use super::sight::{Sight, SubscribeSight};
-use super::story::{Note, Story};
+use super::story::{Note, Stands, Story};
 use super::teller::Teller;
 use crate::client::Subscription;
-use crate::ids::ThreadId;
+use crate::ids::{RunId, ThreadId};
 use crate::model::ThreadSummary;
-use crate::turn::{FailureClass, TurnWatch};
+use crate::turn::{FailureClass, RunStatus, TurnWatch};
 use crate::{T3Client, T3Error};
 
 /// How often the connector looks again at what no stream tells: whether the bot is registered, a
@@ -63,7 +78,7 @@ async fn keep_on(link: &Link, place: &Place, reports: &Reports) {
             _ => View::NotYet,
         });
         link.after(&trouble).await;
-        place.following.once(place.line(&trouble.to_string()));
+        trouble.tell(&place.following, place);
         teller.activity(BotActivity::Paused).await;
         if begun.elapsed() > 2 * LAST_WAIT {
             wait = FIRST_WAIT;
@@ -79,16 +94,19 @@ async fn read(
     place: &Place,
     teller: &mut Teller<'_>,
 ) -> Result<std::convert::Infallible, Trouble> {
+    let own = || place.selection.instance_id.clone();
     let client = link.client().await?;
     let mut registered = link.is_registered(&client, place).await?;
     link.find(&client, place).await?;
     let id = loop {
         let id = place.thread();
-        if link.thread(&client, &id).await?.is_some() {
-            break id;
+        match link.thread(&client, &id).await? {
+            Held::Here(_) => break id,
+            Held::Deleted => place.say_deleted(&id),
+            Held::Never => {}
         }
         // What was open in one that was deleted ends here.
-        teller.tell(&Story::over()).await;
+        teller.tell(&Story::over(own())).await;
         place.view.send_replace(View::Clear);
         said_registered(place, registered);
         let activity = if registered && !place.halted.load(Ordering::SeqCst) {
@@ -116,10 +134,10 @@ async fn read(
         watch: TurnWatch::new(id.clone()),
         id,
         about: None,
-        story: Story::new(),
+        story: Story::new(own()),
         refuser: Refuser::default(),
         full: None,
-        dealt_with: HashSet::new(),
+        ended: HashMap::new(),
         put_back_at: None,
     };
     let mut look = tokio::time::interval(LOOK);
@@ -130,7 +148,7 @@ async fn read(
             item = stream.next() => thread.take(item, &mut stream, teller)?,
             _ = look.tick() => registered = link.is_registered(&client, place).await?,
         }
-        thread.guard(registered).await?;
+        thread.guard(registered, teller).await?;
         said_registered(place, registered);
         thread.pass_on(registered, teller).await?;
     }
@@ -159,10 +177,11 @@ struct Thread<'a> {
     watch: TurnWatch,
     story: Story,
     refuser: Refuser,
-    /// The text that found the space full, while the turn that writes it is not stopped.
-    full: Option<Key>,
-    /// The turns and requests this program ended, by T3 Code's ids.
-    dealt_with: HashSet<String>,
+    /// The turn whose text found the space full, while it is not stopped.
+    full: Option<RunId>,
+    /// The turns this program had T3 Code end, by how each stood: whether T3 Code took that, and
+    /// when.
+    ended: HashMap<(RunId, Option<String>), (bool, Instant)>,
     /// When the thread may be put back on the bot's instance again, and how long to wait then.
     put_back_at: Option<(Instant, Duration)>,
 }
@@ -192,7 +211,7 @@ impl Thread<'_> {
                 None => return Err(unreadable),
             };
             for change in changes {
-                if let Some(message) = self.story.take(change) {
+                for message in self.story.take(change) {
                     teller.keep(message);
                 }
             }
@@ -204,8 +223,8 @@ impl Thread<'_> {
 
     /// Sees that nothing works for this bot but the bot, and that it waits for nothing that cannot
     /// come.
-    async fn guard(&mut self, registered: bool) -> Result<(), Trouble> {
-        self.end_foreign_turns().await?;
+    async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
+        self.end_foreign_turns(teller).await?;
         self.end_vain_turns().await?;
         let blind = self.story.is_blind();
         if !blind && self.about.is_none() {
@@ -225,78 +244,119 @@ impl Thread<'_> {
         Ok(())
     }
 
-    /// Stops each turn that waits for an answer which cannot come.
+    /// Stops each turn of the bot that waits for an answer which cannot come.
     async fn end_vain_turns(&mut self) -> Result<(), Trouble> {
-        for (requests, line) in [
-            (
-                self.story.unread_requests(),
-                "it asked its owner something this program does not read, so its turn was stopped",
-            ),
-            (
-                self.unconfirmed(),
-                "T3 Code cannot say whether the bot learned that its request was refused, so its \
-                 turn was stopped",
-            ),
-        ] {
-            for request in requests {
-                if self.dealt_with.contains(&request) {
+        for (request, run) in self.story.unread_requests() {
+            if let Some(run) = run.filter(|run| self.story.is_open(run)) {
+                if !self.end(&run).await? {
                     continue;
                 }
-                self.stop(&request).await?;
-                self.place.say(line);
-                self.story.settle(&request);
-                self.dealt_with.insert(request);
+                self.place.tell_once(
+                    format!("request {request}"),
+                    "it asked its owner something this program does not read, so its turn was \
+                     stopped",
+                );
+            }
+            self.story.settle(&request);
+        }
+        for (request, run) in self.story.unconfirmed() {
+            if self.end(&run).await? {
+                self.place.tell_once(
+                    format!("request {}", request.as_str()),
+                    "T3 Code cannot say whether the bot learned that its request was refused, so \
+                     its turn was stopped",
+                );
             }
         }
         Ok(())
     }
 
-    fn unconfirmed(&self) -> Vec<String> {
-        let requests = self.story.unconfirmed().into_iter();
-        requests.map(|id| id.as_str().to_owned()).collect()
-    }
-
-    async fn stop(&self, of: &str) -> Result<(), Trouble> {
-        self.link.stop(self.client, self.place, &self.id, of).await
-    }
-
-    /// Ends each turn on an instance that is not the bot's own, whatever began it. Before one
-    /// begins it is taken back, so that nothing of the thread gets there.
-    async fn end_foreign_turns(&mut self) -> Result<(), Trouble> {
-        let foreign: Vec<_> = self
-            .story
-            .open_turns()
-            .filter(|(run, _)| !self.place.owns(run.instance.as_ref()))
-            .map(|(run, began)| (run.id.clone(), began))
-            .collect();
-        for (run, began) in foreign {
-            let what = if began { "begun" } else { "waiting" };
-            let known = format!("{what} {}", run.as_str());
-            if self.dealt_with.contains(&known) {
-                continue;
-            }
-            let line = if began {
-                self.stop(run.as_str()).await?;
-                "a turn began in its thread on another provider instance than its own, outside its \
-                 confinement, and was stopped. In T3 Code, write in its thread only with its own \
-                 instance picked"
-            } else if self
-                .link
-                .take_back(self.client, self.place, &self.id, &run)
-                .await?
-            {
-                "a message in its thread waited for another provider instance than its own, outside \
-                 its confinement, and was taken back. In T3 Code, write in its thread only with its \
-                 own instance picked"
-            } else {
-                // It began, or it is gone: the stream tells which.
-                self.dealt_with.insert(known);
+    /// Ends each turn on an instance that is not the bot's own, whatever began it, and tells of it
+    /// once. Before one begins it is taken back, so that nothing of the thread gets there. One that
+    /// ended while this program did not look is told all the same: the wall was open.
+    async fn end_foreign_turns(&mut self, teller: &Teller<'_>) -> Result<(), Trouble> {
+        for stranger in self.story.strangers() {
+            let over = stranger.stands == Stands::Over;
+            let Some(run) = stranger.id else {
+                self.end_nameless(over).await?;
                 continue;
             };
-            self.place.say(line);
-            self.dealt_with.insert(known);
+            let about = format!("turn {}", run.as_str());
+            if over && self.place.was_told(&about) {
+                continue;
+            }
+            if over && self.is_old(stranger.ended_at.as_deref(), teller).await {
+                self.place.count_as_told(about);
+                continue;
+            }
+            let ended = self.end(&run).await?;
+            match stranger.stands {
+                Stands::Waits if ended => self.place.tell_once(
+                    about,
+                    "a message in its thread waited for another provider instance than its own, \
+                     outside its confinement, and was taken back. In T3 Code, write in its thread \
+                     only with its own instance picked",
+                ),
+                Stands::Runs if !ended => {}
+                Stands::Waits => {}
+                Stands::Runs | Stands::Over => {
+                    self.place.tell_once(about, &ran_elsewhere(ended));
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The same for a turn T3 Code gives no id of, once for each connection. All of the thread is
+    /// stopped then.
+    async fn end_nameless(&mut self, over: bool) -> Result<(), Trouble> {
+        let nameless = (RunId::new(""), None);
+        if self.ended.contains_key(&nameless) {
+            return Ok(());
+        }
+        if !over {
+            let since = self.about.as_ref().map(|about| about.updated_at.as_str());
+            let of = format!("{} {}", self.id.as_str(), since.unwrap_or_default());
+            let (link, client) = (self.link, self.client);
+            link.stop(client, self.place, &self.id, &of).await?;
+        }
+        self.ended.insert(nameless, (true, Instant::now()));
+        let about = format!("a turn of {}", self.id.as_str());
+        self.place.tell_once(about, &ran_elsewhere(!over));
+        Ok(())
+    }
+
+    /// Whether this program told of what ended `then` before it started now. It tells of that before
+    /// it passes on anything the bot says in a later turn.
+    async fn is_old(&self, then: Option<&str>, teller: &Teller<'_>) -> bool {
+        let since = then.map(|then| self.story.said_since(then));
+        for message in since.unwrap_or_default() {
+            if teller.told(&message).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Ends one turn: takes it back while it waits, else interrupts it. `false` when T3 Code refuses,
+    /// as for one that is over or changed meanwhile. It is asked again when the turn stands
+    /// otherwise, and else at the next look.
+    async fn end(&mut self, run: &RunId) -> Result<bool, Trouble> {
+        let status = self.story.status(run);
+        let stands = (run.clone(), status.as_ref().map(|s| s.as_str().to_owned()));
+        match self.ended.get(&stands) {
+            Some((true, _)) => return Ok(true),
+            Some((false, at)) if at.elapsed() < LOOK / 2 => return Ok(false),
+            _ => {}
+        }
+        let (link, client, place) = (self.link, self.client, self.place);
+        let ended = if status == Some(RunStatus::Queued) {
+            link.take_back(client, place, &self.id, run).await?
+        } else {
+            link.interrupt(client, place, &self.id, run).await?
+        };
+        self.ended.insert(stands, (ended, Instant::now()));
+        Ok(ended)
     }
 
     /// Puts the thread on the bot's own instance again when someone picked another. T3 Code runs
@@ -309,6 +369,7 @@ impl Thread<'_> {
         let away = about.archived_at.is_some() || about.deleted_at.is_some();
         if away || about.model_selection.instance_id == *own {
             self.put_back_at = None;
+            self.place.away.well();
             return Ok(());
         }
         let now = Instant::now();
@@ -319,6 +380,7 @@ impl Thread<'_> {
             Ok(()) => {
                 about.model_selection.instance_id = own.clone();
                 self.put_back_at = None;
+                self.place.away.well();
                 self.place.say(
                     "someone picked another provider instance for its thread in T3 Code. The thread \
                      was put back on its own, the confined one",
@@ -326,8 +388,16 @@ impl Thread<'_> {
                 Ok(())
             }
             Err(Trouble::Busy(_)) => {
-                let wait = self.put_back_at.map_or(LOOK, |(_, wait)| wait * 2);
-                self.put_back_at = Some((now + wait, wait.min(LAST_PUT_BACK)));
+                let wait = next_wait(self.put_back_at.map(|(_, wait)| wait));
+                self.put_back_at = Some((now + wait, wait));
+                self.place.away.once(self.place.line(
+                    "its thread in T3 Code is on another provider instance than its own, and T3 \
+                     Code does not let this program put it back now. What T3 Code begins there by \
+                     itself runs outside the bot's confinement, and is stopped once this program \
+                     sees it. This program tries again and again. If that does not end, stop what \
+                     runs in the thread in T3 Code, or delete the thread: what you write then \
+                     begins another, where the bot remembers nothing of this one",
+                ));
                 Ok(())
             }
             Err(trouble) => Err(trouble),
@@ -343,6 +413,7 @@ impl Thread<'_> {
         if about.is_some_and(|about| about.deleted_at.is_some()) {
             self.story.end();
             teller.tell(&self.story).await;
+            self.place.say_deleted(&self.id);
             return Err(Trouble::Deleted);
         }
         let archived = about.is_some_and(|about| about.archived_at.is_some());
@@ -362,16 +433,43 @@ impl Thread<'_> {
             teller.activity(activity).await;
         }
         self.full = teller.found_full().or(self.full.take());
-        if !at_work {
-            self.full = None;
-        } else if let Some(key) = &self.full {
-            self.stop(key.as_str()).await?;
+        if let Some(run) = self.full.clone()
+            && (!self.story.is_open(&run) || self.end(&run).await?)
+        {
             self.full = None;
         }
-        self.refuser
-            .refuse(self.link, self.client, self.place, self.watch.pending())
+        let run = self.story.under_way();
+        if run.as_ref().is_some_and(|run| !self.story.is_the_bots(run)) {
+            // What another asks is no request of the bot, and ends with its turn.
+            return Ok(());
+        }
+        let pending = self.watch.pending();
+        let refuser = &mut self.refuser;
+        refuser
+            .refuse(self.link, self.client, self.place, run.as_ref(), pending)
             .await
     }
+}
+
+/// How long to wait after T3 Code refused once more to put a thread back.
+fn next_wait(last: Option<Duration>) -> Duration {
+    last.map_or(LOOK, |last| (last * 2).min(LAST_PUT_BACK))
+}
+
+/// What the terminal says of a turn on another instance. `stopped` is whether something of it still
+/// ran.
+fn ran_elsewhere(stopped: bool) -> String {
+    let end = if stopped {
+        "This program stopped what still ran of it"
+    } else {
+        "It ended before this program could stop it"
+    };
+    format!(
+        "a turn ran in its thread on another provider instance than its own, outside its \
+         confinement. {end}. Before that, the whole conversation may have gone to that instance, \
+         and the turn may have acted outside the confinement. The app does not show what it said. \
+         In T3 Code, write in its thread only with its own instance picked"
+    )
 }
 
 /// What the terminal says of something the app has no place for.
@@ -388,8 +486,8 @@ fn words(note: &Note) -> String {
             )
         }
         Note::Held => {
-            "a message you wrote waited when T3 Code stopped, and T3 Code holds it until \
-            you write another. The bot then answers both"
+            "T3 Code holds a message you wrote, as it does when it or the thread is stopped, \
+            until you write another. The bot then answers both"
                 .to_owned()
         }
         Note::Missed => {
@@ -397,5 +495,18 @@ fn words(note: &Note) -> String {
             not have it. Its thread in T3 Code does"
                 .to_owned()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_is_put_back_at_least_once_a_minute() {
+        let waits =
+            std::iter::successors(Some(next_wait(None)), |last| Some(next_wait(Some(*last))));
+        let seconds: Vec<_> = waits.take(6).map(|wait| wait.as_secs()).collect();
+        assert_eq!(seconds, [5, 10, 20, 40, 60, 60]);
     }
 }

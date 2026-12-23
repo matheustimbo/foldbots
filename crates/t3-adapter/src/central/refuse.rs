@@ -20,7 +20,7 @@ use super::ids::{self, Does};
 use super::link::{Link, Place, Trouble};
 use super::say::clean;
 use crate::T3Client;
-use crate::ids::{QuestionId, RuntimeRequestId};
+use crate::ids::{QuestionId, RunId, RuntimeRequestId};
 use crate::requests::{
     Answer, ApprovalDecision, Ask, PendingRequest, Question, RequestRefusal, ResponseCapability,
 };
@@ -61,12 +61,14 @@ enum Way {
 }
 
 impl Refuser {
-    /// Refuses each request that waits and was not refused yet.
+    /// Refuses each request that waits and was not refused yet. `run` is the turn that asks: T3
+    /// Code runs one at a time, and names none on the request.
     pub async fn refuse(
         &mut self,
         link: &Link,
         client: &T3Client,
         place: &Place,
+        run: Option<&RunId>,
         pending: &[PendingRequest],
     ) -> Result<(), Trouble> {
         let waits = |id: &RuntimeRequestId| pending.iter().any(|request| request.id() == id);
@@ -80,7 +82,7 @@ impl Refuser {
                 over: false,
             });
             if !tried.over {
-                refuse_one(link, client, place, request, tried).await?;
+                refuse_one(link, client, place, run, request, tried).await?;
             }
         }
         Ok(())
@@ -91,6 +93,7 @@ async fn refuse_one(
     link: &Link,
     client: &T3Client,
     place: &Place,
+    run: Option<&RunId>,
     request: &PendingRequest,
     tried: &mut Tried,
 ) -> Result<(), Trouble> {
@@ -129,7 +132,12 @@ async fn refuse_one(
         }
         tried.n += 1;
     }
-    link.stop(client, place, request.thread_id(), of).await?;
+    // One that is over, or does not end yet, is looked at again.
+    let Some(run) = run else { return Ok(()) };
+    let thread = request.thread_id();
+    if !link.interrupt(client, place, thread, run).await? {
+        return Ok(());
+    }
     tried.over = true;
     place.say(&format!(
         "it asked its owner something ({what}) that takes no refusal, so its turn was stopped"

@@ -6,8 +6,9 @@
 //! instance there, on, and starting the program the node service made for the bot. The thread itself
 //! is put on that instance too, for the turns T3 Code begins without a message of ours, and T3 Code
 //! is told to write no title from its messages, which it would ask of an instance of its choice.
+//! Other clients can still send the thread elsewhere: `follow.rs` ends that and tells it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex as StdMutex, PoisonError};
@@ -28,7 +29,7 @@ use crate::command::{
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
 use crate::ids::{CommandId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, ThreadSummary};
-use crate::requests::refused_before;
+use crate::requests::{refused_before, taken_elsewhere};
 use crate::rpc::{CreateProject, DispatchCommand, GetSettings, GetThreadSummary, Rpc};
 use crate::secret::SessionToken;
 use crate::{Endpoint, T3Client, T3Error};
@@ -83,7 +84,7 @@ pub(super) enum Trouble {
     )]
     Archived,
     #[error(
-        "its thread in T3 Code was deleted, with what the bot remembered. Your next message begins \
+        "its thread in T3 Code was deleted, with what the bot remembered. What you write goes on in \
          another"
     )]
     Deleted,
@@ -95,9 +96,11 @@ pub(super) enum Trouble {
     )]
     Folder,
     #[error(
-        "T3 Code does not let {0} of its thread be set now, as while a turn or a command in the \
-         background runs there. What you write waits, and goes by itself once that is over. To go \
-         on at once, stop it in T3 Code"
+        "T3 Code does not let {0} of its thread be set now. What you write waits, and this program \
+         tries again and again. The usual cause is a turn or a command in the background that runs \
+         there: what you write goes once that is over, or once you stop it in T3 Code. If nothing \
+         runs there and this does not end, delete the thread in T3 Code: what you wrote then begins \
+         another, where the bot remembers nothing of this one"
     )]
     Busy(&'static str),
     #[error(
@@ -113,6 +116,9 @@ pub(super) enum Trouble {
     Unseen,
     #[error("T3 Code refused {0}. Its own log says why")]
     Refused(&'static str),
+    /// It took the same command before, for a thread the bot was in earlier.
+    #[error("T3 Code took {0} before, in another thread")]
+    Elsewhere(&'static str),
     #[error("T3 Code said something this program does not read, on {0}")]
     Unreadable(&'static str),
 }
@@ -121,11 +127,21 @@ impl Trouble {
     /// `what` names the call.
     pub fn of(what: &'static str, error: &T3Error) -> Self {
         match error {
+            T3Error::Rejected { cause, .. } if says(cause, taken_elsewhere) => {
+                Self::Elsewhere(what)
+            }
             T3Error::Rejected { .. } => Self::Refused(what),
             T3Error::Decode { .. } | T3Error::Defect { .. } => Self::Unreadable(what),
             T3Error::Auth { .. } => Self::Session,
             T3Error::Timeout { .. } => Self::Unreachable("it does not answer"),
             _ => Self::Unreachable("no connection"),
+        }
+    }
+
+    /// What is said of this one: nothing of a deleted thread, which [`Place::say_deleted`] tells.
+    pub fn tell(&self, said: &Said, place: &Place) {
+        if *self != Self::Deleted {
+            said.once(place.line(&self.to_string()));
         }
     }
 
@@ -165,6 +181,10 @@ pub(super) struct Place {
     /// What stands in the way of a delivery, and of following the thread.
     pub delivering: Said,
     pub following: Said,
+    /// What keeps the thread on an instance that is not the bot's.
+    pub away: Said,
+    /// What was told of one turn, one request or one thread, which a reconnection says again.
+    told: StdMutex<HashSet<String>>,
     /// Which of its threads the bot is in, from 1.
     nth: AtomicU32,
     /// The next attempt of a command whose ids T3 Code refused so far.
@@ -192,6 +212,8 @@ impl Place {
             halted: AtomicBool::new(false),
             delivering: Said::default(),
             following: Said::default(),
+            away: Said::default(),
+            told: StdMutex::default(),
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
         }
@@ -218,6 +240,31 @@ impl Place {
         say(&self.line(line));
     }
 
+    /// Says a line about this one thing, once for as long as the program runs.
+    pub fn tell_once(&self, about: String, line: &str) {
+        if self.told().insert(about) {
+            self.say(line);
+        }
+    }
+
+    /// Counts it as told, since it was before this program started.
+    pub fn count_as_told(&self, about: String) {
+        self.told().insert(about);
+    }
+
+    pub fn was_told(&self, about: &str) -> bool {
+        self.told().contains(about)
+    }
+
+    fn told(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn say_deleted(&self, thread: &ThreadId) {
+        let about = format!("deleted {}", thread.as_str());
+        self.tell_once(about, &Trouble::Deleted.to_string());
+    }
+
     pub fn line(&self, line: &str) -> String {
         format!("bot {}: {line}", self.bot.0)
     }
@@ -225,6 +272,15 @@ impl Place {
     fn attempts(&self) -> std::sync::MutexGuard<'_, HashMap<CommandId, u32>> {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The thread of an id, as T3 Code has it.
+#[derive(Debug)]
+pub(super) enum Held {
+    Here(Box<ThreadSummary>),
+    /// It was there, and is gone for ever.
+    Deleted,
+    Never,
 }
 
 /// The connection to T3 Code, made when it is first needed and again after it closed.
@@ -308,32 +364,30 @@ impl Link {
         }))
     }
 
-    /// The thread, or `None` when T3 Code has none of this id, as before it is made and after it was
-    /// deleted.
-    pub async fn thread(
-        &self,
-        client: &T3Client,
-        id: &ThreadId,
-    ) -> Result<Option<ThreadSummary>, Trouble> {
+    pub async fn thread(&self, client: &T3Client, id: &ThreadId) -> Result<Held, Trouble> {
         match client.call(GetThreadSummary::new(id.clone())).await {
-            Ok(answer) => Ok(Some(answer.thread).filter(|thread| thread.deleted_at.is_none())),
-            Err(T3Error::Rejected { cause, .. })
-                if thread_not_found(&cause) || thread_deleted(&cause) =>
-            {
-                Ok(None)
-            }
+            Ok(answer) if answer.thread.deleted_at.is_some() => Ok(Held::Deleted),
+            Ok(answer) => Ok(Held::Here(Box::new(answer.thread))),
+            Err(T3Error::Rejected { cause, .. }) if thread_deleted(&cause) => Ok(Held::Deleted),
+            Err(T3Error::Rejected { cause, .. }) if thread_not_found(&cause) => Ok(Held::Never),
             Err(error) => Err(Trouble::of("to read the thread", &error)),
         }
     }
 
     /// Looks for the thread the bot goes on in, among those after the one it was in last. Without
-    /// one the bot stays where it is: the next message says where that is.
+    /// one the bot stays at the last that was deleted, and the next message makes another.
     pub async fn find(&self, client: &T3Client, place: &Place) -> Result<(), Trouble> {
         let from = place.nth();
         for n in from..from + AHEAD {
-            if self.thread(client, &place.nth_thread(n)).await?.is_some() {
-                place.nth.fetch_max(n, Ordering::SeqCst);
-                break;
+            match self.thread(client, &place.nth_thread(n)).await? {
+                Held::Here(_) => {
+                    place.nth.fetch_max(n, Ordering::SeqCst);
+                    break;
+                }
+                Held::Deleted => {
+                    place.nth.fetch_max(n, Ordering::SeqCst);
+                }
+                Held::Never => {}
             }
         }
         Ok(())
@@ -342,9 +396,11 @@ impl Link {
     /// Has T3 Code take what the owner wrote. It returns once T3 Code has it for good, and not when
     /// the bot answered. Again for the same message, it changes nothing.
     ///
-    /// The order matters. The thread is on the bot's own instance before it is in `full-access`, so
-    /// that no thread is ever left in that mode on another. All that T3 Code begins there on its own
-    /// then runs where this message does.
+    /// The order matters. The thread is on the bot's own instance before this program puts it in
+    /// `full-access`, so that it opens that mode for no other. All that T3 Code begins there on its
+    /// own then runs where this message does. A thread can still be in that mode on another
+    /// instance: a message of any other client moves it there, in the mode it has, and it stays
+    /// until this program sees that and puts it back. See `follow.rs`.
     pub async fn send(
         &self,
         place: &Place,
@@ -380,11 +436,42 @@ impl Link {
             model_selection: Some(place.selection.clone()),
         });
         let id = ids::command(Does::Send, &message.0);
-        self.dispatch(&client, place, id, command, "the message")
-            .await
+        let sent = self.dispatch(&client, place, id, command, "the message");
+        match sent.await {
+            // The bot got it there, and must not get it again.
+            Err(Trouble::Elsewhere(_)) => {
+                let line = "T3 Code took a message you wrote in the thread that was then deleted, \
+                            and does not take it again. If the app shows no answer to it, the answer \
+                            is lost with that thread: write it again";
+                place.tell_once(format!("elsewhere {}", message.0), line);
+                Ok(())
+            }
+            sent => sent,
+        }
     }
 
-    /// Stops what the bot does in the thread. `of` is why, as [`ids`] says.
+    /// Ends one turn, and what it left in the background. `false` when T3 Code refuses, as for one
+    /// that waits or is over.
+    ///
+    /// The turn alone: to stop the thread would end whatever turn began there meanwhile, and T3
+    /// Code would then hold the owner's message that waits behind it until they write another.
+    pub async fn interrupt(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        run: &RunId,
+    ) -> Result<bool, Trouble> {
+        let id = ids::command(Does::Stop, run.as_str());
+        let command = Command::RunInterrupt {
+            thread_id: thread.clone(),
+            run_id: run.clone(),
+        };
+        let ended = self.dispatch(client, place, id, command, "to end a turn");
+        taken(ended.await)
+    }
+
+    /// Stops all of the thread, for a turn that has no id to end it by. `of` names the occasion.
     pub async fn stop(
         &self,
         client: &T3Client,
@@ -396,7 +483,7 @@ impl Link {
         let command = Command::ThreadStop {
             thread_id: thread.clone(),
         };
-        self.dispatch(client, place, id, command, "to stop the bot")
+        self.dispatch(client, place, id, command, "to stop its thread")
             .await
     }
 
@@ -413,12 +500,8 @@ impl Link {
             thread_id: thread.clone(),
             run_id: run.clone(),
         };
-        let what = "to take a turn back";
-        match self.dispatch(client, place, id, command, what).await {
-            Ok(()) => Ok(true),
-            Err(Trouble::Refused(_)) => Ok(false),
-            Err(trouble) => Err(trouble),
-        }
+        let back = self.dispatch(client, place, id, command, "to take a turn back");
+        taken(back.await)
     }
 
     /// The thread the bot is in, made when there is none. One that T3 Code says was made and does
@@ -427,14 +510,18 @@ impl Link {
         for _ in 0..ATTEMPTS {
             let nth = place.nth();
             let id = place.nth_thread(nth);
-            if let Some(thread) = self.thread(client, &id).await? {
-                return Ok(thread);
+            match self.thread(client, &id).await? {
+                Held::Here(thread) => return Ok(*thread),
+                Held::Deleted => {}
+                Held::Never => {
+                    self.make_thread(client, place, &id).await?;
+                    place.nudge.notify_one();
+                    if let Held::Here(thread) = self.thread(client, &id).await? {
+                        return Ok(*thread);
+                    }
+                }
             }
-            self.make_thread(client, place, &id).await?;
-            place.nudge.notify_one();
-            if let Some(thread) = self.thread(client, &id).await? {
-                return Ok(thread);
-            }
+            place.say_deleted(&id);
             place.nth.fetch_max(nth + 1, Ordering::SeqCst);
         }
         Err(Trouble::Deleted)
@@ -551,8 +638,11 @@ impl Link {
             } else {
                 return Ok(());
             }
-            let now = self.thread(client, &thread.id).await?;
-            thread = now.ok_or(Trouble::Deleted)?;
+            let Held::Here(now) = self.thread(client, &thread.id).await? else {
+                place.say_deleted(&thread.id);
+                return Err(Trouble::Deleted);
+            };
+            thread = *now;
         }
         Err(Trouble::NotKept)
     }
@@ -632,7 +722,7 @@ impl Link {
             let n = place.attempts().get(first).copied().unwrap_or(1);
             match client.call(make(ids::attempt(first, n), n)).await {
                 Ok(_) => return Ok(n),
-                Err(T3Error::Rejected { cause, .. }) if is_refused_before(&cause) => {
+                Err(T3Error::Rejected { cause, .. }) if says(&cause, refused_before) => {
                     place.attempts().insert(first.clone(), n + 1);
                 }
                 Err(error) => return Err(Trouble::of(what, &error)),
@@ -656,11 +746,21 @@ fn words(text: &str) -> String {
     }
 }
 
-fn is_refused_before(cause: &Value) -> bool {
+/// Whether T3 Code took the command, or refused it.
+fn taken(sent: Result<(), Trouble>) -> Result<bool, Trouble> {
+    match sent {
+        Ok(()) => Ok(true),
+        Err(Trouble::Refused(_)) => Ok(false),
+        Err(trouble) => Err(trouble),
+    }
+}
+
+/// Whether the cause of a refusal says this.
+fn says(cause: &Value, this: impl Fn(&Value) -> bool) -> bool {
     let parts = cause.as_array().map(Vec::as_slice).unwrap_or_default();
     parts
         .iter()
-        .any(|part| part["_tag"] == "Fail" && refused_before(&part["error"]))
+        .any(|part| part["_tag"] == "Fail" && this(&part["error"]))
 }
 
 #[cfg(test)]

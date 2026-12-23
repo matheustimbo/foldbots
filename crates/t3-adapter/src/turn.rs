@@ -76,6 +76,12 @@ pub struct Run {
     /// The provider instance it runs on. `None` when T3 Code did not say.
     #[serde(default, rename = "providerInstanceId")]
     pub instance: Option<ProviderInstanceId>,
+    /// When its provider began and when it ended, as T3 Code writes a time: the later of two is
+    /// also the greater text. A queued run that was taken back has only the second.
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
 }
 
 open_enum!(

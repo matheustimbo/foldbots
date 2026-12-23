@@ -509,6 +509,32 @@ Claude Code (`talk` in `tests/contract.rs`).
   cause of that cause for the other. Its `thread.create` is still answered with the first receipt,
   and makes nothing. The connector then goes on in the next thread of a chain. Deleting the project
   deletes its threads. (`a_bot_whose_thread_was_deleted_goes_on_in_another`)
+- A command id belongs to the thread it was first used in. In that thread the same id is answered with
+  the first receipt and does nothing. For another it is refused with `Command … was already handled for
+  thread … and cannot be replayed for ….`, also once the first thread was deleted. The connector makes
+  the id of a message from the owner's message, so that answer means that the bot got the message in a
+  thread that is gone. It tells the owner so and goes on with the next message.
+  (`a_command_id_is_of_the_thread_it_was_used_in`,
+  `a_message_t3_code_took_in_a_deleted_thread_stops_no_other`)
+
+### What ends a turn
+
+(`an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`)
+
+| | `run.interrupt` with the turn's id | `thread.stop` | `queued-run.cancel` with the turn's id |
+|---|---|---|---|
+| A turn that runs | ends as `interrupted` | whichever runs ends as `interrupted` | not for this |
+| A turn that waits | refused: `Run … is not interruptible.` | stays, with `queueHeld: true` | ends as `cancelled`, without a `startedAt` |
+| A turn that is over, with something in the background, and no other began since | what is in the background ends | the same (read in the source) | not for this |
+| A turn that is over, with nothing there | refused, as above | taken, and does nothing (read in the source) | not for this |
+| Messages that wait behind it | go on by themselves | are held until the owner writes another | go on |
+
+The connector ends every turn with `run.interrupt`, the bot's own too, and takes a waiting one back
+with `queued-run.cancel`. A `thread.stop` would also end a turn that began between the look and the
+command, and hold a message of the owner's. It is sent only for a turn that comes without an id, which
+0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
+
+A refusal is for ever under its id, so each later try goes under the next of the chain.
 
 ### Where the text of a thread goes
 
@@ -526,9 +552,16 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   when the thread is on another by then. The connector keeps the thread on the bot's instance.
   (`what_begins_without_the_owner_runs_on_the_bots_instance`)
 - **A message for another instance**, from any client with `orchestration:operate`. The provider
-  there gets the whole conversation with it. The connector takes such a message back while it waits,
-  also one that T3 Code held over a restart. One that begins at once is stopped, and by then the
-  conversation may be out. (`a_turn_someone_begins_on_another_instance_is_stopped`)
+  there gets the whole conversation with it, and works without the bot's confinement in the mode the
+  thread has, which is `full-access`. The thread itself moves to that instance when the turn begins.
+  The connector takes such a message back while it waits, also one that T3 Code held over a restart.
+  One that begins at once is stopped as soon as the connector sees it, and by then the conversation may
+  be out and something done. **While the connector is off, or has no connection, nothing stops it**: the
+  turn can run to its end, and others after it. Nothing in this program closes that. At the next
+  connection it tells of each on the terminal, stops what the last one left in the background, and puts
+  the thread back. The app shows none of what was said there, since the contract has no author for it but
+  the bot. (`a_turn_someone_begins_on_another_instance_is_stopped`,
+  `a_turn_elsewhere_while_the_server_was_off_is_told`, `a_message_behind_a_turn_elsewhere_is_answered`)
 - **What a client asks for by name**: a new title, a commit message, a branch name, a review guide,
   a fork. The connector asks for none, and nothing begins them by itself.
 
@@ -538,8 +571,9 @@ over it takes both. (`a_message_waits_out_a_mode_that_cannot_be_set`)
 
 T3 Code reads a message as a command when `/compact`, `/logout` or `/goal` begins it. `/logout` signs
 the provider out, and needs a right that the connector does not have. Any other `/word` goes to the
-provider as a command of its own. A word joiner (U+2060) before the slash makes words of them, as T3
-Code itself does with text it quotes. The connector puts one there.
+provider as a command of its own. The connector puts a word joiner (U+2060) before the first
+character of such a message, so before the slash, and it is read as words. T3 Code uses the same mark in
+text it quotes, and puts it after the slash.
 
 Between the connector's look at the settings and the start of the turn, someone with `settings:write`
 can change what the bot's instance starts. For a message that waits behind another turn that time is

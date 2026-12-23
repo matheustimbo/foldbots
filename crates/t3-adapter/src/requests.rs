@@ -826,6 +826,16 @@ pub(crate) fn refused_before(error: &Value) -> bool {
     })
 }
 
+/// Whether the cause of a refused `orchestration.dispatchCommand` says that T3 Code took the
+/// command's id before, for another thread than this one. `error` is the cause's one `Fail`'s.
+pub(crate) fn taken_elsewhere(error: &Value) -> bool {
+    error["detail"].as_str().is_some_and(|detail| {
+        detail.starts_with("Command ")
+            && detail.contains(" was already handled for thread ")
+            && detail.contains(" and cannot be replayed for ")
+    })
+}
+
 const RESPOND: &str = "runtime-request.respond";
 const DISMISS: &str = "thread.user-input.dismiss";
 

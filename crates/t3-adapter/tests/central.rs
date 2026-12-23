@@ -502,10 +502,7 @@ async fn a_message_waits_out_what_does_not_let_the_mode_be_set() {
         assert_eq!(lab.t3.until_asked(2).await, ["go", "more"]);
         assert_eq!(lab.t3.done(mode).len(), 1);
         let said = clean(server.stop().await);
-        assert!(
-            said.contains("To go on at once, stop it in T3 Code"),
-            "{said}"
-        );
+        assert!(said.contains("or once you stop it in T3 Code"), "{said}");
     }
 }
 
@@ -591,11 +588,22 @@ async fn a_thread_without_the_mark_gets_it_before_the_next_message() {
     clean(server.stop().await);
 }
 
+/// What the terminal says of a turn that ran on another instance.
+const RAN_ELSEWHERE: &str =
+    "bot lia: a turn ran in its thread on another provider instance than its own";
+const LEAKED: &str = "the whole conversation may have gone to that instance, and the turn may have \
+                      acted outside the confinement";
+
+fn interrupts(lab: &Lab) -> Vec<Value> {
+    let done = lab.t3.done("run.interrupt");
+    done.iter().map(|c| c["runId"].clone()).collect()
+}
+
 /// Whatever began it: another client, a message that waited, or T3 Code itself.
 #[tokio::test]
 async fn a_turn_on_another_instance_is_ended_and_told() {
-    let lab = Lab::new().await;
-    let (server, owner) = lab.at_work().await;
+    let mut lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
     // One that waits is taken back, and the turn that runs goes on.
     lab.t3.foreign(2, "queued", "codex");
     lab.t3
@@ -605,32 +613,192 @@ async fn a_turn_on_another_instance_is_ended_and_told() {
     server
         .says("bot lia: a message in its thread waited for another provider instance than its own")
         .await;
+    assert_eq!(interrupts(&lab), Vec::<Value>::new());
+    lab.t3.run(1, "completed");
+    owner.until_it("lia", BotActivity::Done).await;
+
+    // However far it came, and whether T3 Code names its instance or not.
+    let elsewhere = json!({ "providerInstanceId": instance("teo") });
+    for (n, status, over) in [
+        (3, "running", elsewhere.clone()),
+        (4, "preparing", elsewhere.clone()),
+        (5, "starting", elsewhere.clone()),
+        (6, "waiting", elsewhere),
+        (7, "running", json!({})),
+        (8, "a word of a later T3 Code", json!({})),
+        // One this program cannot read is not thereby the bot's.
+        (
+            9,
+            "running",
+            json!({ "providerInstanceId": "codex", "userMessageId": 7 }),
+        ),
+        (10, "running", json!({ "userMessageId": 7 })),
+    ] {
+        lab.t3.foreign_run(n, status, over);
+        lab.t3.say(n, &format!("m{n}"), "4711", true);
+        lab.t3
+            .until(|state| {
+                let thread = state.threads.values().next().expect("a thread");
+                thread.runs[n - 1]["status"] == "interrupted"
+            })
+            .await;
+        assert_eq!(interrupts(&lab).len(), n - 2);
+        server.says_times(RAN_ELSEWHERE, n - 2).await;
+    }
+    assert_eq!(server.said().matches(LEAKED).count(), 8);
     assert!(lab.t3.done("thread.stop").is_empty());
 
-    lab.t3.run(1, "completed");
-    lab.t3.foreign(3, "running", &instance("teo"));
-    lab.t3
-        .until(|state| state.done.iter().any(|c| c["type"] == "thread.stop"))
-        .await;
-    server
-        .says("bot lia: a turn began in its thread on another provider instance than its own")
-        .await;
+    // T3 Code does not give the first back, since it begins just then, and the second only later.
+    let refuse = |n: usize| {
+        let why = vec!["Run x is not queued.".to_owned()];
+        let kind = "queued-run.cancel";
+        lab.t3.state().refuse.insert(kind.into(), why);
+        lab.t3.foreign(n, "queued", "codex");
+    };
+    refuse(11);
+    lab.t3.until(|state| state.refused.len() == 1).await;
+    lab.t3.foreign(11, "running", "codex");
+    server.says_times(RAN_ELSEWHERE, 9).await;
+    assert_eq!(interrupts(&lab)[8], "run-11");
+    refuse(12);
+    server.says_times("and was taken back", 2).await;
+    assert_eq!(interrupts(&lab).len(), 9);
 
-    // One that began while this program was away is found at the start.
-    drop(owner);
-    clean(server.kill().await);
-    lab.t3.foreign(4, "running", "codex");
-    let server = lab.server().await;
-    lab.t3
-        .until(|state| {
-            state
-                .threads
-                .values()
-                .all(|t| t.runs[3]["status"] == "interrupted")
-        })
-        .await;
-    assert_eq!(lab.t3.done("thread.stop").len(), 2);
+    // A connection made anew tells the whole thread again, and the owner has heard of it.
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    lab.t3.again().await;
+    owner.write("lia", "two").await;
+    lab.t3.until_asked(2).await;
+    lab.t3.run(13, "running");
+    lab.t3.say(13, "m13", "here", false);
+    lab.t3.run(13, "completed");
+    owner.until_reads_just("lia", &[Said::whole("here")]).await;
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(RAN_ELSEWHERE).count(), 9, "{said}");
+    assert_eq!(said.matches("and was taken back").count(), 2, "{said}");
+}
+
+/// Without an id nothing but the whole thread can be stopped, and once.
+#[tokio::test]
+async fn a_turn_elsewhere_without_an_id_is_stopped_with_its_thread() {
+    let lab = Lab::new().await;
+    let (server, _owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    let nameless = json!({ "id": null, "providerInstanceId": "codex", "status": "running" });
+    lab.t3.tell("run.updated", nameless);
+    server.says(RAN_ELSEWHERE).await;
+    lab.t3.set("title", json!("Another"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(lab.t3.done("thread.stop").len(), 1);
+    assert_eq!(server.said().matches(RAN_ELSEWHERE).count(), 1);
     clean(server.stop().await);
+}
+
+/// It ran, and maybe to its end, while this program was off or had no connection. The owner hears of
+/// it, once, and reads none of it as the bot's.
+#[tokio::test]
+async fn a_turn_elsewhere_that_ended_unseen_is_told_and_its_words_are_not_the_bots() {
+    let mut cases = tokio::task::JoinSet::new();
+    let codex = json!({ "providerInstanceId": "codex" });
+    let began = json!({ "providerInstanceId": "codex", "startedAt": "2026-12-22T00:00:00.000Z" });
+    let hidden = json!({ "providerInstanceId": "codex", "userMessageId": 7 });
+    for off in [true, false] {
+        for (status, over, times) in [
+            ("completed", codex.clone(), 1),
+            ("interrupted", codex.clone(), 1),
+            ("failed", codex.clone(), 1),
+            ("rolled_back", codex.clone(), 1),
+            // T3 Code ends a turn so that its own restart cut.
+            ("cancelled", began.clone(), 1),
+            // It was taken back before it began.
+            ("cancelled", codex.clone(), 0),
+            ("completed", json!({}), 1),
+            ("completed", hidden.clone(), 1),
+        ] {
+            cases.spawn(ended_unseen(off, status, over, times));
+        }
+    }
+    while let Some(case) = cases.join_next().await {
+        case.expect("passed");
+    }
+}
+
+/// `off`: whether the program was, and not only its connection.
+async fn ended_unseen(off: bool, status: &'static str, over: Value, times: usize) {
+    let what = format!("{status} {over}, off: {off}");
+    let mut lab = Lab::new().await;
+    let (mut server, mut owner) = lab.at_work().await;
+    lab.t3.say(1, "m1", "mine", false);
+    lab.t3.run(1, "completed");
+    owner.until_reads_just("lia", &[Said::whole("mine")]).await;
+    let elsewhere = |t3: &T3| {
+        t3.foreign_run(2, status, over);
+        t3.say(2, "m2", "4711", false);
+    };
+    if off {
+        clean(server.kill().await);
+        elsewhere(&lab.t3);
+        server = lab.server().await;
+        owner = Owner::open(server.addr()).await;
+    } else {
+        lab.t3.stop().await;
+        elsewhere(&lab.t3);
+        lab.t3.again().await;
+    }
+    // What was sent since is answered, so that all before it was read.
+    owner.write("lia", "two").await;
+    lab.t3.until_asked(2).await;
+    lab.t3.run(3, "running");
+    lab.t3.say(3, "m3", "mine too", false);
+    lab.t3.run(3, "completed");
+    let both = [Said::whole("mine"), Said::whole("mine too")];
+    owner.until_reads_just("lia", &both).await;
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(RAN_ELSEWHERE).count(), times, "{what}: {said}");
+    assert_eq!(said.matches(LEAKED).count(), times, "{what}: {said}");
+    assert_eq!(said.matches("It ended before").count(), times, "{what}");
+    assert!(!said.contains("4711"), "{said}");
+
+    // The app has something the bot said later, so the terminal told of it before.
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    owner.until_reads_just("lia", &both).await;
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(RAN_ELSEWHERE).count(), 0, "{what}: {said}");
+}
+
+/// Only the turn elsewhere ends. What the owner wrote behind it in T3 Code goes on by itself.
+#[tokio::test]
+async fn what_waits_behind_a_turn_elsewhere_is_not_held() {
+    let lab = Lab::new().await;
+    let (server, _) = lab.at_work().await;
+    clean(server.kill().await);
+    lab.t3.run(1, "completed");
+    let says = |instance: &str, message: &str| {
+        json!({
+            "type": "message.dispatch", "messageId": message, "text": message,
+            "modelSelection": { "instanceId": instance, "model": "lab-model" }
+        })
+    };
+    lab.t3.other("c1", says("codex", "away")).expect("taken");
+    lab.t3.run(2, "running");
+    lab.t3
+        .other("c2", says(&instance("lia"), "waits"))
+        .expect("taken");
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    server.says(RAN_ELSEWHERE).await;
+    let waits = lab.t3.state().threads.values().next().expect("it").runs[2].clone();
+    assert_eq!(waits["status"], "queued");
+    assert!(waits["queueHeld"].is_null(), "{waits}");
+    lab.t3.run(3, "running");
+    lab.t3.say(3, "m3", "both", false);
+    lab.t3.run(3, "completed");
+    owner.until_reads_just("lia", &[Said::whole("both")]).await;
+    let said = clean(server.stop().await);
+    assert!(!said.contains("T3 Code holds a message"), "{said}");
 }
 
 /// T3 Code begins turns by itself on the instance the thread names, and that is always the bot's.
@@ -676,6 +844,38 @@ async fn a_thread_someone_put_on_another_instance_is_put_back() {
     clean(server.stop().await);
 }
 
+/// With a command in the background T3 Code does not let the thread go back, and the owner hears of
+/// that without having written.
+#[tokio::test]
+async fn a_thread_that_cannot_be_put_back_is_told_once() {
+    let lab = Lab::new().await;
+    let (server, _owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    let thread = lab.t3.thread();
+    let background = |runs: bool| {
+        lab.t3
+            .state()
+            .threads
+            .get_mut(&thread)
+            .expect("it")
+            .background = runs;
+    };
+    background(true);
+    let other = json!({ "instanceId": "codex", "model": "m" });
+    lab.t3.set("modelSelection", other);
+    let line = "Code does not let this program put it back now";
+    server.says(line).await;
+    let set = "thread.model-selection.set";
+    lab.t3
+        .until(|state| state.refused.iter().filter(|c| c["type"] == set).count() > 1)
+        .await;
+    background(false);
+    server.says("was put back on its own").await;
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(line).count(), 1, "{said}");
+    assert!(said.contains("stop what runs in the thread in T3 Code, or delete the thread"));
+}
+
 /// The launcher refuses every turn outside the bot's folder.
 #[tokio::test]
 async fn a_thread_in_another_folder_gets_nothing_until_it_is_back() {
@@ -711,18 +911,21 @@ async fn after_its_thread_is_deleted_a_bot_goes_on_in_another() {
     let mut cases = tokio::task::JoinSet::new();
     for project in [false, true] {
         for running in [true, false] {
-            cases.spawn(delete(project, running));
+            cases.spawn(delete(project, running, false));
         }
     }
+    // A T3 Code that still shows it, and says when it was deleted.
+    cases.spawn(delete(false, false, true));
     while let Some(case) = cases.join_next().await {
         case.expect("passed");
     }
 }
 
-/// `running`: whether this program sees it happen.
-async fn delete(project: bool, running: bool) {
+/// `running`: whether this program sees it happen. `shown`: whether T3 Code still shows the thread.
+async fn delete(project: bool, running: bool, shown: bool) {
     let what = format!("the project too: {project}, seen: {running}");
     let lab = Lab::new().await;
+    lab.t3.state().shows_deleted = shown;
     let (mut server, mut owner) = lab.at_work().await;
     let first = lab.t3.thread();
     lab.t3.say(1, "m1", "Half of", true);
@@ -735,17 +938,17 @@ async fn delete(project: bool, running: bool) {
         }
         lab.t3.delete(&first);
     };
+    let line = "bot lia: its thread in T3 Code was deleted, with what the bot remembered. What you \
+                write goes on in another\n";
     if running {
         gone();
-        server
-            .says("bot lia: its thread in T3 Code was deleted, with what the bot remembered. Your next message begins another\n")
-            .await;
     } else {
         clean(server.kill().await);
         gone();
         server = lab.server().await;
         owner = Owner::open(server.addr()).await;
     }
+    server.says(line).await;
     let why = if running {
         FailureReason::Stopped
     } else {
@@ -765,7 +968,8 @@ async fn delete(project: bool, running: bool) {
     assert_eq!(lab.t3.done("project.create").len(), projects, "{what}");
     owner.until_it("lia", BotActivity::Thinking).await;
 
-    clean(server.kill().await);
+    let said = clean(server.kill().await);
+    assert_eq!(said.matches(line).count(), 1, "{what}: {said}");
     let server = lab.server().await;
     let mut owner = Owner::open(server.addr()).await;
     owner.until_it("lia", BotActivity::Thinking).await;
@@ -773,7 +977,29 @@ async fn delete(project: bool, running: bool) {
     lab.t3.until_asked(3).await;
     assert_eq!(sent(2), json!(second), "{what}");
     assert_eq!(lab.t3.done("thread.create").len(), 2, "{what}");
-    clean(server.stop().await);
+    let said = clean(server.stop().await);
+    assert!(!said.contains(line), "{what}: {said}");
+}
+
+/// T3 Code took it and the answer was lost, and then its thread was deleted. T3 Code does not take it
+/// again for another thread, and that must not stop what the owner writes next.
+#[tokio::test]
+async fn a_message_whose_thread_is_gone_is_told_and_the_next_one_goes() {
+    let lab = Lab::new().await;
+    let (server, mut owner) = lab.at_work().await;
+    lab.t3.run(1, "completed");
+    lab.t3.hold("message.dispatch", true);
+    owner.write("lia", "two").await;
+    lab.t3.until(|state| state.holds).await;
+    lab.t3.delete(&lab.t3.thread());
+    let line = "bot lia: T3 Code took a message you wrote in the thread that was then deleted";
+    server.says(line).await;
+    owner.write("lia", "three").await;
+    assert_eq!(lab.t3.until_asked(3).await, ["go", "two", "three"]);
+    let last = &lab.t3.done("message.dispatch")[2];
+    assert_eq!(last["threadId"], json!(lab.t3.last_thread()));
+    let said = clean(server.stop().await);
+    assert_eq!(said.matches(line).count(), 1, "{said}");
 }
 
 /// One record that cannot be read hides nothing of the others. Nothing goes to a bot whose turn
@@ -931,10 +1157,10 @@ async fn a_full_space_stops_the_turn() {
     let (server, mut owner) = lab.at_work().await;
     lab.t3.say(1, "m1", &"x".repeat(1_000_000), true);
     lab.t3
-        .until(|state| state.done.iter().any(|c| c["type"] == "thread.stop"))
+        .until(|state| state.done.iter().any(|c| c["type"] == "run.interrupt"))
         .await;
     owner.until_it("lia", BotActivity::Idle).await;
-    assert_eq!(lab.t3.done("thread.stop").len(), 1);
+    assert_eq!(interrupts(&lab), ["run-1"]);
     let said = clean(server.stop().await);
     assert!(said.contains("bot lia: the space is full"), "{said}");
 }
@@ -1010,7 +1236,10 @@ async fn what_a_bot_asks_is_refused_and_no_option_is_picked() {
     ];
     let mut answers = Vec::new();
     for (n, (record, item)) in asked.into_iter().enumerate() {
-        lab.t3.run(1, "running");
+        if n == 6 {
+            // The turn before was stopped.
+            lab.t3.foreign(2, "running", &instance("lia"));
+        }
         lab.t3.tell("runtime-request.updated", record);
         lab.t3.tell("turn-item.updated", item);
         let before = 2 + 1 + n;
@@ -1037,8 +1266,8 @@ async fn what_a_bot_asks_is_refused_and_no_option_is_picked() {
             (respond, Some("cancel"), false),
             (respond, None, false),
             (Some("thread.user-input.dismiss"), None, false),
-            (Some("thread.stop"), None, false),
-            (Some("thread.stop"), None, false),
+            (Some("run.interrupt"), None, false),
+            (Some("run.interrupt"), None, false),
         ]
     );
     let words = answers[3]["answers"]["q"].as_str().expect("own words");
@@ -1057,13 +1286,22 @@ async fn what_a_bot_asks_is_refused_and_no_option_is_picked() {
 #[tokio::test]
 async fn a_turn_that_would_wait_for_ever_is_stopped() {
     let mut cases = tokio::task::JoinSet::new();
-    for case in ["strange", "silent", "unconfirmed", "must be answered"] {
+    for case in [
+        "strange",
+        "nameless",
+        "silent",
+        "unconfirmed",
+        "must be answered",
+    ] {
         cases.spawn(async move {
             let lab = Lab::new().await;
             let (server, mut owner) = lab.at_work().await;
             let line = match case {
-                "strange" => {
-                    let strange = json!({ "id": "r", "status": "pending", "kind": { "new": 1 } });
+                "strange" | "nameless" => {
+                    let mut strange = json!({ "status": "pending", "kind": { "new": 1 } });
+                    if case == "strange" {
+                        strange["id"] = json!("r");
+                    }
                     lab.t3.tell("runtime-request.updated", strange);
                     "it asked its owner something this program does not read"
                 }
@@ -1102,7 +1340,14 @@ async fn a_turn_that_would_wait_for_ever_is_stopped() {
             server.says(&format!("bot lia: {line}")).await;
             owner.until_it("lia", BotActivity::Idle).await;
             tokio::time::sleep(Duration::from_millis(500)).await;
-            assert_eq!(lab.t3.done("thread.stop").len(), 1, "{case}");
+            assert_eq!(interrupts(&lab), ["run-1"], "{case}");
+            // What the bot does next is not stopped for it.
+            owner.write("lia", "more").await;
+            lab.t3.until_asked(2).await;
+            lab.t3.run(2, "running");
+            owner.until_it("lia", BotActivity::Working).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(interrupts(&lab), ["run-1"], "{case}");
             let said = clean(server.stop().await);
             assert!(!said.contains("4711"), "{said}");
         });
@@ -1300,7 +1545,7 @@ async fn a_kill_at_any_command_doubles_and_loses_nothing() {
         "thread.runtime-mode.set",
         "message.dispatch",
         "runtime-request.respond",
-        "thread.stop",
+        "run.interrupt",
     ] {
         for applied in [false, true] {
             cases.spawn(kill_at(kind, applied));

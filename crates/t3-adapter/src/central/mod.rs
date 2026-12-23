@@ -240,7 +240,7 @@ impl Connector {
             }
             Err(trouble) => {
                 self.link.after(&trouble).await;
-                place.delivering.once(place.line(&trouble.to_string()));
+                trouble.tell(&place.delivering, place);
                 place.halted.store(true, Ordering::SeqCst);
                 Err(EngineError)
             }

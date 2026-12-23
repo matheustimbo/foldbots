@@ -74,8 +74,8 @@ pub(super) struct Teller<'a> {
     texts: Vec<Text>,
     over: HashSet<MessageId>,
     activity: Option<BotActivity>,
-    /// The key of a text that found the space full.
-    full: Option<Key>,
+    /// The turn of a text that found the space full.
+    full: Option<RunId>,
 }
 
 impl<'a> Teller<'a> {
@@ -142,9 +142,18 @@ impl<'a> Teller<'a> {
         }
     }
 
-    /// The key of a text that found the space full, once for each.
-    pub fn found_full(&mut self) -> Option<Key> {
+    /// The turn of a text that found the space full, once for each.
+    pub fn found_full(&mut self) -> Option<RunId> {
         self.full.take()
+    }
+
+    /// Whether the owner has some of this message, from this start of the program or one before.
+    pub async fn told(&self, message: &MessageId) -> bool {
+        let Some(key) = ids::link(&ids::text(message, 0), 1) else {
+            return false;
+        };
+        let held = self.reports.message(&self.place.bot, &key).await;
+        held.is_ok_and(|held| held != Written::NotHeld)
     }
 
     async fn tell_one(&mut self, at: usize, story: &Story) -> Step {
@@ -168,7 +177,7 @@ impl<'a> Teller<'a> {
                     self.place.say(
                         "the space is full: the message it was writing is lost, and it is stopped",
                     );
-                    self.full = self.key(at);
+                    self.full = self.texts[at].run.clone();
                     return Step::Over;
                 }
                 Err(refused) => {
@@ -397,7 +406,7 @@ mod tests {
             "createdBy": "agent", "creationSource": "provider", "attachments": []
         });
         teller.keep(serde_json::from_value(message).expect("a message"));
-        let story = Story::new();
+        let story = Story::new(place.selection.instance_id.clone());
         teller.tell(&story).await;
         let key = ids::link(&ids::text(&MessageId::new("m"), 0), 1).expect("a key");
         let held = || async { reports.message(bot, &key).await.expect("asked") };

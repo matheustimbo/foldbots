@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use client_contract::{
-    Author, BotActivity, BotId, ChannelId, Event, FailureReason, List, MessageState, ServiceFrame,
-    Text,
+    Author, BotActivity, BotId, ChannelId, Event, FailureReason, List, Message, MessageState,
+    ServiceFrame, Text,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -117,8 +117,13 @@ impl Server {
 
     /// Waits until it says `what`.
     pub async fn says(&self, what: &str) {
+        self.says_times(what, 1).await;
+    }
+
+    /// Waits until it says `what` so many times.
+    pub async fn says_times(&self, what: &str, times: usize) {
         soon(async {
-            while !self.said().contains(what) {
+            while self.said().matches(what).count() < times {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -209,6 +214,16 @@ impl Owner {
         let channel = self.channel(bot).await;
         let reply = self.client.ask(post(&channel, words)).await;
         assert_eq!(reply, ACCEPTED);
+    }
+
+    /// The id of what the owner wrote so.
+    pub async fn wrote(&mut self, bot: &str, words: &str) -> String {
+        let channel = self.channel(bot).await;
+        let page = self.client.page(&channel, None).await;
+        let of_the_owner = |m: &&Message| !matches!(m.author, Author::Bot(_));
+        let mut wrote = page.messages.iter().filter(of_the_owner);
+        let message = wrote.find(|m| m.text.as_str() == words);
+        message.expect("the message").message_id.0.clone()
     }
 
     pub async fn does(&mut self, bot: &str) -> BotActivity {

@@ -4,10 +4,10 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-use crate::ids::ThreadId;
+use crate::ids::{ProviderInstanceId, ThreadId};
 use crate::model::ThreadSummary;
 use crate::rpc::StreamRpc;
-use crate::turn::TurnStreamItem;
+use crate::turn::{Run, RunStatus, TurnStreamItem};
 
 /// The thread stream, as [`SubscribeTurns`](crate::rpc::SubscribeTurns) opens it.
 #[derive(Debug, Serialize)]
@@ -58,6 +58,51 @@ pub(super) struct Unread {
     pub run: Option<String>,
     /// It says itself that it no longer waits for anything.
     pub over: bool,
+    /// What a turn still says of itself.
+    pub told: Option<Told>,
+}
+
+/// Where a turn runs and how it stands. Of one that cannot be read, what does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Told {
+    pub instance: Option<ProviderInstanceId>,
+    pub status: Option<RunStatus>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+impl Told {
+    pub fn of(run: &Run) -> Self {
+        Self {
+            instance: run.instance.clone(),
+            status: Some(run.status.clone()),
+            started_at: run.started_at.clone(),
+            completed_at: run.completed_at.clone(),
+        }
+    }
+
+    fn read(record: &Value) -> Self {
+        Self {
+            instance: text(&record["providerInstanceId"]).map(ProviderInstanceId::new),
+            status: RunStatus::deserialize(&record["status"]).ok(),
+            started_at: text(&record["startedAt"]),
+            completed_at: text(&record["completedAt"]),
+        }
+    }
+
+    /// The same turn, told of once more. What cannot be read now is as it was.
+    pub fn or(self, was: Self) -> Self {
+        Self {
+            instance: self.instance.or(was.instance),
+            status: self.status.or(was.status),
+            started_at: self.started_at.or(was.started_at),
+            completed_at: self.completed_at.or(was.completed_at),
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        self.status.as_ref().is_some_and(RunStatus::ended)
+    }
 }
 
 /// One item of the stream.
@@ -97,6 +142,7 @@ fn unread(kind: Kind, record: &Value) -> Unread {
             && record["status"]
                 .as_str()
                 .is_some_and(|s| ended.contains(&s)),
+        told: (kind == Kind::Run).then(|| Told::read(record)),
     }
 }
 
@@ -157,6 +203,7 @@ impl<'de> Deserialize<'de> for Sight {
                 },
                 run: None,
                 over: false,
+                told: None,
             });
         }
         let kind = Kind::of_event(event);
@@ -231,6 +278,7 @@ mod tests {
             },
             run: run.map(str::to_owned),
             over: false,
+            told: (kind == Kind::Run).then(Told::default),
         };
         let hidden = [
             of(Kind::Run, "r2", Some("r2")),
