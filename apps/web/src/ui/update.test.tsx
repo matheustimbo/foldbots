@@ -650,6 +650,18 @@ describe("while the version changes", () => {
     expect(document.querySelector(".home")).not.toBeNull();
   });
 
+  it("says nothing of the connection at any moment until the service is back, also when each try takes long to fail", async () => {
+    const { service, updater } = await open("building", { at: "#/" });
+    Object.assign(service.transport, { connect: () => new Promise((_, reject) => setTimeout(() => reject(new Error("no answer")), 3_000)) });
+    act(() => updater.change());
+    const said = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      await pass(200);
+      said.add(`${bandSays()} | ${plain(document.querySelector(".connection-banner")?.textContent)}`);
+    }
+    expect([...said]).toEqual(["Trocando de versão | "]);
+  });
+
   it("a connection that was lost before the service said so is a lost connection", async () => {
     const { service } = await open("building", { at: "#/" });
     service.refuseConnections(true);

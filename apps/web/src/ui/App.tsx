@@ -264,7 +264,8 @@ function Space() {
 
   const closed = closedText(state.closed);
   const channel = route.at === "talk" ? state.channels.find((c) => c.channelId === route.channelId) : undefined;
-  const banner = state.status !== "live" && !(changing && state.status === "offline" && closed === null) && (
+  // While the version changes, the band says why there is no connection, between two tries and during each.
+  const banner = state.status !== "live" && !(changing && closed === null) && (
     <div className="notice connection-banner fb-text-hint">
       <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
       {/* What was written and not sent lives in the page. */}
