@@ -100,16 +100,18 @@ pub(crate) fn credentials(tx: &Tx<'_>) -> Sql<Credentials> {
              FROM devices d JOIN clients c USING (client_id)",
         )?
         .query_map([], |r| {
+            let token = r.get(0)?;
             let standing = match r.get::<_, Option<String>>(1)?.as_deref() {
                 None => Standing::In(Authorised {
                     ord: r.get(2)?,
                     client: ClientId(r.get(3)?),
+                    token,
                 }),
                 Some("expired") => Standing::Expired,
                 Some(_) => Standing::Removed,
             };
             let key = r.get(4)?;
-            Ok((r.get(0)?, Credential { key, standing }))
+            Ok((token, Credential { key, standing }))
         })?
         .collect()
 }
@@ -255,13 +257,11 @@ pub(crate) fn pair(
     let way = word(&asks.way)?;
     let client = match known {
         Some((client, _)) => ClientId(client),
-        // Past the bound on the clients known, too: strangers fill that one, and there are only so many
-        // devices.
         None => {
             let client = ClientId(new_id("client"));
             tx.sql.execute(
-                "INSERT INTO clients (client_id, key_hash, last_seen) VALUES (?1, ?2, ?3)",
-                params![client.0, asks.key, tx.age],
+                "INSERT INTO clients (client_id, key_hash) VALUES (?1, ?2)",
+                params![client.0, asks.key],
             )?;
             client
         }
@@ -314,13 +314,11 @@ fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> S
              WHERE added_by = ?1",
             [client],
         )?;
-        let ord = tx.sql.query_row(
+        tx.sql.execute(
             "UPDATE devices SET gone = ?2, gone_age = ?3, added_by = NULL
-             WHERE client_id = ?1 AND gone IS NULL RETURNING ord",
+             WHERE client_id = ?1 AND gone IS NULL",
             params![client, why.as_str(), tx.age],
-            |r| r.get(0),
         )?;
-        tx.left.push(ord);
     }
     forget(tx, limits)?;
     tx.credentials = Some(credentials(tx)?);

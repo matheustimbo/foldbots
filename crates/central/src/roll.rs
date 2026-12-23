@@ -5,18 +5,20 @@ use crate::clock::Moment;
 use crate::entry::Carried;
 use crate::limits::Limits;
 use crate::links::{Fate, Hash, Links, Verdict};
-use client_contract::{ClientId, DeviceLinkId, EntryRefusal};
+use client_contract::{ClientId, CloseReason, DeviceLinkId, EntryRefusal};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use tokio::sync::Notify;
 
 const MINUTE: i64 = 60_000;
 
-/// A device, as it was authorised once: see `ord` in the schema.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A device, as it was authorised once (see `ord` in the schema), with the credential it proved that by.
+#[derive(Clone)]
 pub(crate) struct Authorised {
     pub ord: i64,
     pub client: ClientId,
+    /// The hash of its token.
+    pub token: Hash,
 }
 
 /// What a token is good for.
@@ -41,7 +43,7 @@ pub(crate) type Credentials = HashMap<Hash, Credential>;
 #[derive(Default)]
 pub(crate) struct Roll {
     inner: Mutex<Inner>,
-    /// Told when a link may have ended.
+    /// Told when a link may have ended, or a credential.
     changed: Notify,
 }
 
@@ -70,9 +72,9 @@ impl Roll {
         }
         if let Some(links) = links {
             inner.links = links;
-            drop(inner);
-            self.changed.notify_waiters();
         }
+        drop(inner);
+        self.changed.notify_waiters();
     }
 
     /// Whom a token with this hash belongs to, when it comes with its key.
@@ -105,9 +107,14 @@ impl Roll {
         Err(why)
     }
 
-    pub fn is_in(&self, device: &Authorised) -> bool {
-        let is = |c: &Credential| matches!(&c.standing, Standing::In(found) if found == device);
-        self.lock().credentials.values().any(is)
+    /// Why a connection opened with this credential is to end, or none while it is good.
+    pub fn ends(&self, device: &Authorised) -> Option<CloseReason> {
+        self.lock().ends(device)
+    }
+
+    /// Resolves once a connection opened with this credential is to end, and says why.
+    pub async fn until_ends(&self, device: &Authorised) -> CloseReason {
+        self.until(|inner| inner.ends(device)).await
     }
 
     /// Whether the core should hear of a code. A wrong one counts against the bound of all callers, which
@@ -138,14 +145,34 @@ impl Roll {
 
     /// Resolves once the link `id` ended, and says how.
     pub async fn ended(&self, id: &DeviceLinkId) -> Fate {
+        self.until(|inner| inner.links.fate(id)).await
+    }
+
+    async fn until<T>(&self, found: impl Fn(&Inner) -> Option<T>) -> T {
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
-            let fate = self.lock().links.fate(id);
-            if let Some(fate) = fate {
-                return fate;
+            let found = found(&self.lock());
+            if let Some(found) = found {
+                return found;
             }
             changed.await;
+        }
+    }
+}
+
+impl Inner {
+    fn ends(&self, device: &Authorised) -> Option<CloseReason> {
+        let now = self.credentials.values().find_map(|c| match &c.standing {
+            Standing::In(found) if found.ord == device.ord => Some(found),
+            _ => None,
+        });
+        match now {
+            Some(now) if now.token == device.token => None,
+            // It was let in again, and is to come back with its new credential. "Removed" would have it
+            // drop what it holds and stay away.
+            Some(_) => Some(CloseReason::GoingAway),
+            None => Some(CloseReason::DeviceRemoved),
         }
     }
 }

@@ -67,13 +67,19 @@ pub async fn get(addr: SocketAddr, target: &str) -> Answered {
     say(addr, request(addr, "GET", target, "").as_bytes()).await
 }
 
-/// The headers of an upgrade by the client called `name`.
+/// The headers of an upgrade by the guest called `name`.
 pub fn upgrade(name: &str) -> String {
-    format!(
-        "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
-         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: {}\r\n",
-        super::client::protocols(name)
-    )
+    let headers = super::client::guest(name);
+    let headers = headers.map(|(name, value)| format!("{name}: {value}\r\n"));
+    upgrade_with(&headers.concat())
+}
+
+/// The headers of an upgrade, and `more`.
+pub fn upgrade_with(more: &str) -> String {
+    "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+     Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        .to_owned()
+        + more
 }
 
 /// The head of the answer to an upgrade: the connection stays open behind it.

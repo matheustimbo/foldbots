@@ -2,7 +2,6 @@
 //! anything else.
 
 use crate::bots::{Bots, Named};
-use crate::origin::Origin;
 use crate::private::{self, NotPrivate};
 use client_contract::Text;
 use client_contract::bounds::{NAME_MAX, SPACE_NAME_MAX};
@@ -26,14 +25,9 @@ pub struct Config {
     pub store: PathBuf,
     /// A loopback address and a port. Port 0 takes a free one, which the service prints.
     pub listen: SocketAddr,
-    /// The web origins whose pages may connect, as a browser writes them:
-    /// `http://127.0.0.1:5173`. None when only apps connect.
-    #[serde(default)]
-    pub origins: Vec<Origin>,
     /// The folder the web app was built into: an absolute path. The service serves what it holds, and
-    /// its page may connect without being named in `origins`. Without it only clients that bring
-    /// their own page, or none, are served. Keep it out of every folder a bot can write to: a bot
-    /// could else change the page that shows its own requests.
+    /// no other page may connect. Without it only clients that are no page are served. Keep it out of
+    /// every folder a bot can write to: a bot could else change the page that shows its own requests.
     pub web: Option<PathBuf>,
     /// How many bytes the store may hold, in place of the default
     /// ([`Limits::stored_bytes`](crate::Limits::stored_bytes)).
@@ -88,7 +82,12 @@ pub enum ConfigError {
     TooLarge(PathBuf),
     #[error("{0}: {1}")]
     Invalid(PathBuf, String),
-    #[error("{0} is not a loopback address, and the service has no way to know its clients yet")]
+    /// A field of the builds before the door asked for a credential.
+    #[error(
+        "{0}: take `origins` out of it. No page of another origin may connect any more, only the one the service serves from the folder that `web` names"
+    )]
+    Origins(PathBuf),
+    #[error("{0} is not a loopback address, and the service listens for this computer alone")]
     NotLoopback(SocketAddr),
 }
 
@@ -114,8 +113,12 @@ impl Config {
         if text.len() as u64 > MAX_FILE {
             return Err(ConfigError::TooLarge(path.to_owned()));
         }
-        let Named(config): Named<Self> = serde_json::from_str(&text)
-            .map_err(|e| ConfigError::Invalid(path.to_owned(), without_values(&e)))?;
+        let Named(config): Named<Self> = serde_json::from_str(&text).map_err(|e| {
+            if has_origins(&text) {
+                return ConfigError::Origins(path.to_owned());
+            }
+            ConfigError::Invalid(path.to_owned(), without_values(&e))
+        })?;
         if !config.store.is_absolute() {
             return Err(ConfigError::NotAbsolute(config.store));
         }
@@ -127,6 +130,11 @@ impl Config {
         }
         Ok(config)
     }
+}
+
+fn has_origins(text: &str) -> bool {
+    let file: Result<serde_json::Value, _> = serde_json::from_str(text);
+    file.is_ok_and(|file| file.get("origins").is_some())
 }
 
 /// What is wrong with the file and where, without what the file holds there: a secret may stand in
@@ -151,7 +159,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const GOOD: &str = r#"{"store":"/srv/central.db","listen":"127.0.0.1:0",
-        "origins":["http://127.0.0.1:5173"],"space":"Lume","machine":"torre"}"#;
+        "space":"Lume","machine":"torre"}"#;
 
     fn folder() -> tempfile::TempDir {
         let alone = std::fs::Permissions::from_mode(0o700);
@@ -171,8 +179,7 @@ mod tests {
     fn a_config_of_its_owner_alone_is_read() {
         let config = read(GOOD, 0o600).expect("a good file");
         assert_eq!(config.store, Path::new("/srv/central.db"));
-        assert_eq!(config.origins[0].as_str(), "http://127.0.0.1:5173");
-        assert_eq!((config.origins.len(), config.stored_bytes), (1, None));
+        assert_eq!(config.stored_bytes, None);
         assert_eq!(config.bots, None);
         assert!(config.engine.into_value().is_null());
     }
@@ -328,15 +335,36 @@ mod tests {
             let said = read_with(wrong).expect_err(wrong).to_string();
             assert!(!said.contains("SECRET"), "{said}");
         }
-        let origin = GOOD.replace("http://127", "http://ana:SECRET@127");
-        let said = read(&origin, 0o600).expect_err("no origin").to_string();
-        assert!(said.contains("not an origin"), "{said}");
-        assert!(!said.contains("SECRET"), "{said}");
+    }
+
+    /// A file of the builds before had a list of origins. It says what to do about it, whatever stood there.
+    #[test]
+    fn a_file_that_still_has_origins_is_told_to_take_them_out() {
+        for left in [
+            r#""origins":["http://127.0.0.1:5173"]"#,
+            r#""origins":[]"#,
+            r#""origins":null"#,
+            r#""origins":"SECRET""#,
+            r#""SECRET":1,"origins":[]"#,
+        ] {
+            let refused = read_with(left).expect_err(left);
+            assert!(matches!(refused, ConfigError::Origins(_)), "{left}");
+            let said = refused.to_string();
+            assert!(said.contains("take `origins` out of it"), "{said}");
+            assert!(!said.contains("SECRET"), "{said}");
+        }
+        // The word elsewhere is no such field, and no field to choose from either.
+        for other in [r#""space ":"origins""#, r#""engin":{"origins":1}"#] {
+            let refused = read_with(other).expect_err(other);
+            assert!(matches!(refused, ConfigError::Invalid(..)), "{other}");
+            assert!(!refused.to_string().contains("origins"), "{refused}");
+        }
+        read_with(r#""engine":{"origins":[]}"#).expect("the engine's own business");
     }
 
     #[test]
     fn a_file_that_names_no_field_is_refused() {
-        let by_place = r#"["/srv/central.db","127.0.0.1:0",[],null,null,"Lume","torre",[],null]"#;
+        let by_place = r#"["/srv/central.db","127.0.0.1:0",null,null,"Lume","torre",[],null]"#;
         let said = read(by_place, 0o600).expect_err("a list").to_string();
         assert!(said.contains("expected an object"), "{said}");
     }
@@ -398,13 +426,6 @@ mod tests {
             ("/srv/central.db", "central.db"),
             ("127.0.0.1:0", "localhost"),
             ("127.0.0.1:0", "0.0.0.0:0"),
-            ("http://127.0.0.1:5173", "foo://bar"),
-            ("http://127.0.0.1:5173", "http://:5173"),
-            (":5173\"", ":5173/\""),
-            ("http://127.0.0.1:5173", "null"),
-            ("http://127.0.0.1:5173", "*"),
-            ("http://127.0.0.1:5173", "http://*"),
-            ("http://127.0.0.1:5173", "HTTP://a"),
         ] {
             let text = GOOD.replacen(from, to, 1);
             assert_ne!(text, GOOD);

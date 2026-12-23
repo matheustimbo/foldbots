@@ -9,7 +9,6 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
-use support::client::{Client, open_with, protocols};
 use support::device::*;
 use support::process::Install;
 use support::*;
@@ -251,7 +250,7 @@ async fn a_service_refused_its_control_socket_leaves_an_older_store_at_its_versi
     assert!(service.addr.is_some());
     service.signal(Signal::TERM);
     soon(service.child.wait()).await.expect("ended");
-    assert_eq!(version(), 4);
+    assert_eq!(version(), 5);
 }
 
 /// Every refusal that comes once the socket is there takes it away, but for one of another service.
@@ -446,6 +445,8 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
     let addr = addr.expect("it listens").parse().expect("an address");
 
     let mut secrets: Vec<(&str, String)> = vec![];
+    let web = let_in(addr, &socket(&install), "web").await;
+    secrets.push(("the token of the one that is in", web.token.clone()));
     let pairing = Pairing::start(&install).await;
     let code = pairing.code();
     secrets.push(("the command's code", code.clone()));
@@ -462,10 +463,9 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
         assert_eq!(post(addr, &target, "", "{}").await.status, 400);
         let mut call = Call::new(&socket(&install), json!({ "order": secret })).await;
         assert_eq!(call.told().await, None);
-        let headers = [("sec-websocket-protocol", &protocols(secret)[..])];
-        let socket = open_with(addr, &headers).await.expect("connected");
-        let mut client = Client::over(socket);
-        client.hello().await;
+        assert_eq!(knock(addr, secret, &header).await.0, 401);
+        // Nor does the one that is in.
+        let mut client = web.client(addr).await;
         client
             .try_send(format!("{{\"commandId\":\"{secret}\""))
             .await
@@ -547,5 +547,5 @@ async fn no_code_and_no_token_is_in_any_output_but_the_line_of_the_link() {
             assert_eq!(times(text, &bytes(secret)), 0, "{what}, raw, is in {place}");
         }
     }
-    assert_eq!(secrets.len(), 5);
+    assert_eq!(secrets.len(), 6);
 }
