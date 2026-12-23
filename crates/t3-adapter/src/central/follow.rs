@@ -15,8 +15,8 @@
 //! Each other is told on the terminal, once, unless its thread was deleted before this program looked:
 //! no turn of it can be read then, and only the deletion is told. A turn is judged by the instance it
 //! names, so one that names none, or does not read, is not taken for the bot's. What it said is not
-//! shown in the app. While what T3 Code sends by itself waits, it is judged by the instance the thread
-//! is on: T3 Code begins it there.
+//! shown in the app. While what names no instance waits, as a notice of T3 Code's own, it is judged by
+//! the instance the thread is on: T3 Code begins it there.
 //!
 //! After a start of this program, a turn that ended before is told again unless the app has something
 //! the bot said in a later one: nothing keeps what the terminal said.
@@ -401,11 +401,11 @@ impl<'a> Thread<'a> {
             return Ok(());
         }
         let line = match stranger.stands {
-            Stands::Waits if self.end(&run).await? => if stranger.by_itself {
-                "something T3 Code tells the bot by itself, as that a task the bot gave away is \
-                 over, waited in its thread for another provider instance than its own, outside its \
-                 confinement, and was taken back. The bot does not hear of it from T3 Code: write \
-                 to it if it should go on"
+            Stands::Waits if self.end(&run).await? => if stranger.names_none {
+                "a message sent with no provider instance picked, or a notice of T3 Code's own, as \
+                 that a task the bot gave away is over, waited in its thread for another instance \
+                 than its own, outside its confinement, and was taken back. The bot does not hear \
+                 of it from T3 Code: write to it if it should go on"
             } else {
                 "a message in its thread waited for another provider instance than its own, \
                  outside its confinement, and was taken back. In T3 Code, write in its thread \

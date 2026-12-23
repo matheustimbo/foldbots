@@ -40,8 +40,8 @@ pub(super) enum Note {
 pub(super) struct Stranger {
     pub id: Option<RunId>,
     pub stands: Stands,
-    /// T3 Code sent what it answers by itself, and begins it on the instance the thread is on.
-    pub by_itself: bool,
+    /// What it answers names no instance, and T3 Code begins it on the one the thread is on.
+    pub names_none: bool,
     pub ended_at: Option<String>,
 }
 
@@ -278,7 +278,7 @@ impl Story {
             _ => Stands::Runs,
         };
         let told = strangers.map(|(id, told)| Stranger {
-            by_itself: self.follows_the_thread(id.as_ref()),
+            names_none: self.follows_the_thread(id.as_ref()),
             id,
             stands: stands(&told),
             ended_at: told.completed_at,
@@ -850,7 +850,7 @@ mod tests {
 
     /// The record of its turn names the bot's own instance, and T3 Code begins it where the thread is.
     #[test]
-    fn what_t3_code_sends_by_itself_begins_where_the_thread_is() {
+    fn what_names_no_instance_begins_where_the_thread_is() {
         let monitor = json!({ "source": { "kind": "monitor" }, "outcome": "unknown" });
         let command = json!({ "source": { "kind": "command" }, "outcome": "completed" });
         let by_provider = json!({
@@ -879,7 +879,7 @@ mod tests {
                 assert!(
                     strangers
                         .iter()
-                        .all(|s| s.by_itself && s.stands == Stands::Waits)
+                        .all(|s| s.names_none && s.stands == Stands::Waits)
                 );
                 assert_eq!(story.strangers(Some(&own())), [], "{status}: {more}");
             }

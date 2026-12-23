@@ -769,10 +769,10 @@ fn ends(lab: &Lab) -> Vec<(Value, Value)> {
         .collect()
 }
 
-/// What T3 Code sends by itself begins where the thread is by then, whatever the record of its turn
+/// What names no instance begins where the thread is by then, whatever the record of its turn
 /// says.
 #[tokio::test]
-async fn what_t3_code_sends_by_itself_does_not_begin_on_another_instance() {
+async fn what_names_no_instance_does_not_begin_on_another() {
     let lab = Lab::new().await;
     let (server, _) = lab.at_work().await;
     clean(server.kill().await);
@@ -785,7 +785,7 @@ async fn what_t3_code_sends_by_itself_does_not_begin_on_another_instance() {
     let waits = lab.t3.state().threads[&thread].runs[2].clone();
     assert_eq!(waits["providerInstanceId"], instance("lia"));
     let server = lab.server().await;
-    let line = "something T3 Code tells the bot by itself";
+    let line = "a message sent with no provider instance picked, or a notice of T3 Code's own";
     server.says(line).await;
     server.says("was put back on its own").await;
     let end = |kind: &str, run: &str| (json!(kind), json!(run));

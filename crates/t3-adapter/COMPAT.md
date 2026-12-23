@@ -599,15 +599,19 @@ T3 Code gives a thread's text to an instance that no command of the connector na
   turn that goes on after a restart runs on the instance of the one that was cut, and does not go on
   when the thread is on another by then. The connector keeps the thread on the bot's instance.
   (`what_begins_without_the_owner_runs_on_the_bots_instance`)
-- **What T3 Code sends by itself while another turn runs.** The end of a delegated task, the notice of
-  a monitor and a scheduled task without a selection of its own wait like a message. The record of
-  their turn names the instance the thread was on when they came, and T3 Code begins them on the one it
-  is on by then: `queuedRunModelSelection` (read in the source). The message says which these are, by
-  `delegatedCompletion`, `followsThreadSelection`, or a `notification` of a monitor that the provider
-  did not write. While the thread is on another instance, the connector takes them back before it
-  interrupts the turn there, and says so on the terminal. **The bot is then not woken by them.** That
-  T3 Code does so with a real one waits for a run:
-  `what_t3_code_sends_by_itself_behind_a_turn_elsewhere_never_begins`.
+- **What names no instance and comes while another turn runs.** The end of a delegated task, the
+  notice of a monitor, a scheduled task without a selection of its own, and what any client sends
+  without a `modelSelection` wait like a message. The record of their turn can name one instance, and
+  T3 Code begins them on the one the thread is on by then: `queuedRunModelSelection`. The message says
+  which these are, by `delegatedCompletion`, `followsThreadSelection`, or a `notification` of a monitor
+  that the provider did not write. While the thread is on another instance, the connector takes them
+  back before it interrupts the turn there, and says so on the terminal. **The bot is then not woken
+  by them.** Seen with a client's message, which gets `followsThreadSelection`. The other two are read
+  in the source: a test cannot send them, and T3 Code refuses a `notification` from a client. A
+  message for the bot's own instance that waits before one of these would have moved the thread back
+  first; the later one is taken back all the same.
+  (`what_names_no_instance_begins_where_the_thread_is`,
+  `what_names_no_instance_behind_a_turn_elsewhere_never_begins`)
 - **A message for another instance**, from any client with `orchestration:operate`. The provider
   there gets the whole conversation with it, and works without the bot's confinement in the mode the
   thread has, which is `full-access`. The thread itself moves to that instance when the turn begins.

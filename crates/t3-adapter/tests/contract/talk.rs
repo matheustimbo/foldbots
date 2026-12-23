@@ -377,6 +377,42 @@ impl Talk {
         }
     }
 
+    /// Behind the thread's first turn waits a message that names no instance. Another client writes
+    /// for the instance outside, which plays `steps`, and moves that before it. Gives back the ids of
+    /// both turns: T3 Code changes their order in the list.
+    async fn goes_elsewhere_first(&self, thread: &ThreadId, steps: &[String]) -> (Value, Value) {
+        let play = self.lab.dir().join("outside/away.play");
+        write(&play, &(steps.join("\n") + "\n"), 0o600);
+        self.other_says(thread, "lab-play:away", on_outside()).await;
+        let raw = self.raw_thread(thread).await;
+        let [_, waits, away] = &raw["runs"].as_array().expect("runs")[..] else {
+            panic!("not three turns: {raw:#}")
+        };
+        assert_eq!(waits["providerInstanceId"], self.own()["instanceId"]);
+        let (waits, away) = (waits["id"].clone(), away["id"].clone());
+        let first = json!({
+            "type": "queued-run.reorder", "threadId": thread, "runId": away, "beforeRunId": waits
+        });
+        self.other(first).await.expect("moved");
+        (waits, away)
+    }
+
+    /// The turn of this id, once it stands so.
+    async fn until_turn(&self, thread: &ThreadId, id: &Value, status: &str) -> Value {
+        soon(async {
+            loop {
+                let raw = self.raw_thread(thread).await;
+                let mut runs = raw["runs"].as_array().expect("runs").iter();
+                let run = runs.find(|run| run["id"] == *id).expect("the turn");
+                if run["status"] == status {
+                    return run.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+    }
+
     async fn selection(&self, thread: &ThreadId) -> Value {
         self.raw_thread(thread).await["thread"]["modelSelection"].clone()
     }
@@ -941,50 +977,68 @@ async fn a_turn_that_never_began_gave_its_instance_nothing() {
     .await;
 }
 
-/// What T3 Code sends by itself waits behind a turn elsewhere. Its record names the bot's own instance,
-/// and it would begin on the one the thread is on.
+/// What names no instance waits behind a turn elsewhere. Its record names the bot's own instance, and
+/// it would begin on the one the thread is on. T3 Code takes its own notices from no client, and
+/// marks what a client sends so with the same rule.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
-async fn what_t3_code_sends_by_itself_behind_a_turn_elsewhere_never_begins() {
+async fn what_names_no_instance_behind_a_turn_elsewhere_never_begins() {
     each_binary(|bin| async move {
         let (mut talk, server, mut owner) = Talk::start(&bin).await;
         let thread = talk.thread(&mut owner).await;
         let (first, all, steps) = in_two("now");
         talk.play(&mut owner, "talk", &steps).await;
-        owner.until_reads(BOT, growing_like(&first)).await;
+        let read = owner.until_reads(BOT, growing_like(&first)).await;
         talk.clean(server.kill().await);
-        let (_, _, steps) = in_two("never");
-        let play = talk.lab.dir().join("outside/away.play");
-        write(&play, &(steps.join("\n") + "\n"), 0o600);
-        talk.other_says(&thread, "lab-play:away", on_outside())
-            .await;
-        let notice = json!({ "notification": {
-            "source": { "kind": "monitor" }, "outcome": "unknown", "summary": "It is over."
-        }});
-        talk.other_says(&thread, "by itself", notice).await;
-        let raw = talk.raw_thread(&thread).await;
-        let own = &talk.own()["instanceId"];
-        assert_eq!(raw["runs"][2]["providerInstanceId"], *own);
+        talk.other_says(&thread, "for whoever", json!({})).await;
+        let steps = [says("n", "Not the bot."), on_cue("never"), ends(None)];
+        let (waits, away) = talk.goes_elsewhere_first(&thread, &steps).await;
         talk.cue("now");
-        talk.until_run(&thread, 1, "running").await;
+        talk.until_turn(&thread, &away, "running").await;
+        assert_eq!(talk.selection(&thread).await, outside());
 
         let server = talk.server().await;
         let mut owner = Owner::open(server.addr()).await;
         server
-            .says("something T3 Code tells the bot by itself")
+            .says("a message sent with no provider instance")
             .await;
         server.says(RAN_ELSEWHERE).await;
-        let raw = talk.raw_thread(&thread).await;
-        assert_eq!(raw["runs"][1]["status"], "interrupted");
-        assert_eq!(raw["runs"][2]["status"], "cancelled");
-        assert_eq!(raw["runs"][2]["startedAt"], Value::Null);
-        assert!(!talk.outside_heard().contains("by itself"));
+        let taken = talk.until_turn(&thread, &waits, "cancelled").await;
+        assert_eq!(taken["startedAt"], Value::Null);
+        talk.until_turn(&thread, &away, "interrupted").await;
+        assert!(!talk.outside_heard().contains("for whoever"));
         owner.write(BOT, "and you?").await;
-        let both = |read: &[Said]| {
-            read.len() == 2 && read[0].text.trim() == all && read[1] == Said::whole("ok")
-        };
-        owner.until_reads(BOT, both).await;
+        let cut = Said::cut(&read[0].text, FailureReason::ServiceRestarted);
+        let read = [cut, Said::whole(&all), Said::whole("ok")];
+        owner.until_reads_just(BOT, &read).await;
         assert_eq!(talk.selection(&thread).await, talk.own());
+        talk.outside_may_hear = true;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The same with `foldbots-server` off: T3 Code begins it on the other instance, against its record.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_names_no_instance_begins_where_the_thread_is() {
+    each_binary(|bin| async move {
+        let (mut talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        let (first, _, steps) = in_two("now");
+        talk.play(&mut owner, "talk", &steps).await;
+        owner.until_reads(BOT, growing_like(&first)).await;
+        talk.clean(server.kill().await);
+        talk.other_says(&thread, "for whoever", json!({})).await;
+        let away = [says("n", "Not the bot."), ends(None)];
+        let (waits, _) = talk.goes_elsewhere_first(&thread, &away).await;
+        talk.cue("now");
+        let ran = talk.until_turn(&thread, &waits, "completed").await;
+        assert_eq!(ran["providerInstanceId"], OUTSIDE);
+        assert!(talk.outside_heard().contains("for whoever"));
+
+        let server = talk.server().await;
+        server.says_times(RAN_ELSEWHERE, 2).await;
         talk.outside_may_hear = true;
         talk.finish(server).await;
     })

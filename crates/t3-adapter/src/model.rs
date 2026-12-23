@@ -249,7 +249,8 @@ fn is_of_a_monitor<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error
 
 impl Message {
     /// Whether its turn, while it waits, begins on the instance the thread is on by then, and not on
-    /// the one the turn's record names. So it is with what T3 Code sends by itself.
+    /// the one the turn's record names. So it is with what T3 Code sends by itself, and with what
+    /// any client sends behind another turn without naming one.
     pub fn follows_the_thread(&self) -> bool {
         let of_the_provider =
             self.created_by == Actor::Agent && self.creation_source == CreationSource::Provider;
