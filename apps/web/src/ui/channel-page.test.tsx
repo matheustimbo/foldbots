@@ -93,6 +93,8 @@ const sees = (text: string) => vi.waitFor(() => expect(plain(document.body.textC
 const seesNot = (text: string) => expect(plain(document.body.textContent)).not.toContain(text);
 const toast = (text: string, wait?: typeof LATER) => vi.waitFor(() => expect(plain(document.querySelector(".toast")?.textContent)).toBe(text), wait);
 const at = (hash: string) => vi.waitFor(() => expect(window.location.hash).toBe(hash));
+/** The words of the page as they are, with what keeps a name apart in them. */
+const exact = (selector: string) => document.querySelector(selector)?.textContent;
 const title = () => plain(screen.getAllByRole("heading", { level: 1 }).at(-1)?.textContent);
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 const labels = () => screen.getAllByRole<HTMLInputElement>("checkbox").map((c) => c.getAttribute("aria-label") ?? "");
@@ -507,6 +509,18 @@ describe("a channel that is there", () => {
     expect(document.querySelector(".toast")).toBeNull();
   });
 
+  it("asks before the page is loaded again, when something in it changed", async () => {
+    const { user, service } = await open({ at: EDIT });
+    await user.type(name(), "s");
+    act(() => {
+      service.refuseNext("unsupportedVersion", "hello");
+      service.dropConnections();
+    });
+    const reload = await screen.findByRole("button", { name: "Recarregar" }, LATER);
+    await user.click(reload);
+    expect(reload.textContent).toBe("Recarregar?");
+  });
+
   it("has a page of its own only: not of a bot's conversation, nor of a channel that is not there", async () => {
     await open({ at: `#/c/${channelOf(PIPA)}/editar` });
     expect(screen.queryByRole("textbox", { name: /^Nome/ })).toBeNull();
@@ -697,6 +711,62 @@ describe("removing a channel", () => {
     const { user } = await open({ at: EDIT, seed: siteWith({ botIds: [VEGA] }) });
     await user.click(button(/^Apagar o canal/));
     await sees("O bot, com a pasta e a conversa dele com você.");
+  });
+});
+
+describe("a name that others chose", () => {
+  /** It turns the text after it around, and hides a letter. */
+  const TRICK = "sa\u202Eite\u200B";
+  const apart = (text: string) => `\u2068${text}\u2069`;
+
+  it("is shown in the row of the home with nothing in it that a reader may not see", async () => {
+    const { user } = await open({ at: EDIT, seed: siteWith({ name: TRICK }) });
+    expect(exact(".preview .fb-text-strong")).toBe("#sa ite");
+    await user.clear(name());
+    fireEvent.change(name(), { target: { value: "a\u202Eb\u2066c" } });
+    expect(exact(".preview .fb-text-strong")).toBe("#a b c");
+  });
+
+  it("is clean and apart in each sentence of the page", async () => {
+    const { user, service } = await open({ at: EDIT, seed: siteWith({ name: TRICK }) });
+    const called = apart("#sa ite");
+    expect(screen.getAllByRole("heading", { level: 1 }).at(-1)?.textContent).toBe(`Editar ${called}`);
+    await user.click(button(/^Apagar o canal/));
+    expect(exact(".channel-actions .wraps")).toBe(`Apagar ${called}`);
+    act(() => service.removeChannel(SITE));
+    await vi.waitFor(() => expect(exact(".toast")).toBe(`${called} foi apagado.`));
+  });
+
+  it("is clean and apart in what is said of a name that is taken, and of what failed after the owner left", async () => {
+    const { user, service } = await open({ at: NEW, seed: siteWith({ name: "vitrine\u202E" }) });
+    await user.type(name(), "vitrine");
+    await pick(user, 2);
+    await user.click(button("Criar canal"));
+    await vi.waitFor(() => expect(exact("#channel-name-wrong")).toContain(`chamado ${apart("#vitrine")}. `));
+    service.hold("makeChannel");
+    service.refuseNext("invalid", "makeChannel");
+    fireEvent.change(name(), { target: { value: TRICK } });
+    await user.click(button("Criar canal"));
+    await vi.waitFor(() => expect(service.received("makeChannel")).toHaveLength(1));
+    await user.click(button("Voltar"));
+    act(() => {
+      service.letGo();
+    });
+    await vi.waitFor(() => expect(exact(".toast")).toBe(`${apart("#sa ite")} não foi criado. O serviço não aceitou o conteúdo.`));
+  });
+
+  it("keeps the direction of a bot's name inside it: in the row of the home, in a channel with nothing in it, and with one bot in the space", async () => {
+    const hebrew = "\u05D0\u05D1";
+    const bots = scenario("busy").bots.map((b) => (b.botId === VEGA ? { ...b, name: `${hebrew}\u202E` } : b));
+    const oto = bots.find((b) => b.botId === OTO)?.name ?? "";
+    await open({ at: EDIT, seed: { bots } });
+    expect(exact(".preview .row-hint")).toBe(`${apart(hebrew)} e ${apart(oto)}`);
+    cleanup();
+    await open({ at: `#/c/${SITE}`, seed: { bots, messages: [] } });
+    expect(exact(".arrived p")).toBe(`${apart(hebrew)} e ${apart(oto)} leem o que você escrever aqui.`);
+    cleanup();
+    await open({ at: NEW, seed: { ...only(VEGA), bots: bots.filter((b) => b.botId === VEGA) } });
+    expect(exact(".one-card p")).toContain(`só ${apart(hebrew)} está aqui.`);
   });
 });
 

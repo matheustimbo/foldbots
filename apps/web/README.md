@@ -216,6 +216,8 @@ service is on version 5 and lists the `channels` ability. A channel has a name o
 - **A removal takes two presses on the same button**, under the rule of a device's (`still.ts`). It never waits for a connection.
   When the connection ends before the answer, the next list of channels says whether it happened.
 - **Bots and channels are at most a hundred together**, in all the spaces. The page says so before the form.
+- **A change or a new channel that waits for its answer is sent again** to a version 5 service that lists no `channels` any more,
+  on purpose, as a new bot is: the service answers `notOffered`, or what it had answered before. One of version 4 is sent nothing.
 - **Without the ability** the menu stays as it was, those addresses lead home, and an empty channel reads as it did.
 
 ## The service's address

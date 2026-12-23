@@ -89,6 +89,13 @@ describe("the space", () => {
     expect(channelNamed(state(), null, "Pipa")).toBeUndefined(); // the name of a bot
   });
 
+  it("lets a channel have the name that one of another space has", async () => {
+    const { state } = await setup();
+    const other = { ...state(), channels: state().channels.map((c) => (c.channelId === RELEASE ? { ...c, spaceId: "space-other" as typeof SPACE } : c)) };
+    expect(channelNamed(other, null, "versao")).toBeUndefined();
+    expect(channelNamed(other, null, "site")?.channelId).toBe(SITE);
+  });
+
   it("lends a channel its own bots alone", async () => {
     const { state } = await setup();
     const other = { ...state(), bots: state().bots.map((b) => (b.botId === PIPA ? { ...b, spaceId: "space-other" as typeof SPACE } : b)) };
@@ -191,6 +198,19 @@ describe("a channel the owner makes", () => {
     expect(madeOf(client)).toHaveLength(1);
   });
 
+  it("is not one of the same name with other bots, which another device made meanwhile", async () => {
+    const { client, clock, service, state } = await setup();
+    service.hold("makeChannel");
+    fill(client);
+    client.saveChannel();
+    await clock.settle();
+    service.asks({ type: "makeChannel", spaceId: SPACE, name: "abertura", botIds: [PIPA, SOL] });
+    service.letGo();
+    await clock.settle();
+    expect(madeOf(client)).toHaveLength(1);
+    expect(state().channelActs.get(null)).toMatchObject({ status: "failed", refusal: "nameTaken" });
+  });
+
   it("is lost with nothing when the owner leaves the page after it was made", async () => {
     const { client, clock, state } = await setup();
     fill(client);
@@ -198,6 +218,30 @@ describe("a channel the owner makes", () => {
     await clock.settle();
     expect(client.leaveChannel(null)).toBe(false);
     expect(state().channelActs.get(null)?.status).toBe("done");
+  });
+
+  it("is kept by the browser only until the service refuses it", async () => {
+    const { client, clock, service, kept, load } = await setup();
+    service.refuseNext("invalid", "makeChannel");
+    fill(client);
+    client.saveChannel();
+    expect(kept.read()).toContain("abertura");
+    await clock.settle();
+    expect(kept.read()).toBeNull();
+    await load();
+    expect(service.received("makeChannel")).toHaveLength(1);
+  });
+
+  it("is forgotten by the browser of a device that was removed", async () => {
+    const { client, clock, service, kept } = await setup();
+    service.hold("makeChannel");
+    fill(client);
+    client.saveChannel();
+    await clock.settle();
+    expect(kept.read()).toContain("abertura");
+    service.dropConnections("deviceRemoved");
+    await clock.settle();
+    expect(kept.read()).toBeNull();
   });
 
   it.each(["nameTaken", "tooMany", "notFound", "invalid", "notOffered"] as const)("stays filled in when the service answers %s, and the next change clears it", async (reason) => {
@@ -266,6 +310,28 @@ describe("a channel the owner changes", () => {
     await clock.advance(RECONNECT_FIRST_MS);
     expect(state().channelActs.get(SITE)?.status).toBe("done");
     expect(idsOf(service, "editChannel").size).toBe(1);
+  });
+
+  it("is refused to a service that came back older, which could not read the command", async () => {
+    const clock = new Clock();
+    const first = new MockService(scenario("busy"), { schedule: () => {}, abilities: ABILITIES });
+    const older = new MockService(scenario("busy"), { schedule: () => {}, version: 4 });
+    let now = first;
+    const client = new FoldClient({ connect: (...asked) => now.transport.connect(...asked) }, { setTimer: clock.setTimer, now: clock.now, random: () => 0.5 });
+    running.add(client);
+    client.start();
+    await clock.settle();
+    first.hold("editChannel");
+    client.openChannel(SITE);
+    client.changeChannel((draft) => ({ ...draft, name: "sítio" }));
+    client.saveChannel();
+    await clock.settle();
+    now = older;
+    first.dropConnections();
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(client.getState().serviceVersion).toBe(4);
+    expect(older.received("editChannel")).toHaveLength(0);
+    expect(client.getState().channelActs.get(SITE)).toMatchObject({ status: "failed", refusal: "notOffered" });
   });
 
   it("follows another device in what the owner did not touch", async () => {
