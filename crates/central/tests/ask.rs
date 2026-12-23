@@ -410,6 +410,59 @@ async fn a_file_is_not_enough_beside_a_list_that_cannot_be_read() {
     assert!(typed(home, &by_store).await.status.success());
 }
 
+#[tokio::test]
+async fn a_killed_service_does_not_keep_a_file_from_naming_the_one_that_runs() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let (first, second) = two_of_one_file(home, &install).await;
+    end(first, Signal::KILL).await;
+    assert_eq!(listed(home).len(), 2);
+    let next = install.store().with_file_name("next/control.sock");
+    let_in(second.addr(), &next, "phone").await;
+    let named = run_at(home, &install, &["devices"]).await;
+    assert!(said(&named).starts_with("phone\n"), "{}", complaint(&named));
+}
+
+#[tokio::test]
+async fn a_service_that_cannot_be_asked_keeps_its_file_from_naming_another() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let (_first, _second) = two_of_one_file(home, &install).await;
+    mode(&socket(&install), 0o000);
+    let named = run_at(home, &install, &["remove", "--all"]).await;
+    assert_eq!(named.status.code(), Some(1));
+    let why = "\n    could not be asked: the control socket: Permission denied";
+    complaint_is(&named, &(choice("remove --all", &install) + why));
+}
+
+/// The owner copies the line into a shell.
+#[tokio::test]
+async fn a_line_to_copy_reaches_a_folder_whatever_its_name() {
+    let (install, other, home) = (Install::new(), Install::new(), a_home());
+    let home = home.path();
+    let folder = install
+        .store()
+        .with_file_name("ana's \"own\" $HOME; `files`");
+    install.write_config(&config_of(&folder.join("central.db")), 0o600);
+    let service = start_at(home, &install).await;
+    let _other = start_at(home, &other).await;
+    let_in(service.addr(), &folder.join("control.sock"), "phone").await;
+    let which = complaint(&typed(home, &["devices"]).await);
+    let mut lines = which.lines().map(str::trim_start);
+    let line = lines.find(|line| line.starts_with("foldbots-central") && line.contains("ana"));
+    let line = line.expect("a line to copy");
+    let mut shell = tokio::process::Command::new("/bin/sh");
+    let program = Path::new(env!("CARGO_BIN_EXE_foldbots-central")).parent();
+    shell.args(["-c", line]).env_clear().env("HOME", home);
+    shell.env("PATH", program.expect("a folder"));
+    let reached = soon(shell.output()).await.expect("it runs");
+    assert!(
+        said(&reached).starts_with("phone\n"),
+        "{}",
+        complaint(&reached)
+    );
+}
+
 /// What the owner is to run against a stranger reaches the service the stranger is in.
 #[tokio::test]
 async fn the_way_to_undo_a_link_outlives_a_change_of_the_file() {
