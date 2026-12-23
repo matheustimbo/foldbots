@@ -20,7 +20,7 @@ use hyper_util::rt::TokioIo;
 use node::{BotId, Exit, ExitConfig, Limits, ModelPolicy, Upstream, UpstreamAuth};
 use serde_json::{Value, json};
 use tokio::net::UnixStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 mod git;
 pub mod git_rules;
@@ -33,6 +33,41 @@ pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
     match tokio::time::timeout(LIMIT, future).await {
         Ok(output) => output,
         Err(_) => panic!("{what}: no result within {LIMIT:?}"),
+    }
+}
+
+/// Runs a test on one thread and a clock that moves only when nothing is left to do.
+pub fn on_a_paused_clock<F: Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    runtime.start_paused(true);
+    run(runtime, test);
+}
+
+/// Runs a test on four threads and the real clock.
+pub fn on_four_threads<F: Future<Output = ()>>(test: impl FnOnce() -> F + Send + 'static) {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(4);
+    run(runtime, test);
+}
+
+/// Runs a test that a broker could hang by blocking a thread. That stops the runtime's timers, and
+/// [`within`] with them, so the bound here is kept outside the runtime.
+fn run<F: Future<Output = ()>>(
+    mut runtime: tokio::runtime::Builder,
+    test: impl FnOnce() -> F + Send + 'static,
+) {
+    const BLOCKED: Duration = Duration::from_secs(60);
+    let (ends, ended) = std::sync::mpsc::channel::<()>();
+    let run = std::thread::spawn(move || {
+        let _ends = ends;
+        let runtime = runtime.enable_all().build().expect("a runtime");
+        runtime.block_on(test());
+    });
+    if ended.recv_timeout(BLOCKED) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        panic!("something blocks the test's threads: no end within {BLOCKED:?}");
+    }
+    if let Err(failure) = run.join() {
+        std::panic::resume_unwind(failure);
     }
 }
 
@@ -57,8 +92,19 @@ pub enum LaunchMode {
     Fail,
     /// Waits this long before it succeeds.
     Slow(Duration),
+    /// Runs until the test lets it go, then succeeds: see [`FakeEngine::hold_launches`].
+    Held,
     /// Panics.
     Panic,
+}
+
+/// Launches that run until this is dropped, by the test or by its failure.
+pub struct HeldLaunches(Arc<watch::Sender<bool>>);
+
+impl Drop for HeldLaunches {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
+    }
 }
 
 #[derive(Default)]
@@ -117,6 +163,8 @@ pub struct FakeEngine {
     pub live: Arc<AtomicUsize>,
     /// The most `live` ever was.
     pub most_live: Arc<AtomicUsize>,
+    /// Whether launches that are held stay so.
+    holding: Arc<watch::Sender<bool>>,
 }
 
 pub const PROJECTS: [&str; 3] = ["p-green", "p-blue", "p-common"];
@@ -147,6 +195,13 @@ impl FakeEngine {
 
     pub fn set_launch(&self, mode: LaunchMode) {
         self.world().mode = mode;
+    }
+
+    /// Has every launch from now on run until what this returns is dropped.
+    pub fn hold_launches(&self) -> HeldLaunches {
+        self.holding.send_replace(true);
+        self.set_launch(LaunchMode::Held);
+        HeldLaunches(self.holding.clone())
     }
 
     /// Lets each dropped launch's work go on for `linger`.
@@ -332,6 +387,9 @@ impl Engine for FakeEngine {
         let mut guard = Abandoned(self.abandoned.clone(), false);
         match mode {
             LaunchMode::Slow(wait) => tokio::time::sleep(wait).await,
+            LaunchMode::Held => {
+                let _ = self.holding.subscribe().wait_for(|held| !held).await;
+            }
             LaunchMode::Panic => panic!("the engine panics"),
             LaunchMode::Succeed | LaunchMode::Fail => {}
         }
