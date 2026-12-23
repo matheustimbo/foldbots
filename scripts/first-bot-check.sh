@@ -2312,6 +2312,46 @@ update_makes_a_broken_clone_again() {
   is 0
 }
 
+# Only git says that a clone is broken, and one that a signal ended says nothing.
+update_keeps_a_clone_that_nothing_says_is_broken() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  publish 3
+  local mark="$test/update/source/.git/the-same"
+  touch "$mark"
+  # The script calls git by its whole path.
+  cat >"$at/git" <<END
+#!/bin/bash
+case " \$* " in *" \$(cat "$at/orders/git-ends") "*) kill -TERM \$\$ ;; esac
+exec /usr/bin/git "\$@"
+END
+  chmod 755 "$at/git"
+  sed -i "s#/usr/bin/git #$at/git #" "$test/v/2/first-bot.sh"
+  grep -qF "$at/git " "$test/v/2/first-bot.sh" || die "the case is another one"
+  mv "$at/published" "$at/away"
+  local ended
+  for ended in none fsck; do
+    echo "$ended" >"$at/orders/git-ends"
+    run update --yes
+    is 1
+    [ -e "$mark" ] || die "ended: $ended: the clone was made again"
+  done
+  mv "$at/away" "$at/published"
+  emptied_objects
+  echo fetch >"$at/orders/git-ends"
+  run update --yes
+  is 1
+  [ -e "$mark" ] || die "ended: fetch: the clone was made again"
+  echo none >"$at/orders/git-ends"
+  run update --yes
+  is 0
+  [ ! -e "$mark" ] || die "the broken one was not made again"
+  run stop
+  is 0
+}
+
 # The power goes while a clone that is of no use is deleted: what is left of it is not where the clone is.
 update_killed_while_it_deletes_a_clone() {
   talked

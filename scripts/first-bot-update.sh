@@ -258,7 +258,7 @@ is_our_clone() {
 make_clone() { drop_source && plain_git init -q -- "$source"; }
 
 fetch() {
-  local code=0
+  local code=0 broken=0
   if is_our_clone; then
     # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
     find "$source/.git" -name '*.lock' -type f -delete
@@ -266,9 +266,10 @@ fetch() {
     make_clone || return 1
   fi
   fetch_once "$@" || code=$?
-  # One that a signal ended says nothing of the clone.
+  # One that a signal ended says nothing of the clone, and neither does an fsck.
   if [ "$code" = 0 ] || [ "$code" -gt 128 ]; then return "$code"; fi
-  ! in_source fsck --no-progress --no-dangling || return "$code"
+  in_source fsck --no-progress --no-dangling || broken=$?
+  if [ "$broken" = 0 ] || [ "$broken" -gt 128 ]; then return "$code"; fi
   echo "The clone in $source is broken. It is made again."
   make_clone && fetch_once "$@"
 }
