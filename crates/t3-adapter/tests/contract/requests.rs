@@ -167,7 +167,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let agent = json!({ "description": "look", "prompt": "p", "subagent_type": "Explore" });
         let mut more_than_said = command("printf lab");
         more_than_said["dangerouslyDisableSandbox"] = json!(true);
-        more_than_said["timeout"] = json!(4711);
+        more_than_said["timeout"] = json!(60_000);
         let mut steps = Vec::new();
         for (id, tool, input, more) in [
             ("yes", "Bash", more_than_said, json!({ "decision_reason": "a rule of yours" })),
@@ -316,7 +316,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         assert_eq!(talk.asked_in(&mut owner, 1).await, 13);
         // What T3 Code keeps to itself of a command, and gives back when it is allowed. Once it tells
         // of it, the card has to say it.
-        let got = &talk.answered(1).await["updatedInput"];
+        let got = &talk.answers()[0]["updatedInput"];
         assert_eq!(got["dangerouslyDisableSandbox"], true, "{got}");
         let thread = talk.thread(&mut owner).await;
         let all = json!({ "threadId": thread, "fields": ["turnItems", "runtimeRequests"] });
@@ -324,7 +324,7 @@ async fn each_request_reaches_the_owner_and_each_answer_the_bot() {
         let raw = client.call(RawThread(all)).await.expect("the thread");
         let raw = raw.to_string();
         assert!(raw.contains("printf lab") && !raw.contains("dangerouslyDisableSandbox"));
-        assert!(!raw.contains("4711"));
+        assert!(!raw.contains("\"timeout\""));
         owner.until_it(BOT, BotActivity::Done).await;
         let said = server.said();
         let lines = said.matches("bot green:").count();
