@@ -944,6 +944,7 @@ const flows = {
       assert.deepEqual(await page.evaluate(() => globalThis.refused), []);
     }
     assert.ok(answers.length >= 8, `${answers.length} answers`);
+    assert.ok(answers.some((answer) => new URL(answer.url()).pathname === "/theme.js"));
     // What a tab with a link asks before it is in: as it loads, and again once the owner named the device.
     const mayAsk = new Set(answers.filter((answer) => answer.url().endsWith("/session") && answer.status() === 401));
     assert.equal(mayAsk.size, 4);
@@ -951,7 +952,9 @@ const flows = {
       const { "content-security-policy": policy, "cache-control": cache } = answer.headers();
       if (!mayAsk.has(answer)) assert.equal(answer.status(), answer.url().endsWith("/session") ? 204 : 200, answer.url());
       assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
-      assert.match(cache, answer.url().includes("/assets/") ? /immutable/ : /^no-store$/, answer.url());
+      // The script of the theme has the same name in every build, so the browser asks for it again each time.
+      const { pathname } = new URL(answer.url());
+      assert.match(cache, pathname.startsWith("/assets/") ? /immutable/ : pathname === "/theme.js" ? /^no-cache$/ : /^no-store$/, answer.url());
     }
     assert.equal(lets.length, 2, "one for each name of the service");
     for (const [cookie, said] of await Promise.all(lets)) {
