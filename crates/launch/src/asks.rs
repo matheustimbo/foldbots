@@ -80,14 +80,20 @@ impl Drop for Asks {
 
 /// Makes the folder at `at` and locks it, or gives nothing when another start locked it first.
 fn make(at: &Path) -> std::io::Result<Option<File>> {
-    let mkdir = |path: &Path| DirBuilder::new().mode(0o700).create(path);
-    mkdir(at)?;
+    DirBuilder::new().mode(0o700).create(at)?;
     let lock = File::open(at)?;
-    if lock.try_lock().is_err() {
+    let locked = {
+        // Here and not above, so that what is done before the lock is done before this too.
+        #[cfg(test)]
+        tests::before_the_lock();
+        lock.try_lock()
+    };
+    if locked.is_err() {
         return Ok(None);
     }
-    // Not found when another start took it for a left one before the lock.
-    mkdir(&at.join("project"))?;
+    // Not found when another start took it for a left one before the lock. Made in what is locked,
+    // not by its path: a third start's folder may have the name by then.
+    rustix::fs::mkdirat(&lock, "project", Mode::RWXU)?;
     Ok(Some(lock))
 }
 
@@ -216,12 +222,24 @@ fn names(folder: &OwnedFd) -> Result<Vec<CString>, Errno> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
-    use super::{Asks, Errno, PREFIX, Private, child, clear_one};
+    use super::{Asks, Errno, PREFIX, Private, child, clear, clear_one};
     use crate::handoff::SEALS;
     use crate::handoff::tests::{holder, lives, plan_of};
+
+    thread_local! {
+        /// What happens once, right before this thread's next start locks the folder it opened.
+        static THEN: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
+    pub fn before_the_lock() {
+        if let Some(then) = THEN.take() {
+            then();
+        }
+    }
 
     #[test]
     fn a_folder_goes_with_its_start_and_a_left_one_with_the_next() {
@@ -260,6 +278,79 @@ mod tests {
             let there = at.join("project").is_dir();
             let lives = lives(&mut runs);
             assert_eq!((there, lives), (stays, stays), "replaced: {replaced}");
+        }
+    }
+
+    /// Another start takes the folder for a left one before it is locked, and a third with the same
+    /// process ID may make one of that name: the first works in neither, but in one that it holds.
+    #[test]
+    fn a_start_whose_folder_was_replaced_before_the_lock_takes_another() {
+        for replaced in [true, false] {
+            let private = tempfile::tempdir().unwrap();
+            let root = private.path().to_path_buf();
+            let first = root.join(format!("{PREFIX}{}-0", std::process::id()));
+            THEN.set(Some(Box::new(move || {
+                clear(&root);
+                assert!(!first.exists(), "not locked yet, and kept");
+                if replaced {
+                    std::fs::create_dir(&first).unwrap();
+                }
+            })));
+            let asks = Asks::new(private.path()).unwrap();
+            assert!(THEN.take().is_none(), "no folder was opened");
+            clear(private.path());
+            let there = asks.at.join("project").is_dir();
+            assert!(there, "in use, and removed; replaced: {replaced}");
+        }
+    }
+
+    /// The folder has a `project` already when it is locked: another start's, so it is left as it is.
+    #[test]
+    fn a_start_works_in_no_project_that_another_made() {
+        let private = tempfile::tempdir().unwrap();
+        let first = private
+            .path()
+            .join(format!("{PREFIX}{}-0", std::process::id()));
+        let others = first.join("project");
+        let made = others.clone();
+        THEN.set(Some(Box::new(move || {
+            std::fs::create_dir(&made).unwrap();
+            std::fs::write(made.join("file"), "another's").unwrap();
+        })));
+        let asks = Asks::new(private.path()).unwrap();
+        assert!(THEN.take().is_none(), "no folder was opened");
+        assert_ne!(asks.at, first);
+        let project = asks.at.join("project");
+        assert_eq!(std::fs::read_dir(project).unwrap().count(), 0);
+        drop(asks);
+        let kept = std::fs::read_to_string(others.join("file")).unwrap();
+        assert_eq!(kept, "another's");
+    }
+
+    /// Whatever the umask lets through. It is the whole process's, so this runs in one of its own.
+    #[test]
+    fn the_folders_of_a_start_are_this_users_alone() {
+        const ALONE: &str = "FOLDBOTS_ASKS_WITHOUT_UMASK";
+        if std::env::var_os(ALONE).is_none() {
+            let own = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "asks::tests::the_folders_of_a_start_are_this_users_alone",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&own.stdout);
+            assert!(own.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "it ran nothing: {said}");
+            return;
+        }
+        let private = tempfile::tempdir().unwrap();
+        rustix::process::umask(rustix::fs::Mode::empty());
+        let asks = Asks::new(private.path()).unwrap();
+        for folder in [asks.at.clone(), asks.at.join("project")] {
+            let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o700, "{}", folder.display());
         }
     }
 
@@ -352,20 +443,40 @@ mod tests {
         assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
     }
 
-    /// Many at once: each has a folder of its own, whoever clears meanwhile.
-    #[test]
-    fn starts_that_race_have_a_folder_each() {
+    /// Many starts at once, each of which does `with` before it asks for a folder and `then` in it:
+    /// each has a folder of its own, whoever clears meanwhile.
+    fn race(with: impl Fn() + Sync, then: impl Fn() + Sync) {
         let private = tempfile::tempdir().unwrap();
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..50 {
+                        with();
                         let asks = Asks::new(private.path()).unwrap();
+                        then();
                         assert!(asks.at.join("project").is_dir());
                     }
                 });
             }
         });
         assert_eq!(std::fs::read_dir(private.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn starts_that_race_have_a_folder_each() {
+        race(|| {}, || {});
+    }
+
+    /// The same, where one in ten stops right before the lock and one in ten once it has its folder,
+    /// so that others come between.
+    #[test]
+    fn starts_that_race_and_stop_have_a_folder_each() {
+        let stop = || {
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap();
+            if now.subsec_micros().is_multiple_of(10) {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        };
+        race(|| THEN.set(Some(Box::new(stop))), stop);
     }
 }
