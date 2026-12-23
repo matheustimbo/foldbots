@@ -604,6 +604,14 @@ async fn a_phone_is_let_in_served_and_removed_through_the_proxy() {
 
 // ---------- a network's delays ----------
 
+/// No half of a request gives its place back for being late, so whoever finds one was made way for.
+fn patient() -> Timing {
+    Timing {
+        request_within: Duration::from_secs(3_600),
+        ..Timing::default()
+    }
+}
+
 async fn silent(world: &World, count: usize) -> Vec<TcpStream> {
     let mut silent = vec![];
     for _ in 0..count {
@@ -637,11 +645,7 @@ async fn a_phone_that_showed_its_cookie_is_not_pushed_out_by_strangers() {
         handshakes: 8,
         ..limits()
     };
-    let patient = Timing {
-        request_within: Duration::from_secs(3_600),
-        ..Timing::default()
-    };
-    let (world, proxy) = at(Some(ADDRESS), few, patient).await;
+    let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
     let phone = Phone::let_in(&world, &proxy, "phone").await;
     let laptop = Browser::let_in(&world, "laptop").await;
     let page = format!("Origin: {ADDRESS}\r\n");
@@ -681,7 +685,7 @@ async fn a_phone_cannot_keep_every_place() {
             handshakes_kept,
             ..limits()
         };
-        let (world, proxy) = at(Some(ADDRESS), few, Timing::default()).await;
+        let (world, proxy) = at(Some(ADDRESS), few, patient()).await;
         let phone = Phone::let_in(&world, &proxy, "phone").await;
         let mut halves = vec![];
         for _ in 0..8 {
