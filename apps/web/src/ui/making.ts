@@ -1,0 +1,66 @@
+// What the pages that make a bot say of what they were told, and of what stopped them.
+import type { FolderProblem } from "@foldbots/client-contract";
+import { nameHolder, sameName, type BotDraft, type MakePage, type Wrong } from "../core/bots.ts";
+import { namesIn } from "../core/folders.ts";
+import type { ClientState, FolderKey, Making } from "../core/model.ts";
+import { t } from "../i18n/index.ts";
+import { displayName, isolate } from "./text.tsx";
+import { refusalText } from "./words.ts";
+
+/** One of the ideas for what a bot does, when the owner took it or wrote the same. */
+export const ideaOf = (job: string) => t.newBot.job.ideas.find((idea) => sameName(idea.name, job));
+
+/** A path between the app's own marks, as a label reads it. */
+export const spokenPath = (path: FolderKey): string => namesIn(path).map(displayName).join(", ");
+
+const taken = (by: "bot" | "channel" | "space" | null, name: string): string => (by === null ? t.refusal.nameTaken : t.newBot.wrong.taken[by](isolate(displayName(name))));
+
+/** What the form says under a field that stops the owner. `first`: the page of the first bot. */
+export function wrongText(wrong: Wrong, page: MakePage): string {
+  const words = page === "guided" ? "first" : "quick";
+  switch (wrong.field) {
+    case "name":
+      return wrong.why === "taken" ? taken(wrong.by, wrong.name) : t.newBot.wrong.name[words];
+    case "job":
+      return t.newBot.wrong.job[words];
+    case "folder":
+      return t.newBot.wrong.folder;
+  }
+}
+
+/** Why a folder does not serve. `bot`: who works there, when this client knows them. */
+export function folderText(why: FolderProblem | undefined, bot: string | null): string {
+  if (typeof why !== "string") return t.refusal.folderRefused;
+  return why === "takenByBot" && bot !== null ? t.folders.takenBy(isolate(bot)) : t.folders.wrong[why];
+}
+
+export type Failed = { readonly field: "name" | "folder"; readonly says: string } | { readonly field: null; readonly says: string; readonly what: string };
+
+/** What the service's refusal of a bot says, and by which field. */
+export function failedText(state: ClientState, making: Extract<Making, { status: "failed" }>, draft: BotDraft): Failed {
+  const { refusal, folderProblem, botId } = making;
+  const { failed } = t.newBot;
+  const words = draft.page === "guided" ? "first" : "quick";
+  const holder = state.bots.find((bot) => bot.botId === botId)?.name ?? null;
+  const kept = words === "first" ? failed.kept.first : failed.keptToo;
+  switch (refusal) {
+    case "nameTaken": {
+      const known = holder === null ? nameHolder(state, making.command.name) : ({ by: "bot", name: holder } as const);
+      return { field: "name", says: taken(known?.by ?? null, known?.name ?? "") };
+    }
+    case "folderRefused":
+      return { field: "folder", says: folderText(folderProblem, holder) };
+    case "computerUnreachable":
+      return { field: null, says: failed.noContact[words], what: `${failed.kept[words]} ${failed.isItOn[words]}` };
+    case "computerFull":
+      return { field: null, says: refusalText(refusal), what: `${kept} ${failed.full}` };
+    case "tooMany":
+      return { field: null, says: failed.noRoom, what: `${kept} ${failed.noRoomDo}` };
+    case "notOffered":
+      return { field: null, says: failed.notOffered, what: kept };
+    case "notFound":
+      return { field: null, says: failed.noSpace, what: kept };
+    default:
+      return { field: null, says: refusalText(refusal), what: kept };
+  }
+}

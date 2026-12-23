@@ -340,6 +340,10 @@ export class MockService {
 
   // The bots, as the owner or another device of theirs changes them
 
+  get bots(): readonly Bot[] {
+    return this.#bots;
+  }
+
   /** A bot made on another device, with its conversation. One put in a folder that exists leaves a notice. */
   makeElsewhere(bot: Bot, channelId: ChannelId, notice?: SeedNotice): void {
     this.#join(bot, channelId, notice);

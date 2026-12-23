@@ -83,6 +83,9 @@ export const cameIn = (at: Timestamp, now: Date): string => (isToday(at, now) ? 
 /** After "Às" or "Em", the start of a sentence: "Às 10:26" today, and then "Em 5 nov, 14:10". */
 export const cameInAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.atClock(format(clock, at)) : t.time.onDate(addedAt(at, now)));
 
+/** "hoje às 14:20", "em 5 nov, 14:10". */
+export const onDayAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.dayAt(t.time.todayWord, format(clock, at)) : t.time.onDay(addedAt(at, now)));
+
 /** When a device was last seen: null while it is in use, and then "hoje, 9h", "ontem", "sábado", "20 nov". */
 export function lastSeen(at: Timestamp, now: Date): string | null {
   if (now.getTime() - new Date(at).getTime() < IN_USE_MINUTES * 60_000) return null;

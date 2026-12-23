@@ -282,6 +282,7 @@ export const ptBR = {
     onDay: (day: string) => `em\u00a0${day}`,
     onDate: (date: string) => `Em ${date}`,
     atClock: (time: string) => `Às ${time}`,
+    dayAt: (day: string, time: string) => `${day} às ${time}`,
     hour: (hour: string) => `${Number(hour)}h`,
   },
   names: {
@@ -332,8 +333,8 @@ export const ptBR = {
       goOn: "Continuar",
       again: "Começar de novo",
     },
-    /** The home of a space with no bot, of an owner who had one. */
-    emptySpace: { head: "Espaço novo", says: "Este espaço está vazio.", what: "Os bots dos outros espaços continuam lá.", start: "Criar um bot" },
+    /** The home of an owner who had a bot, and has none now. */
+    emptySpace: { head: "Novo bot", says: "Este espaço está vazio.", what: "Um nome e uma função bastam.", start: "Criar um bot" },
     /** Each question of the first bot, and what stands under it. */
     look: {
       asks: "Que rosto o bot vai ter?",
@@ -407,6 +408,8 @@ export const ptBR = {
     failed: {
       noContact: { first: "O computador não respondeu.", quick: "O computador do FoldBots não respondeu." },
       noRoom: "Não há lugar para mais um bot.",
+      notOffered: "Este serviço não cria mais um bot assim.",
+      noSpace: "O espaço deste bot não existe mais.",
       kept: { first: "O bot não foi criado, e suas respostas continuam aqui.", quick: "O bot não foi criado. O que você preencheu continua aqui." },
       keptToo: "O bot não foi criado, e o que você preencheu continua aqui.",
       isItOn: { first: "Veja se o computador está ligado.", quick: "Veja se o computador está ligado e tente de novo." },
@@ -425,7 +428,8 @@ export const ptBR = {
       ideas: "Ideias de primeiro pedido",
       requests: ["Diga como você pode me ajudar", "Faça uma lista do que você precisa", "Sugira por onde começar"],
       whatIsThere: "Conte o que há nesta pasta",
-      worksIn: (name: string, folder: string) => `${name} trabalha em ${folder}. Peça a primeira coisa.`,
+      /** Its folder and a full stop come after it, and then `askFirst`. */
+      worksIn: (name: string) => `${name} trabalha em`,
       askFirst: "Peça a primeira coisa.",
       canLeave: "Pode sair daqui. O trabalho continua no computador, e a resposta chega nesta conversa.",
     },
@@ -492,7 +496,7 @@ export const ptBR = {
     example: "Projetos/cartazes",
     home: "Sua pasta pessoal",
     up: (to: string | null) => `Subir para ${to ?? "sua pasta pessoal"}`,
-    /** Between the names of a path, as it is read aloud and shown. */
+    /** While the list is on its way. */
     reading: "As pastas ficam no computador do FoldBots.",
     openOnly: "Só para abrir",
     holdsBot: "Um bot trabalha aqui dentro",
@@ -545,6 +549,11 @@ export const ptBR = {
     gone: "Já foi removido.",
     /** This device put the same bot in a folder before, and cannot dismiss what waits behind that. */
     onAnother: "Só outro aparelho seu pode dispensar este aviso.",
+    /** Those of the same bots that wait behind the ones shown. */
+    waiting: (n: number) => `Mais ${n} ${plural(n, "pasta", "pastas")}`,
+    /** `by`: "Às 14:20, por Telefone azul". */
+    waits: (bot: string, folder: string, by: string) => `${bot} na pasta ${folder}. ${by}.`,
+    reading: "Lendo os avisos",
     page: {
       back: "Voltar",
       head: "Não foi você",
@@ -570,6 +579,8 @@ export const ptBR = {
   },
   home: {
     waiting: "Precisam de você",
+    /** The line of a bot nobody has written to. */
+    ready: "Pronto para o primeiro pedido.",
     noneWaiting: "Ninguém precisa de você agora.",
     working: "Trabalhando",
     talks: "Conversas",

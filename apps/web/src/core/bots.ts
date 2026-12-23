@@ -129,14 +129,15 @@ export function takenBy(state: ClientState, draft: BotDraft): BotDraft {
 /** A name or a function as it is sent: one line, with no space around it. */
 export const tidy = (text: string): string => text.toWellFormed().replace(/\s+/gu, " ").trim();
 
-const isMissing = (text: string): boolean => isBlank(tidy(text));
+/** Something was written. */
+export const isGiven = (text: string): boolean => !isBlank(tidy(text));
 
 /** Two names an owner would take for the same: the case, the accents and the spaces do not tell them apart. */
 export const sameName = (a: string, b: string): boolean => plain(a) === plain(b);
 const plain = (text: string): string => tidy(text).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** The bot's name in the app's sentences, or null for one that is missing or too long for them. */
-export const spokenInDraft = ({ name }: BotDraft): string | null => (isMissing(name) || codePoints(tidy(name)) > SPOKEN_MAX ? null : tidy(name));
+export const spokenInDraft = ({ name }: BotDraft): string | null => (!isGiven(name) || codePoints(tidy(name)) > SPOKEN_MAX ? null : tidy(name));
 
 export type Wrong =
   | { readonly field: "name"; readonly why: "missing" }
@@ -158,16 +159,16 @@ export function nameHolder({ bots, channels, spaces }: ClientState, name: string
 export function wrongWith(state: ClientState, { name, job, folder }: BotDraft): readonly Wrong[] {
   const holder = nameHolder(state, name);
   return [
-    ...(isMissing(name) ? [{ field: "name", why: "missing" } as const] : holder === null ? [] : [{ field: "name", why: "taken", ...holder } as const]),
-    ...(isMissing(job) ? [{ field: "job", why: "missing" } as const] : []),
+    ...(!isGiven(name) ? [{ field: "name", why: "missing" } as const] : holder === null ? [] : [{ field: "name", why: "taken", ...holder } as const]),
+    ...(!isGiven(job) ? [{ field: "job", why: "missing" } as const] : []),
     ...(folder === null ? [{ field: "folder", why: "missing" } as const] : []),
   ];
 }
 
 /** The fields with nothing in them yet, in order. */
 export const emptyFields = (draft: BotDraft): readonly Wrong["field"][] => [
-  ...(isMissing(draft.name) ? (["name"] as const) : []),
-  ...(isMissing(draft.job) ? (["job"] as const) : []),
+  ...(!isGiven(draft.name) ? (["name"] as const) : []),
+  ...(!isGiven(draft.job) ? (["job"] as const) : []),
   ...(draft.folder === null ? (["folder"] as const) : []),
 ];
 

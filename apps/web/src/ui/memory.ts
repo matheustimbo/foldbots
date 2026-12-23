@@ -1,6 +1,6 @@
 // What the page remembers while it is open, and the service does not keep: the text not sent yet in
-// each conversation, what is filled in a letter, and the owner's answers as they gave them.
-import { isBlank, type BotRequestId, type ChannelId, type Timestamp } from "@foldbots/client-contract";
+// each conversation, what is filled in a letter, the owner's answers as they gave them, and where the bots made here work.
+import { isBlank, type BotId, type BotRequestId, type ChannelId, type FolderPath, type Timestamp } from "@foldbots/client-contract";
 import { createContext } from "react";
 import { hasUnsentText, type ClientState } from "../core/model.ts";
 import type { Draft } from "./draft.ts";
@@ -19,9 +19,11 @@ export interface Memory {
   readonly drafts: Map<ChannelId, Draft>;
   readonly filled: Map<BotRequestId, Filled>;
   readonly given: Map<BotRequestId, Given>;
+  /** The folder that each bot made in this page got: a bot in the state does not say its own. */
+  readonly arrived: Map<BotId, FolderPath>;
 }
 
-export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), given: new Map() });
+export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), given: new Map(), arrived: new Map() });
 
 /** Whether a page that is loaded again, or shut out, loses anything of the owner's: a text, or an answer half filled in, that was not sent. */
 export const hasUnsent = ({ drafts, filled }: Memory, state: ClientState): boolean =>

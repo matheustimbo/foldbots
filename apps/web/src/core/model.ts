@@ -49,7 +49,7 @@ import {
   type Timestamp,
 } from "@foldbots/client-contract";
 import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
-import { workOf, type BotDraft } from "./bots.ts";
+import { reopen, workOf, type BotDraft } from "./bots.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
 
@@ -486,8 +486,13 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "removeSpace":
     case "$unknown":
       return next;
-    case "makeBot":
-      return state.making?.commandId === commandId ? { ...next, making: { commandId, command, status: "failed", refusal, ...why } } : next;
+    case "makeBot": {
+      if (state.making?.commandId !== commandId) return next;
+      // The guided page goes to the question that the refusal is about.
+      const about = refusal === "nameTaken" ? "name" : refusal === "folderRefused" ? "folder" : null;
+      const draft = about !== null && state.draft?.page === "guided" ? reopen(state.draft, about) : state.draft;
+      return { ...next, draft, making: { commandId, command, status: "failed", refusal, ...why } };
+    }
     case "readFolders":
       return onFolder(next, command.path, (list) => ({ ...list, refused: { refusal, ...why } }));
     case "readBotSettings":

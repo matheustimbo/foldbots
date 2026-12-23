@@ -1,0 +1,248 @@
+// The folder of the bot that is being made: written, or found by going through the owner's folders. The computer
+// says what serves; what it did not say yet is not offered.
+import type { FolderEntry, FolderPath } from "@foldbots/client-contract";
+import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
+import type { BotDraft } from "../core/bots.ts";
+import { HOME_FOLDER, above, inside, lastName, nameFolder, namesIn, placeOf, readWritten, type FolderTrouble, type Place, type Written } from "../core/folders.ts";
+import type { ClientState, FolderKey } from "../core/model.ts";
+import { t } from "../i18n/index.ts";
+import { useFolders } from "./BotFields.tsx";
+import { Card, Dots, Wrong } from "./Card.tsx";
+import { useClient } from "./client-context.ts";
+import { FolderTrail } from "./FolderPath.tsx";
+import { Icon } from "./Icon.tsx";
+import { folderText } from "./making.ts";
+import { Page } from "./Page.tsx";
+import { Plate } from "./Settings.tsx";
+import { displayName, isolate } from "./text.tsx";
+import { useToast } from "./toast.ts";
+
+/** How long the owner stops writing before the path is looked for, in ms. */
+export const READ_AFTER_MS = 450;
+
+const botCalled = (state: ClientState, botId: string | null | undefined): string | null => state.bots.find((bot) => bot.botId === botId)?.name ?? null;
+
+export function BotFolder({ state, draft, side, onBack, notice }: { state: ClientState; draft: BotDraft; side: boolean; onBack: () => void; notice: ReactNode }) {
+  const client = useClient();
+  const say = useToast();
+  const chosen = draft.folder === null || draft.folder.kind === "fresh" ? HOME_FOLDER : draft.folder.path;
+  const [text, setText] = useState<string>(chosen);
+  const [written, setWritten] = useState<Written>({ is: "path", path: chosen });
+  /** The folders the owner named here. They are made with the bot. */
+  const [named, setNamed] = useState<readonly FolderPath[]>(draft.folder?.kind === "make" ? [draft.folder.path] : []);
+  const [naming, setNaming] = useState(false);
+  const scroll = useRef<HTMLDivElement>(null);
+  const reading = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(reading.current), []);
+  const place = placeOf(state, written, named);
+  useFolders(place.reads);
+
+  const write = (next: string) => {
+    setText(next);
+    clearTimeout(reading.current);
+    reading.current = setTimeout(() => {
+      setWritten(readWritten(next));
+      setNaming(false);
+    }, READ_AFTER_MS);
+  };
+  const go = (path: FolderKey) => {
+    clearTimeout(reading.current);
+    setText(path);
+    setWritten({ is: "path", path });
+    setNaming(false);
+    // The row that was pressed is gone.
+    scroll.current?.focus({ preventScroll: true });
+  };
+  const nameNew = (path: FolderPath) => {
+    setNamed([...named, path]);
+    go(path);
+  };
+  const { open, trouble, noContact } = place;
+  const isNew = place.state === "new";
+  const usable = trouble === null && open !== HOME_FOLDER && (isNew || place.state === "free");
+  const use = () => {
+    client.changeDraft((d) => ({ ...d, folder: isNew ? { kind: "make", path: open as FolderPath } : { kind: "use", path: open as FolderPath, git: place.git } }));
+    onBack();
+  };
+
+  const button = usable && (
+    <button type="button" className="main-button fb-text-strong" onClick={use}>
+      <span className="ellipsis">{t.folders.use(isolate(displayName(lastName(open))))}</span>
+    </button>
+  );
+  const words = t.folders;
+  return (
+    <Page
+      title={words.title}
+      under={words.where}
+      back={t.newBot.back}
+      onBack={onBack}
+      notice={notice}
+      scroll={scroll}
+      className="folder-page"
+      aside={side && !noContact && button}
+      foot={!side && !noContact && (button || <p className="missing fb-text-hint">{thenText(place)}</p>)}
+    >
+      {noContact ? (
+        <div className="page-column page-cards">
+          <Card icon="network" head={words.noContact.head} says={words.noContact.says}>
+            <p className="fb-text-body">{words.noContact.what}</p>
+            <button type="button" className="enter fb-text-strong" onClick={() => client.forgetFolders()}>
+              {words.noContact.again}
+            </button>
+          </Card>
+        </div>
+      ) : (
+        <div className="page-column">
+          <div className="fields">
+            <div className="field">
+              <label htmlFor="folder-path" className="field-name fb-text-hint-strong">
+                {words.write}
+              </label>
+              <input
+                id="folder-path"
+                className="text-line fb-text-body"
+                placeholder={words.example}
+                value={text}
+                aria-invalid={trouble === null ? undefined : true}
+                aria-describedby={trouble === null ? undefined : "path-wrong"}
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                enterKeyHint="done"
+                onChange={(e) => write(e.target.value)}
+              />
+              {trouble !== null && <Wrong id="path-wrong">{troubleText(state, trouble)}</Wrong>}
+              {trouble?.why === "missing" && trouble.make !== null && (
+                <div className="small-buttons">
+                  <button type="button" className="fb-text-strong" onClick={() => trouble.make !== null && nameNew(trouble.make)}>
+                    {words.makeWritten(isolate(displayName(trouble.name)))}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="folder-open">
+            {open !== HOME_FOLDER && (
+              <button type="button" className="icon-button" aria-label={words.up(namesIn(open).length > 1 ? displayName(lastName(above(open))) : null)} onClick={() => go(above(open))}>
+                <Icon name="arrowLeft" size={21} />
+              </button>
+            )}
+            <b className="fb-text-strong">{open === HOME_FOLDER ? words.home : <FolderTrail path={open} />}</b>
+          </div>
+          {namesIn(open).length > 1 && trouble === null && (place.state === "holdsBot" || place.state === "openOnly") && (
+            <p className="folder-says fb-text-hint">{place.state === "holdsBot" ? words.inHoldsBot : words.inOpenOnly}</p>
+          )}
+          {place.list === null ? (
+            <div className="folder-reading" role="status">
+              <Dots />
+              <p className="fb-text-hint">{words.reading}</p>
+            </div>
+          ) : (
+            <ul className="rows">
+              {place.list.folders.map((entry) => (
+                <li key={entry.name}>
+                  <FolderRow entry={entry} first={open === HOME_FOLDER} bot={botCalled(state, entry.botId)} onOpen={() => go(inside(open, entry.name) ?? open)} />
+                </li>
+              ))}
+              {place.list.folders.length === 0 && open !== HOME_FOLDER && <li className="folder-none fb-text-hint">{isNew ? words.isNew : words.noneInside}</li>}
+              {open !== HOME_FOLDER && !isNew && (
+                <li>
+                  {naming ? (
+                    <NameFolder
+                      onName={(name) => {
+                        const made = nameFolder(open, name, [...(place.list?.folders.map((f) => f.name) ?? []), ...named.filter((path) => above(path) === open).map(lastName)]);
+                        if ("path" in made) nameNew(made.path);
+                        else say(words.named[made.wrong]);
+                      }}
+                    />
+                  ) : (
+                    <button type="button" className="row fold" onClick={() => setNaming(true)}>
+                      <span className="row-face">
+                        <Plate icon="plus" />
+                      </span>
+                      <span className="fb-text-strong">{words.make}</span>
+                    </button>
+                  )}
+                </li>
+              )}
+            </ul>
+          )}
+          {open === HOME_FOLDER && place.list !== null && <p className="folder-foot fb-text-hint">{words.notShown}</p>}
+        </div>
+      )}
+    </Page>
+  );
+}
+
+function FolderRow({ entry: { name, state }, first, bot, onOpen }: { entry: FolderEntry; /** It is right in the owner's home, where no folder serves. */ first: boolean; bot: string | null; onOpen: () => void }) {
+  const say = useToast();
+  const words = t.folders;
+  const taken = state === "takenByBot";
+  /** A state that this version does not know opens nothing. */
+  const closed = taken || typeof state !== "string";
+  const note = taken
+    ? bot === null
+      ? words.aBotWorksHere
+      : words.worksHere(isolate(bot))
+    : first
+      ? null
+      : state === "holdsBot"
+        ? words.holdsBot
+        : state === "openOnly"
+          ? words.openOnly
+          : null;
+  return (
+    <button
+      type="button"
+      className="row fold"
+      aria-disabled={closed || undefined}
+      onClick={() => {
+        if (!closed) onOpen();
+        else if (taken) say(bot === null ? words.aBotWorksHereAlready : words.worksHereAlready(isolate(bot)));
+      }}
+    >
+      <span className="row-face">
+        <Plate icon="folder" />
+      </span>
+      <span className="row-text">
+        <span dir="auto" className="fb-text-strong wraps">
+          {displayName(name)}
+        </span>
+        {note !== null && <span className="row-hint fb-text-hint wraps">{note}</span>}
+      </span>
+      <Icon name={closed ? "lock" : "chevronRight"} size={closed ? 17 : 18} stroke={closed ? 2 : 2.2} className="setting-arrow" />
+    </button>
+  );
+}
+
+function NameFolder({ onName }: { onName: (name: string) => void }) {
+  const id = useId();
+  const [name, setName] = useState("");
+  const submit = (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    onName(name);
+  };
+  return (
+    <form className="name-folder" onSubmit={submit}>
+      <input id={id} className="text-line fb-text-body" aria-label={t.folders.makeName} placeholder={t.folders.makeName} value={name} maxLength={80} autoComplete="off" autoCapitalize="none" enterKeyHint="done" autoFocus onChange={(e) => setName(e.target.value)} />
+      <button type="submit" className="fb-text-strong">
+        {t.folders.makeIt}
+      </button>
+    </form>
+  );
+}
+
+const troubleText = (state: ClientState, trouble: FolderTrouble): string => {
+  if (trouble.why === "takenByBot") return folderText("takenByBot", botCalled(state, trouble.botId));
+  return trouble.why === "unknown" ? t.folders.wrong.notAllowed : t.folders.wrong[trouble.why];
+};
+
+/** What to do next, while the open folder cannot be used. */
+function thenText({ open, trouble }: Place): string {
+  const { then } = t.folders;
+  if (trouble?.why === "takenByBot") return then.another;
+  if (trouble !== null) return trouble.why === "missing" && trouble.make !== null ? then.makeOrOpen : then.above;
+  const deep = namesIn(open).length;
+  return deep === 0 ? then.start : deep === 1 ? then.open : then.another;
+}

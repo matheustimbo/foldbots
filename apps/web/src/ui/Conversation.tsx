@@ -3,6 +3,7 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type SubmitEvent } from "react";
 import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type BotRequestId, type Message, type MessageId, type RequestSummary, type Timestamp } from "@foldbots/client-contract";
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
+import { canMakeBots } from "../core/bots.ts";
 import { retryable } from "../core/client.ts";
 import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
@@ -13,10 +14,12 @@ import { channelName, directBot } from "./channels.ts";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
 import { colorOf } from "./face.ts";
+import { Arrived } from "./FirstBot.tsx";
 import { Icon } from "./Icon.tsx";
 import { BotReactionsContext } from "./reactions.ts";
 import { ClosedLetter, EndedLetter, Letter, StoppedLetter, answerTo, onlyQuestion, readOf, type WordsField } from "./Letter.tsx";
 import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
+import { MemoryContext } from "./memory.ts";
 import { scrollTo, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
@@ -59,7 +62,7 @@ export interface ConversationProps {
   onBack: () => void;
   /** What the app has to say of the connection, when nothing else on screen says it. */
   notice?: ReactNode;
-  /** A device that came in, under the header. */
+  /** What another device did, under the header. */
   strip?: ReactNode;
 }
 
@@ -120,6 +123,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
     }),
     [],
   );
+  const { arrived } = useContext(MemoryContext);
   const announcement = useAnnouncement(state, history === undefined ? null : messages.at(-1), requests);
 
   if (channel === undefined) return null;
@@ -128,6 +132,9 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
   const refusal = state.pageRefusals.get(channelId);
   const endedAfter = (messageId: MessageId | null) =>
     ended.get(messageId)?.map((e) => <EndedLetter key={e.request.requestId} ended={e} bot={botById(state, e.request.botId)} state={state} inChannel={bot === undefined} now={now} />);
+  /** The first bot of all: the owner has still to see how it goes. */
+  const first = canMakeBots(state) && state.bots.length === 1 && state.bots[0] === bot && (state.removedBots ?? []).length === 0;
+  const nothingYet = history !== undefined && messages.length + requests.length + outgoing.length + ended.size === 0;
   const { to } = draft;
   const pointed = to === "message" ? null : to;
   const waits = (requestId: BotRequestId) => requests.some((r) => r.requestId === requestId) && isOpen(state, requestId);
@@ -209,7 +216,21 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
                 </div>
               )
             )}
-            {history !== undefined && messages.length + requests.length + outgoing.length + ended.size === 0 && <p className="log-note fb-text-hint">{t.conversation.empty}</p>}
+            {nothingYet &&
+              (bot !== undefined && canMakeBots(state) ? (
+                <Arrived
+                  bot={bot}
+                  first={first}
+                  folder={arrived.get(bot.botId) ?? null}
+                  text={draft.text}
+                  onTake={(request) => {
+                    draft.write(request);
+                    field.current?.focus();
+                  }}
+                />
+              ) : (
+                <p className="log-note fb-text-hint">{t.conversation.empty}</p>
+              ))}
             {endedAfter(null)}
             {messages.map((message, i) => {
               const previous = messages[i - 1];
@@ -234,6 +255,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
             {outgoing.map((o) => (
               <OutgoingMessage key={o.id} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
             ))}
+            {first && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
             {bot?.activity === "error" && requests.length === 0 && history !== undefined && <StoppedLetter bot={bot} />}
             {requests.map((request) => {
               const { requestId } = request;
@@ -285,6 +307,12 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
       </section>
   );
 }
+
+/** The owner asked for one thing, and its answer is still on its way. */
+const isFirstRequest = (state: ClientState, messages: readonly Message[], outgoing: readonly OutgoingText[]): boolean =>
+  messages.filter((m) => m.author.kind === "person").length + outgoing.filter((o) => o.status !== "failed").length === 1 &&
+  messages.every((m) => m.state === "writing" || m.author.kind === "person") &&
+  state.bots.every((b) => b.activity !== "error" && b.activity !== "paused");
 
 /** The owner has not answered it, or the service did not take the answer. */
 function isOpen(state: ClientState, requestId: BotRequestId): boolean {

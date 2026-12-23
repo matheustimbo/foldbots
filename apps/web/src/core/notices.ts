@@ -1,5 +1,5 @@
 // The notices that a device put a bot in a folder that already existed. Pure: the state in, what the owner is to be told out.
-import type { Bot, BotFace, BotId, Device, FolderNotice, FolderNoticeId, RemovedBot } from "@foldbots/client-contract";
+import type { Bot, BotFace, BotId, ClientId, Device, FolderNotice, FolderNoticeId, RemovedBot } from "@foldbots/client-contract";
 import type { ClientState } from "./model.ts";
 
 /** The oldest notice of a bot that was not dismissed. */
@@ -78,3 +78,10 @@ export function noticeQueue(state: ClientState, newcomers: readonly Device[]): r
   ];
   return timed.sort((a, b) => a.at - b.at).map((t) => t.notice);
 }
+
+/** The first notice of each of these bots that this device did not leave, as far as it was read. */
+export const ofAnother = (held: readonly HeldNotice[], clientId: ClientId | null): readonly HeldNotice[] =>
+  held.flatMap((each) => {
+    const notice = [each.notice, ...(each.behind ?? [])].find((n) => n.clientId !== clientId);
+    return notice === undefined ? [] : [{ ...each, notice }];
+  });

@@ -106,6 +106,7 @@
   --fb-color-focus-top: #18171A;
   --fb-color-line: #7D7789;
   --fb-color-plate: #3F394C;
+  --fb-color-veil: #0C0B0FB3;
   --fb-color-remove-button: #3F394C;
   --fb-color-toast: #F3EFE6;
   --fb-color-toast-text: #18171A;
@@ -400,6 +401,7 @@
     --fb-color-focus-top: #A9C0FF;
     --fb-color-line: #7183A6;
     --fb-color-plate: #2A3C62;
+    --fb-color-veil: #070B13B3;
     --fb-color-remove-button: #2A3C62;
     --fb-color-toast: #F3F6FF;
     --fb-color-toast-text: #18171A;
@@ -525,6 +527,7 @@
     --fb-color-focus-top: #3C6611;
     --fb-color-line: #868B96;
     --fb-color-plate: #E6E8EC;
+    --fb-color-veil: #1B1C2066;
     --fb-color-remove-button: #DFE2E8;
     --fb-color-toast: #1B1C20;
     --fb-color-toast-text: #FFFFFF;

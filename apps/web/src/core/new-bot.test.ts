@@ -6,7 +6,7 @@ import { BENTO, scenario } from "../../mock/scenario.ts";
 import { MockService, THIS_CLIENT, type MockOptions, type MockSeed, type SeedNotice } from "../../mock/service.ts";
 import { FoldClient, RECONNECT_FIRST_MS } from "./client.ts";
 import { newcomers } from "./model.ts";
-import { folderNotices, noticeQueue } from "./notices.ts";
+import { folderNotices, noticeQueue, ofAnother } from "./notices.ts";
 
 const running = new Set<FoldClient>();
 afterEach(() => {
@@ -240,6 +240,22 @@ const notice = (id: string, folder: string, at: string, clientId: string = "clie
 const bot = (id: string): Bot => ({ ...(scenario("away").bots[0] as Bot), botId: BotId(id), name: id });
 const removed = (id: string) => ({ botId: BotId(id), name: id, look: bot(id).look, spaceId: "space-lume", channelId: ChannelId(`channel-${id}`), removedAt: Timestamp("2026-12-20T10:00:00Z"), lastMessage: null }) as NonNullable<MockSeed["removedBots"]>[number];
 
+describe("a refusal on the page of the first bot", () => {
+  it.each([
+    ["nameTaken", "name"],
+    ["folderRefused", "folder"],
+    ["computerFull", "rest"],
+  ] as const)("%s opens the question it is about: %s", async (reason, at) => {
+    const { client, clock, service, state } = await setup({ seed: EMPTY });
+    fill(client);
+    client.changeDraft((draft) => ({ ...draft, answered: ["look", "name", "job", "folder"], at: "rest" }));
+    service.refuseNext(reason, "makeBot");
+    client.makeBot(null);
+    await clock.settle();
+    expect(state()).toMatchObject({ making: { status: "failed", refusal: reason }, draft: { at, answered: ["look", "name", "job", "folder"] } });
+  });
+});
+
 describe("the notices of folders", () => {
   it("come one for each bot, the oldest first, and those that wait when they are looked at", async () => {
     const { client, clock, state } = await setup({
@@ -268,6 +284,16 @@ describe("the notices of folders", () => {
   it("this device left are not its own to dismiss: it shows one only while others wait behind it", async () => {
     const { state } = await setup({ seed: { notices: { [BENTO]: [notice("n1", "festa", "2026-12-21T14:20:00Z", THIS_CLIENT), notice("n2", "fotos", "2026-12-21T16:00:00Z")], "bot-coral": [notice("n3", "contas", "2026-12-21T14:00:00Z", THIS_CLIENT)] } } });
     expect(noticeQueue(state(), []).map((n) => n.kind === "folder" && [n.own, n.held.map((h) => h.notice.noticeId)])).toEqual([[true, ["n1"]]]);
+  });
+
+  it("this device left lead to what another did after them, once they are read", async () => {
+    const { client, clock, state } = await setup({
+      seed: { notices: { [BENTO]: [notice("n1", "festa", "2026-12-21T14:20:00Z", THIS_CLIENT), notice("n2", "fotos", "2026-12-21T15:00:00Z", THIS_CLIENT), notice("n3", "recibos", "2026-12-21T16:00:00Z")] } },
+    });
+    expect(ofAnother(folderNotices(state()), state().clientId)).toEqual([]);
+    client.showNotices(BENTO);
+    await clock.settle();
+    expect(ofAnother(folderNotices(state()), state().clientId).map((h) => h.notice.noticeId)).toEqual(["n3"]);
   });
 
   it("stand in one line with the devices that came in, by when they happened", async () => {
