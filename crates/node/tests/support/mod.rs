@@ -27,6 +27,12 @@ use tokio::sync::{Barrier, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 pub const LIMIT: Duration = Duration::from_secs(5);
+/// When a call that the exit may have to judge counts as hung. Judging the largest body is over a
+/// second's work in a debug build, so how long the answer takes is the machine's to say. It is less
+/// than the exit's own waits of a minute, so an exit that sits one of them out still fails.
+pub const HUNG: Duration = Duration::from_secs(50);
+const _: () = assert!(HUNG.as_secs() < node::BODY_READ_TIMEOUT.as_secs());
+const _: () = assert!(HUNG.as_secs() < node::BUDGET_WAIT.as_secs());
 /// The host's credential in tests. It looks like no real key, and [`shown`] hides it anyway.
 pub const SECRET: &str = "host-credential-for-tests";
 
@@ -420,7 +426,7 @@ pub async fn send(socket: &Path, request: Request<Full<Bytes>>) -> Response<Inco
         .await
         .expect("handshake");
     tokio::spawn(connection);
-    within("response head", sender.send_request(request))
+    within_for("response head", HUNG, sender.send_request(request))
         .await
         .expect("send request")
 }
