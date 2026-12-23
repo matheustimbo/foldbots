@@ -160,20 +160,26 @@ need_set_up() {
 # no `current`.
 version='' here=''
 
+# The number of the version that runs. It only reads, and says nothing of a `current` that is lost: a command
+# without the lock can come in the middle of a change. Who has the lock writes it again, in `take_lock`.
 current() {
-  local now='' why="the one that ran last"
+  local now=''
   [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
   if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
   now="$(last_that_ran)"
   # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
   if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
-  [ -n "$now" ] || { now="$(highest)" why="the newest one, and none ran yet"; }
+  [ -n "$now" ] || now="$(highest)"
   [ -n "$now" ] ||
     fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
-  say "$folder/current does not say which version runs. Version $now is taken: $why." >&2
-  set_current "$now" || true
   say "$now"
 }
+
+# Whether `current` does not name version $1, which was taken for the one that runs.
+is_lost() {
+  if [ -e "$folder/current" ]; then [ "$(cat -- "$folder/current")" != "$1" ]; else [ "$1" != 0 ]; fi
+}
+say_lost() { say "$folder/current does not say which version runs. Version $1 is taken: the one that ran last, or the newest one when none did."; }
 
 # The version that ran last, by when its start ended well. Nothing, when none did.
 last_that_ran() {
@@ -216,7 +222,8 @@ use_version() {
 set_current() {
   [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
   if [ "$1" = 0 ]; then
-    rm -f -- "$folder/current"
+    # With no `current`, what ran last tells, and until version 0 has started that is another one.
+    { touch -- "$folder/ran" && sync -- "$folder/ran" && rm -f -- "$folder/current"; } || return 1
   else
     { printf '%s\n' "$1" >"$folder/current.new" && sync -- "$folder/current.new" &&
       mv -fT -- "$folder/current.new" "$folder/current"; } || {
@@ -311,7 +318,7 @@ wait_for_lock() {
 }
 
 take_lock() {
-  local what='' who='' patience
+  local what='' who='' patience now
   while :; do
     need_folder
     exec 9>>"$folder/lock"
@@ -340,6 +347,8 @@ take_lock() {
   say "$command $$" >"$folder/lock"
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
   end_builds
+  now="$(current)" || exit 1
+  ! is_lost "$now" || { say_lost "$now" && set_current "$now"; } || exit 1
 }
 
 # For a command that acts on the version that runs, and by itself. That can change while it waits.

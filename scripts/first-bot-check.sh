@@ -1227,7 +1227,7 @@ update_takes_a_test_from_before_there_were_versions() {
   run status
   is 0
   says "does not say which version runs"
-  [ "$(number)" = "$now" ] || die "it does not find the version that runs"
+  says "Version $now"
   run back --yes
   is 0
   page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
@@ -2051,6 +2051,8 @@ start_finds_the_version_when_current_is_lost() {
     is 0
     says "does not say which version runs"
     says "Version 1"
+    # A command that only reads writes nothing.
+    if [ "$how" = gone ]; then [ ! -e "$test/current" ]; else [ ! -s "$test/current" ]; fi || die "$how: status wrote \`current\`"
     run start
     is 0
     [ "$(number)" = 1 ] || die "$how: the version is $(number)"
@@ -2095,6 +2097,59 @@ start_of_one_version_by_another_looks_first() {
   is 1
   says "There are programs in"
   [ -z "$(pieces)" ] || die "something was started"
+}
+
+# A test from before there were versions that was updated, and a `back` that stays where that version has just
+# got its name again, and its page's service has not started.
+held_at_the_version_from_before() {
+  talked
+  run stop
+  is 0
+  as_before_versions
+  run start
+  is 0
+  publish 2
+  own_git -C "$at/checkout" pull -q
+  run update --yes
+  is 0
+  hold=renamed
+  (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
+  held=$!
+  until_true test -e "$test/update/held"
+  hold=
+}
+it_is_back() {
+  [ ! -e "$test/current" ] || die "it says that version $(number) runs"
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+}
+back_is_not_undone_by_who_only_looks() {
+  held_at_the_version_from_before
+  run status
+  says "from before there were versions"
+  run link
+  is 1
+  [ ! -e "$test/current" ] || die "who only looks wrote that version $(number) runs"
+  rm "$test/update/held"
+  wait "$held" || die "back failed: $(cat "$at/said")"
+  it_is_back
+  run stop
+  is 0
+  run start
+  is 0
+  it_is_back
+  run stop
+  is 0
+}
+back_killed_once_the_version_from_before_has_its_name() {
+  held_at_the_version_from_before
+  all_gone
+  wait "$held" 2>/dev/null || true
+  rm "$test/update/held"
+  run start
+  is 0
+  it_is_back
+  run stop
+  is 0
 }
 
 # --- All of them, at once --------------------------------------------------------------------------

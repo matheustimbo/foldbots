@@ -30,7 +30,7 @@ step() {
   say "$1" >"$updates/step"
   [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] || return 0
   touch "$updates/held"
-  while :; do sleep 1; done
+  while [ -e "$updates/held" ]; do sleep 0.2; done
 }
 
 # The processes that carry one of these marks.
@@ -110,6 +110,7 @@ show_version() {
     commit="$(fact commit)"
     say "Version $version: of $(dated "$commit")$([ -z "$(fact changed)" ] || say ", with changes that are in no commit")"
   fi
+  ! is_lost "$version" || say_lost "$version"
   # Whoever holds the lock wrote what it is.
   if [ -e "$folder/lock" ] && ! (flock -n 8) 8<"$folder/lock" && [[ "$(cat "$folder/lock")" = update\ * ]]; then
     say "An update is at work. The last step it ended: $(cat "$updates/step" 2>/dev/null || say none)"
