@@ -1,8 +1,10 @@
 //! One real provider turn in each of two bots, local only: the provider binary named by
 //! `FOLDBOTS_NODE_PROVIDER`, through the launcher and the exit, against the lab model upstream,
-//! with no credential anywhere. The turn is asked for as an engine asks, in JSON lines, after its
-//! tool servers. Prints what reached the upstream: each call's method, path,
-//! header names, `anthropic-beta` and `anthropic-version` values, and the exit's refusals.
+//! with no credential anywhere: the first bot is on a made-up login, the other on the lab's key.
+//! The turn is asked for as an engine asks, in JSON lines, after its tool servers, and names its
+//! bot, so a call that holds it is known for that bot's whatever credential it carries. Prints what
+//! reached the upstream: each call's method, path, header names, `anthropic-beta` and
+//! `anthropic-version` values, and the exit's refusals.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,11 +22,16 @@ const LAB_KEY: &str = "lab-key-not-a-credential";
 /// What every tool server of the lab engine holds.
 const TOKEN: &str = "lab-tool-token-of-the-real-provider-run";
 
+/// What only `bot`'s turn says.
+fn mark(bot: &str) -> String {
+    format!("turn-of-{bot}")
+}
+
 pub fn real_provider() {
     let provider = std::env::var_os("FOLDBOTS_NODE_PROVIDER")
         .map(PathBuf::from)
         .expect("FOLDBOTS_NODE_PROVIDER names the provider binary to run");
-    let mut world = World::running(["green", "blue"], Some(provider));
+    let mut world = World::on_login(["green", "blue"], Some(provider));
     let limit = Duration::from_secs(120);
     let mut printed = Vec::new();
     std::thread::scope(|s| {
@@ -37,7 +44,7 @@ pub fn real_provider() {
                     let lines = [
                         initialize(),
                         set_servers(&servers(TOKEN)),
-                        prompt("Reply with the word ok."),
+                        prompt(&format!("Reply with the word ok. {}", mark(&bot.name))),
                     ];
                     std::fs::write(&input, lines.map(|line| line + "\n").concat()).unwrap();
                     let mut turn = bot.started(&[
@@ -89,7 +96,10 @@ pub fn real_provider() {
     }
     let calls = world.upstream.all();
     println!("  upstream: {} calls", calls.len());
+    let login = world.login.as_ref().expect("a login");
+    let on_login = format!("Bearer {}", login.access);
     let mut keys_ok = true;
+    let mut turns = [0, 0];
     for call in &calls {
         let headers = call["headers"].as_array().cloned().unwrap_or_default();
         let value = |name: &str| {
@@ -99,10 +109,21 @@ pub fn real_provider() {
                 .map(|h| h[1].as_str().unwrap_or_default().to_owned())
                 .collect::<Vec<_>>()
         };
-        keys_ok &= value("x-api-key") == [LAB_KEY] && value("authorization").is_empty();
+        let text = call["body"].as_str().unwrap_or_default();
+        let of: Vec<usize> = (0..printed.len())
+            .filter(|bot| text.contains(&mark(&printed[*bot].0)))
+            .collect();
+        let paid_by = match (&value("authorization")[..], &value("x-api-key")[..]) {
+            ([bearer], []) if *bearer == on_login => Some(0),
+            ([], [key]) if key == LAB_KEY => Some(1),
+            _ => None,
+        };
+        keys_ok &= paid_by.is_some() && of.iter().all(|bot| Some(*bot) == paid_by);
+        if let ([bot], true) = (&of[..], is_turn(call)) {
+            turns[*bot] += 1;
+        }
         let names: BTreeSet<&str> = headers.iter().filter_map(|h| h[0].as_str()).collect();
-        let body: Value =
-            serde_json::from_str(call["body"].as_str().unwrap_or_default()).unwrap_or_default();
+        let body: Value = serde_json::from_str(text).unwrap_or_default();
         println!(
             "    {} {} model {} stream {} beta {:?} version {:?}\n      headers {:?}",
             call["method"].as_str().unwrap_or_default(),
@@ -119,22 +140,30 @@ pub fn real_provider() {
     }
 
     assert!(status.success(), "the service: {status}\n{log}");
-    // The exit replaced the provider's placeholder with the host's key on every call.
+    // On the login the provider's own token passed. The other's placeholder became the host's key.
     assert!(
         keys_ok,
-        "a call reached the upstream without the host's key alone"
+        "a call reached the upstream with neither the login's token alone nor the host's key \
+         alone, or with the other bot's"
     );
     for (bot, out) in &printed {
         assert!(out.starts_with("exit status: 0"), "{bot}: {out}");
     }
-    let turns = calls
-        .iter()
-        .filter(|c| {
-            c["method"] == "POST"
-                && c["path"]
-                    .as_str()
-                    .is_some_and(|p| p.starts_with("/v1/messages") && !p.contains("count_tokens"))
-        })
-        .count();
-    assert!(turns >= 2, "fewer model calls than bots: {turns}");
+    assert!(
+        turns.iter().all(|n| *n > 0),
+        "a bot with no turn: {turns:?}"
+    );
+    for (bot, out) in &printed {
+        for token in [&login.access, &login.refresh] {
+            assert!(!out.contains(token), "{bot}'s provider printed a token");
+        }
+    }
+    assert_eq!(crate::login::told_outside(&world, login), [] as [String; 0]);
+}
+
+fn is_turn(call: &Value) -> bool {
+    call["method"] == "POST"
+        && call["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/v1/messages") && !p.contains("count_tokens"))
 }

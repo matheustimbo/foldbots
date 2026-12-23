@@ -79,12 +79,12 @@ fn tool(var: &str) -> PathBuf {
     fs::canonicalize(&path).unwrap_or_else(|e| panic!("{var}: {e}"))
 }
 
-fn private(path: &Path) {
+pub fn private(path: &Path) {
     fs::create_dir_all(path).expect("a folder");
     fs::set_permissions(path, PermissionsExt::from_mode(0o700)).expect("0700");
 }
 
-fn write(path: &Path, text: &str, mode: u32) {
+pub fn write(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).expect("a file");
     fs::set_permissions(path, PermissionsExt::from_mode(mode)).expect("its mode");
 }
@@ -93,20 +93,22 @@ fn read(path: &Path) -> String {
     String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned()
 }
 
-struct Bot {
-    id: &'static str,
+pub struct Bot {
+    pub id: &'static str,
     /// The folder that holds the bot's places, but for a project elsewhere.
     at: PathBuf,
-    folder: PathBuf,
+    pub folder: PathBuf,
     project: ProjectId,
     prompt: String,
     reply: String,
+    /// The configuration folder of the owner's Claude Code, for a bot on its login.
+    pub login: Option<PathBuf>,
 }
 
 impl Bot {
     /// The bot's places and its project in T3 Code, a repository with one commit. With `tree`, the
     /// project is a linked work tree of that repository, there.
-    async fn new(lab: &Lab, client: &T3Client, id: &'static str, tree: Option<PathBuf>) -> Bot {
+    pub async fn new(lab: &Lab, client: &T3Client, id: &'static str, tree: Option<PathBuf>) -> Bot {
         let at = lab.dir().join(id);
         for folder in ["", "private", "state", "exit", "project"] {
             private(&at.join(folder));
@@ -160,17 +162,18 @@ impl Bot {
             project: project.id,
             prompt: marker("prompt"),
             reply: marker("reply"),
+            login: None,
         };
         write(&bot.state("reply"), &bot.reply, 0o600);
         bot
     }
 
-    fn state(&self, name: &str) -> PathBuf {
+    pub fn state(&self, name: &str) -> PathBuf {
         self.at.join("state").join(name)
     }
 
     fn entry(&self, lab: &Lab, provider: &Path) -> Value {
-        json!({
+        let mut entry = json!({
             "id": self.id,
             "provider": "claude-code",
             "socket_dir": self.at.join("exit"),
@@ -189,7 +192,12 @@ impl Bot {
                     "git": "/usr/bin/git",
                 },
             },
-        })
+        });
+        if let Some(login) = &self.login {
+            entry["model_credential"] = json!("claude-login-in-jail");
+            entry["claude_config_dir"] = json!(login);
+        }
+        entry
     }
 
     /// The starts the provider noted, each as its arguments and its input's lines.
@@ -216,7 +224,7 @@ impl Bot {
 
 impl Bot {
     /// Asks T3 Code for a turn of the bot's in a new thread.
-    async fn turn(&self, engine: &T3Engine) -> Result<broker::ThreadId, broker::EngineError> {
+    pub async fn turn(&self, engine: &T3Engine) -> Result<broker::ThreadId, broker::EngineError> {
         let launch = Launch {
             project: broker::ProjectId::parse(self.project.as_str()).expect("a project id"),
             title: Some(self.id.into()),
@@ -314,7 +322,7 @@ async fn all_have(bots: &[Bot; 2], file: &str) -> bool {
 
 /// A lab where a provider may be confined, with the folders every bot's node needs and the
 /// stand-in for the provider, and a client that may do all a node asks.
-async fn confining(bin: &Binary) -> (Lab, T3Client) {
+pub async fn confining(bin: &Binary) -> (Lab, T3Client) {
     let programs = [
         tool("FOLDBOTS_LAUNCH_BIN"),
         tool("FOLDBOTS_GITFILTER_BIN"),
@@ -345,7 +353,7 @@ fn stand_in(lab: &Lab) -> PathBuf {
 }
 
 /// The node with `bots`, none refused, and the engine as the owner uses it.
-async fn serving(lab: &Lab, client: T3Client, bots: &[Bot]) -> (Node<T3Engine>, T3Engine) {
+pub async fn serving(lab: &Lab, client: T3Client, bots: &[Bot]) -> (Node<T3Engine>, T3Engine) {
     write(&lab.dir().join("key"), "lab-key-not-a-credential\n", 0o600);
     let reach: serde_json::Map<String, Value> = bots
         .iter()
@@ -630,14 +638,14 @@ fn tool_at(path: &str) -> PathBuf {
 }
 
 /// What the service tells the owner that the launcher refused, each with its bot.
-fn refusals(node: &mut Node<T3Engine>) -> Vec<(BotId, String)> {
+pub fn refusals(node: &mut Node<T3Engine>) -> Vec<(BotId, String)> {
     let mut told = Vec::new();
     node.refused_runs(|bot, why| told.push((bot.clone(), why.to_owned())));
     told
 }
 
 /// Whether `check` holds before `TURN` is over.
-async fn soon(mut check: impl FnMut() -> bool) -> bool {
+pub async fn soon(mut check: impl FnMut() -> bool) -> bool {
     let deadline = std::time::Instant::now() + TURN;
     while !check() {
         if std::time::Instant::now() > deadline {

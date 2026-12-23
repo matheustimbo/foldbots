@@ -1830,5 +1830,8 @@ mod engine_contract;
 #[path = "contract/confined.rs"]
 mod confined;
 
+#[path = "contract/login.rs"]
+mod login;
+
 #[path = "contract/turn.rs"]
 mod turn;
