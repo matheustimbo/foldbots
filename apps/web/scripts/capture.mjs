@@ -4,7 +4,9 @@
 // is cut, and text with too little contrast. Then the design's measures against the tokens, the
 // widths from 320 to 1920, the keyboard, a browser that darkens pages by itself, the text bots
 // choose, 200% zoom, a large default font, letters that move under a click (moving.mjs), the
-// approval lock (approval-lock.mjs), and two taps at one point (wrong-taps.mjs).
+// approval lock (approval-lock.mjs), two taps at one point (wrong-taps.mjs), and taps that land on another
+// device than the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come
+// from designed.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -15,6 +17,8 @@ import { approvalLock, readWhole } from "./approval-lock.mjs";
 import { arrivesInShort, movingLetters, press, steady, unfold } from "./moving.mjs";
 import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
+import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
+import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -57,7 +61,7 @@ async function all(jobs, work) {
   );
 }
 
-async function newPage(width, height, { theme = "dark", from = browser, ...options } = {}) {
+async function newPage(width, height, { theme = "dark", from = browser, day = false, ...options } = {}) {
   const context = await from.newContext({
     viewport: { width, height },
     deviceScaleFactor: 1,
@@ -67,6 +71,7 @@ async function newPage(width, height, { theme = "dark", from = browser, ...optio
     ...options,
   });
   if (theme === "blue") await context.addInitScript(() => localStorage.setItem("foldbots.dark", "blue"));
+  if (day) await onTheDay(context);
   context.setDefaultTimeout(10_000); // everything is local: a longer wait is a failure
   const page = await context.newPage();
   page.on("pageerror", (error) => add(`no error in the page (${page.url()})`, error.message, null));
@@ -103,7 +108,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -282,8 +287,12 @@ const states = [
       await steady(page);
       const { width, height } = page.viewportSize();
       await page.setViewportSize({ width, height: height - 60 });
-      await page.locator("[data-moved]").waitFor();
-      await answer(page, "Negar").evaluate((el) => el.click());
+      // In one step: on a busy machine the second in which nothing answers is over before a second message to the page.
+      await page.waitForFunction(() => {
+        const deny = document.querySelector("[data-moved]") && [...document.querySelectorAll("[role=log] button")].find((el) => el.textContent === "Negar");
+        deny?.click();
+        return Boolean(deny);
+      });
       await page.locator(".refused-press").waitFor();
     },
   },
@@ -321,23 +330,31 @@ const states = [
   },
   { name: "home-offline", query: "scenario=away&offline", ready: (page) => page.locator(".connection-banner").waitFor() },
   { name: "offline", query: "scenario=away&offline", hash: channel("bot-bento"), ready: (page) => page.getByText(/^Sem conexão\. Para aprovar/).waitFor() },
-  // The longest of what the page says of the device instead of the space.
-  { name: "entry-used", path: "pair", query: "entry=linkUsed", link: "C".repeat(22), ready: (page) => page.getByText(/^Este link já foi usado\./).waitFor() },
-  { name: "entry-unreachable", query: "entry=unreachable", ready: (page) => page.getByText(/^Não foi possível falar com o serviço\./).waitFor() },
+  // What the design does not draw of a device that is out: it may have been the last one, or it was.
+  { name: "out-perhaps-last", query: "entry=deviceRemoved", ready: (page) => page.getByText(/^Se outro aparelho ainda/).waitFor() },
+  { name: "out-last", query: "devices=one&this=pc", hash: "#/ajustes/aparelhos", ready: async (page) => { await remove(page, "Computador"); await page.getByText(/^Para voltar, rode este comando/).waitFor(); } },
+  // Nor a link that was not cancelled, one that only this computer opens, and one too long for a code.
   {
-    name: "entry-removed",
-    query: "scenario=busy",
-    hash: channel("bot-musgo"),
+    name: "link-not-cancelled",
+    query: "devices=four",
+    hash: "#/ajustes/aparelhos",
     ready: async (page) => {
-      await field(page).fill("Um texto que não saiu");
+      await addDevice(page);
       await page.evaluate(() => {
-        window.mock.door.leave("deviceRemoved");
-        window.mock.service.dropConnections("deviceRemoved");
+        window.mock.service.refuseConnections(true);
+        window.mock.service.dropConnections();
       });
-      await page.getByText(/^Este aparelho foi removido\. .* se perdeu\.$/).waitFor();
+      await page.locator(".connection-banner").waitFor();
+      await pressSeen(page, "Cancelar o link");
+      await page.getByText(/^O link não foi cancelado\./).waitFor();
     },
   },
+  { name: "link-here-only", query: "devices=four&address=http://localhost:4000", hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
+  { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
+  // Seen on the day of the design's example.
+  ...designed.map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
 ];
+const stateOf = (name) => states.find((state) => state.name === name);
 const show = async (page, { path, query, hash, link, ready }) => {
   await go(page, query, link === undefined ? hash : `#${link}`, path);
   await settled(page);
@@ -348,10 +365,11 @@ const show = async (page, { path, query, hash, link, ready }) => {
 
 async function pictures() {
   const least = { dark: Infinity, blue: Infinity, light: Infinity };
-  const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state }))));
-  await all(jobs, async ({ width, height, theme, state }) => {
-    const page = await newPage(width, height, { theme });
-    const label = `${state.name} at ${width} in ${theme}`;
+  // The design draws a phone and a desktop: between them the layout changes, and the colours do not.
+  const drawn = ({ width, theme, state }) => state.day !== true || width === 390 || width === 1440 || theme === "dark";
+  const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state })))).filter(drawn);
+  const take = async (label, { width, height, theme, state }) => {
+    const page = await newPage(width, height, { theme, day: state.day });
     await show(page, state);
     await shot(page, `${state.name}-${width}-${theme}`);
     const whole = state.below ? [NOT_AT_END] : [];
@@ -360,15 +378,19 @@ async function pictures() {
     least[theme] = Math.min(least[theme], contrast.least);
     add(`${label}: no faint text`, contrast.bad, []);
     await page.context().close();
+  };
+  await all(jobs, async (job) => {
+    const label = `${job.state.name} at ${job.width} in ${job.theme}`;
+    await take(label, job).catch((error) => add(`${label} is reached`, error.message, null));
   });
   for (const theme of THEMES) console.log(`     the least contrast of text in ${theme}: ${least[theme].toFixed(2)}`);
 }
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full", "entry-used", "entry-removed"].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes"].includes(name));
   await all(chosen, async (state) => {
-    const page = await newPage(1920, 900, { theme: "light" });
+    const page = await newPage(1920, 900, { theme: "light", day: state.day });
     await show(page, state);
     for (const width of EVERY_WIDTH) {
       await page.setViewportSize({ width, height: 844 });
@@ -387,7 +409,7 @@ async function measures() {
   near("top bar", (await box(phone, ".top")).height, size.topBar);
   near("the menu at the foot", (await box(phone, ".places")).height, size.menu);
   near("a bot in a row", (await box(phone, ".row .avatar")).width, size.rowBot);
-  await show(phone, states.find(({ name }) => name === "question"));
+  await show(phone, stateOf("question"));
   add(
     "the fonts of the design, bundled and loaded",
     await phone.evaluate(() => [...new Set([...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family))].sort()),
@@ -399,7 +421,7 @@ async function measures() {
   await phone.context().close();
 
   const halves = await newPage(720, 844);
-  await show(halves, states.find(({ name }) => name === "full"));
+  await show(halves, stateOf("full"));
   const [list, side] = [await box(halves, ".home"), await box(halves, ".side")];
   near("the halves are equal", list.width, side.width);
   add(
@@ -410,7 +432,7 @@ async function measures() {
   await halves.context().close();
 
   const desk = await newPage(1440, 900);
-  await show(desk, states.find(({ name }) => name === "question"));
+  await show(desk, stateOf("question"));
   near("the menu at the side", (await box(desk, ".places")).width, size.menuSide);
   near("the list and the menu", (await box(desk, ".home")).width, size.menuSide + size.list);
   near("the third column", (await box(desk, ".panel")).width, size.panel);
@@ -418,15 +440,29 @@ async function measures() {
   await desk.context().close();
 }
 
+/** Where the keyboard goes from, and some of what it must reach. */
+const walks = [
+  { name: "approval", ready: readWhole, reaches: ["Aprovar", "Negar", "Cancelar a tarefa", "fb-text-body"] },
+  {
+    name: "design-aberto",
+    ready: (page) => page.getByRole("button", { name: /^Aparência/ }).click(),
+    reaches: ["Ajustes", "theme-radio", "Adicionar aparelho", "Usados há pouco", "Remover"],
+  },
+  { name: "design-link", reaches: ["Voltar aos aparelhos", "Copiar", "Cancelar o link"] },
+  { name: "design-entrar", reaches: ["Nome deste aparelho", "Entrar"] },
+];
+
 /** Every step of the keyboard shows where it is, in each theme. */
 async function keyboard() {
-  await all(THEMES, async (theme) => {
-    const page = await newPage(1440, 900, { theme });
-    await show(page, states.find(({ name }) => name === "approval"));
-    await readWhole(page);
+  await all(walks.flatMap((walk) => THEMES.map((theme) => ({ ...walk, theme }))), async ({ name, ready, reaches, theme }) => {
+    const state = stateOf(name);
+    const page = await newPage(1440, 900, { theme, day: state.day });
+    await show(page, state);
+    await ready?.(page);
     await page.locator("h1").first().focus();
     const steps = [];
     const unseen = [];
+    let around = false;
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press("Tab");
       const step = await page.evaluate((least) => {
@@ -441,21 +477,26 @@ async function keyboard() {
         };
         const { outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow } = getComputedStyle(drawn);
         // The field draws its focus as a line inside its edge. An outline outside a control is seen on what is around it.
-        const line = drawn.matches(".composer") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
+        const line = drawn.matches(".composer, .name-field") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
         let ground = parseFloat(outlineOffset) > 0 ? drawn.parentElement : drawn;
         while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
         const [a, b] = [light(line), light(getComputedStyle(ground).backgroundColor)];
         const contrast = line === "transparent" ? 1 : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-        const name = (el.getAttribute("aria-label") ?? el.textContent.trim()).slice(0, 40) || el.className;
+        const name = (el.getAttribute("aria-label") ?? el.textContent.trim()).slice(0, 40) || (el.type === "radio" ? "theme-radio" : el.className);
         return { name, seen: contrast >= least, how: contrast.toFixed(2) };
       }, SHAPE_CONTRAST);
-      if (step === null) break;
+      // Past the last control the keyboard is out of the page, and comes back in at the first.
+      if (step === null) {
+        if (around) break;
+        around = true;
+        continue;
+      }
       steps.push(step.name);
       if (!step.seen) unseen.push(`${step.name}: ${step.how}`);
     }
-    add(`keyboard in ${theme}: every step has a visible focus`, unseen, []);
-    add(`keyboard in ${theme}: it reaches the letter's answers and the field`, ["Aprovar", "Negar", "Cancelar a tarefa"].every((name) => steps.includes(name)) && steps.some((name) => name.startsWith("fb-text-body")), true);
-    if (theme === "light") await shot(page, "keyboard-focus-1440-light");
+    add(`keyboard at ${name} in ${theme}: every step has a visible focus`, unseen, []);
+    add(`keyboard at ${name} in ${theme}: it reaches what the page is for`, reaches.filter((what) => !steps.some((step) => step.startsWith(what))), []);
+    if (theme === "light") await shot(page, `keyboard-${name}-1440-light`);
     await page.context().close();
   });
 }
@@ -463,13 +504,16 @@ async function keyboard() {
 /** The device turns dark or light with a conversation open, and the owner chooses the other dark. */
 async function themes() {
   const page = await newPage(1440, 900, { theme: "light", reducedMotion: "reduce" });
-  await show(page, states.find(({ name }) => name === "question"));
+  await show(page, stateOf("question"));
   const now = () => page.evaluate(() => `${getComputedStyle(document.documentElement).colorScheme}, ${document.querySelector("meta[name=color-scheme]").content}, ${getComputedStyle(document.querySelector(".top")).backgroundColor}`);
   await page.getByRole("textbox", { name: /^Responder/ }).fill("A curta");
   const reads = async (scheme) => (await page.waitForFunction((only) => document.querySelector("meta[name=color-scheme]").content === only, `only ${scheme}`), now());
   const light = await reads("light");
   await page.emulateMedia({ colorScheme: "dark" });
   const dark = await reads("dark");
+  add("the conversation stays open through it, with its text", [await page.locator(".conversation-header h1").textContent(), await page.getByRole("textbox", { name: /^Responder/ }).inputValue()], ["Traduções Jade", "A curta"]);
+  await page.getByRole("button", { name: "Ajustes" }).click();
+  await page.getByRole("button", { name: /^Aparência/ }).click();
   await page.getByRole("radio", { name: "Azul" }).check();
   const blue = await now();
   await page.reload();
@@ -478,7 +522,6 @@ async function themes() {
   await page.emulateMedia({ colorScheme: "light" });
   add("a theme for the device, and the two darks differ", [light, dark, blue].map((said) => said.split(", ").slice(0, 2).join(", ")), ["light only, only light", "dark only, only dark", "dark only, only dark"]);
   add("three grounds", new Set([light, dark, blue]).size, 3);
-  add("the conversation stays open through it", await page.locator(".conversation-header h1").textContent(), "Traduções Jade");
   await page.context().close();
 }
 
@@ -517,7 +560,7 @@ async function forcedDark() {
       const page = await newPage(1440, 900, { theme: "light", from, reducedMotion: "reduce" });
       await page.clock.setFixedTime(new Date("2026-12-22T15:00:00Z")); // both pictures say the same times
       if (name === null) await page.goto("data:text/html,<body style='background:white'>Text");
-      else await show(page, states.find((state) => state.name === name));
+      else await show(page, stateOf(name));
       const picture = await atRest(page);
       if (from === forcing && name !== null) writeFileSync(join(out, `forced-dark-${name}-1440-light.png`), picture);
       await page.context().close();
@@ -679,6 +722,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
   await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));
   await run("moving letters", async () => checks.push(...(await movingLetters(newPage, base))));
   await run("approval lock", async () => checks.push(...(await approvalLock(newPage, base))));

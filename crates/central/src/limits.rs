@@ -63,6 +63,12 @@ pub struct Limits {
     /// The owner's messages and answers waiting for one bot's engine. A message past it is
     /// answered `busy`.
     pub deliveries_waiting: usize,
+    /// Reads of folders the computer was asked and did not answer, of all clients, those that left
+    /// included. One more is answered `busy`.
+    pub folder_reads: usize,
+    /// Of those, the most for one device. Fewer than its `commands_in_flight`, so that a connection which
+    /// asks for many is still served otherwise.
+    pub folder_reads_per_device: usize,
     /// Reports of one bot queued and not taken yet. The next one waits.
     pub reports_in_flight: usize,
     /// Reports one bot may make at once, and then per second. The next one waits.
@@ -147,6 +153,8 @@ impl Default for Limits {
             page_messages: client_contract::bounds::PAGE_MAX,
             page_ended_requests: client_contract::bounds::ENDED_REQUESTS_MAX,
             deliveries_waiting: 256,
+            folder_reads: 32,
+            folder_reads_per_device: 8,
             reports_in_flight: 16,
             reports_per_second: 200,
             piece_bytes: 256 << 10,
@@ -209,7 +217,9 @@ pub struct Timing {
     pub close_hurried: Duration,
     /// How long an engine may take over one delivery before the service tries again.
     pub delivery: Duration,
-    /// How long the service waits after an engine failed, twice as long each time, up to 64
+    /// How long the computer may take over what a client waits for. It is then unreachable.
+    pub computer: Duration,
+    /// How long the service waits after an engine or the computer failed, twice as long each time, up to 64
     /// times this.
     pub retry: Duration,
 }
@@ -230,6 +240,7 @@ impl Default for Timing {
             close_within: Duration::from_secs(60),
             close_hurried: Duration::from_secs(2),
             delivery: Duration::from_secs(30),
+            computer: Duration::from_secs(20),
             retry: Duration::from_millis(500),
         }
     }

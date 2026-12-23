@@ -59,9 +59,11 @@ export interface ConversationProps {
   onBack: () => void;
   /** What the app has to say of the connection, when nothing else on screen says it. */
   notice?: ReactNode;
+  /** A device that came in, under the header. */
+  strip?: ReactNode;
 }
 
-export function Conversation({ state, channelId, wide, onBack, notice }: ConversationProps) {
+export function Conversation({ state, channelId, wide, onBack, notice, strip }: ConversationProps) {
   const client = useClient();
   const now = useNow();
   const channel = channelById(state, channelId);
@@ -168,6 +170,7 @@ export function Conversation({ state, channelId, wide, onBack, notice }: Convers
             {refused !== null && t.refused[refused]}
           </p>
         </header>
+        {strip}
 
         {/* Read out once per message, when it is finished; the log itself is silent. */}
         <p className="visually-hidden" aria-live="polite">

@@ -6,27 +6,16 @@
 import { useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from "react";
 import { GuardContext } from "./lock.ts";
 import { madeAt, onceShown, pressedAt } from "./press.ts";
+import { placeOf, samePlace } from "./still.ts";
 
 /** How long the question stays with no answer, in ms. */
 export const ASKS_MS = 6000;
 /** How long it is said that nothing was done, in ms. */
 const TELLS_MS = 4000;
 
-/** A position is a fraction of a pixel: less than this is no move, in px. */
-const STILL = 1;
-
-type Box = readonly number[];
-/** Where it is on the owner's screen: a phone's keyboard, or a zoom, moves what they see of the page. */
-function placeOf(el: Element): Box {
-  const { left, top, right, bottom } = el.getBoundingClientRect();
-  const { offsetLeft = 0, offsetTop = 0, scale = 1 } = window.visualViewport ?? {};
-  return [(left - offsetLeft) * scale, (top - offsetTop) * scale, (right - offsetLeft) * scale, (bottom - offsetTop) * scale];
-}
-const same = (a: Box, b: Box) => a.every((edge, i) => Math.abs(edge - (b[i] ?? 0)) < STILL);
-
 interface Asked {
   readonly of: string;
-  readonly place: Box;
+  readonly place: ReturnType<typeof placeOf>;
 }
 
 export interface Confirming {
@@ -87,7 +76,7 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
       withdraw();
     };
     const look = () => {
-      if (same(placeOf(el), asked.place)) frame = requestAnimationFrame(look);
+      if (samePlace(placeOf(el), asked.place)) frame = requestAnimationFrame(look);
       else withdraw();
     };
     let frame = requestAnimationFrame(look);
@@ -125,7 +114,7 @@ export function useConfirm(of: string, onConfirm: () => void, loses: () => boole
         const el = e.currentTarget;
         const began = pressedAt() ?? madeAt(e);
         const place = placeOf(el);
-        if (!loses() || (asked !== null && ready?.asked === asked && began >= ready.from && same(place, asked.place))) {
+        if (!loses() || (asked !== null && ready?.asked === asked && began >= ready.from && samePlace(place, asked.place))) {
           setAsked(null);
           onConfirm();
           return;

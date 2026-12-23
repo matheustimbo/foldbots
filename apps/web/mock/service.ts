@@ -3,6 +3,8 @@
 import {
   ApprovalToken,
   ClientId,
+  DeviceLinkCode,
+  DeviceLinkId,
   MessageId,
   PersonId,
   Timestamp,
@@ -24,6 +26,8 @@ import {
   type CommandEnvelope,
   type CommandId,
   type CommandRejection,
+  type Device,
+  type DeviceLinkEnding,
   type EndedRequest,
   type Event,
   type EventEnvelope,
@@ -50,6 +54,8 @@ export interface MockSeed {
   /** Open requests, oldest first. */
   readonly requests: readonly BotRequest[];
   readonly away: AwayNotice | null;
+  /** The one added first first, this browser's among them. Without it, that one alone. */
+  readonly devices?: readonly Device[];
   /** What each bot answers, streamed in pieces. */
   readonly replies?: Readonly<Record<string, ScriptedReplies>>;
 }
@@ -67,8 +73,15 @@ export interface MockOptions {
   /** Pause between the pieces of a message being written, in ms. */
   readonly streamStepMs?: number;
   /** The contract version it speaks. As an older service, it says nothing that one does not know. */
-  readonly version?: 2 | 3;
+  readonly version?: Version;
+  /** How long a link for another device is open, in ms. */
+  readonly linkLastsMs?: number;
+  /** Where another device reaches it. */
+  readonly address?: string;
+  /** This browser's device was removed: its door is to say so too. */
+  readonly onRemoved?: () => void;
 }
+type Version = 2 | 3 | 4;
 
 export const OWNER = PersonId("person-owner");
 /** The client every connection of this mock belongs to. */
@@ -79,8 +92,11 @@ export const PAGE = 16;
 export const ENDED_PAGE = 4;
 const COMMAND_ID_MIN = 22;
 const OLDEST_VERSION = 2;
-/** What it speaks unless told otherwise: what the real service does, which is not yet version 4. */
-const SERVED_VERSION = 3;
+const SERVED_VERSION = 4;
+/** The most devices a space has, and the most links made in a minute (the contract's). */
+export const DEVICES_MAX = 32;
+export const LINKS_A_MINUTE = 10;
+export const LINK_LASTS_MS = 5 * 60_000;
 
 interface Open {
   readonly handlers: TransportHandlers;
@@ -103,7 +119,17 @@ export class MockService {
   /** Messages refused for a full space. The service remembers the refusal under the id, room or not. */
   readonly #tooFull = new Set<CommandId>();
   readonly #tokens = new Map<ApprovalToken, BotRequestId>();
-  readonly #version: 2 | 3;
+  readonly #version: Version;
+  readonly #linkLastsMs: number;
+  readonly #address: string | undefined;
+  readonly #onRemoved: () => void;
+  #devices: readonly Device[];
+  readonly #gone = new Set<ClientId>();
+  /** The one link that is open, of whichever device. */
+  #link: { readonly linkId: DeviceLinkId; readonly by: ClientId } | null = null;
+  readonly #pastLinks = new Set<DeviceLinkId>();
+  /** When each link was made, in ms. */
+  #linksMade: readonly number[] = [];
   readonly #places = new Map<BotRequestId, RequestPlace>();
   /** In the order they were opened. */
   #ended: readonly EndedRequest[] = [];
@@ -126,6 +152,10 @@ export class MockService {
     this.#now = options.now ?? (() => new Date());
     this.#streamStepMs = options.streamStepMs ?? 70;
     this.#version = options.version ?? SERVED_VERSION;
+    this.#linkLastsMs = options.linkLastsMs ?? LINK_LASTS_MS;
+    this.#address = options.address;
+    this.#onRemoved = options.onRemoved ?? (() => {});
+    this.#devices = seed.devices ?? [{ clientId: THIS_CLIENT, name: "Este navegador", addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: true }];
     this.#replies = seed.replies ?? {};
     this.#space = seed.space;
     this.#bots = seed.bots;
@@ -250,6 +280,81 @@ export class MockService {
     if (request) this.emit({ type: "botRequestResolved", requestId, channelId: request.channelId, resolution });
   }
 
+  // The owner's devices, as others change them
+
+  get devices(): readonly Device[] {
+    return this.#devices;
+  }
+
+  /** A device comes in by the open link, or by a link of `by`. Null is the computer's own command. Returns its id. */
+  letIn(name: string, by: ClientId | null = this.#link?.by ?? null): ClientId {
+    const clientId = ClientId(`client-mock-${this.#nextId++}`);
+    this.#list([...this.#devices, { clientId, name, addedAt: this.#at(), lastSeenAt: this.#at(), way: "network", noticed: false, ...(by === null ? {} : { addedBy: by }) }]);
+    if (this.#link !== null && this.#link.by === by) this.#endLink({ how: "used", clientId });
+    return clientId;
+  }
+
+  /** One of the list is authorised again, by the open link. */
+  letInAgain(clientId: ClientId): void {
+    this.#endLink({ how: "used", clientId });
+  }
+
+  /** Another device makes a link, which ends the one that is open. */
+  linkElsewhere(by: ClientId): void {
+    this.#endLink({ how: "replaced" });
+    this.#link = { linkId: DeviceLinkId(`link-mock-${this.#nextId++}`), by };
+  }
+
+  /** A device leaves, whoever removed it. Those it let in pass to its author. */
+  removeDevice(clientId: ClientId): void {
+    const gone = this.#devices.find((d) => d.clientId === clientId);
+    if (gone === undefined) return;
+    this.#gone.add(clientId);
+    this.#list(
+      this.#devices
+        .filter((d) => d !== gone)
+        .map(({ addedBy, ...d }) => {
+          const author = addedBy === clientId ? gone.addedBy : addedBy;
+          return author === undefined ? d : { ...d, addedBy: author };
+        }),
+    );
+    if (clientId !== THIS_CLIENT) return;
+    this.#onRemoved();
+    queueMicrotask(() => this.dropConnections("deviceRemoved"));
+  }
+
+  noticeDevice(clientId: ClientId): void {
+    this.#list(this.#devices.map((d) => (d.clientId === clientId ? { ...d, noticed: true } : d)));
+  }
+
+  #list(devices: readonly Device[]): void {
+    this.emit({ type: "devicesChanged", devices });
+  }
+
+  #endLink(ending: DeviceLinkEnding): void {
+    if (this.#link === null) return;
+    const { linkId } = this.#link;
+    this.#link = null;
+    this.#pastLinks.add(linkId);
+    this.emit({ type: "deviceLinkEnded", linkId, ending });
+  }
+
+  #makeLink(): Reply {
+    const now = this.#now().getTime();
+    if (this.#devices.length >= DEVICES_MAX) return rejected("tooManyDevices");
+    this.#linksMade = this.#linksMade.filter((at) => now - at < 60_000);
+    if (this.#linksMade.length >= LINKS_A_MINUTE) return rejected("busy");
+    this.#linksMade = [...this.#linksMade, now];
+    this.#endLink({ how: "replaced" });
+    const link = { linkId: DeviceLinkId(`link-mock-${this.#nextId}`), by: THIS_CLIENT };
+    this.#link = link;
+    this.#schedule(() => {
+      if (this.#link === link) this.#endLink({ how: "expired" });
+    }, this.#linkLastsMs);
+    const code = DeviceLinkCode(`mock${this.#nextId++}`.padEnd(22, "LinkOfThisMock"));
+    return { type: "deviceLinkMade", linkId: link.linkId, code, endsAt: Timestamp(new Date(now + this.#linkLastsMs).toISOString()), ...(this.#address === undefined ? {} : { address: this.#address }) };
+  }
+
   // What the service saw
 
   get seq(): bigint {
@@ -341,7 +446,7 @@ export class MockService {
     const [refusal] = at < 0 ? [] : this.#refusals.splice(at, 1);
     if (refusal !== undefined) return rejected(refusal.reason);
     const reply = this.#apply(open, commandId, command);
-    if (reply.type === "commandAccepted" && command.type !== "ping") this.#applied.add(commandId);
+    if (command.type !== "ping" && ["commandAccepted", "devicesRemoved", "deviceLinkMade"].includes(reply.type)) this.#applied.add(commandId);
     return reply;
   }
 
@@ -364,6 +469,7 @@ export class MockService {
           requests: this.#requests.map((r) => this.#summary(r)),
           away: this.#away,
           ...(this.#version >= 3 ? { spaceFull: this.#full } : {}),
+          ...(this.#version >= 4 ? { devices: this.#devices, ...(this.#link?.by === THIS_CLIENT ? { openLinkId: this.#link.linkId } : {}) } : {}),
         };
       case "readMessages": {
         const { channelId, before } = command;
@@ -424,11 +530,12 @@ export class MockService {
         this.emit({ type: "botChanged", bot: { ...bot, name: command.name } });
         return accepted;
       }
-      case "answerAuthorization":
       case "removeDevice":
       case "noticeDevice":
       case "makeDeviceLink":
       case "endDeviceLink":
+        return this.#version >= 4 ? this.#onDevices(command) : rejected("unknownCommand");
+      case "answerAuthorization":
       case "readFolders":
       case "makeBot":
       case "readBotSettings":
@@ -449,6 +556,26 @@ export class MockService {
       case "$unknown":
         return rejected("unknownCommand");
     }
+  }
+
+  #onDevices(command: Extract<Command, { type: "removeDevice" | "noticeDevice" | "makeDeviceLink" | "endDeviceLink" }>): Reply {
+    if (command.type === "makeDeviceLink") return this.#makeLink();
+    if (command.type === "endDeviceLink") {
+      if (this.#pastLinks.has(command.linkId)) return { type: "commandAccepted", alreadyApplied: true };
+      if (this.#link?.linkId !== command.linkId) return rejected("notFound");
+      this.#endLink({ how: "cancelled" });
+      return accepted;
+    }
+    const { type, clientId } = command;
+    if (type === "removeDevice" && this.#gone.has(clientId)) return { type: "commandAccepted", alreadyApplied: true };
+    if (!this.#devices.some((d) => d.clientId === clientId)) return rejected("notFound");
+    if (type === "removeDevice") {
+      this.removeDevice(clientId);
+      return { type: "devicesRemoved", clientIds: [clientId] };
+    }
+    if (clientId === THIS_CLIENT) return rejected("invalid"); // a device does not dismiss the notice of itself
+    this.noticeDevice(clientId);
+    return accepted;
   }
 
   #answerRequest(requestId: BotRequestId, reply: RequestReply): Reply {
@@ -513,13 +640,15 @@ export class MockService {
       case "awayDismissed":
         this.#away = this.#away && { ...this.#away, dismissed: true };
         return;
+      case "devicesChanged":
+        this.#devices = event.devices;
+        return;
+      case "deviceLinkEnded": // `#endLink` holds which one is open
       case "botRequestOpened": // `ask` holds the whole request
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":
       case "authorizationPending":
-      case "devicesChanged":
-      case "deviceLinkEnded":
       case "$unknown":
         return;
     }
