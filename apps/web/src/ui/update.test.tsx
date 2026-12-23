@@ -145,6 +145,8 @@ const start = async () => {
   await press("Atualizar", ARM_MS + 50);
   await press("Confirmar: atualizar");
 };
+/** A change that is two seconds from taking longer than usual. A clock that walks twelve minutes takes seconds of a busy machine. */
+const almostLate = (): UpdateSeed => ({ ...updateOf("changing", NOW), since: Timestamp(new Date(Date.now() - CHANGE_LATE_MS + 2_000).toISOString()) });
 const reconnect = () => pass(BACK_MS);
 
 describe("the row in the settings", () => {
@@ -625,9 +627,8 @@ describe("while the version changes", () => {
   });
 
   it("takes longer than usual after twelve minutes, on the band and on the page, with what to run", async () => {
-    const { updater, service } = await open("building", { at: "#/" });
-    act(() => updater.change());
-    await pass(CHANGE_LATE_MS - 1_000);
+    const { service } = await open(almostLate(), { at: "#/" });
+    await pass(1_000);
     expect(bandSays()).toBe("Trocando de versão");
     await pass(1_500);
     expect(bandSays()).toBe("Está demorando mais que o normal");
@@ -821,7 +822,7 @@ describe("the service back on another version", () => {
 
 describe("a screen reader", () => {
   it("hears each step once, by the title of what is on screen", async () => {
-    const { updater } = await open("offer");
+    const { service, updater } = await open("offer");
     const heard: string[] = [];
     const regions = () => [...document.querySelectorAll('[role="status"]')];
     const seen = new MutationObserver((changes) => {
@@ -833,9 +834,9 @@ describe("a screen reader", () => {
     await pass();
     act(() => updater.next());
     await pass(3_000);
-    act(() => updater.next());
+    act(() => { service.emit({ type: "updateChanged", update: { ...updater.update, phase: "changing", since: almostLate().since } }); });
     await pass();
-    await pass(CHANGE_LATE_MS);
+    await pass(3_000);
     seen.disconnect();
     expect(heard).toEqual(["Baixando a versão nova.", "Montando a versão nova.", "Trocando de versão.", "Está demorando mais que o normal."]);
   });
