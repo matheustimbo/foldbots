@@ -341,6 +341,46 @@ impl Talk {
     }
 
     /// Another client ends one turn. The error is T3 Code's reason.
+    /// Another client puts the thread in the mode that asks and has the bot begin a turn there, in an
+    /// instant when the connector does not look: it stands still meanwhile, or it would put the mode
+    /// back before the turn begins.
+    async fn other_says_in_its_mode(
+        &self,
+        server: &Server,
+        thread: &ThreadId,
+        text: &str,
+        more: Value,
+    ) {
+        let signal = |what: &str| {
+            let mut kill = std::process::Command::new("/usr/bin/kill");
+            let sent = kill.arg(what).arg(server.pid().to_string()).status();
+            assert!(sent.expect("kill runs").success());
+        };
+        signal("-STOP");
+        let mode = json!({
+            "type": "thread.runtime-mode.set", "threadId": thread,
+            "runtimeMode": "approval-required"
+        });
+        self.until_taken(mode).await;
+        let begun = async || {
+            let raw = self.raw_thread(thread).await;
+            let runs = raw["runs"].as_array().expect("runs");
+            let waits = ["preparing", "queued", "starting"];
+            let begun = |run: &&Value| waits.iter().all(|waits| run["status"] != *waits);
+            runs.iter().filter(begun).count()
+        };
+        let before = begun().await;
+        self.other_says(thread, text, more).await;
+        // It can be over by then, and leave something in the background.
+        soon(async {
+            while begun().await == before {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        signal("-CONT");
+    }
+
     async fn interrupt(&self, thread: &ThreadId, run: &str) -> Result<Value, String> {
         let end = json!({ "type": "run.interrupt", "threadId": thread, "runId": run });
         self.other(end).await.map_err(why)
@@ -1146,18 +1186,13 @@ async fn a_message_t3_code_took_in_a_deleted_thread_stops_no_other() {
         owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
         owner.until_it(BOT, BotActivity::Done).await;
         // The connector cannot send while the mode is another and a turn runs.
-        let mode = json!({
-            "type": "thread.runtime-mode.set", "threadId": first,
-            "runtimeMode": "approval-required"
-        });
-        talk.until_taken(mode).await;
         let (one, _, steps) = in_two("never");
         write(
             &talk.bot.state("long.play"),
             &(steps.join("\n") + "\n"),
             0o600,
         );
-        talk.other_says(&first, "lab-play:long", talk.on_own())
+        talk.other_says_in_its_mode(&server, &first, "lab-play:long", talk.on_own())
             .await;
         owner
             .until_reads(BOT, |read| read.len() == 2 && growing_like(&one)(read))
@@ -1205,17 +1240,13 @@ async fn a_message_waits_out_a_mode_that_cannot_be_set() {
             ("long", long, "One.", "two", all.as_str()),
             ("bg", in_the_background(), "Begun.", "wake", "Begun.Woken."),
         ] {
-            let mode = json!({
-                "type": "thread.runtime-mode.set", "threadId": thread,
-                "runtimeMode": "approval-required"
-            });
-            talk.until_taken(mode).await;
             write(
                 &talk.bot.state(&format!("{name}.play")),
                 &(steps.join("\n") + "\n"),
                 0o600,
             );
-            talk.other_says(&thread, &format!("lab-play:{name}"), json!({}))
+            let play = format!("lab-play:{name}");
+            talk.other_says_in_its_mode(&server, &thread, &play, json!({}))
                 .await;
             owner
                 .until_reads(BOT, |read| {
@@ -1238,8 +1269,13 @@ async fn a_message_waits_out_a_mode_that_cannot_be_set() {
             assert_eq!(raw["thread"]["runtimeMode"], "full-access");
         }
         let said = server.said();
-        let line = "T3 Code does not let the mode of its thread be set now";
+        let line = "T3 Code does not let the mode of its thread be set now. What you write waits";
         assert_eq!(said.matches(line).count(), 2, "{said}");
+        // While the command runs in the background the thread is not in the mode of the file, whether
+        // the owner writes or not. A turn is waited for in silence.
+        let line =
+            "your file has it act without asking you first, and T3 Code does not let the mode";
+        assert_eq!(said.matches(line).count(), 1, "{said}");
         talk.finish(server).await;
     })
     .await;
