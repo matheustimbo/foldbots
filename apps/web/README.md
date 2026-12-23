@@ -197,10 +197,12 @@ Once the link let the device in, the page asks `/session` again before it says s
 with the older of two credentials, which is good no more: the page then uses the link again, and the service gives the same
 key a new one. After four times it says that the browser keeps nothing.
 
-`POST /session` sets the cookie again, so that it lasts. The service does not set one it replaced meanwhile: a question that
-waited behind a pairing in another tab gets HTTP 503 and no cookie, and the page connects with the new one. One order is left
-to the turns alone: an answer that left the service before the pairing, and reaches the browser after it, puts the old cookie
-back. The page that used the link uses it again when it finds that.
+`POST /session` sets the cookie again, so that it lasts. The service does not set one it replaced: a question that brings the
+old cookie, and waited behind a pairing in another tab or came up to 20 seconds after it, gets HTTP 503 and no cookie, and the
+page connects with the new one. That is for the tab with no link, which asks without waiting for its turn. One that comes later
+still is told "never authorised", and its page has asked again by then: it waits 15 seconds for an answer. One order is left to
+the turns alone: an answer that left the service before the pairing, and reaches the browser after it, puts the
+old cookie back. The page that used the link then hears 503 for those 20 seconds, and uses it again after them.
 
 A tab that was open while another got the new credential loses its connection as at a stop of the service, and comes back by
 itself.
