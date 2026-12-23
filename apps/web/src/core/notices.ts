@@ -1,0 +1,80 @@
+// The notices that a device put a bot in a folder that already existed. Pure: the state in, what the owner is to be told out.
+import type { Bot, BotFace, BotId, Device, FolderNotice, FolderNoticeId, RemovedBot } from "@foldbots/client-contract";
+import type { ClientState } from "./model.ts";
+
+/** The oldest notice of a bot that was not dismissed. */
+export interface HeldNotice {
+  readonly bot: BotFace;
+  /** The bot is no longer in the space. */
+  readonly removed: boolean;
+  readonly notice: FolderNotice;
+  /** Those that wait behind it, oldest first. Null until this client read them as they are now. */
+  readonly behind: readonly FolderNotice[] | null;
+}
+
+/** What a client reads of a bot's notices, and which ones it asked about. */
+export interface NoticesRead {
+  /** `noticeKey` of the notice shown when they were asked for. */
+  readonly asked: string;
+  /** Null until they are read, and when the service refused. */
+  readonly notices: readonly FolderNotice[] | null;
+}
+
+/** Changes whenever the one shown, or how many wait behind it, does. */
+export const noticeKey = ({ noticeId, waiting }: FolderNotice): string => `${waiting} ${noticeId}`;
+
+const faceOf = ({ botId, name, job, look }: Bot | RemovedBot): BotFace => ({ botId, name, look, ...(job === undefined ? {} : { job }) });
+
+/**
+ * The notices this device shows, once for each bot, the oldest first. The device that left one cannot dismiss it, and
+ * shows it only while others wait behind it, which another device can have left.
+ */
+export function folderNotices(state: ClientState): readonly HeldNotice[] {
+  const held = new Map<BotId, { readonly bot: BotFace; readonly removed: boolean; readonly notice: FolderNotice }>();
+  for (const { bot, notice } of state.removedNotices) held.set(bot.botId, { bot, removed: true, notice });
+  for (const [bots, removed] of [
+    [state.bots, false],
+    [state.removedBots ?? [], true],
+  ] as const) {
+    for (const bot of bots) if (bot.folderNotice !== undefined) held.set(bot.botId, { bot: faceOf(bot), removed, notice: bot.folderNotice });
+  }
+  return [...held.values()]
+    .filter(({ notice }) => notice.clientId !== state.clientId || notice.waiting > 0)
+    .map((each) => ({ ...each, behind: behind(state, each.bot.botId, each.notice) }))
+    .sort((a, b) => Date.parse(a.notice.at) - Date.parse(b.notice.at));
+}
+
+function behind(state: ClientState, botId: BotId, notice: FolderNotice): readonly FolderNotice[] | null {
+  const read = state.folderNotices.get(botId)?.notices;
+  const first = read?.[0];
+  return read != null && first !== undefined && noticeKey(first) === noticeKey(notice) ? read.slice(1) : null;
+}
+
+/** One thing to tell the owner: a device that came in, or the bots that one device put in folders of theirs. */
+export type Notice =
+  | { readonly kind: "device"; readonly device: Device }
+  | {
+      readonly kind: "folder";
+      /** One of the same device each, the oldest first, and never none. */
+      readonly held: readonly [HeldNotice, ...HeldNotice[]];
+      /** This device left them, so another one dismisses them. */
+      readonly own: boolean;
+    };
+
+/** One queue, from the oldest to the newest. Those of folders that one device left are one, at the place of its oldest. */
+export function noticeQueue(state: ClientState, newcomers: readonly Device[]): readonly Notice[] {
+  const sent = new Set<FolderNoticeId>([...state.pending.values()].flatMap((c) => (c.type === "noticeBots" ? c.notices.map((n) => n.noticeId) : [])));
+  const byDevice = new Map<string, [HeldNotice, ...HeldNotice[]]>();
+  for (const held of folderNotices(state)) {
+    if (sent.has(held.notice.noticeId)) continue;
+    const group = byDevice.get(held.notice.clientId);
+    if (group === undefined) byDevice.set(held.notice.clientId, [held]);
+    else group.push(held);
+  }
+  type Timed = { readonly at: number; readonly notice: Notice };
+  const timed = [
+    ...newcomers.map((device): Timed => ({ at: Date.parse(device.addedAt), notice: { kind: "device", device } })),
+    ...[...byDevice].map(([clientId, held]): Timed => ({ at: Date.parse(held[0].notice.at), notice: { kind: "folder", held, own: clientId === state.clientId } })),
+  ];
+  return timed.sort((a, b) => a.at - b.at).map((t) => t.notice);
+}
