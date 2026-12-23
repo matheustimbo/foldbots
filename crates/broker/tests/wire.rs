@@ -277,12 +277,11 @@ async fn a_bot_that_hangs_up_on_a_stream_drops_its_call_at_the_next_keep_alive()
     );
 }
 
-/// Sends a launch that waits 300 ms in the engine, answered as JSON, and hangs up 50 ms later,
-/// with `trailing` written after the request. Returns the launch's verdict once it is logged.
-async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
+/// Sends a launch that takes `launch` in the engine, answered as JSON, and hangs up once it runs
+/// there, with `trailing` written after the request. Returns the launch's verdict once it is logged.
+async fn hang_up_on_json(trailing: &str, launch: Duration) -> (Verdict, Lab) {
     let mut lab = Lab::new(&strict_policy(1, 2));
-    lab.engine
-        .set_launch(LaunchMode::Slow(Duration::from_millis(300)));
+    lab.engine.set_launch(LaunchMode::Slow(launch));
     let socket = lab.exit_socket("green");
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
                        "params": { "name": "thread_launch",
@@ -295,7 +294,13 @@ async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
         body.len()
     );
     stream.write_all(request.as_bytes()).await.expect("write");
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Sooner, the exit may see the hang-up before it reads the call, and then nothing is launched.
+    support::within("the launch runs", async {
+        while lab.engine.launching.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     drop(stream);
     let verdict = support::within("the launch is logged", async {
         loop {
@@ -319,7 +324,8 @@ async fn hang_up_on_json(trailing: &str) -> (Verdict, Lab) {
 /// the call, so the launch is logged as one that may have happened, and never finishes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clean_hang_up_on_a_json_answer_drops_the_launch() {
-    let (verdict, lab) = hang_up_on_json("").await;
+    // Longer than the test: only the hang-up ends it.
+    let (verdict, lab) = hang_up_on_json("", Duration::from_secs(60)).await;
     assert_eq!(verdict, Verdict::Unknown(Reason::Dropped));
     assert_eq!(lab.engine.abandoned.load(Ordering::SeqCst), 1);
     assert!(lab.engine.launches().is_empty());
@@ -329,7 +335,7 @@ async fn a_clean_hang_up_on_a_json_answer_drops_the_launch() {
 /// it writes, so the launch runs to its end and is logged as allowed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hang_up_with_unread_bytes_on_a_json_answer_lets_the_launch_finish() {
-    let (verdict, lab) = hang_up_on_json("X").await;
+    let (verdict, lab) = hang_up_on_json("X", Duration::from_millis(300)).await;
     assert_eq!(verdict, Verdict::Allowed);
     assert_eq!(lab.engine.launches().len(), 1);
 }
