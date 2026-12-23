@@ -164,13 +164,13 @@ Two frames recorded in `golden/v4` date from the withdrawn rule, and stay as the
 - **An older client on a version 5 service** works as before. It ignores the new optional fields, and keeps `channelChanged`, `channelRemoved`, `botRemoved`, `spacesChanged`, and `computerChanged` as unknown: each at its largest is within the 16 levels and the 40,000 that such a reader keeps, which `tests/bots.rs` checks. So it learns of a removal late. It shows the bot, and its conversation, until it next reads the state, and a message it sends there gets `notFound`. An event about a channel it was never told of is one it cannot apply, and makes it read the state. It sees a message of a removed bot without a name. Its messages have no `to`, so every bot of the channel answers.
 - **A version 5 client on an older service** finds none of the new fields in the state. Without `abilities` it offers nothing of version 5, and it does not guide the owner through a first bot, because an absent `hadBots` does not say that there was none. It sends no command of version 5, which an older service would answer with `unknownCommand`, and no `to`, which one would ignore: every bot would answer.
 - **`to` is on a command that older versions have.** Absent, the command is written byte for byte as version 4 writes it, so the same id sent again by a client that was updated meanwhile is still the same command to a service that compares them.
-- The service of this repository serves nothing of version 5 yet, and tells no one that it does. A client that says `hello` with 5 hears 3, or 4 when it is an authorised device, finds no `abilities`, and gets `unknownCommand` for every new command, on a connection that stays.
+- The service of this repository serves nothing of version 5 yet, and tells no one that it does. A client that says `hello` with 5 hears 4, finds no `abilities`, and gets `unknownCommand` for every new command, on a connection that stays.
 
 ### Version 3 beside version 4
 
 - **An older client on a version 4 service** works as before, once it holds a credential, which is no part of a frame. It ignores `devices` and `openLinkId`, and keeps `devicesChanged` and `deviceLinkEnded` as unknown: the largest list weighs well under the 40,000 that such a reader keeps, which a test checks. It reads `deviceRemoved` as a lost connection, tries again, and is refused before the upgrade.
 - **A version 4 client on an older service** finds no `devices` in the state, and shows no list. It sends `removeDevice`, `noticeDevice`, `makeDeviceLink`, and `endDeviceLink` only when `welcome` says version 4 or later. An older service would answer `unknownCommand`.
-- The service of this repository speaks version 3 with a client that brought no credential, and version 4 with an authorised device. `welcome` says which.
+- The service of this repository speaks version 4 with every client. Each belongs to an authorised device: one that brings no credential gets HTTP 401 before any `hello`.
 
 ### Version 2 beside version 3
 

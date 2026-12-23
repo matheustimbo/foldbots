@@ -66,8 +66,6 @@ pub(crate) struct Tx<'a> {
     links: Option<Links>,
     /// Every credential, when one changed.
     pub credentials: Option<Credentials>,
-    /// The devices that left, by their `ord`.
-    pub left: Vec<i64>,
 }
 
 /// What a commit lets out.
@@ -78,7 +76,6 @@ pub(crate) struct Done {
     pub full: bool,
     pub links: Option<Links>,
     pub credentials: Option<Credentials>,
-    pub left: Vec<i64>,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of
@@ -113,7 +110,6 @@ impl<'a> Tx<'a> {
             full,
             links: None,
             credentials: None,
-            left: Vec::new(),
         })
     }
 
@@ -125,7 +121,6 @@ impl<'a> Tx<'a> {
             full: self.full,
             links: self.links,
             credentials: self.credentials,
-            left: self.left,
         })
     }
 

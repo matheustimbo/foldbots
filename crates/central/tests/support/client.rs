@@ -1,6 +1,7 @@
 //! A client over a real socket. It reads every frame with the contract's own decoder, and holds
 //! what the contract's rules say a client holds.
 
+use super::device::token_of;
 use super::held::Held;
 use super::soon;
 use client_contract::*;
@@ -45,16 +46,22 @@ pub fn protocols(name: &str) -> String {
     format!("{SUBPROTOCOL}, {CLIENT_KEY_PREFIX}{name:-<32}")
 }
 
+/// The headers of an upgrade by the guest called `name`.
+pub fn guest(name: &str) -> [(&'static str, String); 2] {
+    [
+        ("sec-websocket-protocol", protocols(name)),
+        ("authorization", format!("Bearer {}", token_of(name))),
+    ]
+}
+
+/// A connection of the guest called `name`.
 pub async fn open(
     addr: SocketAddr,
-    protocols: Option<&str>,
-    origin: Option<&str>,
+    name: &str,
 ) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, Error> {
-    let headers = [("sec-websocket-protocol", protocols), ("origin", origin)];
-    let given = headers
-        .into_iter()
-        .filter_map(|(name, value)| Some((name, value?)));
-    open_with(addr, &given.collect::<Vec<_>>()).await
+    let headers = guest(name);
+    let headers = headers.each_ref().map(|(name, value)| (*name, &value[..]));
+    open_with(addr, &headers).await
 }
 
 pub async fn open_with(
@@ -73,15 +80,14 @@ pub async fn open_with(
 pub type Closed = Option<(u16, String)>;
 
 impl Client {
+    /// A connection of the guest called `name`.
     pub async fn connect(addr: SocketAddr, name: &str) -> Self {
         Self::resume(addr, name, Held::default()).await
     }
 
     /// A new connection of a client that still holds what it held.
     pub async fn resume(addr: SocketAddr, name: &str, held: Held) -> Self {
-        let socket = open(addr, Some(&protocols(name)), None)
-            .await
-            .expect("it connects");
+        let socket = open(addr, name).await.expect("it connects");
         Self {
             held,
             ..Self::over(socket)
@@ -231,13 +237,17 @@ impl Client {
         }
     }
 
-    /// Reads until the connection ends.
+    /// Reads until the connection ends. One that is asked now and then whether it is there never does, so
+    /// the whole wait is bounded.
     pub async fn closed(&mut self) -> Closed {
-        loop {
-            if let Err(closed) = self.next().await {
-                return closed;
+        soon(async {
+            loop {
+                if let Err(closed) = self.next().await {
+                    return closed;
+                }
             }
-        }
+        })
+        .await
     }
 
     pub async fn hello(&mut self) -> ClientId {

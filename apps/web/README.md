@@ -158,21 +158,24 @@ draws the key the first time it opens in a browser and keeps it in IndexedDB, wh
 its own in one step, and the others wait. `localStorage` has no such step, and the browser's locks do not give it one: under a
 lock a tab may still read there what another replaced. A key an older build kept in `localStorage` goes on. The tabs of one
 browser are one client, and the service takes 8 connections of one client. A browser that keeps
-nothing is a new client on each load: it is served by a service from before the door, and otherwise the page says
+nothing is a new client on each load, which no service lets in for good: the page says
 that it does not keep its key, and leaves the link unused, or it would be spent on a page. A browser that does not
 answer counts as one that keeps nothing after 15 seconds, in which the page says that it connects. The time a page stands
 still, as on a phone put away, does not count. The key is an identity and not a login. The login is a cookie that
 the service gives the browser when the owner authorises it, which no script can read
-(`crates/client-contract/src/entry.rs`). It counts only beside the key it was given for.
+(`crates/client-contract/src/entry.rs`). It counts only beside the key it was given for, and without both the
+connection is refused with HTTP 401.
 
 **Before it connects, the page asks the service whether this device is in** (`POST /session`): on each load, and
-again after a connection that failed before it opened. A browser says nothing of a refused upgrade, and this does.
+again after a connection that failed before it opened. A browser says nothing of a refused upgrade, and this does. After a
+connection that was open and broke, it connects first and asks only if that fails. So a device removed while its network was
+gone tries once, is refused, asks, and stops.
 
 | The answer | What the page takes it for |
 |---|---|
 | 204 | The device is in. It connects |
 | 401 with a reason | The device is not in, and the reason says why: never authorised, removed, or 90 days without use. It opens no connection and asks no more. A reason it does not know is "never authorised" |
-| 404 | A service from before this door. It connects, as it always did |
+| 404 | A service from before this question. It connects, as it always did |
 | Anything else, a 401 with no reason too, or no answer | It cannot tell. It connects, and what the connection hears is what the page says. It never asks for a new link |
 
 An address `/pair#<code>` is a link that authorises one device, once. The page takes the code out of the address
@@ -185,6 +188,14 @@ Once the link let the device in, the page asks `/session` again before it says s
 with the older of two credentials, which is good no more: the page then uses the link again, and the service gives the same
 key a new one. After four times it says that the browser keeps nothing.
 
+`POST /session` sets the cookie again, so that it lasts. The service does not set one it replaced meanwhile: a question that
+waited behind a pairing in another tab gets HTTP 503 and no cookie, and the page connects with the new one. One order is left
+to the turns alone: an answer that left the service before the pairing, and reaches the browser after it, puts the old cookie
+back. The page that used the link uses it again when it finds that.
+
+A tab that was open while another got the new credential loses its connection as at a stop of the service, and comes back by
+itself.
+
 **Where the code stays all the same.** The browser writes the address down before the page runs: in its history and in the
 files it restores a session from. Its log of times (`performance`, the `navigation` entry) keeps it until the next load.
 No page can erase any of these. A code that was used lets no one else in. One that was not, because this browser was in
@@ -194,11 +205,13 @@ When the service ends the connection because the device was removed, or answers 
 the space, from memory, the screen and the address, and connects no more until it is loaded again. What was written
 and not sent goes with it, and the page says so.
 
-The service takes a page it served itself, or one from an origin of its configuration (`origins`). It
+The service takes a page it served itself, and no other. It
 answers with a content policy that lets nothing inline run and nothing load from another origin: a
 `<style>` or `<script>` element with text in it, a `style` attribute in markup, and a `data:` address do
 not work there. `mise run web-central` holds the app to it. React's `style` property does work. It tells a ninth tab
-why it closes, and that has its sentence. A page from another origin gets HTTP 403. A service that is
+why it closes, and that has its sentence. A page from another origin gets HTTP 403, another port of the same computer
+included, and in the owner's own browser too. So a build that something else serves reaches no service: `web` is the way.
+A service that is
 down, a network that is gone and an upgrade refused with an HTTP status look the same to a page, by
 the browser's own rule, and show the same sentence: the app cannot reach the service.
 
