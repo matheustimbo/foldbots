@@ -14,6 +14,11 @@
   scroll-margin-bottom: 72px;
 }
 
+/* Brought into view, it stands as far from the header as at the top of the page. */
+.channel-column > .not-made {
+  scroll-margin-top: 12px;
+}
+
 .preview .row {
   cursor: default;
 }

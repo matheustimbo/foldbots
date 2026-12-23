@@ -1,17 +1,17 @@
 // The page that makes a channel, and the one that changes or removes it: its name, the bots in it, and at the top how
 // the home will show it.
 import type { Bot, Channel, ChannelId } from "@foldbots/client-contract";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CHANNEL_BOTS_MAX, CHANNEL_BOTS_MIN, CHANNEL_NAME_MAX, botsFor, channelNamed, isChanged, isFull, missingIn, toggled, type ChannelDraft } from "../core/channels.ts";
 import { tidy } from "../core/bots.ts";
-import type { ChannelAct, ClientState, Refusal } from "../core/model.ts";
+import type { ChannelAct, ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { Line } from "./BotFields.tsx";
 import { Card, Dots, Wrong } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
-import { calledChannel } from "./channels.ts";
+import { calledChannel, whyNotDone } from "./channels.ts";
 import { Icon } from "./Icon.tsx";
 import { Page } from "./Page.tsx";
 import { ARM_MS } from "./removing.ts";
@@ -19,7 +19,6 @@ import { useStill, type Still } from "./still.ts";
 import { BotName, Said, displayName, isolate, spokenName } from "./text.tsx";
 import { useToast } from "./toast.ts";
 import { Fold } from "./Work.tsx";
-import { whyNot } from "./words.ts";
 
 /** From this many letters on the field says how many there are. */
 const NAME_NEAR = 60;
@@ -43,7 +42,9 @@ export function ChannelPage(props: ChannelPageProps) {
   const words = t.channelPage;
   const draft = state.channelDraft;
   const page = { title: words.title, back: t.newBot.back, onBack, notice };
-  if (channelId === null && state.channelActs.get(null)?.status !== "sending") {
+  const act = state.channelActs.get(channelId);
+  // One that is being made, or was a moment ago, has its place.
+  if (channelId === null && (act === undefined || act.status === "failed")) {
     if (isFull(state)) {
       const { head, says, what, go } = words.limit;
       return (
@@ -102,7 +103,8 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
   const sending = act?.status === "sending" || (act?.status === "done" && !removes);
   /** The service has something of the channel's to answer: until then nothing here changes. */
   const busy = act?.status === "sending" || sending;
-  const refusal = act?.status === "failed" && !removes ? act.refusal : null;
+  const failed = act?.status === "failed" && !removes ? act : null;
+  const refusal = failed?.refusal ?? null;
   const asking = useAsking(of);
   /** The owner tried to save it with this name as it is. */
   const [tried, setTried] = useState(false);
@@ -138,7 +140,8 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
     say(words.wasReset);
   };
 
-  const failed = refusal === null || refusal === "nameTaken" ? null : failedText(refusal, isNew);
+  /** The name says by itself that it is taken. */
+  const isStopped = failed !== null && refusal !== "nameTaken";
   const missingLine = <p className="missing fb-text-hint">{missing}</p>;
   const main = (
     <button type="button" className={`main-button fb-text-strong${missing === "" ? "" : " main-button-faint"}`} aria-disabled={busy || undefined} onClick={save}>
@@ -147,7 +150,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
           <Dots />
           {isNew ? words.making : words.saving}
         </>
-      ) : failed !== null ? (
+      ) : isStopped ? (
         t.newBot.again
       ) : isNew ? (
         words.make
@@ -199,12 +202,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
       }
     >
       <div className="channel-column">
-        {failed !== null && (
-          <div className="not-made">
-            <Wrong>{failed.says}</Wrong>
-            <p className="fb-text-hint">{failed.what}</p>
-          </div>
-        )}
+        {isStopped && <Stopped key={failed.commandId} act={failed} />}
         <Preview state={state} draft={draft} />
         <div className="fields">
           <Line
@@ -234,21 +232,18 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
   );
 }
 
-/** Why the service did not save it, and what to do now. */
-function failedText(refusal: Refusal | "noAnswer", isNew: boolean): { readonly says: string; readonly what: string } {
-  const { failed, limit } = t.channelPage;
-  const kept = isNew ? failed.notMade : failed.notSaved;
-  switch (refusal) {
-    case "tooMany":
-      return { says: limit.says, what: `${kept} ${failed.makeRoom}` };
-    case "notFound":
-      return { says: failed.gone, what: kept };
-    case "notOffered":
-    case "unknownCommand":
-      return { says: failed.notOffered, what: kept };
-    default:
-      return { says: whyNot(refusal), what: kept };
-  }
+/** Why the service did not save it, and what to do now. It is at the top, and the owner may be at the end of the bots. */
+function Stopped({ act }: { act: Extract<ChannelAct, { status: "failed" }> }) {
+  const { failed } = t.channelPage;
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => box.current?.scrollIntoView({ block: "nearest" }), []);
+  const kept = act.command.type === "makeChannel" ? failed.notMade : failed.notSaved;
+  return (
+    <div ref={box} className="not-made">
+      <Wrong>{whyNotDone(act)}</Wrong>
+      <p className="fb-text-hint">{act.refusal === "tooMany" ? `${kept} ${failed.makeRoom}` : kept}</p>
+    </div>
+  );
 }
 
 /** The channel as a row of the home. */
@@ -369,7 +364,7 @@ function Removal({ channel, act, fixed, asking }: { channel: Channel; act: Chann
   const [open, setOpen] = useState(false);
   const mine = act?.command.type === "removeChannel" ? act : undefined;
   const removing = mine?.status === "sending";
-  const failed = mine?.status === "failed" && !asks ? mine.refusal : null;
+  const failed = mine?.status === "failed" && !asks ? mine : null;
   const press = () => {
     if (asks) {
       end();
@@ -403,7 +398,7 @@ function Removal({ channel, act, fixed, asking }: { channel: Channel; act: Chann
               </>
             )}
           </dl>
-          {failed !== null && <Wrong>{words.failed(whyNot(failed))}</Wrong>}
+          {failed !== null && <Wrong>{words.failed(whyNotDone(failed))}</Wrong>}
           <div className="channel-actions">
             <button
               type="button"

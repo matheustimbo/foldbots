@@ -68,6 +68,7 @@ describe("what is filled in", () => {
     const draft = channelDraft(site);
     expect(isChanged(draft)).toBe(false);
     expect(isChanged({ ...draft, name: " site " })).toBe(false);
+    expect(isChanged(channelDraft({ ...site, name: "o  site " })), "spaces that came from outside").toBe(false);
     expect(isChanged(toggled(toggled(draft, VEGA), VEGA))).toBe(false);
     expect(isChanged({ ...draft, name: "Site" })).toBe(true);
     expect(isChanged(toggled(draft, PIPA))).toBe(true);
@@ -188,6 +189,15 @@ describe("a channel the owner makes", () => {
     await clock.advance(RECONNECT_FIRST_MS);
     expect(state().channelActs.get(null)).toMatchObject({ status: "done", channelId: madeOf(client)[0]?.channelId });
     expect(madeOf(client)).toHaveLength(1);
+  });
+
+  it("is lost with nothing when the owner leaves the page after it was made", async () => {
+    const { client, clock, state } = await setup();
+    fill(client);
+    client.saveChannel();
+    await clock.settle();
+    expect(client.leaveChannel(null)).toBe(false);
+    expect(state().channelActs.get(null)?.status).toBe("done");
   });
 
   it.each(["nameTaken", "tooMany", "notFound", "invalid", "notOffered"] as const)("stays filled in when the service answers %s, and the next change clears it", async (reason) => {

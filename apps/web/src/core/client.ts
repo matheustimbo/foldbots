@@ -573,13 +573,18 @@ export class FoldClient {
     this.changeChannel(({ of }) => channelDraft(of));
   }
 
-  /** The owner leaves the page. Nothing they changed is kept. Returns whether something was lost. */
+  /**
+   * The page closes. Nothing the owner changed is kept. What they asked for stays until they hear of it: when it is not
+   * answered yet or was done, and when the page closed because the service has no channels to make any more. Returns
+   * whether something was lost.
+   */
   leaveChannel(channelId: ChannelId | null): boolean {
     const { channelDraft: draft } = this.#state;
     if (draft === null || (draft.of?.channelId ?? null) !== channelId) return false;
-    const acts = this.#isActing(draft);
-    this.#set({ ...this.#state, channelDraft: null, channelActs: acts ? this.#state.channelActs : this.#withoutAct(channelId) });
-    return !acts && isChanged(draft);
+    const act = this.#state.channelActs.get(channelId);
+    const isToTell = act !== undefined && (act.status !== "failed" || !canMakeChannels(this.#state));
+    this.#set({ ...this.#state, channelDraft: null, channelActs: isToTell ? this.#state.channelActs : this.#withoutAct(channelId) });
+    return !isToTell && isChanged(draft);
   }
 
   /** Asks for the channel, or for the change. Both wait for a connection: the service does each once under one id. Returns whether it was asked. */

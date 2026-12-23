@@ -901,6 +901,8 @@ export const ptBR = {
       notSaved: "As mudanças não foram salvas, e continuam aqui.",
       makeRoom: "Apague um canal ou remova um bot que você não usa mais. Depois, tente de novo.",
       gone: "Um destes bots não está mais aqui.",
+      channelGone: "Este canal não está mais aqui.",
+      channelOrBotGone: "Este canal, ou um destes bots, não está mais aqui.",
       notOffered: "Este serviço não cria nem muda canais agora.",
     },
     /** The same, after the owner left the page. */

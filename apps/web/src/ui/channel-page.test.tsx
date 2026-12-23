@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IRIS, OTO, PIPA, SOL, VEGA, channelOf, scenario } from "../../mock/scenario.ts";
 import { MockService, SPACE, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { FoldClient } from "../core/client.ts";
+import type { Transport } from "../core/transport.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { GuardContext } from "./lock.ts";
@@ -43,10 +44,25 @@ async function open({ seed = {}, at = "#/", px = 390, service: served = {}, guar
   window.history.replaceState(null, "", at);
   const service = new MockService({ ...scenario("busy"), ...seed }, { schedule: () => {}, abilities: ABILITIES, ...served });
   let kept: string | null = null;
+  /** The service that the next connection finds. */
+  const wire = { to: service, /** The next frame with this in it never arrives. */ loses: null as string | null };
+  const transport: Transport = {
+    connect: (handlers, signal) =>
+      wire.to.transport.connect(
+        {
+          ...handlers,
+          frame: (text) => {
+            if (wire.loses !== null && text.includes(wire.loses)) wire.loses = null;
+            else handlers.frame(text);
+          },
+        },
+        signal,
+      ),
+  };
   const load = async () => {
     cleanup();
     for (const client of clients.splice(0)) client.stop();
-    const client = new FoldClient(service.transport, { newChannel: { read: () => kept, write: (text) => void (kept = text) }, random: () => 0.5 });
+    const client = new FoldClient(transport, { newChannel: { read: () => kept, write: (text) => void (kept = text) }, random: () => 0.5 });
     clients.push(client);
     client.start();
     render(
@@ -62,10 +78,12 @@ async function open({ seed = {}, at = "#/", px = 390, service: served = {}, guar
     return client;
   };
   const client = await load();
-  return { service, client, load, user: userEvent.setup() };
+  return { service, client, load, wire, user: userEvent.setup() };
 }
 
 const plain = (text: string | null | undefined) => (text ?? "").replace(/[\u2068\u2069]/g, "").replaceAll("\u00a0", " ").replace(/\s+/g, " ").trim();
+/** The page takes a while to connect again. */
+const LATER = { timeout: 5000 };
 const button = (name: string | RegExp) => screen.getByRole("button", { name: (label) => (typeof name === "string" ? plain(label) === name : name.test(plain(label))) });
 const noButton = (name: string) => expect(screen.queryAllByRole("button").filter((b) => plain(b.textContent) === name)).toEqual([]);
 const name = () => screen.getByRole("textbox", { name: /^Nome/ });
@@ -73,7 +91,7 @@ const bot = (label: string) => screen.getByRole<HTMLInputElement>("checkbox", { 
 const preview = () => plain(screen.getByRole("group", { name: "Como aparece no início" }).textContent);
 const sees = (text: string) => vi.waitFor(() => expect(plain(document.body.textContent)).toContain(text));
 const seesNot = (text: string) => expect(plain(document.body.textContent)).not.toContain(text);
-const toast = (text: string) => vi.waitFor(() => expect(plain(document.querySelector(".toast")?.textContent)).toBe(text));
+const toast = (text: string, wait?: typeof LATER) => vi.waitFor(() => expect(plain(document.querySelector(".toast")?.textContent)).toBe(text), wait);
 const at = (hash: string) => vi.waitFor(() => expect(window.location.hash).toBe(hash));
 const title = () => plain(screen.getAllByRole("heading", { level: 1 }).at(-1)?.textContent);
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
@@ -272,6 +290,114 @@ describe("a new channel", () => {
     });
     await toast("#abertura não foi criado. Esse nome já está em uso. Escolha outro.");
   });
+
+  it("was made, and is told as removed, when another device removed it before the answer came", async () => {
+    const { user, service, client } = await open({ at: NEW });
+    service.loseNextReply("makeChannel");
+    await user.type(name(), "abertura");
+    await pick(user, 2);
+    await user.click(button("Criar canal"));
+    const made = await vi.waitFor(() => client.getState().channels.find((c) => c.name === "abertura")?.channelId ?? expect.fail("not made"));
+    act(() => service.removeChannel(made));
+    await toast("#abertura foi apagado.", LATER);
+    await at("#/");
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" })));
+    expect(service.received("makeChannel")).toHaveLength(2);
+    expect([client.getState().channelActs.size, client.getState().channelDraft]).toEqual([0, null]);
+  });
+
+  it("opens when the news of it was lost, and is not told as removed", async () => {
+    const { user, wire } = await open({ at: NEW });
+    await user.type(name(), "abertura");
+    await pick(user, 2);
+    wire.loses = '"channelChanged"';
+    await user.click(button("Criar canal"));
+    await vi.waitFor(() => expect(title()).toBe("#abertura"), LATER);
+    expect(wire.loses).toBeNull();
+    seesNot("foi apagado");
+  });
+
+  it("stays on the page while it is made, also when it takes the last place", async () => {
+    const { user, service } = await open({ at: NEW, px: 1440 });
+    service.hold("makeChannel");
+    await user.type(name(), "abertura");
+    await pick(user, 2);
+    await user.click(button("Criar canal"));
+    const { channels } = scenario("busy");
+    act(() => {
+      for (let n = channels.length; n < 100; n++) service.emit(siteIs({ channelId: ChannelId(`channel-more-${n}`), name: `canal ${n}` }));
+    });
+    await sees("#canal 99"); // the list beside it has them all
+    seesNot("Bots e canais já somam 100, o máximo.");
+    expect(name()).toHaveProperty("value", "abertura");
+  });
+});
+
+describe("what the owner asked for, and left", () => {
+  const asks = {
+    makeChannel: async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.type(name(), "abertura");
+      await pick(user, 2);
+      await user.click(button("Criar canal"));
+    },
+    editChannel: async (user: ReturnType<typeof userEvent.setup>) => {
+      await user.type(name(), "s");
+      await user.click(button("Salvar"));
+    },
+    removeChannel: async (user: ReturnType<typeof userEvent.setup>) => {
+      await ask(user);
+      await user.click(button("Confirmar: apagar"));
+    },
+  };
+  const NOT_OFFERED = "Este serviço não cria nem muda canais agora.";
+
+  it.each([
+    ["makeChannel", "notOffered", `#abertura não foi criado. ${NOT_OFFERED}`],
+    ["makeChannel", "tooMany", "#abertura não foi criado. Bots e canais já somam 100, o máximo."],
+    ["editChannel", "invalid", "As mudanças de #site não foram salvas. O serviço não aceitou o conteúdo."],
+    ["editChannel", "notOffered", `As mudanças de #site não foram salvas. ${NOT_OFFERED}`],
+    ["removeChannel", "invalid", "#site não foi apagado. O serviço não aceitou o conteúdo."],
+    ["removeChannel", "notOffered", `#site não foi apagado. ${NOT_OFFERED}`],
+  ] as const)("is told of where they are when %s fails with %s, and leaving loses nothing before that", async (type, reason, says) => {
+    const { user, service, client } = await open({ at: type === "makeChannel" ? NEW : EDIT });
+    service.hold(type);
+    service.refuseNext(reason, type);
+    await asks[type](user);
+    await vi.waitFor(() => expect(service.received(type)).toHaveLength(1));
+    await user.click(button("Voltar"));
+    await settled();
+    expect(document.querySelector(".toast"), "it is not known yet").toBeNull();
+    const here = window.location.hash;
+    act(() => {
+      service.letGo();
+    });
+    await toast(says);
+    expect(window.location.hash).toBe(here);
+    expect(client.getState().channelActs.size, "it is told once").toBe(0);
+  });
+
+  it.each([
+    ["makeChannel", "of version 4", `#abertura não foi criado. ${NOT_OFFERED}`, "#/"],
+    ["makeChannel", "without channels", `#abertura não foi criado. ${NOT_OFFERED}`, "#/"],
+    ["editChannel", "of version 4", `As mudanças de #site não foram salvas. ${NOT_OFFERED}`, `#/c/${SITE}`],
+    ["editChannel", "without channels", `As mudanças de #site não foram salvas. ${NOT_OFFERED}`, `#/c/${SITE}`],
+    ["removeChannel", "of version 4", "#site não foi apagado. O computador do FoldBots não respondeu.", `#/c/${SITE}`],
+    ["removeChannel", "without channels", "#site não foi apagado. O computador do FoldBots não respondeu.", `#/c/${SITE}`],
+  ] as const)("is told of when the service has %s in the air and comes back %s: the page goes, and so does its address", async (type, how, says, leads) => {
+    const { user, service, client, wire } = await open({ at: type === "makeChannel" ? NEW : EDIT });
+    service.hold(type);
+    await asks[type](user);
+    await vi.waitFor(() => expect(service.received(type)).toHaveLength(1));
+    service.letGo = () => {}; // what it had is lost with the connection
+    act(() => {
+      wire.to = new MockService(scenario("busy"), { schedule: () => {}, ...(how === "of version 4" ? { version: 4 } : { abilities: ["makeBots", "existingFolders"] }) });
+      service.dropConnections();
+    });
+    await toast(says, LATER);
+    await at(leads);
+    expect(screen.queryByRole("textbox", { name: /^Nome/ })).toBeNull();
+    expect(client.getState().channelActs.size, "it is told once").toBe(0);
+  });
 });
 
 describe("with too few bots, or too many conversations", () => {
@@ -360,6 +486,25 @@ describe("a channel that is there", () => {
     await sees("O serviço não aceitou o conteúdo.");
     await sees("As mudanças não foram salvas, e continuam aqui.");
     expect(name()).toHaveProperty("value", "sites");
+  });
+
+  it.each([
+    ["the name alone", async (user: ReturnType<typeof userEvent.setup>) => user.type(name(), "s"), "Este canal não está mais aqui."],
+    ["its bots", async (user: ReturnType<typeof userEvent.setup>) => user.click(bot(labels().find((label) => !bot(label).checked) ?? "")), "Este canal, ou um destes bots, não está mais aqui."],
+  ])("says only what is known when the service does not find it for a change of %s", async (_, change, says) => {
+    const { user, service } = await open({ at: EDIT });
+    service.refuseNext("notFound", "editChannel");
+    await change(user);
+    await user.click(button("Salvar"));
+    await sees(says);
+  });
+
+  it("has nothing to save, nor to lose, for spaces that came in its name", async () => {
+    const { user } = await open({ at: EDIT, seed: siteWith({ name: "site  de fora " }) });
+    noButton("Salvar");
+    await user.click(button("Voltar"));
+    await settled();
+    expect(document.querySelector(".toast")).toBeNull();
   });
 
   it("has a page of its own only: not of a bot's conversation, nor of a channel that is not there", async () => {

@@ -718,8 +718,13 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       const { botId, channelId, folder } = reply;
       return withMade(answered(), commandId, command, { botId, channelId, folder });
     }
-    case "channelMade":
-      return command.type === "makeChannel" ? actEnds(answered(), commandId, null, { status: "done", channelId: reply.channelId }) : applied(state, commandId, command);
+    case "channelMade": {
+      if (command.type !== "makeChannel") return applied(state, commandId, command);
+      const { channelId } = reply;
+      const next = actEnds(answered(), commandId, null, { status: "done", channelId });
+      // The service said before that it is there. Another device removed it since, or the news was lost: the state says which.
+      return state.channels.some((c) => c.channelId === channelId) ? next : owingState(next);
+    }
     case "foldersRead":
       if (command.type !== "readFolders") return applied(state, commandId, command);
       return isForgotten(state, command) ? answered() : withFolders(answered(), command.path, reply, command.after !== undefined);

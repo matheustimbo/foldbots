@@ -566,6 +566,22 @@ async function firstPaints() {
   add("the first paints are of three themes", new Set(seen).size, 3);
 }
 
+/** On a phone, what the service says of a channel comes into view, wherever in the page the owner was. */
+async function refusedChannel() {
+  const page = await newPage(390, 844);
+  await show(page, stateOf("design-canal"));
+  await page.evaluate(() => globalThis.mock.service.refuseNext("notFound", "makeChannel"));
+  await page.getByRole("textbox", { name: /^Nome/ }).fill("abertura");
+  for (const nth of [-1, -2]) await page.locator(".member").nth(nth).click();
+  const isAway = await page.locator(".page-scroll").evaluate((el) => el.scrollTop > 200);
+  await page.getByRole("button", { name: "Criar canal" }).click();
+  const why = page.getByRole("alert").filter({ hasText: "Um destes bots não está mais aqui." });
+  await why.waitFor();
+  add("a refusal of a channel comes into view on a phone, from the end of the bots", [isAway, await why.evaluate((el) => { const [r, view] = [el.getBoundingClientRect(), el.closest(".page-scroll").getBoundingClientRect()]; return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); })], [true, true]);
+  await shot(page, "channel-refused-from-the-end-390");
+  await page.context().close();
+}
+
 /** A picture once two in a row are the same. */
 async function atRest(page) {
   for (let last = await page.screenshot({ caret: "hide" }), tries = 0; ; tries++) {
@@ -765,7 +781,7 @@ const run = async (name, part) => {
 };
 try {
   await run("pictures", pictures);
-  await Promise.all(Object.entries({ widths, measures, keyboard, themes, firstPaints, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
+  await Promise.all(Object.entries({ widths, measures, keyboard, themes, firstPaints, refusedChannel, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
   await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
