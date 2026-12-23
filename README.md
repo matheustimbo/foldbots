@@ -2,7 +2,7 @@
 
 Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
 
-The project is at an early stage. Nothing here is usable yet.
+The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. It has no approvals yet.
 
 ## What it will be
 
@@ -27,7 +27,7 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | `crates/jail` | The sandbox on Linux: bubblewrap's command line for a bot's provider, the entry program inside it, and a hostile probe that tests both |
 | `crates/broker` | The broker: checks each tool call a bot makes against the node's policy before the engine sees it |
 | `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
-| `crates/central` | `foldbots-central`, the service that owns the state of one space in a SQLite file and serves the client contract over a WebSocket on loopback, with the engine behind a port and a lab engine for tests. The owner declares the bots in its configuration file, and another program can run it as a library with an engine of its own. Its crate docs list its choices, its limits, and what it does not do yet; it lets the owner's devices in by a link, and does not yet ask a client for a credential |
+| `crates/central` | `foldbots-central`, the service that owns the state of one space in a SQLite file and serves the client contract over a WebSocket on loopback, with the engine behind a port and a lab engine for tests. The owner declares the bots in its configuration file, and another program can run it as a library with an engine of its own. Its crate docs list its choices, its limits, and what it does not do yet; it serves the owner's devices alone, each let in by a link and known by its credential. **Copy the store's folder before an update**: a build that opened a store may move it up, and the build before then refuses it |
 | `crates/private-socket` | Binds one Unix socket that only its owner can reach, in a directory no other user can redirect. The node service's exits and the central service's control socket use it |
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
@@ -50,9 +50,11 @@ mise run client-contract-check  # client contract checks in TypeScript and Dart
 mise run central    # the central service end to end: recorded sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
 mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
+mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in half a minute
+mise run first-bot        # the rehearsal of docs/first-bot.md with your installed Claude Code and a made-up model (local only)
 ```
 
-The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run, and `central` its Node. The other tasks need Rust alone.
+The two `client-contract-*` tasks install their own pinned Node, Dart, and TypeScript the first time they run, `central` and `first-bot-check` their Node, and `first-bot` its Node and pnpm. The other tasks need Rust alone.
 
 Contract tests start disposable T3 Code servers on loopback, with temporary profiles. They never read or change your own T3 Code profile. CI runs them against the pinned stable T3 Code on every pull request.
 

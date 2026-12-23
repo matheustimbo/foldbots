@@ -531,6 +531,31 @@ async fn a_token_given_again_by_another_name_counts_as_one_of_that_name() {
     }
 }
 
+/// A credential just replaced is judged as it was while it was good: by the outside name its cookie is enough
+/// when it was given there, and one of the loopback counts nowhere without its key.
+#[tokio::test]
+async fn a_cookie_just_replaced_is_to_be_asked_again_as_it_was_good() {
+    let (world, proxy) = outside().await;
+    let (addr, to) = (world.addr(), proxy.addr);
+    let own = addr.to_string();
+    let not_paired = |answer| assert_refused(&answer, 401, EntryRefusal::NotPaired);
+    let phone = Phone::let_in(&world, &proxy, "phone").await;
+    let laptop = Browser::let_in(addr, &world.socket(), "laptop").await;
+    Phone::let_in(&world, &proxy, "phone").await;
+    Browser::let_in(addr, &world.socket(), "laptop").await;
+
+    for key in ["phone", "another"] {
+        let answer = session_at(to, NAME, key, &phone.headers()).await;
+        assert_eq!((answer.status, cookie_in(&answer)), (503, None), "{key}");
+    }
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let phones = bearer(phone.token());
+    not_paired(session_at(addr, &own, "another", &phones).await);
+    let laptops = bearer(laptop.token());
+    assert_eq!(session_at(addr, &own, "laptop", &laptops).await.status, 503);
+    not_paired(session_at(to, NAME, "another", &laptops).await);
+}
+
 /// What was so for a browser of this computer is so for one outside: a `/session` that waited while its
 /// browser got a new credential is not told that it is out.
 #[tokio::test]

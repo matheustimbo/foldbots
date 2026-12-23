@@ -56,6 +56,8 @@ pub struct LabEngine {
     pub refuse_unregister: Vec<String>,
     /// Registration never answers.
     pub hang_register: bool,
+    /// Which listing of the registrations never answers, counted from 1.
+    pub hang_listing: Option<usize>,
     /// How it says it hands its tool servers; in an argument when `None`.
     pub channel: Option<ToolServerChannel>,
     /// What it answers for its version. A tested one when absent.
@@ -65,9 +67,32 @@ pub struct LabEngine {
     pub watch: Option<PathBuf>,
     /// Per thread id: the locate calls running now, and the most that ever ran at once.
     pub in_flight: Arc<Mutex<HashMap<String, (usize, usize)>>>,
+    /// Where it keeps its registrations, as an engine that outlives the node does.
+    pub disk: Option<PathBuf>,
 }
 
 impl LabEngine {
+    /// An engine whose registrations are those of the file `disk`, and stay in it.
+    pub fn on_disk(disk: PathBuf) -> LabEngine {
+        let held = std::fs::read(&disk).map_or_else(
+            |_| HashMap::new(),
+            |text| serde_json::from_slice(&text).unwrap(),
+        );
+        LabEngine {
+            registered: Arc::new(Mutex::new(held)),
+            disk: Some(disk),
+            ..LabEngine::default()
+        }
+    }
+
+    fn keep(&self, registered: &HashMap<String, PathBuf>) {
+        if let Some(disk) = &self.disk {
+            let new = disk.with_extension("new");
+            std::fs::write(&new, serde_json::to_vec(registered).unwrap()).unwrap();
+            std::fs::rename(new, disk).unwrap();
+        }
+    }
+
     /// The most locate calls for `thread` that ran at once.
     pub fn most_at_once(&self, thread: &str) -> usize {
         self.in_flight
@@ -206,11 +231,21 @@ impl Provision for LabEngine {
             return Err(EngineError);
         }
         registered.insert(bot.as_str().to_owned(), start.program.clone());
+        self.keep(&registered);
         Ok(())
     }
 
     async fn registered(&self) -> Result<Vec<(BotId, ProviderStart)>, EngineError> {
         self.seen.push("registered".into());
+        let asked = self
+            .seen
+            .all()
+            .iter()
+            .filter(|l| *l == "registered")
+            .count();
+        if self.hang_listing == Some(asked) {
+            std::future::pending::<()>().await;
+        }
         Ok(self
             .registered()
             .into_iter()
@@ -231,6 +266,7 @@ impl Provision for LabEngine {
             Some(program) if *program != start.program => Err(EngineError),
             _ => {
                 registered.remove(bot.as_str());
+                self.keep(&registered);
                 Ok(())
             }
         }
@@ -241,7 +277,7 @@ impl Provision for LabEngine {
 pub const LAB_DESCRIPTORS_PER_CALL: usize = 3;
 
 pub struct Lab {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     pub root: PathBuf,
 }
 
@@ -258,9 +294,17 @@ impl Lab {
         private(&root.join("exits"));
         std::fs::write(root.join("key"), "lab-key-not-a-credential\n").unwrap();
         std::fs::set_permissions(root.join("key"), PermissionsExt::from_mode(0o600)).unwrap();
-        let lab = Lab { _dir: dir, root };
+        let lab = Lab {
+            _dir: Some(dir),
+            root,
+        };
         lab.policy(1, &["a", "b"]);
         lab
+    }
+
+    /// Another process's lab, which that one removes.
+    pub fn at(root: PathBuf) -> Lab {
+        Lab { _dir: None, root }
     }
 
     /// Each bot reads and launches in its own project, `p-<bot>`, and nothing else.

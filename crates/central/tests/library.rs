@@ -13,7 +13,7 @@ use serde_json::json;
 use std::process::ExitCode;
 use std::time::Duration;
 use support::client::*;
-use support::process::{Install, Process};
+use support::process::{Install, Process, typed};
 use support::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -102,8 +102,13 @@ fn spawn(install: &Install) -> Child {
 }
 
 fn spawn_with(install: &Install, command: &str) -> Child {
+    program(install, command).spawn().expect("it starts")
+}
+
+fn program(install: &Install, command: &str) -> Command {
     let own = std::env::current_exe().expect("this test");
-    Command::new(own)
+    let mut program = Command::new(own);
+    program
         .args([
             "--exact",
             "another_program_runs_the_service_with_its_own_engine",
@@ -115,14 +120,16 @@ fn spawn_with(install: &Install, command: &str) -> Child {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("it starts")
+        .kill_on_drop(true);
+    program
 }
 
 /// The program once it listens. The test's own harness writes before it.
 async fn serving(install: &Install) -> Process {
-    let mut child = spawn(install);
+    listening(spawn(install)).await
+}
+
+async fn listening(mut child: Child) -> Process {
     let mut lines = BufReader::new(child.stdout.take().expect("piped")).lines();
     let addr = loop {
         let line = soon(lines.next_line()).await.expect("read");
@@ -182,6 +189,20 @@ fn another_program_runs_the_service_with_its_own_engine() {
     });
 }
 
+/// The app names `foldbots-central` to the owner, whichever program serves it.
+#[tokio::test]
+async fn the_command_the_app_shows_finds_the_service_of_another_program() {
+    let install = install(json!({ "start": "now" }));
+    let home = tempfile::tempdir().expect("a home");
+    let mut program = program(&install, "");
+    program.env("HOME", home.path());
+    let service = listening(program.spawn().expect("it starts")).await;
+    let phone = install.let_in(&service, "phone").await;
+    let found = typed(home.path(), &["devices"]).await;
+    let said = String::from_utf8_lossy(&found.stdout).into_owned();
+    assert!(said.contains(&phone.id.0), "{said}");
+}
+
 #[test]
 fn arguments_the_program_does_not_know_end_it_with_the_status_2() {
     let cases: [&[&str]; 8] = [
@@ -190,7 +211,8 @@ fn arguments_the_program_does_not_know_end_it_with_the_status_2() {
         &["other", "--config"],
         &["other", "--port", "/a"],
         &["other", "--config", "/a", "--lab"],
-        &["other", "pair"],
+        // `pair` alone is a whole command, which would look for a service of whoever runs this test.
+        &["other", "pair", "now"],
         &["other", "remove", "--config", "/a"],
         &["other", "devices", "--lab", "--config", "/a"],
     ];

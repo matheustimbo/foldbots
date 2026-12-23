@@ -127,3 +127,14 @@ fn a_reload_that_read_a_valid_file_does_not_undo_a_later_failed_one() {
     assert!(matches!(b, Err(PolicyError::Invalid(_))));
     assert_eq!(loaded(&broker), None, "the file on disk is not valid");
 }
+
+#[test]
+fn a_policy_from_elsewhere_is_installed_or_leaves_none() {
+    let (_dir, _path, broker) = broker_at(7);
+    let next = Policy::parse(policy(8).as_bytes()).expect("valid");
+    assert_eq!(broker.reload_from(|| Ok(next.clone())).ok(), Some(8));
+    assert_eq!(loaded(&broker), Some(8));
+    let refused = broker.reload_from(|| Err(PolicyError::Refused("the caller's".into())));
+    assert!(refused.is_err());
+    assert_eq!(loaded(&broker), None);
+}
