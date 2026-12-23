@@ -2,6 +2,7 @@
 // each conversation, what is filled in a letter, the owner's answers as they gave them, and where the bots made here work.
 import { isBlank, type BotId, type BotRequestId, type ChannelId, type FolderPath, type Timestamp } from "@foldbots/client-contract";
 import { createContext } from "react";
+import { changesOf, isChanged } from "../core/edit-bot.ts";
 import { hasUnsentText, type ClientState } from "../core/model.ts";
 import type { Draft } from "./draft.ts";
 import type { Filled } from "./Letter.tsx";
@@ -25,10 +26,11 @@ export interface Memory {
 
 export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), given: new Map(), arrived: new Map() });
 
-/** Whether a page that is loaded again, or shut out, loses anything of the owner's: a text, or an answer half filled in, that was not sent. */
+/** Whether a page that is loaded again, or shut out, loses anything of the owner's: a text, an answer half filled in, or a change to a bot, that was not sent. */
 export const hasUnsent = ({ drafts, filled }: Memory, state: ClientState): boolean =>
   [...drafts.values()].some(({ text }) => !isBlank(text)) ||
   hasUnsentText(state) ||
+  (state.edit !== null && isChanged(changesOf(state, state.edit))) ||
   state.requests.some(({ requestId }) => {
     const letter = filled.get(requestId);
     return letter !== undefined && (!isBlank(letter.note) || letter.drafts.some((draft) => !isEmpty(draft)));

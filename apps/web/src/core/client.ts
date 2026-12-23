@@ -30,7 +30,7 @@ import {
 } from "@foldbots/client-contract";
 import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
-import { canSave, changesOf, editCommand, editedOf, hasEditPage, isChanged, mayPause, mayRemove, removedIn, type Changes, type Edited } from "./edit-bot.ts";
+import { canSave, changesOf, editCommand, editedOf, hasEditPage, isChanged, isWithoutFolder, mayPause, mayRemove, removedIn, type Changes, type Edited } from "./edit-bot.ts";
 import { ABILITIES_SINCE, TEXT_MAX, botById, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, offers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
@@ -875,7 +875,9 @@ export class FoldClient {
       const read = settings.get(botId);
       return read === undefined || (read.stale && read.refusal === null);
     };
-    const shown = [edit?.botId, saving?.status === "unsure" ? saving.command.botId : undefined].filter((id) => id !== undefined && isUnread(id));
+    // The conversation of a bot whose folder is gone says which one it was.
+    const lost = this.#state.bots.filter((bot) => isWithoutFolder(bot) && hasEditPage(this.#state, bot) && this.#state.channels.some((c) => c.name === null && c.botIds[0] === bot.botId && this.#shownChannels.has(c.channelId)));
+    const shown = [edit?.botId, saving?.status === "unsure" ? saving.command.botId : undefined, ...lost.map((bot) => bot.botId)].filter((id) => id !== undefined && isUnread(id));
     for (const botId of new Set([follows, ...shown])) {
       if (botId == null || commands.some((c) => c.type === "readBotSettings" && c.botId === botId)) continue;
       wanted.push({ type: "readBotSettings", botId });

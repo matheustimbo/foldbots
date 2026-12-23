@@ -16,6 +16,7 @@ import {
   ChannelId,
   FolderName,
   FolderNoticeId,
+  FolderPath,
   SpaceId,
   type Ability,
   type Author,
@@ -57,7 +58,7 @@ import { BOTS_MAX, CONVERSATIONS_MAX, sameName, type Work } from "../src/core/bo
 import { isAtWork } from "../src/core/edit-bot.ts";
 import { codePoints } from "../src/core/model.ts";
 import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
-import { MockComputer } from "./computer.ts";
+import { BOTS_FOLDER, MockComputer } from "./computer.ts";
 
 export interface MockSeed {
   readonly space: SpaceProfile;
@@ -927,8 +928,9 @@ export class MockService {
       case "readBotSettings": {
         const bot = this.#bots.find((b) => b.botId === command.botId);
         if (bot === undefined) return rejected("notFound");
-        const folder = this.#computer.folderOf(bot.botId);
-        if (bot.madeInFile === true || folder === undefined) return rejected("madeInFile");
+        if (bot.madeInFile === true) return rejected("madeInFile");
+        // An example that says of no folder has it where a bot gets one.
+        const folder = this.#computer.folderOf(bot.botId) ?? FolderPath(`${BOTS_FOLDER}/${bot.name.normalize("NFD").toLowerCase().replace(/[^a-z0-9]+/g, "") || "bot"}`);
         return { type: "botSettingsRead", botId: bot.botId, settings: { folder, ...this.#workOf(bot.botId) } };
       }
     }

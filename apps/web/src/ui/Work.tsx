@@ -30,7 +30,7 @@ export function workInShort({ strength, acts, publishes }: Work): string {
 }
 
 /** A row that opens on what is under it. */
-export function Fold({ icon, name, says, open, onToggle, children }: { icon: IconName; name: string; says?: string; open: boolean; onToggle: () => void; /** Null: rows of its own come under it. */ children: ReactNode }) {
+export function Fold({ part, icon, name, says, locked = false, open, onToggle, children }: { /** What a page looks for it by. */ part?: string; icon: IconName; name: string; says?: ReactNode; /** It opens on why it cannot change now. */ locked?: boolean; open: boolean; onToggle: () => void; /** Null: rows of its own come under it. */ children: ReactNode }) {
   const id = useId();
   const box = useRef<HTMLLIElement>(null);
   const was = useRef(open);
@@ -39,7 +39,7 @@ export function Fold({ icon, name, says, open, onToggle, children }: { icon: Ico
     was.current = open;
   }, [open]);
   return (
-    <li ref={box}>
+    <li ref={box} data-fold={part}>
       <button type="button" className="row fold" aria-expanded={open} aria-controls={open && children !== null ? id : undefined} onClick={onToggle}>
         <span className="row-face">
           <Plate icon={icon} />
@@ -48,7 +48,14 @@ export function Fold({ icon, name, says, open, onToggle, children }: { icon: Ico
           <span className="fb-text-strong wraps">{name}</span>
           {says !== undefined && <span className="row-hint fb-text-hint wraps">{says}</span>}
         </span>
-        <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow fold-arrow" />
+        {locked ? (
+          <span className="fold-end setting-arrow">
+            <Icon name="lock" size={17} stroke={2} />
+            <Icon name="chevronRight" size={18} stroke={2.2} className="fold-arrow" />
+          </span>
+        ) : (
+          <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow fold-arrow" />
+        )}
       </button>
       {open && children !== null && (
         <div id={id} className="fold-inside">
@@ -66,6 +73,7 @@ export function WorkFolds({
   state,
   work,
   phrased,
+  locks = {},
   open,
   onOpen,
   onChange,
@@ -74,6 +82,8 @@ export function WorkFolds({
   work: Work;
   /** Each row says what was chosen in a sentence, and not its name with the choice under it. */
   phrased: boolean;
+  /** What stands in place of the choices of a part that cannot change now. */
+  locks?: Partial<Record<WorkPart, ReactNode>>;
   open: WorkPart | null;
   onOpen: (part: WorkPart | null) => void;
   onChange: (change: Partial<Work>) => void;
@@ -86,10 +96,11 @@ export function WorkFolds({
         icon={icon}
         name={phrased ? (phrase?.name ?? name) : name}
         says={phrased ? (phrase?.says ?? "") : nameOf(words, value)}
+        locked={locks[part] !== undefined}
         open={open === part}
         onToggle={() => onOpen(open === part ? null : part)}
       >
-        {inside}
+        {locks[part] ?? inside}
       </Fold>
     );
   };

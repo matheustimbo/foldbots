@@ -1,11 +1,15 @@
 // The app's words for what the contract leaves open: a value this build does not know has its own
 // sentence, and never borrows another's.
-import type { AwayNotice, BotActivity, ClientId, CloseReason, Message, RequestReply, RequestSummary } from "@foldbots/client-contract";
+import type { AwayNotice, Bot, BotActivity, ClientId, CloseReason, Message, RequestReply, RequestSummary } from "@foldbots/client-contract";
+import { isWithoutFolder } from "../core/edit-bot.ts";
 import type { EndedRequest, Refusal } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { inFull } from "./text.tsx";
 
 export const activityText = (activity: BotActivity): string => (typeof activity === "string" ? t.activity[activity] : t.unknownActivity);
+
+/** What a bot does now, at the top of its own page. */
+export const situationText = (bot: Bot): string => (isWithoutFolder(bot) ? t.noFolder.situation : activityText(bot.activity));
 
 export const refusalText = (refusal: Refusal): string => (typeof refusal === "string" ? t.refusal[refusal] : t.unknownRefusal);
 

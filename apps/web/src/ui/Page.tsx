@@ -43,7 +43,7 @@ export function Page({ title, under, back, onBack, aside, foot, notice, focused 
         </span>
         {aside}
       </header>
-      <div className="page-scroll" ref={scroll}>
+      <div className="page-scroll" ref={scroll} tabIndex={scroll === undefined ? undefined : -1}>
         {notice}
         {children}
       </div>

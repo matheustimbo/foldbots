@@ -1,9 +1,16 @@
 // Where the page is. It lives in the URL hash, so the device's back and a reload both work, and no address ever holds
 // what a link does. A place above another one is its parent: going back leads there.
 import { useSyncExternalStore } from "react";
-import { ChannelId } from "@foldbots/client-contract";
+import { BotId, ChannelId } from "@foldbots/client-contract";
 
-export type Route = { readonly at: "talk"; readonly channelId: ChannelId } | { readonly at: keyof typeof HASHES };
+export type Route = { readonly at: "talk"; readonly channelId: ChannelId } | EditRoute | { readonly at: keyof typeof HASHES };
+
+/** The page that edits a bot, and what opens over it. `back`: the conversation it was opened from, or null for the home. */
+export interface EditRoute {
+  readonly at: keyof typeof EDITS;
+  readonly botId: BotId;
+  readonly back: ChannelId | null;
+}
 
 export const HOME: Route = { at: "home" };
 export const SETTINGS: Route = { at: "settings" };
@@ -24,13 +31,33 @@ const HASHES = {
   botFolder: "#/novo-bot/pasta",
   notMine: "#/pasta-sua",
 } as const;
-const PARENTS = { talk: HOME, home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME } as const;
+const PARENTS = { home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME } as const;
 
-const hashOf = (route: Route): string => (route.at === "talk" ? `#/c/${encodeURIComponent(route.channelId)}` : HASHES[route.at]);
+/** What each adds to the address of the bot. */
+const EDITS = { editBot: "", editFace: "/rosto", editFolder: "/pasta" } as const;
+
+export const isEditing = (route: Route): route is EditRoute => route.at in EDITS;
+
+export const talkOf = (channelId: ChannelId | null): Route => (channelId === null ? HOME : { at: "talk", channelId });
+
+function parentOf(route: Route): Route {
+  if (route.at === "talk") return HOME;
+  if (!isEditing(route)) return PARENTS[route.at];
+  return route.at === "editBot" ? talkOf(route.back) : { ...route, at: "editBot" };
+}
+
+function hashOf(route: Route): string {
+  if (route.at === "talk") return `#/c/${encodeURIComponent(route.channelId)}`;
+  if (!isEditing(route)) return HASHES[route.at];
+  return `#/bot/${encodeURIComponent(route.botId)}${EDITS[route.at]}${route.back === null ? "" : `?c=${encodeURIComponent(route.back)}`}`;
+}
 
 function routeOf(hash: string): Route {
   const talk = /^#\/c\/(.+)$/.exec(hash)?.[1];
   if (talk !== undefined) return { at: "talk", channelId: ChannelId(decodeURIComponent(talk)) };
+  const [, botId, over = "", back] = /^#\/bot\/([^/?]+)(\/[a-z]+)?(?:\?c=(.+))?$/.exec(hash) ?? [];
+  const at = (["editBot", "editFace", "editFolder"] as const).find((each) => EDITS[each] === over);
+  if (botId !== undefined && at !== undefined) return { at, botId: BotId(decodeURIComponent(botId)), back: back === undefined ? null : ChannelId(decodeURIComponent(back)) };
   return [SETTINGS, DEVICES, ADD_DEVICE, NEW_BOT, BOT_FACE, BOT_FOLDER, NOT_MINE].find((route) => hashOf(route) === hash) ?? HOME;
 }
 
@@ -72,7 +99,7 @@ export function goTo(route: Route, beside: boolean) {
 
 /** Back to the place above: by the browser's own back when that is the entry before this one. */
 export function goUp() {
-  const parent = hashOf(PARENTS[routeOf(window.location.hash).at]);
+  const parent = hashOf(parentOf(routeOf(window.location.hash)));
   if (cameFrom() === parent) {
     window.history.back();
     return;

@@ -285,7 +285,7 @@ li:has(> .fold) {
   transition: transform 0.18s;
 }
 
-[aria-expanded="true"] > .fold-arrow {
+[aria-expanded="true"] .fold-arrow {
   transform: rotate(90deg);
 }
 
@@ -986,8 +986,19 @@ li:has(> .fold) {
 }
 
 .menu .row {
+  position: relative;
   padding: 7px 12px;
   border-radius: 12px;
+}
+
+.menu .row + .row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 12px;
+  left: 67px;
+  height: 1px;
+  background: var(--fb-color-divider);
 }
 
 .menu[data-beside] {
@@ -1005,6 +1016,216 @@ li:has(> .fold) {
 
 .menu-layer:has(.menu[data-beside]) .menu-veil {
   background: none;
+}
+
+/* ---- The page that edits a bot */
+
+.edit-page .works-now {
+  margin: 0 10px 6px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+}
+
+.edit-page b {
+  font-weight: 600;
+}
+
+.edit-part {
+  margin-top: 22px;
+}
+
+.edit-part > h2 {
+  padding: 0 22px 9px;
+}
+
+.edit-part .rows {
+  margin-bottom: 0;
+}
+
+.fold-end {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fold-inside > p + p {
+  margin-top: 8px;
+}
+
+.fold-inside .touches {
+  margin-top: 12px;
+  background: var(--fb-color-sheet);
+}
+
+.fold-actions {
+  display: grid;
+  gap: 4px;
+  margin-top: 13px;
+}
+
+.fold-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: var(--fb-color-remove-button);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+.fold-actions .take-back {
+  min-height: var(--fb-size-touch);
+  background: none;
+}
+
+.fold-actions .dots i {
+  background: currentColor;
+}
+
+:is(.fold-actions button, .main-button)[data-asks] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+  color: var(--fb-color-stopped-talk);
+}
+
+.what-goes {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 7px 14px;
+  margin: 0;
+
+  & dt {
+    font-weight: 600;
+  }
+
+  & dt.danger {
+    color: var(--fb-color-stopped-talk);
+  }
+
+  & dd {
+    min-width: 0;
+    margin: 0;
+  }
+}
+
+.what-goes + .wrong {
+  margin-top: 13px;
+}
+
+.page-header > .quiet-button {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: 0 10px;
+}
+
+/* The name stays where it is as the buttons come and go. */
+.edit-page > .page-header {
+  gap: 0;
+
+  & > :is(.main-button, .quiet-button) {
+    margin-left: 12px;
+  }
+}
+
+/* ---- What a row of the home opens */
+
+.row[data-menu] {
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.row[data-removed] .avatar {
+  opacity: 0.7;
+}
+
+.older-removed {
+  display: block;
+  min-height: var(--fb-size-touch);
+  margin: 0 auto;
+  padding: 0 16px;
+}
+
+.menu-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px 10px;
+}
+
+/* ---- What stands in a conversation while its bot does nothing */
+
+.edit-this {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  margin-left: auto;
+  border-radius: 12px;
+}
+
+.app:not([data-width="phone"]) .edit-this {
+  margin-right: -10px;
+}
+
+.held {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 9px 9px 9px 16px;
+  border-radius: 16px;
+  background: var(--fb-talk-balloon);
+  box-shadow: inset 0 0 0 1px var(--fb-talk-border);
+
+  & > span {
+    flex: 1 1 170px;
+  }
+
+  & > button {
+    min-height: var(--fb-size-touch);
+    padding: 0 16px;
+    border-radius: 12px;
+    background: var(--fb-talk-answer);
+    color: var(--fb-talk-answer-text);
+  }
+
+  &:not(:has(> button)) {
+    padding: 13px 16px;
+  }
+}
+
+.removed-end {
+  padding: 13px 16px;
+  border-radius: 16px;
+  background: var(--fb-talk-balloon);
+  box-shadow: inset 0 0 0 1px var(--fb-talk-border);
+}
+
+.conversation .card.letter {
+  align-self: flex-start;
+  margin-inline: 0;
+}
+
+.no-folder > p + p {
+  margin-top: 8px;
+}
+
+.steps {
+  margin: 10px 0 0;
+  padding-left: 21px;
+
+  & > li + li {
+    margin-top: 5px;
+  }
+
+  & > li::marker {
+    font-weight: 600;
+  }
 }
 
 /* ---- Room for two columns: the bot stays in sight, and the fields run beside it */
@@ -1075,7 +1296,7 @@ li:has(> .fold) {
 /* ---- Under the pointer */
 
 @media (hover: hover) {
-  :is(.main-button, .small-buttons button, .name-folder button, .ideas button, .first-requests button):hover {
+  :is(.main-button, .small-buttons button, .name-folder button, .ideas button, .first-requests button, .held > button, .fold-actions button):hover {
     filter: brightness(1.1);
   }
 
@@ -1088,7 +1309,7 @@ li:has(> .fold) {
   }
 
   @media (prefers-color-scheme: light) {
-    :is(.small-buttons button, .name-folder button, .ideas button, .first-requests button):hover {
+    :is(.small-buttons button, .name-folder button, .ideas button, .first-requests button, .held > button, .fold-actions button):hover {
       filter: brightness(0.95);
     }
   }

@@ -53,6 +53,9 @@ export const mayPause = (state: ClientState): boolean => offers(state, "pauseBot
 /** There is something to do on the page that edits it. */
 export const hasEditPage = (state: ClientState, bot: Bot): boolean => mayEdit(state, bot) || mayMove(state, bot) || mayRemove(state, bot);
 
+/** There is something to do from the bot's row, other than to open its conversation. */
+export const hasRowMenu = (state: ClientState, bot: Bot): boolean => mayPause(state) || hasEditPage(state, bot);
+
 const settingsOf = (state: ClientState, botId: BotId): BotSettings | null => state.settings.get(botId)?.settings ?? null;
 
 /** What the owner changed that is not already so. */

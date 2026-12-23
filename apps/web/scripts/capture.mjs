@@ -5,8 +5,8 @@
 // keyboard, a browser that darkens pages by itself, the text bots choose, 200% zoom, a large default font,
 // letters that move under a click (moving.mjs), the approval lock (approval-lock.mjs), two taps at one point
 // (wrong-taps.mjs), and taps that land on another device than the one the owner saw (stray-taps.mjs). The
-// states of the design of the owner's devices come from designed.mjs, and those of making a bot from
-// making.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
+// states of the design of the owner's devices come from designed.mjs, those of making a bot from making.mjs, and
+// those of editing one from editing.mjs, by the design's own names. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -19,6 +19,7 @@ import { wrongTaps } from "./wrong-taps.mjs";
 import { confirms } from "./confirms.mjs";
 import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs";
 import { making } from "./making.mjs";
+import { editings } from "./editing.mjs";
 import { strayTaps } from "./stray-taps.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -36,7 +37,7 @@ const AT_ONCE = 6;
 const TEXT_CONTRAST = 4.5;
 const SHAPE_CONTRAST = 3;
 
-const port = 4700 + Math.floor(Math.random() * 200);
+const port = 4800 + Math.floor(Math.random() * 200);
 const server = spawn("pnpm", ["exec", "vite", "preview", "--outDir", "dist-mock", "--port", String(port), "--strictPort", "--host", "127.0.0.1"], {
   cwd: new URL("..", import.meta.url).pathname,
   stdio: ["ignore", "pipe", "inherit"],
@@ -109,7 +110,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .theme-option, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .fold-inside, .held, .removed-end";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -353,7 +354,7 @@ const states = [
   { name: "link-here-only", query: "devices=four&address=http://localhost:4000", hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   // Seen on the day of the design's example.
-  ...[...designed, ...making].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
+  ...[...designed, ...making, ...editings].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
 ];
 const stateOf = (name) => states.find((state) => state.name === name);
 const show = async (page, { path, query, hash, link, ready }) => {
@@ -387,8 +388,8 @@ async function pictures() {
   for (const theme of THEMES) console.log(`     the least contrast of text in ${theme}: ${least[theme].toFixed(2)}`);
 }
 
-/** The pages of making a bot, each with what fills it most. */
-const MAKING = ["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-varios", "design-av-nao", "design-mais"];
+/** The pages of making and editing a bot, each with what fills it most. */
+const MAKING = ["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-varios", "design-av-nao", "design-mais", "design-editar-pasta-confirma", "design-editar-trabalhando", "design-remover-confirma", "design-pausado-conversa", "design-fila-cheia", "design-removido-conversa", "design-sem-pasta-conversa"];
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
@@ -459,6 +460,9 @@ const walks = [
   { name: "design-rosto", reaches: ["Voltar", "Sortear", "Pronto"] },
   { name: "design-pasta-dentro", reaches: ["Voltar", "text-line", "cartazes", "Criar uma pasta aqui"] },
   { name: "design-av-nao", reaches: ["Voltar", "Remover o aparelho", "Ler o que foi pedido", "Já resolvi, tirar o aviso"] },
+  { name: "design-editar-pasta", reaches: ["Voltar", "Mudar o rosto", "Pasta no computador", "Escolher outra", "Manter a pasta de antes", "Descartar", "Salvar"] },
+  { name: "design-remover-confirma", reaches: ["Voltar", "Confirmar: remover", "Cancelar"] },
+  { name: "design-pausado-conversa", reaches: ["Editar", "Retomar"] },
 ];
 
 /** Every step of the keyboard shows where it is, in each theme. */
@@ -694,7 +698,7 @@ async function enlarged() {
     { name: "letter", query: "scenario=hostile", hash: channel("bot-bento") },
     { name: "question", query: "scenario=busy", hash: channel("bot-jade") },
     { name: "channel", query: "scenario=busy", hash: channel("release") },
-    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao"].map(stateOf),
+    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao", "design-editar-pasta-confirma", "design-editar-longo", "design-remover-confirma", "design-atalho", "design-fila-cheia", "design-sem-pasta-conversa"].map(stateOf),
   ];
   await all(places, async (state) => {
     const { name, day } = state;

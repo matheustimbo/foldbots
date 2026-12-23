@@ -1,5 +1,5 @@
 import { Timestamp } from "@foldbots/client-contract";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n/index.ts";
 
 const clock = new Intl.DateTimeFormat(t.locale, { hour: "2-digit", minute: "2-digit" });
@@ -83,6 +83,9 @@ export const cameIn = (at: Timestamp, now: Date): string => (isToday(at, now) ? 
 /** After "Às" or "Em", the start of a sentence: "Às 10:26" today, and then "Em 5 nov, 14:10". */
 export const cameInAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.atClock(format(clock, at)) : t.time.onDate(addedAt(at, now)));
 
+/** "hoje", "em 5 nov". */
+export const onDay = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.todayWord : t.time.onDay(date(at, now)));
+
 /** "hoje às 14:20", "em 5 nov, 14:10". */
 export const onDayAt = (at: Timestamp, now: Date): string => (isToday(at, now) ? t.time.dayAt(t.time.todayWord, format(clock, at)) : t.time.onDay(addedAt(at, now)));
 
@@ -113,4 +116,15 @@ const everyTick = (notify: () => void) => {
 /** The time now, to the half minute that ends next, so that "há 4 min" moves on by itself. */
 export function useNow(): Date {
   return new Date(useSyncExternalStore(everyTick, () => Math.ceil(Date.now() / TICK_MS) * TICK_MS));
+}
+
+/** Whether `ms` passed since `at`, in ms by the clock. It turns true by itself. Null: there is nothing to wait for. */
+export function useOnceAfter(at: number | null, ms: number): boolean {
+  const [over, setOver] = useState<number | null>(null);
+  useEffect(() => {
+    if (at === null) return;
+    const timer = setTimeout(() => setOver(at), Math.max(0, at + ms - Date.now()));
+    return () => clearTimeout(timer);
+  }, [at, ms]);
+  return at !== null && over === at;
 }

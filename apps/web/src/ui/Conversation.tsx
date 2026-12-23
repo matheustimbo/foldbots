@@ -5,12 +5,14 @@ import { isBlank, type Bot, type BotId, type ChannelId, type CommandId, type Bot
 import { composerEdit, emptyComposer, isLongPaste } from "@foldbots/foldies";
 import { canMakeBots } from "../core/bots.ts";
 import { retryable } from "../core/client.ts";
-import { botById, channelById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
+import { SILENT_MS, hasEditPage, isWithoutFolder, mayMove, mayPause, removedIn, silentSince } from "../core/edit-bot.ts";
+import { botById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { useClient } from "./client-context.ts";
 import { ChannelFaces } from "./ChannelFaces.tsx";
-import { channelName, directBot } from "./channels.ts";
+import { Held, NoFolder, Silent } from "./BotStands.tsx";
+import { channelName, directBot, talkIn, writerIn } from "./channels.ts";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
 import { colorOf } from "./face.ts";
@@ -22,8 +24,9 @@ import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
 import { MemoryContext } from "./memory.ts";
 import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
-import { clockTime, dayLabel, sameDay, since, useNow } from "./time.ts";
-import { activityText, endedText, failedText, refusalText } from "./words.ts";
+import { clockTime, dayLabel, onDay, sameDay, since, useNow, useOnceAfter } from "./time.ts";
+import { useToast } from "./toast.ts";
+import { endedText, failedText, refusalText, situationText } from "./words.ts";
 
 /** What is new is read out after this long with nothing newer, so a burst is read once, at its end. */
 export const ANNOUNCE_QUIET_MS = 1000;
@@ -46,7 +49,7 @@ function writerOf(state: ClientState, { author }: Message): Writer {
     case "person":
       return author.personId === state.owner ? { kind: "owner" } : { kind: "other", label: t.conversation.otherPerson };
     case "bot": {
-      const bot = botById(state, author.botId);
+      const bot = writerIn(state, author.botId);
       return bot ? { kind: "bot", bot } : { kind: "other", label: t.conversation.unknownBot };
     }
     case "$unknown":
@@ -64,18 +67,25 @@ export interface ConversationProps {
   notice?: ReactNode;
   /** What another device did, under the header. */
   strip?: ReactNode;
+  /** The page that edits its bot opens. `folder`: on its folder. Absent where nothing does. */
+  onEdit?: (bot: Bot, folder: boolean) => void;
+  /** The owner comes back from that page. */
+  edited?: boolean;
 }
 
-export function Conversation({ state, channelId, wide, onBack, notice, strip }: ConversationProps) {
+export function Conversation({ state, channelId, wide, onBack, notice, strip, onEdit, edited = false }: ConversationProps) {
   const client = useClient();
   const now = useNow();
-  const channel = channelById(state, channelId);
+  const say = useToast();
+  const channel = talkIn(state, channelId);
   const titleRef = useRef<HTMLElement>(null);
+  const pencil = useRef<HTMLButtonElement>(null);
+  const [arrivedFrom] = useState(edited);
   const field = useRef<HTMLInputElement>(null);
   // Opening a conversation moves focus to its title, so keyboard and screen reader users land in it.
   useEffect(() => {
-    titleRef.current?.focus({ preventScroll: true });
-  }, []);
+    (arrivedFrom ? (pencil.current ?? titleRef.current) : titleRef.current)?.focus({ preventScroll: true });
+  }, [arrivedFrom]);
   useEffect(() => client.show(channelId), [client, channelId]);
 
   const history = shownHistory(state, channelId);
@@ -124,11 +134,31 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
     [],
   );
   const { arrived } = useContext(MemoryContext);
+  const own = channel && directBot(state, channel);
+  const isSilent = useOnceAfter(own === undefined ? null : silentSince(state, own, channelId), SILENT_MS);
+  // The text that a bot with too many waiting did not take goes back to the field: there is nothing to do about it here.
+  const back = own === undefined ? undefined : outgoing.find((o) => o.status === "failed" && o.refusal === "waitingFull");
+  const takeBack = useRef<(id: CommandId) => void>(() => {});
+  useLayoutEffect(() => {
+    takeBack.current = (id) => {
+      const text = client.takeBack(id);
+      if (text === "") return;
+      draft.write(isBlank(draft.text) ? text : `${text} ${draft.text}`);
+      say(t.held.notSent);
+    };
+  });
+  const backId = back?.id;
+  useLayoutEffect(() => {
+    if (backId !== undefined) takeBack.current(backId);
+  }, [backId]);
   const announcement = useAnnouncement(state, history === undefined ? null : messages.at(-1), requests);
 
   if (channel === undefined) return null;
   const bot = directBot(state, channel);
   const name = bot ? calledBy(bot) : channelName(state, channel);
+  const removed = removedIn(state, channelId);
+  const noFolder = bot !== undefined && isWithoutFolder(bot);
+  const held = bot === undefined || removed !== undefined ? null : heldBack(state, bot, channelId);
   const refusal = state.pageRefusals.get(channelId);
   const endedAfter = (messageId: MessageId | null) =>
     ended.get(messageId)?.map((e) => <EndedLetter key={e.request.requestId} ended={e} bot={botById(state, e.request.botId)} state={state} inChannel={bot === undefined} now={now} />);
@@ -140,7 +170,11 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
   const waits = (requestId: BotRequestId) => requests.some((r) => r.requestId === requestId) && isOpen(state, requestId);
   /** Why the text cannot answer what it was written for. */
   const gone = pointed === null ? null : waits(pointed.requestId) ? (changed(state, requests, pointed) ? t.conversation.questionChanged : null) : whyGone(state, ended, pointed.requestId);
-  const post = (text: string) => {
+  const post = (text: string): Sent => {
+    if (held?.full === true) {
+      say(t.held.notSent);
+      return { held: "" };
+    }
     // The owner's own message brings them to the end.
     toEnd();
     return { parts: client.postMessage(channelId, text).length };
@@ -170,8 +204,13 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
               </Said>
             )}
             {/* The notice comes and goes in the room of this line, and moves nothing. */}
-            {notice || (bot ? <Situation bot={bot} waitsSince={requests[0]?.openedAt} now={now} /> : <span className="situation fb-text-situation">{t.channel.members(channel.botIds.length)}</span>)}
+            {notice || (removed ? <span className="situation fb-text-situation">{t.removedBot.on(onDay(removed.removedAt, now))}</span> : bot ? <Situation bot={bot} waitsSince={requests[0]?.openedAt} now={now} /> : <span className="situation fb-text-situation">{t.channel.members(channel.botIds.length)}</span>)}
           </span>
+          {bot !== undefined && removed === undefined && onEdit !== undefined && hasEditPage(state, bot) && (
+            <button ref={pencil} type="button" className="icon-button edit-this" aria-label={t.editBot.open(spokenName(bot))} onClick={() => onEdit(bot, false)}>
+              <Icon name="pencil" size={21} stroke={1.9} />
+            </button>
+          )}
           {/* Over the header and not beside it: it must move nothing, and hide nothing of a request. */}
           <p className={refused === null ? "visually-hidden" : "refused-press fb-text-hint-strong"} role="status">
             {refused !== null && t.refused[refused]}
@@ -217,7 +256,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
               )
             )}
             {nothingYet &&
-              (bot !== undefined && canMakeBots(state) ? (
+              (bot !== undefined && removed === undefined && canMakeBots(state) ? (
                 <Arrived
                   bot={bot}
                   first={first}
@@ -255,8 +294,10 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
             {outgoing.map((o) => (
               <OutgoingMessage key={o.id} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
             ))}
-            {first && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
-            {bot?.activity === "error" && requests.length === 0 && history !== undefined && <StoppedLetter bot={bot} />}
+            {first && !isSilent && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
+            {noFolder && history !== undefined && <NoFolder bot={bot} path={state.settings.get(bot.botId)?.settings?.folder ?? null} onChoose={onEdit !== undefined && mayMove(state, bot) ? () => onEdit(bot, true) : null} />}
+            {bot?.activity === "error" && !noFolder && requests.length === 0 && history !== undefined && <StoppedLetter bot={bot} />}
+            {isSilent && bot !== undefined && <Silent bot={bot} />}
             {requests.map((request) => {
               const { requestId } = request;
               const asking = botById(state, request.botId);
@@ -285,6 +326,10 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
               <Icon name="chevronDown" size={16} stroke={2.4} />
             </button>
           )}
+          {held !== null && bot !== undefined && <Held {...held} onResume={() => client.setPaused(bot.botId, false)} />}
+          {removed !== undefined && bot !== undefined ? (
+            <p className="removed-end fb-text-hint wraps">{t.removedBot.left(isolate(bot.name), onDay(removed.removedAt, now))}</p>
+          ) : (
           <Composer
             botIds={channel.botIds}
             field={field}
@@ -303,9 +348,17 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip }: 
               return { parts: 1 };
             }}
           />
+          )}
         </div>
       </section>
   );
+}
+
+/** Why what the owner writes waits, when they can do something about it, or no more of it can. */
+function heldBack(state: ClientState, bot: Bot, channelId: ChannelId): { full: boolean; paused: boolean } | null {
+  const paused = bot.paused === true && mayPause(state);
+  const full = state.waitingFull.has(channelId) && (paused || state.computerAway);
+  return paused || full ? { full, paused } : null;
 }
 
 /** The owner asked for one thing, and its answer is still on its way. */
@@ -655,7 +708,7 @@ function askedAloud(state: ClientState, request: RequestSummary): string {
 function Situation({ bot, waitsSince, now }: { bot: Bot; waitsSince: Timestamp | undefined; now: Date }) {
   const stopped = bot.activity === "error";
   return (
-    <span className={`situation fb-text-situation ${stopped ? "danger" : ""}`}>{!stopped && waitsSince !== undefined ? since(waitsSince, now) : activityText(bot.activity)}</span>
+    <span className={`situation fb-text-situation ${stopped ? "danger" : ""}`}>{!stopped && waitsSince !== undefined ? since(waitsSince, now) : situationText(bot)}</span>
   );
 }
 

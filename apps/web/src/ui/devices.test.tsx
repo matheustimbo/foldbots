@@ -13,7 +13,7 @@ import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { GuardContext } from "./lock.ts";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
-import { ARM_MS } from "./removing.ts";
+import { ARM_MS } from "./second-press.ts";
 import { isolate } from "./text.tsx";
 
 const DEVICES = "#/ajustes/aparelhos";
