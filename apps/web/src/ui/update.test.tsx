@@ -8,7 +8,7 @@ import { BENTO, CORAL, JADE, channelOf, scenario, type ScenarioName } from "../.
 import { MockService, type MockOptions } from "../../mock/service.ts";
 import { ELSEWHERE, HERE, NEWER, TABLET, updateOf, type UpdateName, type UpdateSeed } from "../../mock/update.ts";
 import { FoldClient, RECONNECT_MAX_MS, type ClientOptions } from "../core/client.ts";
-import { CHANGE_LATE_MS, LOOK_AGAIN_MS } from "../core/update.ts";
+import { CHANGE_LATE_MS, LOOK_AGAIN_MS, START_LASTS_MS } from "../core/update.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
@@ -413,6 +413,90 @@ describe("the second press", () => {
     window.dispatchEvent(new PopStateEvent("popstate"));
     await pass();
     expect(toast()).toBe("A atualização não começou. O computador do FoldBots não respondeu.");
+  });
+
+  describe("whose answer is lost for longer than it is sent again", () => {
+    const LOST = "A atualização não começou. O computador do FoldBots não respondeu.";
+    const goTo = async (hash: string) => {
+      window.history.replaceState(null, "", hash);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await pass();
+    };
+    /** Yes, and then no connection for more than a minute. `then` is what the computer does meanwhile. */
+    const lose = async (service: MockService, at: string, then: () => void = () => {}) => {
+      await press("Atualizar", ARM_MS + 50);
+      service.loseNextReply("startUpdate");
+      service.refuseConnections(true);
+      await press("Confirmar: atualizar");
+      await goTo(at);
+      act(then);
+      await pass(START_LASTS_MS + 1_000);
+      service.refuseConnections(false);
+    };
+    /** All that is said in passing while the connection comes back. */
+    const saidMeanwhile = async () => {
+      const said = new Set<string>();
+      for (let i = 0; i < 2 * BACK_MS; i += 500) {
+        await pass(500);
+        said.add(toast());
+      }
+      return [...said].filter((text) => text !== "");
+    };
+
+    it("does not say that it did not begin, when it did", async () => {
+      const { service, client } = await open("offer");
+      await lose(service, "#/");
+      expect(await saidMeanwhile()).toEqual([]);
+      expect(client.getState().update.now?.phase).toBe("fetching");
+      expect(service.received("startUpdate")).toHaveLength(1);
+    });
+
+    it("nor when it is over by then", async () => {
+      const { service, updater, client } = await open("offer");
+      await lose(service, "#/", () => updater.fail("noRoom"));
+      expect(await saidMeanwhile()).toEqual([]);
+      expect(client.getState().update.now?.last?.result).toBe("failed");
+    });
+
+    it("nor on the page, where the next offer does not say so either", async () => {
+      const { service, updater } = await open("offer");
+      await lose(service, PAGE);
+      expect(await saidMeanwhile()).toEqual([]);
+      expect(title()).toBe("Baixando a versão nova.");
+      act(() => updater.fail("noRoom"));
+      await pass();
+      await press("Tentar de novo");
+      expect(buttons()).toEqual(["Atualizar"]);
+      expect(says()).not.toContain("A atualização não começou.");
+    });
+
+    it("says so when the service knows of none, also beside the one that failed before", async () => {
+      const { service } = await open("failedNoRoom");
+      await press("Tentar de novo");
+      await press("Atualizar", ARM_MS + 50);
+      service.hold("startUpdate"); // it is lost on the way
+      await press("Confirmar: atualizar");
+      service.refuseConnections(true);
+      act(() => service.dropConnections());
+      service.letGo();
+      await goTo("#/");
+      await pass(START_LASTS_MS + 1_000);
+      service.refuseConnections(false);
+      expect(await saidMeanwhile()).toEqual([LOST]);
+    });
+  });
+
+  it("that the computer did not answer is not said any more once the service tells that it began", async () => {
+    const { service, updater } = await open("offer");
+    service.refuseNext("computerUnreachable", "startUpdate");
+    await start();
+    expect(says()).toContain("A atualização não começou.");
+    act(() => updater.start(HERE)); // it had heard the owner after all
+    await pass();
+    act(() => updater.fail("noRoom"));
+    await pass();
+    await press("Tentar de novo");
+    expect(says()).not.toContain("A atualização não começou.");
   });
 
   it("does nothing without a connection", async () => {

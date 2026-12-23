@@ -53,7 +53,7 @@ import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
-import { noUpdate, withAsked, withUpdate, type HeldUpdate } from "./update.ts";
+import { noUpdate, runsOf, withAsked, withRefusal, withUpdate, type HeldUpdate } from "./update.ts";
 
 /** `outdated`: the service no longer serves this version of the app. Only a new version helps. */
 export type ConnectionStatus = "connecting" | "live" | "offline" | "outdated";
@@ -411,7 +411,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "lookForUpdate":
     case "startUpdate":
     case "leaveUpdate":
-      return { ...next, update: { ...state.update, asked: { commandId, command, status: "sending" } } };
+      return { ...next, update: { ...state.update, asked: { commandId, command, known: runsOf(state.update.now), status: "sending" } } };
   }
 }
 
@@ -530,7 +530,7 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "lookForUpdate":
     case "startUpdate":
     case "leaveUpdate":
-      return { ...next, update: withAsked(state.update, commandId, (asked) => ({ ...asked, status: "failed", refusal })) };
+      return { ...next, update: withRefusal(state.update, commandId, refusal) };
   }
 }
 

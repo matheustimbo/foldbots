@@ -14,8 +14,8 @@ export const CHANGE_LATE_MS = 12 * 60_000;
  */
 export const START_LASTS_MS = 60_000;
 
-/** What the owner asked for last, and what came of it. */
-export type UpdateAsked = { readonly commandId: CommandId; readonly command: { readonly type: "lookForUpdate" } | StartUpdate | LeaveUpdate } & (
+/** What the owner asked for last, and what came of it. `known`: the updates that the service told of by then. */
+export type UpdateAsked = { readonly commandId: CommandId; readonly command: { readonly type: "lookForUpdate" } | StartUpdate | LeaveUpdate; readonly known: readonly UpdateRunId[] } & (
   | { readonly status: "sending" | "accepted" }
   | { readonly status: "failed"; readonly refusal: Refusal }
 );
@@ -57,10 +57,23 @@ export function withUpdate(held: HeldUpdate, update: Update | undefined, at: Tim
     since,
     lookedAt: update.look === undefined ? null : here(update.look.at),
     late: update.phase === "changing" && clock - since >= CHANGE_LATE_MS,
-    // The state has what came of a look.
-    asked: held.asked?.command.type === "lookForUpdate" && held.asked.status === "accepted" ? null : held.asked,
+    asked: isAnswered(held.asked, update) ? null : held.asked,
   };
 }
+
+/** The updates that the service tells of: the one under way, the last that ended, and the last that was left. */
+export const runsOf = (update: Update | null): readonly UpdateRunId[] => [update?.run, update?.last?.run, update?.left?.run].flatMap((run) => (run === undefined ? [] : [run.runId]));
+
+/** An update began since the owner asked for one: that it did not begin is not to be said, whatever became of the answer. */
+const hasBegun = ({ command, known }: UpdateAsked, now: Update | null): boolean => command.type === "startUpdate" && runsOf(now).some((id) => !known.includes(id));
+
+/** The state has what came of it: of a look, and of a start that seemed to have failed. */
+const isAnswered = (asked: UpdateAsked | null, now: Update): boolean =>
+  asked !== null && ((asked.command.type === "lookForUpdate" && asked.status === "accepted") || (asked.status === "failed" && hasBegun(asked, now)));
+
+/** What the owner asked for was refused. That nobody answered says nothing of a start that the state shows. */
+export const withRefusal = (held: HeldUpdate, commandId: CommandId, refusal: Refusal): HeldUpdate =>
+  withAsked(held, commandId, (asked) => (refusal === "computerUnreachable" && hasBegun(asked, held.now) ? null : { ...asked, status: "failed", refusal }));
 
 export const withAsked = (held: HeldUpdate, commandId: CommandId, change: (asked: UpdateAsked) => UpdateAsked | null): HeldUpdate =>
   held.asked?.commandId === commandId ? { ...held, asked: change(held.asked) } : held;

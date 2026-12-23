@@ -260,6 +260,8 @@ settings, and nothing is looked for. No command of version 6 goes to an older se
   same id, for a minute. Later than that it does not: bots would stop when nobody looks any more.
 - **"Cancelar a atualização" names the update that is on screen**, on whichever device began it. The page says "Cancelando…" until the service
   says that it is over, and then who left it, when that was another device. An answer that comes after the change says that it was too late.
+- **That an update did not begin is said only of what the state shows.** A start that lost its answer goes again for a minute. After it, the
+  state is read first, and an update in it that was not there at the press takes the place of the refusal, also of one already on screen.
 - **What a change does to a bot at work is said, and not what comes after.** The bot stops in the middle. It may go on by itself or
   not, by how the engine is set, so no sentence promises either.
 - **While the version changes** a band is over whatever is open, in place of "Sem conexão. Tentando de novo…", and only when the
