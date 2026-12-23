@@ -72,7 +72,9 @@ note_state() {
 # update ended were said of the one from before.
 note_running() {
   local now commit made pair
-  now="$(current read 2>/dev/null)" || return 0
+  # These two act on all that has the test's mark, whatever version it is of.
+  case "$command" in stop | clean) return ;; esac
+  now="$(current 2>/dev/null)" || return 0
   use_version "$now"
   commit="$(fact commit)" made="$(fact made)"
   if [ -z "${state[run_at]-}" ] && [ "$now $commit" != "${state[running]-} ${state[running_commit]-}" ]; then
@@ -335,7 +337,7 @@ updater() {
     read_state
     if [ "${state[phase]}" = idle ]; then
       # A `back` can lead to a version that has no updater to take this one's place.
-      [ -z "$tick" ] || [ -n "$worker" ] || [ "$(current read 2>/dev/null)" = "$running" ] || exit 0
+      [ -z "$tick" ] || [ -n "$worker" ] || [ "$(current 2>/dev/null)" = "$running" ] || exit 0
       [ "$wait" = 30 ] || { [ -n "$tick" ] && all_run && rests=0 wait=30; } || true
       if [ -n "$tick" ] && [ -z "$worker" ]; then
         if all_run || locked; then since=; else since="${since:-$SECONDS}"; fi

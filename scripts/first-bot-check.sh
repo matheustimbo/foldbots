@@ -1231,18 +1231,9 @@ update_takes_a_test_from_before_there_were_versions() {
   run status
   is 0
   says "does not say which version runs"
-  [ "$(number)" = "$now" ] || die "it does not find the version that runs"
-  # Going back takes `current` away before version 0 runs, and nobody takes that for a lost one.
-  hold=renamed
-  (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
-  local one=$!
-  until_true test -e "$test/update/held"
-  hold=
-  run status
-  hides "does not say"
-  [ ! -e "$test/current" ] || die "it says that version $(number) runs"
-  rm "$test/update/held"
-  wait "$one" || die "back failed: $(cat "$at/said")"
+  says "Version $now"
+  run back --yes
+  is 0
   page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
   run status
   says "from before there were versions"
@@ -1705,14 +1696,14 @@ update_with_an_empty_clone_stays_out_of_the_repository_above() { below_a_reposit
 update_with_a_clone_with_no_head_stays_out_of_the_repository_above() { below_a_repository has_an_empty_head; }
 update_with_a_clone_with_no_git_stays_out_of_the_repository_above() { below_a_repository has_no_git; }
 
-# A checkout with no git of its own, in such a repository: the address and the commit of that one are not
+# A checkout whose git is broken, in such a repository: the address and the commit of that one are not
 # the checkout's.
 setup_takes_nothing_from_a_repository_above() {
   versions
   own_git -C "$at" init -q
   own_git -C "$at" commit -q --allow-empty -m "the owner's"
   own_git -C "$at" remote add origin https://git.example/settings.git
-  rm -rf "$at/checkout/.git"
+  : >"$at/checkout/.git/HEAD"
   code=0
   said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
   is 0
@@ -1744,24 +1735,33 @@ setup_from_an_older_checkout_is_refused() {
     run setup --name Nina
     is 1
     says "$1"
-    says "git pull"
+    says "$2"
     says "Nothing was changed"
     [ "$before" = "$(all_there)" ] || die "$1: something changed: $(diff <(echo "$before") <(all_there))"
   }
-  refused "cannot tell"
+  refused "cannot tell" "git pull"
   # Now it knows the newer commit, and its files are still the old ones.
   own_git -C "$at/checkout" fetch -q
-  refused "does not come after"
+  refused "is older than" "git pull"
+  hides "loses every conversation"
   # With no git of its own, whatever is above it.
   own_git -C "$at" init -q
   own_git -C "$at" commit -q --allow-empty -m "the owner's"
   mv "$at/checkout/.git" "$at/away"
-  refused "cannot tell"
+  refused "cannot tell" "a folder that git cloned"
+  hides "git pull"
+  # Each way that it says works.
+  own_git clone -q "$at/published" "$at/cloned"
+  script="$at/cloned/scripts/first-bot.sh"
+  run setup --name Nina
+  is 0
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  script="$at/checkout/scripts/first-bot.sh"
   mv "$at/away" "$at/checkout/.git"
   own_git -C "$at/checkout" pull -q
   run setup --name Nina
   is 0
-  [ "$(number)" = 3 ] || die "the version is $(number)"
+  [ "$(number)" = 4 ] || die "the version is $(number)"
   run start
   is 0
   page_says "{\"version\":\"2\",$all_of_it"
@@ -1872,6 +1872,15 @@ update_says_when_only_setup_has_the_answer() {
   says "Nothing changed"
   hides "could not be built"
   [ "$(number) $(cd "$test/v" && echo *)" = "1 1" ] && [ "$running" = "$(pids)" ] || die "something changed"
+  # What it says to do works.
+  own_git -C "$at/checkout" pull -q
+  run stop
+  is 0
+  run setup
+  is 0
+  run start
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
 }
@@ -1961,24 +1970,36 @@ from_a_silent_server() {
 # The script is killed while git waits for a server that says nothing. Nobody waits for that git.
 stop_ends_the_fetch_of_a_killed_update() {
   talked
-  local one signal silent
+  local one signal silent typed
   from_a_silent_server
-  # HUP is what an SSH connection that drops sends.
-  for signal in KILL HUP; do
+  # HUP is what an SSH connection that drops sends, and it ends the update by itself.
+  for typed in "KILL stop" "HUP stop" "KILL start" "KILL update"; do
+    signal="${typed% *}"
     rm -f "$at/silent.asked"
     (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
     one=$!
     until_true test -e "$at/silent.asked"
     kill "-$signal" "$one"
     wait "$one" 2>/dev/null || true
-    (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
+    [ "$signal" = KILL ] || grep -q "ended before it changed anything" "$at/said" || die "it does not say what it did: $(cat "$at/said")"
+    # An update would wait for the server itself, so this one has no address.
+    [ "$typed" != "KILL update" ] || sed -i 's#^address=.*#address=none#' "$test/update/from"
+    (as_owner "$script" "${typed#* }") </dev/null >"$at/stopped" 2>&1 &
     one=$!
     over() { ! runs "$one"; }
     patience=40
     until_true over
     patience=120
-    wait "$one" || die "$signal: stop failed: $(cat "$at/stopped")"
-    [ -z "$(pieces; naming "FOLDBOTS_FETCH=$test")" ] || die "$signal: something still runs"
+    code=0
+    wait "$one" || code=$?
+    said="$(cat "$at/stopped")"
+    [ -z "$(naming "FOLDBOTS_FETCH=$test")" ] || die "$typed: the fetch still runs"
+    case "$typed" in
+      *start) is 1; says "running already"; continue ;;
+      *update) is 1; says "There is no address"; continue ;;
+    esac
+    is 0
+    [ -z "$(pieces)" ] || die "$typed: something still runs"
     run start
     is 0
     page_says "{\"version\":\"1\",$all_of_it"
@@ -2062,6 +2083,13 @@ update_leaves_a_version_when_the_disk_is_full() {
 # `back` left here.
 start_finds_the_version_when_current_is_lost() {
   talked
+  # One that only `start` ever started.
+  run stop
+  is 0
+  rm "$test/current"
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
   publish 2
   run update --yes
   is 0
@@ -2076,13 +2104,48 @@ start_finds_the_version_when_current_is_lost() {
     is 0
     says "does not say which version runs"
     says "Version 1"
+    # A command that only reads writes nothing.
+    if [ "$how" = gone ]; then [ ! -e "$test/current" ]; else [ ! -s "$test/current" ]; fi || die "$how: status wrote \`current\`"
     run start
     is 0
     [ "$(number)" = 1 ] || die "$how: the version is $(number)"
     page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+    # `start` writes it at its end too, and this one only when it gets the lock.
+    rm "$test/current"
+    run restart-server
+    is 0
+    [ -e "$test/current" ] && [ "$(number)" = 1 ] || die "$how: restart-server did not write \`current\` again"
     run stop
     is 0
   done
+}
+
+# Nobody knows which version runs, and it cannot be written down again.
+stop_and_clean_need_no_current() {
+  talked
+  local how
+  for how in unwritable "of no version"; do
+    : >"$test/current"
+    mkdir "$test/current.new"
+    [ "$how" = unwritable ] || mv "$test/v/1/version" "$at/away"
+    run stop
+    is 0
+    [ -z "$(pieces)" ] || die "$how: something still runs"
+    run start
+    is 1
+    [ -z "$(pieces)" ] || die "$how: start started something"
+    [ "$how" = unwritable ] || mv "$at/away" "$test/v/1/version"
+    rmdir "$test/current.new"
+    run start
+    is 0
+    page_says "{\"version\":\"1\",$all_of_it"
+  done
+  : >"$test/current"
+  mkdir "$test/current.new"
+  rm "$test/v/1/version"
+  run clean --yes
+  is 0
+  [ -z "$(pieces)" ] && [ ! -e "$test" ] || die "clean left something"
 }
 
 # The power went while `back` had taken the devices out and started nothing.
@@ -2120,6 +2183,391 @@ start_of_one_version_by_another_looks_first() {
   is 1
   says "There are programs in"
   [ -z "$(pieces)" ] || die "something was started"
+}
+
+# A test from before there were versions that was updated, and a `back` that stays where that version has just
+# got its name again, and its page's service has not started.
+from_before_versions() {
+  talked
+  run stop
+  is 0
+  as_before_versions
+  run start
+  is 0
+  publish 2
+  own_git -C "$at/checkout" pull -q
+  run update --yes
+  is 0
+}
+held_at_the_version_from_before() {
+  from_before_versions
+  hold=renamed
+  (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
+  held=$!
+  until_true test -e "$test/update/held"
+  hold=
+}
+it_is_back() {
+  [ ! -e "$test/current" ] || die "it says that version $(number) runs"
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+}
+back_is_not_undone_by_who_only_looks() {
+  held_at_the_version_from_before
+  run status
+  says "from before there were versions"
+  run link
+  is 1
+  [ ! -e "$test/current" ] || die "who only looks wrote that version $(number) runs"
+  rm "$test/update/held"
+  wait "$held" || die "back failed: $(cat "$at/said")"
+  it_is_back
+  run stop
+  is 0
+  run start
+  is 0
+  it_is_back
+  run stop
+  is 0
+}
+back_killed_once_the_version_from_before_has_its_name() {
+  held_at_the_version_from_before
+  all_gone
+  wait "$held" 2>/dev/null || true
+  rm "$test/update/held"
+  run start
+  is 0
+  it_is_back
+  run stop
+  is 0
+}
+
+# The page's service of that version starts once more to take the devices out, and not to stay.
+back_to_the_version_from_before_that_fails_says_where_its_words_are() {
+  from_before_versions
+  mv "$test/bin/foldbots-server" "$test/bin/the-server"
+  # shellcheck disable=SC2016 # It is the other script's.
+  printf '#!/bin/bash\n[[ "$2" != */central.json ]] || exit 1\nexec %q "$@"\n' "$test/bin/the-server" >"$test/bin/foldbots-server"
+  chmod 755 "$test/bin/foldbots-server"
+  run back --yes
+  is 1
+  says "So the version from before runs again"
+  says "if anything, is in $test until the next update"
+  [ -e "$test/central/said" ] || die "what was said there is not there"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# A hand put something else in the place of the clone, and it leads to another repository of the owner's. No
+# death does that. Nothing of the other one may change.
+beside_a_repository() {
+  local beside="$at/beside" before
+  talked
+  own_git clone -q "$at/published" "$beside"
+  echo "changed, and in no commit" >"$beside/tag"
+  echo "in no commit" >"$beside/notes"
+  mkdir "$beside/.cache" "$beside/dist"
+  echo "ignored" >"$beside/dist/.env"
+  publish 2
+  "$1" "$test/update/source" "$beside"
+  before="$(whole "$beside")"
+  run update --yes
+  [ "$before" = "$(whole "$beside")" ] || die "the other repository changed: $(diff <(echo "$before") <(whole "$beside"))"
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ ! -L "$test/update/source" ] && [ -d "$test/update/source/.git" ] || die "the clone was not made again"
+  run stop
+  is 0
+}
+is_a_link() { ln -s "$2" "$1"; }
+has_a_link_for_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git"; ln -s "$2/.git" "$1/.git"; }
+has_a_file_for_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git"; echo "gitdir: $2/.git" >"$1/.git"; }
+shares_its_git() { own_git clone -q "$at/published" "$1"; echo "$2/.git" >"$1/.git/commondir"; }
+has_a_link_in_git() { own_git clone -q "$at/published" "$1"; rm -rf "$1/.git/refs"; ln -s "$2/.git/refs" "$1/.git/refs"; }
+update_with_a_link_for_a_clone_stays_out_of_the_other_repository() { beside_a_repository is_a_link; }
+update_with_a_link_for_git_stays_out_of_the_other_repository() { beside_a_repository has_a_link_for_git; }
+update_with_a_file_for_git_stays_out_of_the_other_repository() { beside_a_repository has_a_file_for_git; }
+update_with_a_shared_git_stays_out_of_the_other_repository() { beside_a_repository shares_its_git; }
+update_with_a_link_in_git_stays_out_of_the_other_repository() { beside_a_repository has_a_link_in_git; }
+
+# As a power cut leaves them: each file is there, with nothing in it.
+emptied_objects() { find "$test/update/source/.git/objects" -type f -exec chmod u+w {} + -exec truncate -s 0 {} +; }
+# The clone lost what is in it, and still says which commit it is at.
+update_makes_a_broken_clone_again() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  publish 3
+  emptied_objects
+  # It says no more than what is so: here the address is what fails.
+  mv "$at/published" "$at/away"
+  run update --yes
+  is 1
+  says "could not be fetched from $at/published into $test/update/source"
+  mv "$at/away" "$at/published"
+  run update --yes
+  is 0
+  emptied_objects
+  publish 4
+  run update --yes
+  is 0
+  page_says "{\"version\":\"4\",$all_of_it"
+  run stop
+  is 0
+  # A link that leads nowhere is no clone either.
+  rm -rf "$test/update/source"
+  ln -s "$at/nowhere" "$test/update/source"
+  publish 5
+  run update --yes
+  is 0
+  [ ! -e "$at/nowhere" ] || die "it wrote where the link leads"
+  run stop
+  is 0
+}
+
+# Only git says that a clone is broken, and one that a signal ended says nothing.
+update_keeps_a_clone_that_nothing_says_is_broken() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  publish 3
+  local mark="$test/update/source/.git/the-same"
+  touch "$mark"
+  # The script calls git by its whole path.
+  cat >"$at/git" <<END
+#!/bin/bash
+case " \$* " in *" \$(cat "$at/orders/git-ends") "*) kill -TERM \$\$ ;; esac
+exec /usr/bin/git "\$@"
+END
+  chmod 755 "$at/git"
+  sed -i "s#/usr/bin/git #$at/git #" "$test/v/2/first-bot.sh"
+  grep -qF "$at/git " "$test/v/2/first-bot.sh" || die "the case is another one"
+  mv "$at/published" "$at/away"
+  local ended
+  for ended in none fsck; do
+    echo "$ended" >"$at/orders/git-ends"
+    run update --yes
+    is 1
+    [ -e "$mark" ] || die "ended: $ended: the clone was made again"
+  done
+  mv "$at/away" "$at/published"
+  emptied_objects
+  echo fetch >"$at/orders/git-ends"
+  run update --yes
+  is 1
+  [ -e "$mark" ] || die "ended: fetch: the clone was made again"
+  echo none >"$at/orders/git-ends"
+  run update --yes
+  is 0
+  [ ! -e "$mark" ] || die "the broken one was not made again"
+  run stop
+  is 0
+}
+
+# The power goes while a clone that is of no use is deleted: what is left of it is not where the clone is.
+update_killed_while_it_deletes_a_clone() {
+  talked
+  publish 2
+  own_git clone -q "$at/published" "$test/update/source"
+  : >"$test/update/source/.git/HEAD"
+  cat >"$at/path/rm" <<END
+#!/bin/bash
+for last; do :; done
+case "\$last" in
+  */update/source | */update/source.old) [ ! -e "\$last" ] || { touch "$at/orders/rm-began"; sleep 600; } ;;
+esac
+exec /usr/bin/rm "\$@"
+END
+  chmod 755 "$at/path/rm"
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$at/orders/rm-began"
+  all_gone
+  /usr/bin/rm "$at/path/rm"
+  [ ! -e "$test/update/source" ] || die "half a clone is where the clone is"
+  run start
+  is 0
+  run update --yes
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ ! -e "$test/update/source.old" ] || die "what was left of the clone is still there"
+  run stop
+  is 0
+}
+
+# Only the scripts are killed when the new version has the name, and T3 Code and the node service run on.
+update_first_stops_what_a_killed_one_left_running() {
+  talked
+  publish 2
+  hold=renamed
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  until_true test -e "$test/update/held"
+  hold=
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL $(naming "FOLDBOTS_TEST=$test")
+  rm "$test/update/held"
+  [ -n "$(pieces)" ] || die "nothing runs on, so this proves nothing"
+  run update --yes
+  is 0
+  hides "Going back"
+  says "It runs"
+  all_run
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The published history was written again. Neither `update` nor `setup` goes on from there, and what they say
+# to do works.
+update_and_setup_say_what_is_left_when_the_history_is_another() {
+  talked
+  own_git -C "$at/tree" checkout -q --orphan again
+  publish 2
+  run update --yes
+  is 1
+  says "loses every conversation"
+  hides "git pull"
+  run stop
+  is 0
+  own_git -C "$at/checkout" fetch -q
+  own_git -C "$at/checkout" reset -q --hard origin/main
+  run setup
+  is 1
+  [[ "$said" == *"first-bot.sh update"*"loses every conversation"* ]] || die "it does not say first what keeps the conversations"
+  # A new clone does not know the other history, so there is more that it could be.
+  own_git clone -q --no-local "$at/published" "$at/cloned"
+  script="$at/cloned/scripts/first-bot.sh"
+  run setup
+  is 1
+  says "cannot tell"
+  says "loses every conversation"
+  run clean --yes
+  is 0
+  run setup
+  is 0
+  run start
+  is 0
+  page_says '{"version":"2","said":[],"devices":[]}'
+  run stop
+  is 0
+}
+
+# The folder has a commit of the owner's own, from before the update.
+setup_over_a_commit_of_the_owner_says_what_keeps_the_conversations() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  run stop
+  is 0
+  echo mine >"$at/checkout/mine"
+  own_git -C "$at/checkout" add mine
+  own_git -C "$at/checkout" commit -q -m "the owner's"
+  own_git -C "$at/checkout" fetch -q
+  run setup
+  is 1
+  says "do not come one after the other"
+  [[ "$said" == *"first-bot.sh update"*"git pull --rebase"*"loses every conversation"* ]] || die "it does not say first what keeps the conversations"
+  # Each way that it says works.
+  run update --yes
+  is 0
+  says "You have the newest version"
+  own_git -C "$at/checkout" pull -q --rebase
+  run setup
+  is 0
+  run start
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The test is of a commit that only another clone has.
+setup_over_a_commit_of_another_clone_says_where_to_go_on() {
+  versions
+  local here="$script"
+  own_git clone -q "$at/published" "$at/other"
+  echo mine >"$at/other/mine"
+  own_git -C "$at/other" add mine
+  own_git -C "$at/other" commit -q -m "the owner's"
+  script="$at/other/scripts/first-bot.sh"
+  run setup
+  is 0
+  echo "a message of the owner" >"$test/v/1/central/said"
+  publish 2
+  script="$here"
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 1
+  says "cannot tell"
+  says "run setup from the folder that has it"
+  run update --yes
+  is 1
+  says "does not come after the one that runs"
+  script="$at/other/scripts/first-bot.sh"
+  run setup
+  is 0
+  run start
+  is 0
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
+# A version that was set up from a folder with no git: nobody knows what comes after it. An update goes on
+# from it, once it has an address.
+setup_over_a_version_of_no_git_says_what_works() {
+  versions
+  mv "$at/checkout/.git" "$at/away"
+  with_no_address() {
+    code=0
+    said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+    printf '$ setup (%s)\n%s\n' "$code" "$said"
+  }
+  with_no_address
+  is 0
+  echo "a message of the owner" >"$test/v/1/central/said"
+  # The same folder, which says no more than before, and then a folder that git knows.
+  with_no_address
+  is 1
+  says "address="
+  hides "git pull"
+  mv "$at/away" "$at/checkout/.git"
+  with_no_address
+  is 1
+  says "address="
+  [ "$(cd "$test/v" && echo *)" = 1 ] || die "a version was made"
+  publish 2
+  sed -i "s#^address=.*#address=$at/published#" "$test/update/from"
+  run setup
+  is 1
+  says "update"
+  hides "address="
+  run update --yes
+  is 0
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+}
+
+# git takes no path with a colon for the folder where it is to stop looking.
+setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
+  versions
+  own_git -C "$at" init -q
+  own_git -C "$at" remote add origin https://git.example/settings.git
+  mkdir "$at/with:colon"
+  mv "$at/checkout" "$at/with:colon/"
+  rm -rf "$at/with:colon/checkout/.git"
+  script="$at/with:colon/checkout/scripts/first-bot.sh"
+  code=0
+  said="$(as_owner FOLDBOTS_TEST_SOURCE= "$script" setup 2>&1 </dev/null)" || code=$?
+  is 0
+  [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
 # --- All of them, at once --------------------------------------------------------------------------

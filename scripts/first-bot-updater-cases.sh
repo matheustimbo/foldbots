@@ -848,6 +848,8 @@ updater_finds_the_version_when_current_is_lost() {
     # It looks at `current` every ten seconds.
     sleep 12
     runs "$one" || die "$how: the updater ended"
+    # It has no lock while it waits, so it only reads.
+    if [ "$how" = gone ]; then [ ! -e "$test/current" ]; else [ ! -s "$test/current" ]; fi || die "$how: the updater wrote \`current\` while it waited"
     looks $((number += 1))
     must_tell running 1
     must_tell offer "$(newest)"
@@ -961,6 +963,251 @@ updater_waits_for_no_fetch_of_a_killed_update() {
   until_true over
   wait "$one" || die "stop failed: $(cat "$at/stopped")"
   nothing_left || die "something still runs after stop"
+  kill "$silent"
+}
+
+# What is in the place of the clone leads to another repository of the owner's, by $1. Neither a look nor an
+# update changes anything there.
+asked_beside_a_repository() {
+  local beside="$at/beside" before
+  talked
+  own_git clone -q "$at/published" "$beside"
+  echo "changed, and in no commit" >"$beside/tag"
+  echo "in no commit" >"$beside/notes"
+  publish 2
+  "$1" "$test/update/source" "$beside"
+  before="$(whole "$beside")"
+  looks 1
+  [ "$before" = "$(whole "$beside")" ] || die "a look changed the other repository: $(diff <(echo "$before") <(whole "$beside"))"
+  must_tell look_failed ""
+  must_tell offer "$(newest)"
+  rm -rf "$test/update/source"
+  "$1" "$test/update/source" "$beside"
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  [ "$before" = "$(whole "$beside")" ] || die "the other repository changed: $(diff <(echo "$before") <(whole "$beside"))"
+  must_tell last_result updated
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+updater_with_a_link_for_a_clone_stays_out_of_the_other_repository() { asked_beside_a_repository is_a_link; }
+updater_with_a_link_for_git_stays_out_of_the_other_repository() { asked_beside_a_repository has_a_link_for_git; }
+updater_with_a_file_for_git_stays_out_of_the_other_repository() { asked_beside_a_repository has_a_file_for_git; }
+updater_with_a_shared_git_stays_out_of_the_other_repository() { asked_beside_a_repository shares_its_git; }
+updater_with_a_link_in_git_stays_out_of_the_other_repository() { asked_beside_a_repository has_a_link_in_git; }
+
+# The clone lost what is in it, and still says which commit it is at. No look and no update stays there.
+updater_gets_past_a_broken_clone() {
+  talked
+  publish 2
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  publish 3
+  emptied_objects
+  looks 3
+  must_tell look_failed ""
+  must_tell offer "$(newest)"
+  emptied_objects
+  asks 4 start "$(newest)"
+  answers 4 taken
+  rests
+  must_tell last_result updated
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+# Only git says that a clone is broken, and one that a signal ended says nothing.
+updater_keeps_a_clone_that_nothing_says_is_broken() {
+  talked
+  publish 2
+  looks 1
+  local mark="$test/update/source/.git/the-same" order=1 ended
+  touch "$mark"
+  # The script calls git by its whole path, and the updater has to read it anew.
+  printf '#!/bin/bash\ncase " $* " in *" $(cat "%s/orders/git-ends") "*) kill -TERM $$ ;; esac\nexec /usr/bin/git "$@"\n' "$at" >"$at/git"
+  chmod 755 "$at/git"
+  echo none >"$at/orders/git-ends"
+  run stop
+  is 0
+  sed -i "s#/usr/bin/git #$at/git #" "$test/v/1/first-bot.sh"
+  grep -qF "$at/git " "$test/v/1/first-bot.sh" || die "the case is another one"
+  run start
+  is 0
+  publish 3
+  mv "$at/published" "$at/away"
+  for ended in none fsck; do
+    echo "$ended" >"$at/orders/git-ends"
+    looks $((order += 1))
+    must_tell look_failed yes
+    [ -e "$mark" ] || die "ended: $ended: the clone was made again"
+  done
+  mv "$at/away" "$at/published"
+  emptied_objects
+  echo fetch >"$at/orders/git-ends"
+  looks $((order += 1))
+  must_tell look_failed yes
+  [ -e "$mark" ] || die "ended: fetch: the clone was made again"
+  echo none >"$at/orders/git-ends"
+  looks $((order += 1))
+  must_tell look_failed ""
+  must_tell offer "$(newest)"
+  [ ! -e "$mark" ] || die "the broken one was not made again"
+  run stop
+  is 0
+}
+
+# What brings the update is killed while it deletes a clone that is of no use.
+updater_killed_while_it_deletes_a_clone() {
+  talked
+  publish 2
+  looks 1
+  : >"$test/update/source/.git/HEAD"
+  cat >"$at/path/rm" <<END
+#!/bin/bash
+for last; do :; done
+case "\$last" in */update/source | */update/source.old) [ ! -e "\$last" ] || { touch "$at/orders/rm-began"; exec sleep 600; } ;; esac
+exec /usr/bin/rm "\$@"
+END
+  chmod 755 "$at/path/rm"
+  asks 2 start "$(newest)"
+  until_true test -e "$at/orders/rm-began"
+  /usr/bin/rm "$at/path/rm"
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL $(comm -23 <(naming "FOLDBOTS_UPDATER=$test" | sort) <(pid updater | sort)) 2>/dev/null || true
+  [ ! -e "$test/update/source" ] || die "half a clone is where the clone is"
+  rests
+  must_tell last_problem interrupted
+  asks 3 start "$(newest)"
+  answers 3 taken
+  rests
+  must_tell last_result updated
+  [ ! -e "$test/update/source.old" ] || die "what was left of the clone is still there"
+  run stop
+  is 0
+}
+
+# --- `current`, and who may write it ------------------------------------------------------------------
+
+# `status` and `link` are typed while the version changes, and `current` is lost just then. Were it written, the
+# old version would have the name while the new one starts.
+updater_changes_the_version_while_somebody_only_looks() {
+  talked
+  publish 2
+  looks 1
+  hold=renamed
+  run stop
+  is 0
+  run start
+  is 0
+  hold=
+  asks 2 start "$(newest)"
+  until_true test -e "$test/update/held"
+  run status
+  says "Version 2"
+  says "at work"
+  run link
+  is 1
+  [ "$(number)" = 2 ] || die "who only looks wrote that version $(number) runs"
+  rm "$test/current"
+  run status
+  says "does not say which version runs"
+  run link
+  is 1
+  # The updater looks at it every ten seconds.
+  sleep 12
+  [ ! -e "$test/current" ] || die "without the lock somebody wrote that version $(number) runs"
+  rm "$test/update/held"
+  rests
+  must_tell last_result updated
+  must_tell running 2
+  page_says "{\"version\":\"2\",$all_of_it"
+  run restart-server
+  is 0
+  [ "$(number)" = 2 ] || die "the version is $(number)"
+  run stop
+  is 0
+}
+
+# `back` to the version from before there were versions, typed while the updater waits.
+updater_waits_while_a_back_to_version_0_is_typed() {
+  local held
+  held_at_the_version_from_before
+  updater_runs || die "no updater runs, so this proves nothing"
+  asks 1 look
+  answers 1 busy
+  must_tell phase changing
+  must_tell run_at ""
+  sleep 12
+  [ ! -e "$test/current" ] || die "the updater wrote that version $(number) runs"
+  rm "$test/update/held"
+  wait "$held" || die "back failed: $(cat "$at/said")"
+  it_is_back
+  must_tell running 0
+  updater_runs || die "no updater runs"
+  looks 2
+  must_tell offer "$(newest)"
+  it_is_back
+  asks 3 start "$(newest)"
+  answers 3 taken
+  # The one that `back` started stays at the same step.
+  it_rests() { rm -f "$test/update/held"; tells phase idle; }
+  until_true it_rests
+  must_tell last_result updated
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+# The same, and what brings it back is killed. The updater ends it, with nobody at the computer.
+updater_ends_a_back_to_version_0_that_was_killed() {
+  local held
+  held_at_the_version_from_before
+  # shellcheck disable=SC2046 # PIDs, one per word.
+  kill -KILL "$held" $(of_update) 2>/dev/null || true
+  wait "$held" 2>/dev/null || true
+  # It goes past the step again.
+  it_rests() { rm -f "$test/update/held"; tells phase idle; }
+  until_true it_rests
+  it_is_back
+  all_run
+  must_tell running 0
+  must_tell last_result ""
+  updater_runs || die "no updater runs"
+  run stop
+  is 0
+}
+
+# Nobody knows which version runs, and a look is under way. `stop` needs no version, and says nothing false.
+updater_is_stopped_with_no_whole_version() {
+  talked
+  publish 2
+  looks 1
+  local silent
+  from_a_silent_server
+  sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
+  asks 2 look
+  until_true test -e "$at/silent.asked"
+  : >"$test/current"
+  mv "$test/v/1/version" "$at/away"
+  run stop
+  is 0
+  nothing_left || die "something still runs"
+  grep -qx "a message of the owner" "$test/v/1/central/said" || die "the version that ran is gone"
+  [ ! -s "$test/current" ] || die "stop wrote that version $(number) runs"
+  must_tell phase idle
+  must_tell running 1
+  must_tell offer "$(newest)"
+  mv "$at/away" "$test/v/1/version"
+  run start
+  is 0
+  page_says "{\"version\":\"1\",$all_of_it"
+  run stop
+  is 0
   kill "$silent"
 }
 

@@ -34,7 +34,7 @@ step() {
   # Once: whoever puts right what was killed here goes through the same steps.
   { [ "${FOLDBOTS_TEST_HOLD-}" = "$1" ] && [ ! -e "$updates/held" ]; } || return 0
   touch "$updates/held"
-  while [ -e "$updates/held" ]; do sleep 1; done
+  while [ -e "$updates/held" ]; do sleep 0.2; done
 }
 
 # --- What it knows of itself ------------------------------------------------------------------------
@@ -60,7 +60,7 @@ note_source() {
   mkdir -p "$updates"
   address="$(known address)" branch="$(known branch)"
   [ -n "$address" ] ||
-    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$(read_git "$root" config --get remote.origin.url || true)}")"
+    address="$(address_of "${FOLDBOTS_TEST_SOURCE:-$([ ! -e "$root/.git" ] || read_git "$root" config --get remote.origin.url || true)}")"
   write "$updates/from" <<END
 address=$address
 branch=${branch:-main}
@@ -100,6 +100,7 @@ show_version() {
     commit="$(fact commit)"
     say "Version $version: of $(dated "$commit")$([ -z "$(fact changed)" ] || say ", with changes that are in no commit")"
   fi
+  ! is_lost "$version" || say_lost "$version"
   # Whoever holds the lock wrote what it is.
   if locked && [[ "$(cat "$folder/lock")" = update\ * ]]; then
     say "An update$([[ "$(cat "$folder/lock")" != *\ app ]] || say " that was asked for in the app") is at work. The last step it ended: $(cat "$updates/step" 2>/dev/null || say none)"
@@ -248,16 +249,32 @@ in_source() {
     -c protocol.https.allow=always -c protocol.file.allow=always -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 "$@"
 }
 
-fetch() {
-  local address="$1" branch="$2"
-  # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
-  [ ! -d "$source/.git" ] || find "$source/.git" -name '*.lock' -type f -delete
-  if ! in_source rev-parse --git-dir >/dev/null 2>&1; then
-    drop_source
-    plain_git init -q -- "$source"
-  fi
-  in_source fetch -q --no-tags --no-write-fetch-head -- "$address" "+refs/heads/$branch:refs/remotes/new"
+# Whether what is in the place of the clone is a clone of this script's, and all of it is there. git makes no
+# link in a repository, and no file that sends it to another one. With one of these it would act on that other.
+is_our_clone() {
+  [ ! -L "$source" ] && [ -d "$source/.git" ] && [ ! -e "$source/.git/commondir" ] &&
+    [ -z "$(find "$source/.git" -type l -print -quit)" ] && in_source rev-parse --git-dir >/dev/null 2>&1
 }
+
+make_clone() { drop_source && plain_git init -q -- "$source"; }
+
+fetch() {
+  local code=0 broken=0
+  if is_our_clone; then
+    # A git that was killed leaves its locks, and none is at work: this script has the test's lock.
+    find "$source/.git" -name '*.lock' -type f -delete
+  else
+    make_clone || return 1
+  fi
+  fetch_once "$@" || code=$?
+  # One that a signal ended says nothing of the clone, and neither does an fsck.
+  if [ "$code" = 0 ] || [ "$code" -gt 128 ]; then return "$code"; fi
+  in_source fsck --no-progress --no-dangling || broken=$?
+  if [ "$broken" = 0 ] || [ "$broken" -gt 128 ]; then return "$code"; fi
+  echo "The clone in $source is broken. It is made again."
+  make_clone && fetch_once "$@"
+}
+fetch_once() { in_source fetch -q --no-tags --no-write-fetch-head -- "$1" "+refs/heads/$2:refs/remotes/new"; }
 
 # Ends an update that changed nothing. $1 is why, in a word of docs/update-files.md, and $2 in a sentence.
 nothing_changed() {
@@ -265,10 +282,11 @@ nothing_changed() {
   case "${state[phase]}" in fetching | building) update_ended failed "$1" ;; esac
   fail "$2 Nothing changed: everything goes on as it was."
 }
+
 # In one step, so that what a death in the middle leaves is not taken for a clone.
 drop_source() {
   rm -rf -- "${updates:?}/source.old"
-  [ ! -e "$source" ] || mv -T -- "$source" "$updates/source.old"
+  if [ -e "$source" ] || [ -L "$source" ]; then mv -T -- "$source" "$updates/source.old" || return 1; fi
   rm -rf -- "${updates:?}/source.old"
 }
 
@@ -331,7 +349,7 @@ look() {
   heed fetch "$address" "$branch" || {
     note_state phase=idle looked="$(stamp)" look_failed=yes || true
     last_lines look 5 >&2
-    nothing_changed networkLost "It could not be fetched from $address. git's own words are above."
+    nothing_changed networkLost "It could not be fetched from $address into $source. git's own words are above."
   }
   step fetched
   commit="$(in_source rev-parse -q --verify refs/remotes/new)"
@@ -340,7 +358,7 @@ look() {
   if [ "$running" = "$commit" ]; then
     commit=
   elif ! comes_after "$running" "$commit"; then
-    barred="The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on."
+    barred="The version at $address, of $date (${commit:0:7}), does not come after the one that runs, ${running:0:7}. Either this test was set up from work that is not there, or the history there was written again. If you do not know why, look before you go on. To go on with what is in this folder, when setup refuses it too: $ANEW"
     note_offer "$commit" historyChanged
     return
   elif ! in_source cat-file -e "$commit:scripts/first-bot-update.sh" 2>>"$log"; then
@@ -405,7 +423,7 @@ update() {
   update_begins || nothing_changed noRoom "$updates/state could not be written. Is the disk full?"
   : >"$folder/logs/update.log"
   bring
-  say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
+  say "Updated: version $new, of $date (${commit:0:7}). It started. Whether it still runs: $ME status. A page that is open connects by itself; load it again to get the new page."
   say "To go back to the one from before: $ME back"
 }
 
@@ -416,7 +434,7 @@ bring() {
   mkdir -p "$folder/v"
   heed check_out "$commit" || {
     # A clone that a power cut broke would fail for ever.
-    drop_source
+    drop_source || true
     nothing_changed cannotBuild "The files of the new version could not be written. Run it once more: $ME update. Why is in $log."
   }
   note_state phase=building || nothing_changed noRoom "$updates/state could not be written. Is the disk full?"
@@ -493,7 +511,7 @@ go_back() {
     # Its page's service may have listened, so what is in it is kept until the next update.
     set_current "$old" ||
       fail "$1 The version from before could not take its place again. Nothing runs now. Both are whole, with their conversations. When there is room: $ME start"
-    lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $folder/v/$new until the next update."
+    lost="no conversation from before the change was lost. What was said in the other one, if anything, is in $(folder_of "$new") until the next update."
   elif [ "$command" = update ]; then
     rm -rf --one-file-system -- "${folder:?}/v/${new:?}"
   fi

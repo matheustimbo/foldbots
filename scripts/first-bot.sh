@@ -165,23 +165,29 @@ need_set_up() {
 # no `current`.
 version='' here=''
 
-# With $1 this only reads: for whoever has not the lock, and could write over what another one writes.
+# The number of the version that runs. It only reads, and says nothing of a `current` that is lost: a command
+# without the lock can come in the middle of a change. Who has the lock writes it again, in `take_lock`.
 current() {
-  local now='' why="the one that ran last"
+  local now=''
   [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
   if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
   now="$(last_that_ran)"
   # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
   if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
-  [ -n "$now" ] || { now="$(highest)" why="the newest one, and none ran yet"; }
-  [ -n "$now" ] ||
+  [ -n "$now" ] || now="$(highest)"
+  if [ -z "$now" ]; then
+    # These two need no version, and then it is this script that acts.
+    case "$command" in stop | clean) say 0 && return ;; esac
     fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
-  if [ -z "${1-}" ]; then
-    say "$folder/current does not say which version runs. Version $now is taken: $why." >&2
-    set_current "$now" || true
   fi
   say "$now"
 }
+
+# Whether `current` does not name version $1, which was taken for the one that runs.
+is_lost() {
+  if [ -e "$folder/current" ]; then [ "$(cat -- "$folder/current")" != "$1" ]; else [ "$1" != 0 ]; fi
+}
+say_lost() { say "$folder/current does not say which version runs. Version $1 is taken: the one that ran last, or the newest one when none did."; }
 
 # The version that ran last, by when its start ended well. Nothing, when none did.
 last_that_ran() {
@@ -224,9 +230,8 @@ use_version() {
 set_current() {
   [ "$(cat -- "$folder/current" 2>/dev/null || echo 0)" != "$1" ] || return 0
   if [ "$1" = 0 ]; then
-    # First, since with no `current` the one that ran last is taken, and that is another one until this starts.
-    touch -- "$folder/ran" || true
-    rm -f -- "$folder/current"
+    # With no `current`, what ran last tells, and until version 0 has started that is another one.
+    { touch -- "$folder/ran" && sync -- "$folder/ran" && rm -f -- "$folder/current"; } || return 1
   else
     { printf '%s\n' "$1" >"$folder/current.new" && sync -- "$folder/current.new" &&
       mv -fT -- "$folder/current.new" "$folder/current"; } || {
@@ -267,13 +272,14 @@ copy_data() {
   sync -- "$to"
 }
 
-# Deletes what a setup or an update that did not end left of a version. A newer one that is whole and never got
-# the data is of these too: there is nothing in it that anybody said.
+# Deletes what a setup or an update that did not end left of a version. That one never got the data, so there is
+# nothing in it that anybody said. The one in use, and one with data, stay even when they do not look whole.
 drop_halves() {
   local at number
   for at in "$folder"/v/*; do
     number="${at##*/}"
-    if is_whole "$number" && { [ "$number" -le "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; }; then continue; fi
+    if [ "$number" = "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; then continue; fi
+    if is_whole "$number" && [ "$number" -lt "$version" ]; then continue; fi
     rm -rf --one-file-system -- "${at:?}"
   done
 }
@@ -340,7 +346,7 @@ wait_for_lock() {
 }
 
 take_lock() {
-  local what='' who='' whose='' patience
+  local what='' who='' whose='' patience now
   while :; do
     need_folder
     exec 9>>"$folder/lock"
@@ -370,6 +376,10 @@ take_lock() {
   say "$command $BASHPID $for_app" >"$folder/lock"
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
   end_all "$BUILD"
+  # These two act on all that has the test's mark, whatever version it is of, and even on a disk that is full.
+  case "$command" in stop | clean) return ;; esac
+  now="$(current)" || exit 1
+  ! is_lost "$now" || { say_lost "$now" && set_current "$now"; } || exit 1
 }
 
 # Whether the command that wrote that it has the lock still does. If not, what it began may.
@@ -1017,26 +1027,39 @@ END
   sync -- "$here/version" "$here" "$folder/v"
 }
 
+# What is left when nothing goes on from the version in use.
+ANEW="$ME clean, and then $ME setup. That loses every conversation of this test, and the bot's folder: copy what you want to keep."
+
 # Refuses a setup that would put older programs over newer conversations: after an `update`, a checkout that
 # nobody touched is older than what runs. Version 0 is from before this script was.
 refuse_older() {
-  local running mine='' what
+  local running mine='' what way last by_itself="let the test get the newest one by itself: $ME update"
   [ "$version" != 0 ] || return 0
   running="$(fact commit)"
   [ ! -e "$root/.git" ] || mine="$(read_git "$root" rev-parse -q --verify HEAD 2>/dev/null || true)"
   if [ -n "$running" ] && [ "$running" = "$mine" ]; then return; fi
+  [ -n "$(known address)" ] ||
+    by_itself="write an address that begins with https:// after \"address=\" in $updates/from, and let the test get the newest one from there: $ME update"
+  last="When none of this works, the history was written again, or version $version is of a commit that was never published. For such a commit, run setup from the folder that has it. Else this is left: $ANEW"
   if [ -z "$running" ]; then
     what="This script cannot tell whether what is in $root comes after version $version, the one in use: that was set up from a folder with no git, and nobody wrote down what it is of."
+    way="No setup can follow that one, but an update can. So $by_itself"
   elif [ -z "$mine" ]; then
     what="This script cannot tell whether what is in $root comes after version $version, the one in use, of $(dated "$running"): there is no git repository there that says what it is of."
+    way="Run setup from a folder that git cloned, with the newest in it. Or $by_itself"
   elif ! read_git "$root" cat-file -e "$running^{commit}" 2>/dev/null; then
     what="This script cannot tell whether what is in $root (${mine:0:7}) comes after version $version, the one in use, of $(dated "$running"): the git repository there does not know that one."
-  elif ! read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
-    what="What is in $root (${mine:0:7}) does not come after version $version, the one in use, of $(dated "$running")."
-  else
+    way="Get the newest there, with: git pull. Then run setup again. Or $by_itself. $last"
+  elif read_git "$root" merge-base --is-ancestor "$running" "$mine"; then
     return 0
+  elif read_git "$root" merge-base --is-ancestor "$mine" "$running"; then
+    what="What is in $root (${mine:0:7}) is older than version $version, the one in use, of $(dated "$running")."
+    way="Get the newest there, with: git pull. Then run setup again. Or $by_itself"
+  else
+    what="What is in $root (${mine:0:7}) and version $version, the one in use, of $(dated "$running"), do not come one after the other. Either the history was written again, or one of the two was never published."
+    way="To keep every conversation, $by_itself. With commits of your own in that folder, this writes them again, after the newest ones: git pull --rebase. Then run setup again. $last"
   fi
-  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. Get the newest in that folder, with: git pull. Then run setup again. Or let the test get it by itself: $ME update"
+  fail "$what A setup from there could put older programs over newer conversations, so it was refused. Nothing was changed. $way"
 }
 
 write_answers() {

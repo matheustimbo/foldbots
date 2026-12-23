@@ -18,7 +18,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { CLIENT_KEY_PREFIX, CONTRACT_VERSION, ChannelId, CommandId, GIVE_UP_AFTER_MS, PING_AFTER_MS, SUBPROTOCOL, decodeServiceFrame, encodeCommandEnvelope } from "@foldbots/client-contract";
 import { chromium } from "playwright-core";
 import { geometry } from "../../../packages/foldies/src/geometry.ts";
-import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
+import { BUSY_FIRST_MS, BUSY_TRIES, RECONNECT_MAX_MS } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
@@ -38,6 +38,8 @@ const WITHIN = 20_000;
 const SLACK = 5_000;
 /** The longest the app itself waits, over all its tries, before it says a service is busy. */
 const BUSY_WAITS = BUSY_FIRST_MS * (2 ** (BUSY_TRIES - 1) - 1);
+/** For a page to be back after its connection broke. The app waits longer after each try, and a slow flow leaves it many. */
+const BACK_WITHIN = RECONNECT_MAX_MS + WITHIN;
 
 /** What `promise` gives, or a failure that says what never came. */
 const within = (promise, never) => Promise.race([promise, wait(WITHIN, null, { ref: false }).then(() => assert.fail(`${never} in ${WITHIN / 1000} s`))]);
@@ -70,13 +72,44 @@ async function serveApp(address) {
   return port;
 }
 
+/** Reads what a browser sends on one connection: gives each command as its last byte comes by. */
+function commandReader() {
+  let held = Buffer.alloc(0);
+  let socket = null; // whether the connection is a WebSocket, once its first request is whole
+  return (bytes) => {
+    const commands = [];
+    if (socket === false) return commands;
+    held = Buffer.concat([held, bytes]);
+    if (socket === null) {
+      const end = held.indexOf("\r\n\r\n");
+      if (end < 0) return commands;
+      socket = /^upgrade: *websocket\r?$/im.test(held.toString("latin1", 0, end));
+      held = held.subarray(end + 4);
+    }
+    // A frame of a browser: two bytes, the rest of a length over 125, four bytes of mask, the text (RFC 6455, 5.2).
+    while (socket && held.length >= 2) {
+      const short = held[1] & 0x7f;
+      const mask = { 126: 4, 127: 10 }[short] ?? 2;
+      if (held.length < mask + 4) break;
+      const length = short === 126 ? held.readUInt16BE(2) : short === 127 ? Number(held.readBigUInt64BE(2)) : short;
+      const from = mask + 4;
+      if (held.length < from + length) break;
+      const text = held.subarray(from, from + length).map((byte, i) => byte ^ held[mask + (i % 4)]);
+      if ((held[0] & 0x0f) === 1) commands.push(JSON.parse(text.toString()));
+      held = held.subarray(from + length);
+    }
+    return commands;
+  };
+}
+
 /**
  * The network between a page and its service: it carries bytes as they are, and can fail. What goes
- * the way that `loses` names ("toPage" or "toService") never arrives, and `lost` counts it.
+ * the way that `loses` names ("toPage" or "toService") never arrives.
  */
 async function layWire() {
   const pairs = new Set();
-  const wire = { to: 0, loses: null, lost: 0, down: false, taken: 0, mayFail: false };
+  const wire = { to: 0, loses: null, down: false, taken: 0, mayFail: false };
+  let breaking = null;
   const server = createTcpServer((page) => {
     wire.taken++;
     if (wire.down) return page.destroy();
@@ -85,15 +118,42 @@ async function layWire() {
     pairs.add(pair);
     // What one side sent before it left still arrives: the service closes after a file.
     for (const [socket, other] of [pair, [service, page]]) socket.on("error", () => {}).on("close", () => (pairs.delete(pair), other.end()));
-    const carry = (way, to) => (bytes) => (wire.loses === way ? wire.lost++ : to.write(bytes));
-    page.on("data", carry("toService", service));
-    service.on("data", carry("toPage", page));
+    const read = commandReader();
+    let unheard = null; // the command whose answer the page is not to hear, and what came since
+    const breaks = (done, commandId) => {
+      for (const socket of pair) socket.destroy();
+      done(commandId);
+    };
+    page.on("data", (bytes) => {
+      const hit = read(bytes).find(({ command }) => command.type === breaking?.type);
+      if (hit !== undefined) {
+        const { way, done } = breaking;
+        breaking = null;
+        if (way === "toService") return breaks(done, hit.commandId);
+        unheard = { done, commandId: hit.commandId, said: "" };
+      }
+      if (wire.loses !== "toService") service.write(bytes);
+    });
+    service.on("data", (bytes) => {
+      if (unheard === null) return wire.loses === "toPage" || page.write(bytes);
+      unheard.said += bytes.toString("latin1");
+      if (unheard.said.includes(unheard.commandId)) breaks(unheard.done, unheard.commandId);
+    });
   });
   wire.port = await listen(server);
   /** Cuts every connection, with no close frame. */
   wire.drop = () => {
     for (const pair of pairs) for (const socket of pair) socket.destroy();
   };
+  /**
+   * The page's next command of this `type` breaks the connection it goes on: before it arrives ("toService"), or once
+   * the service answered and before the page hears of it ("toPage"). Gives the id of the command, once it broke.
+   *
+   * No clock has a part in it. With `loses`, the line is silent from before the owner's presses until `drop`. A loaded
+   * machine takes longer over those than the app waits on a silent line (`PING_AFTER_MS` + `GIVE_UP_AFTER_MS`): it
+   * gives the line up, as it should, and then asks nothing, or `drop` finds it making another.
+   */
+  wire.breaksAt = (way, type) => new Promise((done) => (breaking = { way, type, done }));
   /** Cuts every connection and takes no other until `mend`. */
   wire.cut = () => {
     wire.down = wire.mayFail = true;
@@ -1708,24 +1768,23 @@ const flows = {
     await toDevices(page);
     const inside = async () => (await client.state()).devices.map((d) => d.name).filter((name) => name !== SECOND && name !== "Chrome no Linux").sort();
     const failed = page.getByText("Nada foi removido. O computador do FoldBots não respondeu.");
+    const live = () => until(async () => assert.equal((await shown(page)).banner, null), BACK_WITHIN);
 
     // The command never arrives.
-    wire.loses = "toService";
+    const lost = wire.breaksAt("toService", "removeDevice");
     await removes(page, "Notebook da sala");
-    wire.mend();
-    wire.drop();
-    await failed.waitFor();
+    await within(lost, "the first removal never went");
+    await failed.waitFor({ timeout: BACK_WITHIN });
     assert.deepEqual(await inside(), ["Notebook da sala", "Tablet"]);
 
     // It arrives, and the answer does not.
-    wire.loses = "toPage";
+    const unheard = wire.breaksAt("toPage", "removeDevice");
     await removes(page, "Tablet");
-    await until(async () => assert.deepEqual(await inside(), ["Notebook da sala"]));
-    assert.equal(await rowNamed(page, "Tablet").count(), 1, "the page does not know yet");
-    wire.mend();
-    wire.drop();
-    await until(async () => assert.equal(await rowNamed(page, "Tablet").count(), 0));
-    await until(async () => assert.equal((await shown(page)).banner, null));
+    const commandId = await within(unheard, "the second removal was never answered");
+    assert.deepEqual(await inside(), ["Notebook da sala"]);
+    await until(async () => assert.equal(await rowNamed(page, "Tablet").count(), 0), BACK_WITHIN);
+    await live();
+    assert.ok(!(await framesOf(page)).received.some((frame) => frame.commandId === commandId), "the page was told the answer, or asked again");
 
     // With no connection it fails at once, and does not wait to be done.
     wire.cut();
@@ -1734,7 +1793,7 @@ const flows = {
     assert.equal(sent, 2, "each was asked once");
     await removes(page, "Notebook da sala", async () => assert.equal(await failed.count(), 1));
     wire.mend();
-    await until(async () => assert.equal((await shown(page)).banner, null));
+    await live();
     await wait(1500); // longer than a page that is back takes to send what waited
     assert.deepEqual([(await sentBy(page, "removeDevice")).length, await inside()], [sent, ["Notebook da sala"]]);
 
@@ -1749,21 +1808,16 @@ const flows = {
     await toDevices(page);
     const add = page.getByRole("button", { name: "Adicionar aparelho", exact: true });
     const cancel = page.getByRole("button", { name: "Cancelar o link", exact: true });
-    const live = () => until(async () => assert.equal((await shown(page)).banner, null));
+    const live = () => until(async () => assert.equal((await shown(page)).banner, null), BACK_WITHIN);
     const asked = (type, n) => async () => assert.equal((await sentBy(page, type)).length, n);
     const status = async (url) => (await service.asksToEnter(codeIn(url), "Alguém")).status;
-    /** The connection drops once the service answered, and the page hears nothing of it. */
-    const answerLost = () => until(async () => assert.ok(wire.lost > 0));
 
     // The question never arrives, and then the answer does not: each says that there is no link, and the way on.
     for (const [i, way] of ["toService", "toPage"].entries()) {
-      wire.lost = 0;
-      wire.loses = way;
+      const broke = wire.breaksAt(way, "makeDeviceLink");
       await (i === 0 ? add : page.getByRole("button", { name: "Tentar de novo", exact: true })).click();
       await until(asked("makeDeviceLink", i + 1));
-      await answerLost();
-      wire.mend();
-      wire.drop();
+      await within(broke, "the question for a link never went as far as it should");
       await saysOnCard(page, "Sem contato", "Não deu para fazer o link.");
       await live();
     }
@@ -1772,16 +1826,15 @@ const flows = {
 
     // The same link is on screen after a drop, and can still be cancelled.
     wire.drop();
-    await until(async () => assert.equal((await welcomes(page)).length, 4));
+    await until(async () => assert.equal((await welcomes(page)).length, 4), BACK_WITHIN);
     await live();
     assert.ok((await linkOn(page)) === url, "another link");
 
     // The cancelling never arrives: the link is good, and the screen says so.
-    wire.loses = "toService";
+    const lost = wire.breaksAt("toService", "endDeviceLink");
     await when(page, cancel, asked("endDeviceLink", 1));
-    wire.mend();
-    wire.drop();
-    await saysOnCard(page, "Link para um aparelho", "O link não foi cancelado. O computador do FoldBots não respondeu.");
+    await within(lost, "the cancelling never went");
+    await saysOnCard(page, "Link para um aparelho", "O link não foi cancelado. O computador do FoldBots não respondeu.", BACK_WITHIN);
     await live();
     assert.equal(await status(url), 200);
     await saysOnCard(page, "Link usado", "Alguém entrou.");
@@ -1789,13 +1842,10 @@ const flows = {
 
     // It arrives, and the answer does not: no one gets in, and the screen does not show it as good.
     const other = await makeLink(page);
-    wire.lost = 0;
-    wire.loses = "toPage";
+    const unheard = wire.breaksAt("toPage", "endDeviceLink");
     await when(page, cancel, asked("endDeviceLink", 2));
-    await answerLost();
-    wire.mend();
-    wire.drop();
-    await saysOnCard(page, "Link encerrado", "Este link não vale mais.");
+    await within(unheard, "the cancelling was never answered");
+    await saysOnCard(page, "Link encerrado", "Este link não vale mais.", BACK_WITHIN);
     assert.equal(await status(other), 410);
 
     // Someone got in while the page was away.
@@ -1806,7 +1856,7 @@ const flows = {
     const guest = await service.enters(codeIn(last), "Notebook da sala");
     assert.ok(guest);
     wire.mend();
-    await saysOnCard(page, "Link encerrado", "Se um aparelho entrou com ele, está na lista.");
+    await saysOnCard(page, "Link encerrado", "Se um aparelho entrou com ele, está na lista.", BACK_WITHIN);
     await page.getByRole("button", { name: "Ver os aparelhos", exact: true }).click();
     await until(async () => assert.match(await rowOf(page, "Notebook da sala"), /Por Chrome no Linux, hoje/));
     assert.equal((await service.devices()).length, 3);

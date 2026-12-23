@@ -22,7 +22,8 @@ use serde_json::Value;
 use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId, ThreadId};
 use crate::model::{Message, open_enum};
 use crate::requests::{
-    FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch, RequestWatchError,
+    EndedRequest, FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch,
+    RequestWatchError,
 };
 
 open_enum!(
@@ -224,6 +225,18 @@ pub struct TurnStreamItem {
     snapshot: bool,
     news: Vec<News>,
     requests: RequestStreamItem,
+}
+
+impl TurnStreamItem {
+    /// The requests this item tells as ended. A new watch says nothing of those in a snapshot.
+    pub(crate) fn ended_requests(&self) -> impl Iterator<Item = EndedRequest> {
+        self.requests.ended()
+    }
+
+    /// The turns of the requests this item tells of, ended ones too.
+    pub(crate) fn asked_in(&self) -> impl Iterator<Item = (&RuntimeRequestId, &RunId)> {
+        self.requests.asked_in()
+    }
 }
 
 /// What a stream item says, but for its requests.
