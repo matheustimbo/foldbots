@@ -157,11 +157,18 @@ impl Hand {
     }
 }
 
+struct Frozen {
+    at: Step,
+    /// A unit of work began since the test asked for this. The core answers a client before it passes the
+    /// last step, so the step of a unit whose answer the test has may still be to come, and is not meant.
+    begun: bool,
+}
+
 /// Holds the core's thread at one step of its next unit of work, the start of it unless the test says
 /// another, so what a test queues meanwhile waits together.
 #[derive(Default)]
 pub struct Gate {
-    frozen: Mutex<Option<Step>>,
+    frozen: Mutex<Option<Frozen>>,
     changed: Condvar,
     /// The core stands at the gate.
     holds: AtomicBool,
@@ -173,7 +180,10 @@ impl Gate {
     }
 
     pub fn freeze_at(&self, step: Step) {
-        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = Some(step);
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = Some(Frozen {
+            at: step,
+            begun: false,
+        });
     }
 
     pub fn thaw(&self) {
@@ -193,7 +203,11 @@ impl Gate {
 
     fn pass(&self, step: Step) {
         let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
-        while *frozen == Some(step) {
+        while let Some(Frozen { at, begun }) = frozen.as_mut() {
+            *begun |= step == Step::Begun;
+            if !(*begun && *at == step) {
+                break;
+            }
             self.holds.store(true, Ordering::SeqCst);
             frozen = self.changed.wait(frozen).unwrap_or_else(|e| panic!("{e}"));
         }
