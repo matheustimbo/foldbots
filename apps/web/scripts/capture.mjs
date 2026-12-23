@@ -462,7 +462,7 @@ const walks = [
   { name: "design-pasta-dentro", reaches: ["Voltar", "text-line", "cartazes", "Criar uma pasta aqui"] },
   { name: "design-av-nao", reaches: ["Voltar", "Remover o aparelho", "Ler o que foi pedido", "Já resolvi, tirar o aviso"] },
   { name: "update-oferta-confirma", reaches: ["Atualização", "Confirmar: atualizar", "Cancelar"] },
-  { name: "update-pronto-texto", reaches: ["Copiar o texto", "Recarregar", "Mensagem para"] },
+  { name: "update-pronto-texto", reaches: ["Copiar o texto", "Recarregar", "Enviar mensagem"] },
 ];
 
 /** Every step of the keyboard shows where it is, in each theme. */

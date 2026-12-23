@@ -245,7 +245,6 @@ function ViewCard({ view, says, state, running, offered, scroller, onLook, onGoO
     case "underWay":
       return (
         <Card sign={dots} head={words.going.head} says={says}>
-          <p>{words.going.comesBack}</p>
           <Began state={state} />
         </Card>
       );

@@ -17,31 +17,40 @@ const TEXT = "Pode fechar as três issues repetidas de ontem?";
 
 const card = (page, title) => page.getByRole("heading", { level: 2, name: title }).waitFor();
 const press = (page, name) => page.getByRole("button", { name, exact: typeof name === "string" }).click();
+/** Presses until it counts: on a busy machine the button is on screen later than its time says, and a press too soon does nothing. */
+const pressUntilDone = async (page, name, wait) => {
+  const button = page.getByRole("button", { name, exact: true });
+  for (let tries = 0; tries < 6 && (await button.count()) > 0; tries++) {
+    await page.waitForTimeout(wait);
+    await button.click({ timeout: 2000 }).catch(() => {}); // it went meanwhile
+    await page.waitForTimeout(150);
+  }
+};
 const updater = (page, does) => page.evaluate((what) => void window.mock.service.updater[what](), does);
 const toast = (page, text) => page.locator(".toast", { hasText: text }).waitFor();
 const field = (page) => page.locator(".composer input");
 /** So many bots work, and so many wait for an answer. */
-const bots = (page, working, waiting = 0) =>
-  page.evaluate(
+const bots = async (page, working, waiting = 0) => {
+  await page.evaluate(
     ([working, waiting]) => {
       const { service } = window.mock;
       service.bots.forEach((bot, i) => service.emit({ type: "botChanged", bot: { ...bot, activity: i < working ? "working" : i < working + waiting ? "asking" : "idle" } }));
     },
     [working, waiting],
   );
+  // The count moves the button, and a button that moves takes its question back.
+  await page.locator(".at-work", { hasText: working === 0 ? "Nenhum bot" : `${working} bot` }).waitFor();
+  await page.waitForTimeout(250);
+};
 const arm = async (page) => {
   await press(page, "Atualizar");
   await page.locator("[data-asks]").waitFor();
 };
 const confirm = async (page) => {
   await arm(page);
-  await page.waitForTimeout(ARMED);
-  await press(page, "Confirmar: atualizar");
+  await pressUntilDone(page, "Confirmar: atualizar", ARMED);
 };
-const leave = async (page) => {
-  await page.waitForTimeout(ARMED);
-  await press(page, "Cancelar a atualização");
-};
+const leave = (page) => pressUntilDone(page, "Cancelar a atualização", ARMED);
 const newer = (page) =>
   page.evaluate(() => {
     const { updater } = window.mock.service;
@@ -128,7 +137,11 @@ export const updating = [
   }),
   state("cancelar-tarde", "building", "Montando a versão nova.", async (page) => {
     await page.evaluate(() => window.mock.service.refuseNext("updateChanging", "leaveUpdate"));
-    await leave(page);
+    // The button stays after the refusal: one press that counts, and no other.
+    for (let tries = 0; tries < 6 && (await page.evaluate(() => window.mock.service.received("leaveUpdate").length)) === 0; tries++) {
+      await page.waitForTimeout(ARMED);
+      await press(page, "Cancelar a atualização");
+    }
     await toast(page, "Não deu tempo de cancelar.");
     await updater(page, "change");
     await card(page, "Trocando de versão.");
@@ -176,11 +189,11 @@ export const updating = [
   state("computador", "computer", "Esta atualização precisa ser feita no computador."),
   over("aviso", "notice", "", (page) => page.locator(".strip").waitFor()),
   over("aviso-conversa", "notice", CORAL, (page) => page.locator(".strip").waitFor()),
-  over("aviso-longo", "noticeLong", "", (page) => page.locator(".strip").waitFor()),
+  // On a short list: with 200% zoom the names at the end of a group of the busy one are cut, notice or not.
+  { ...over("aviso-longo", "noticeLong", "", (page) => page.locator(".strip").waitFor()), query: "scenario=ordinary&update=noticeLong" },
   over("aviso-nao", "notice", "", async (page) => {
     await page.locator(".strip").waitFor();
-    await page.waitForTimeout(SEEN);
-    await press(page, "Não fui eu");
+    await pressUntilDone(page, "Não fui eu", SEEN);
     await page.locator(".devices").waitFor();
   }),
   state("outro-montando", "otherBuilding", "Montando a versão nova."),
@@ -243,8 +256,7 @@ export async function wholeUpdates(newPage, base) {
         await page.getByRole("button", { name: "Atualizar", exact: true }).dblclick();
         await page.waitForTimeout(300);
         add(at("a double tap does not begin it"), await page.evaluate(() => window.mock.service.received("startUpdate").length), 0);
-        await page.waitForTimeout(ARMED);
-        await press(page, "Confirmar: atualizar");
+        await pressUntilDone(page, "Confirmar: atualizar", ARMED);
         for (const title of ["Baixando a versão nova.", "Montando a versão nova.", "Trocando de versão."]) await reaches(at(title), card(page, title));
         await reaches(at("the page comes back and says it"), card(page, "O FoldBots está na versão de 28 de dezembro."));
         await loadsAre(at("it loaded itself once"), opened, 2);

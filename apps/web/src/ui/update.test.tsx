@@ -249,7 +249,7 @@ describe("the page", () => {
     ["building", "AtualizandoPasso 2 de 3", "Montando a versão nova.", ["Cancelar a atualização"], "Tudo continua funcionando, e você pode sair daqui."],
     ["changing", "AtualizandoPasso 3 de 3", "Trocando de versão.", [], "O FoldBots volta sozinho em alguns minutos. Você não precisa fazer nada."],
     ["late", "AtualizandoPasso 3 de 3", "Está demorando mais que o normal.", ["Copiar"], "scripts/first-bot.sh status"],
-    ["unknownPhase", "Atualizando", "O FoldBots está sendo atualizado.", [], ""],
+    ["unknownPhase", "Atualizando", "O FoldBots está sendo atualizado.", [], "O FoldBots está sendo atualizado.Começou às 14:20."],
     ["failedNoRoom", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "Faltou espaço no computador.Apague nele o que você não usa mais e tente de novo."],
     ["failedNetworkLost", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "A internet do computador caiu no meio.Quando ela voltar, tente de novo."],
     ["failedCannotBuild", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "A versão nova não pôde ser montada.Tente mais uma vez. Se falhar de novo, espere a próxima versão."],
@@ -373,6 +373,14 @@ describe("the second press", () => {
     expect(buttons()).toEqual(["Atualizar"]);
     expect(says()).toContain("Uma mudança de agora.");
     expect(toast()).toBe("Chegou uma versão ainda mais nova. Veja o que muda.");
+  });
+
+  it("that the service refuses says so also when no other version came", async () => {
+    const { service } = await open("offer");
+    service.refuseNext("offerGone", "startUpdate");
+    await start();
+    expect(toast()).toBe("Esta versão não está mais disponível.");
+    expect(buttons()).toEqual(["Atualizar"]);
   });
 
   it("that got no answer from the computer says so on the card, until the next one", async () => {
@@ -668,6 +676,18 @@ describe("the service back on another version", () => {
     await looksPass();
     expect(opened.service.received("postMessage").map((c) => c.text)).toContain("Quase pronto");
     expect(reloaded).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits while a message that the service refused is still there to send again", async () => {
+    const opened = await open("building", { at: talk(CORAL) });
+    type(field(), "Quase pronto");
+    await change(opened);
+    opened.service.refuseNext("invalid", "postMessage");
+    send(field());
+    await looksPass();
+    expect(document.body.textContent).toContain("Não enviada.");
+    expect(reloaded).not.toHaveBeenCalled();
+    expect(bandSays()).toBe("O FoldBots foi atualizado");
   });
 
   it("does not take the page from who erased one text to write another", async () => {
