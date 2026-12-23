@@ -483,7 +483,8 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return { ...next, endedPages: withEntry(state.endedPages, command.channelId, { requests, hasOlder: false, stale: false }) };
     }
     case "hello":
-      return refusal === "unsupportedVersion" ? { ...next, status: "outdated" } : next;
+      // The service is back, so a change of version is over. What it says of updates from now on, this page cannot know.
+      return refusal === "unsupportedVersion" ? { ...next, status: "outdated", update: { ...state.update, now: null, late: false } } : next;
     case "ping":
     case "readState":
     case "markRead":

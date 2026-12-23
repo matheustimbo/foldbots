@@ -662,6 +662,18 @@ describe("while the version changes", () => {
     expect([...said]).toEqual(["Trocando de versão | "]);
   });
 
+  it.each(["#/", PAGE])("is over when the service that is back no longer serves this page, which asks to be loaded again: %s", async (at) => {
+    const { service, updater } = await open("building", { at });
+    act(() => updater.change());
+    await pass();
+    service.refuseNext("unsupportedVersion", "hello");
+    act(() => updater.comeBack("updated"));
+    await reconnect();
+    await pass(CHANGE_LATE_MS);
+    expect(document.querySelector(".connection-banner")?.textContent).toContain("Esta versão do FoldBots ficou antiga para o serviço.");
+    expect(document.body.textContent).not.toMatch(/Trocando de versão|Está demorando/);
+  });
+
   it("a connection that was lost before the service said so is a lost connection", async () => {
     const { service } = await open("building", { at: "#/" });
     service.refuseConnections(true);
