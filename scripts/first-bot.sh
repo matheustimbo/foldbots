@@ -3,7 +3,7 @@
 # the central service in one test folder, starts and stops them, and deletes them.
 # docs/first-bot.md is the page the owner follows. scripts/first-bot-check.sh tests this script with
 # stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path. scripts/first-bot-update.sh is the
-# rest of it: `update`. Each version has a copy of both files.
+# rest of it: `update` and `back`. Each version has a copy of both files.
 #
 # What it holds to:
 # - Everything it writes is in the test folder, mode 0700, and in this repository's build folders.
@@ -36,6 +36,7 @@ usage: scripts/first-bot.sh COMMAND
   link             print another link
   restart-server   restart the service the page talks to, and nothing else
   update           get a newer version, prepare it while everything runs, and change to it
+  back             go back to the version from before the last update
   status           what runs, and the last lines of each log
   stop             stop everything, and look that nothing is left
   clean            stop, show what is in the test folder, ask, and delete it
@@ -46,7 +47,7 @@ Each answer of setup may come as a flag or a variable, and then it is not asked:
   --model MODEL      FOLDBOTS_TEST_MODEL     claude-opus-5-6 or claude-sonnet-5-6
   --login FOLDER     FOLDBOTS_TEST_LOGIN     where Claude Code keeps its login (~/.claude)
   --claude FILE      FOLDBOTS_TEST_CLAUDE    the Claude Code program (the one on PATH)
-  --yes              setup: take every default. update and clean: do not ask
+  --yes              setup: take every default. update, back and clean: do not ask
 
   FOLDBOTS_TEST               the test folder (~/foldbots-test)
   FOLDBOTS_TEST_PAGE_PORT     the page's port (5180)
@@ -1245,7 +1246,7 @@ source "$(dirname -- "$self")/first-bot-update.sh"
 
 case "$command" in
   link | status) hand_over ;;
-  start | stop | restart-server | update | clean) in_turn ;;
+  start | stop | restart-server | update | back | clean) in_turn ;;
 esac
 case "$command" in
   setup) setup ;;
@@ -1253,6 +1254,7 @@ case "$command" in
   link) need_server && make_link && print_link ;;
   restart-server) restart_server ;;
   update) update ;;
+  back) back ;;
   status) status ;;
   stop) stop ;;
   clean) clean ;;

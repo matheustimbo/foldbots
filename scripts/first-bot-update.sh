@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154 # What scripts/first-bot.sh sets before it sources this.
-# The part of scripts/first-bot.sh that changes the version: `update`.
+# The part of scripts/first-bot.sh that changes the version: `update` and `back`.
 #
 # An update has two halves. While it prepares, everything runs and nothing that runs is touched: it fetches
 # into a clone of its own, builds there, and puts the new version beside the one that runs. Then it changes:
@@ -336,6 +336,7 @@ update() {
   step made
   change
   say "Updated: version $new, of $date (${commit:0:7}), runs. A page that is open connects by itself; load it again to get the new page."
+  say "To go back to the one from before: $ME back"
 }
 
 check_out() {
@@ -398,4 +399,48 @@ go_back() {
   heed of_version "$(script_of "$old")" version-start "$old" ||
     fail "$1 The version that ran before did not start again either. It is whole, with every conversation. Why is in $folder/logs/update.log. When it is cured: $ME start"
   fail "$1 So the version from before runs again, and no conversation was lost. Why is above, and in $folder/logs/update.log"
+}
+
+# --- back -------------------------------------------------------------------------------------------
+
+# Takes every device out of the list of version $1, by that version's own program. It runs alone for that, at
+# a port that nobody was told: at its own a device could come in before it is off the list, and one that was
+# removed since would be on it again.
+close_devices() {
+  use_version "$1"
+  sed -E 's/^(  "listen": "127\.0\.0\.1:)[0-9]+",$/\10",/' "$here/central.json" | write "$here/closed.json"
+  grep -qxF '  "listen": "127.0.0.1:0",' "$here/closed.json" || return 1
+  launch server HOME="$here/central" "$here/bin/foldbots-server" --config "$here/closed.json"
+  within 60 told_or_ended server '^listening on ' || return 1
+  (apart HOME="$here/central" "$here/bin/foldbots-server" remove --all --config "$here/closed.json") >/dev/null || return 1
+  stop_piece server
+  rm -f -- "$here/closed.json"
+  none_marked
+}
+
+back() {
+  need_set_up
+  old="$version"
+  new="$(fact before)"
+  { [ "$old" != 0 ] && [ -n "$new" ] && is_whole "$new"; } ||
+    fail "There is no version to go back to. Nothing was done."
+  mkdir -p "$updates/home"
+  show_version
+  say "Going back to the version from before it, with the conversations as they were at the change."
+  say "This loses every message, answer and notice since then, and every bot made or changed in the app since then."
+  say "What the bots did in their folders stays, so the files can be ahead of the conversation."
+  say "Every device goes out, and needs a new link."
+  confirm "Go back?"
+  say() { printf '%s\n' "$*" 2>/dev/null || true; }
+  : >"$folder/logs/update.log"
+  change_begins
+  say "Taking every device out..."
+  heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."
+  say "Starting the version from before..."
+  heed of_version "$(script_of "$new")" version-start "$new" || go_back "The version from before did not start."
+  change_ends
+  say "Went back. What you left is kept until the next update, which brings the newest version again."
+  trap - INT TERM HUP PIPE
+  exec 9>&-
+  exec "$BASH" "$(script_of "$new")" link
 }

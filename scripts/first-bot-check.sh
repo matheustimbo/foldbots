@@ -1019,7 +1019,7 @@ clean_asks_and_deletes_only_its_own() {
   is 1
 }
 
-# --- Versions: update -------------------------------------------------------------------------------
+# --- Versions: update and back ----------------------------------------------------------------------
 
 # A made-up repository where every commit is a version, and a checkout of its first one, which the case
 # types in. The script of each says which it is of, and so does each program and the page. `mise` is made
@@ -1179,6 +1179,9 @@ update_takes_a_test_from_before_there_were_versions() {
   # The owner's first step: the checkout has the new script.
   publish 2
   own_git -C "$at/checkout" pull -q
+  run back --yes
+  is 1
+  says "no version to go back to"
   # One that does not start leaves that test as it was, too.
   touch "$at/orders/node-refuses-2"
   run update --yes
@@ -1191,11 +1194,16 @@ update_takes_a_test_from_before_there_were_versions() {
   is 0
   page_says "{\"version\":\"2\",$all_of_it"
   [ "$before" = "$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")" ] || die "the old version changed"
+  run back --yes
+  is 0
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  run update --yes
+  is 0
   publish 3
   run update --yes
   is 0
   [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ] || die "the version from before the last is still there"
-  page_says "{\"version\":\"3\",$all_of_it"
+  page_says '{"version":"3","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
 }
@@ -1445,6 +1453,50 @@ update_goes_on_when_the_connection_drops() {
   is 0
 }
 
+back_lets_no_device_in() {
+  talked
+  run back --yes
+  is 1
+  says "no version to go back to"
+  publish 2
+  run update --yes
+  is 0
+  # The phone was stolen and removed since, and more was said.
+  echo laptop >"$test/v/2/central/devices"
+  echo "a later message" >>"$test/v/2/central/said"
+  run back
+  is 1
+  says "loses every message"
+  says "Every device goes out"
+  says "Nothing was done"
+  page_says '{"version":"2","said":["a message of the owner","a later message"],"devices":["laptop"]}'
+  : >"$at/orders/doors"
+  local later
+  later="$(whole "$test/v/2/central" | grep said)"
+  run back --yes
+  is 0
+  [[ "$(tail -n 1 <<<"$said")" = "ready: http://127.0.0.1:$page/pair#"* ]] || die "no link for the devices that went out"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  all_run
+  page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+  # At the page's own port the old list was never open, not for a moment.
+  grep -q "^$page 1 " "$at/orders/doors" || die "the case saw no service at the page's port"
+  ! grep -E "^$page 1 ." "$at/orders/doors" || die "a device could come in"
+  [ "$later" = "$(whole "$test/v/2/central" | grep said)" ] || die "what was left behind changed"
+  # The newest is offered again, and it goes on from what runs now.
+  run update --yes
+  is 0
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  # One that does not start brings back what ran.
+  touch "$at/orders/node-refuses-1"
+  run back --yes
+  is 1
+  says "runs again"
+  page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
+  run stop
+  is 0
+}
+
 an_old_checkout_acts_on_the_version_that_runs() {
   talked
   publish 2
@@ -1526,7 +1578,7 @@ END
 
 # --- All of them, at once --------------------------------------------------------------------------
 
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update)_' | grep -vxE 'stop_tests|clean_lab' || true)"
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back)_' | grep -vxE 'stop_tests|clean_lab' || true)"
 # All the cases, or those that are named.
 wanted="$*"
 hold_ports "$LAB/ports" &
