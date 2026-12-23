@@ -195,7 +195,7 @@ try {
   await until("the change", () => state().phase === "changing", BUILD);
   const away = Date.now();
   const how = await until("the end of the update", () => state().phase === "idle" && state(), BUILD);
-  assert.deepEqual([how.last_result, how.last_offer, how.running], ["updated", offer, "2"]);
+  assert.deepEqual([how.last_result, how.last_offer, how.last_run_order, how.running], ["updated", offer, "2", "2"]);
   assert.ok(!Object.values(how).some((value) => value.includes("/")), "the state holds a path");
   tell(`10   updated by the file, in ${Math.round((Date.now() - updating) / 1000)} s, of which everything was stopped for ${Math.round((Date.now() - away) / 1000)} s`);
   const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
