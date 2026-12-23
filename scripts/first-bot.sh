@@ -170,8 +170,11 @@ current() {
   # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
   if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
   [ -n "$now" ] || now="$(highest)"
-  [ -n "$now" ] ||
+  if [ -z "$now" ]; then
+    # These two need no version, and then it is this script that acts.
+    case "$command" in stop | clean) say 0 && return ;; esac
     fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
+  fi
   say "$now"
 }
 
@@ -347,6 +350,8 @@ take_lock() {
   say "$command $$" >"$folder/lock"
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
   end_builds
+  # These two act on all that has the test's mark, whatever version it is of, and even on a disk that is full.
+  case "$command" in stop | clean) return ;; esac
   now="$(current)" || exit 1
   ! is_lost "$now" || { say_lost "$now" && set_current "$now"; } || exit 1
 }

@@ -2095,9 +2095,42 @@ start_finds_the_version_when_current_is_lost() {
     is 0
     [ "$(number)" = 1 ] || die "$how: the version is $(number)"
     page_says '{"version":"1","said":["a message of the owner"],"devices":[]}'
+    # `start` writes it at its end too, and this one only when it gets the lock.
+    rm "$test/current"
+    run restart-server
+    is 0
+    [ -e "$test/current" ] && [ "$(number)" = 1 ] || die "$how: restart-server did not write \`current\` again"
     run stop
     is 0
   done
+}
+
+# Nobody knows which version runs, and it cannot be written down again.
+stop_and_clean_need_no_current() {
+  talked
+  local how
+  for how in unwritable "of no version"; do
+    : >"$test/current"
+    mkdir "$test/current.new"
+    [ "$how" = unwritable ] || mv "$test/v/1/version" "$at/away"
+    run stop
+    is 0
+    [ -z "$(pieces)" ] || die "$how: something still runs"
+    run start
+    is 1
+    [ -z "$(pieces)" ] || die "$how: start started something"
+    [ "$how" = unwritable ] || mv "$at/away" "$test/v/1/version"
+    rmdir "$test/current.new"
+    run start
+    is 0
+    page_says "{\"version\":\"1\",$all_of_it"
+  done
+  : >"$test/current"
+  mkdir "$test/current.new"
+  rm "$test/v/1/version"
+  run clean --yes
+  is 0
+  [ -z "$(pieces)" ] && [ ! -e "$test" ] || die "clean left something"
 }
 
 # The power went while `back` had taken the devices out and started nothing.
