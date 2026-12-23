@@ -12,7 +12,7 @@ use crate::store::Place;
 use crate::{Clock, Limits, Web, control, running};
 use std::error::Error;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -34,8 +34,8 @@ pub struct Setup {
 /// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
 ///
 /// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
-/// `<program> remove <id>` or `--all`, each with the same `--config`, or without it to find the one service
-/// that runs. It asks that service, says what it answered, and is done, without `prepare`. What they print
+/// `<program> remove <id>` or `--all`, each with the same `--config`, with `--store` and the folder of the
+/// service's store, or with neither to find the one service that runs. It asks that service, says what it answered, and is done, without `prepare`. What they print
 /// names the program as `args` do.
 ///
 /// The engine comes in two steps. `prepare` reads its section and judges it. It runs once the file is
@@ -124,7 +124,10 @@ fn usage(program: &str, has_lab: bool) -> ExitCode {
     for command in ask::USAGE {
         eprintln!("       {program} {command} --config <absolute path>");
     }
-    eprintln!("The last three find a service that runs by themselves, without `--config`");
+    eprintln!("The last three find a service that runs by themselves, without `--config`.");
+    eprintln!(
+        "With `--store <folder>` in its place they ask the one whose store is in that folder"
+    );
     ExitCode::from(2)
 }
 
@@ -242,9 +245,12 @@ pub(crate) async fn until_told(
 ) -> Result<(), Failure> {
     let listed = running::list(config, folder);
     if let Err(e) = &listed {
-        eprintln!(
+        // Where nobody can be told, it runs all the same.
+        writeln!(
+            io::stderr(),
             "foldbots-central: `pair`, `devices` and `remove` do not find this service by themselves, so give them `--config`: {e}"
-        );
+        )
+        .ok();
     }
     println!("listening on ws://{}", central.addr());
     tokio::select! {

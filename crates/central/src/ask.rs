@@ -20,9 +20,20 @@ pub const USAGE: [&str; 3] = ["pair", "devices", "remove <id> | --all"];
 pub struct Asked {
     /// What the owner types to run this program.
     program: String,
-    /// None to find the one service that runs.
-    config: Option<PathBuf>,
+    which: Which,
     order: Order,
+}
+
+/// The service a command is for.
+#[derive(Debug)]
+enum Which {
+    /// The one whose store this configuration names.
+    Config(PathBuf),
+    /// The one whose store is in this folder. It is where the socket is, so nothing that became of a file
+    /// leads it elsewhere.
+    Store(PathBuf),
+    /// The one that runs.
+    Found,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -37,13 +48,20 @@ pub enum AskError {
         program: String,
         config: PathBuf,
     },
+    #[error("no service answers at {socket}. See which one runs with: {program} devices")]
+    NoneThere { socket: PathBuf, program: String },
+    /// `why` the file did not lead to a service.
+    #[error(
+        "{why}. A service that was started with this file may still run. Ask it by its store:{others}"
+    )]
+    Elsewhere { why: String, others: String },
     #[error(transparent)]
     Unfit(#[from] Unfit),
     #[error(
         "no running service was found. Start it first: {program} --config <absolute path>. If it runs, say which it is: {program} {order} --config <absolute path>"
     )]
     NoneRuns { program: String, order: String },
-    /// Each line is the command to run.
+    /// Each has the command to run.
     #[error("more than one service runs. Say which:{0}")]
     ManyRun(String),
     /// The same, and below a command why its service could not be asked.
@@ -78,7 +96,10 @@ pub enum AskError {
 /// and says it wrong.
 pub fn asked(program: &str, given: &[OsString]) -> Option<Option<Asked>> {
     let name = given.iter().enumerate().find_map(|(at, arg)| {
-        let is_value = at > 0 && given[at - 1] == "--config";
+        let is_value = at > 0
+            && ["--config", "--store"]
+                .iter()
+                .any(|flag| given[at - 1] == *flag);
         let name = arg.to_str().filter(|_| !is_value)?;
         ["pair", "devices", "remove"]
             .contains(&name)
@@ -88,11 +109,19 @@ pub fn asked(program: &str, given: &[OsString]) -> Option<Option<Asked>> {
 }
 
 fn parse(program: &str, name: &str, given: &[OsString]) -> Option<Asked> {
-    let (mut config, mut all, mut words) = (None, false, vec![]);
+    let (mut which, mut all, mut words) = (Which::Found, false, vec![]);
     let mut given = given.iter();
     while let Some(arg) = given.next() {
         match arg.to_str()? {
-            "--config" => config = Some(PathBuf::from(given.next()?)),
+            flag @ ("--config" | "--store") => {
+                let (Which::Found, path) = (which, PathBuf::from(given.next()?)) else {
+                    return None;
+                };
+                which = match flag {
+                    "--config" => Which::Config(path),
+                    _ => Which::Store(path),
+                };
+            }
             "--all" => all = true,
             flag if flag.starts_with('-') => return None,
             word => words.push(word),
@@ -110,7 +139,7 @@ fn parse(program: &str, name: &str, given: &[OsString]) -> Option<Asked> {
     debug_assert_eq!(words[0], name);
     Some(Asked {
         program: program.to_owned(),
-        config,
+        which,
         order,
     })
 }
@@ -130,20 +159,14 @@ impl Order {
 impl Asked {
     /// Asks the service, and writes what it says to `out`.
     pub fn run(&self, out: &mut dyn Write) -> Result<(), AskError> {
-        let (config, mut stream) = match &self.config {
-            Some(config) => (config.clone(), self.call(config)?),
-            None => {
-                let (config, stream) = self.find()?;
-                // Another may run that is not in the list. The owner sees which one this is.
-                eprintln!(
-                    "{}: asking the service of {}",
-                    self.program,
-                    quoted(&config)
-                );
-                (config, stream)
-            }
+        let Called { folder, mut stream } = match &self.which {
+            Which::Config(config) => self.by_config(config)?,
+            Which::Store(folder) => call(folder)?.ok_or_else(|| AskError::NoneThere {
+                socket: folder.join(SOCKET_NAME),
+                program: self.program.clone(),
+            })?,
+            Which::Found => self.find()?,
         };
-        let config = &config;
         let mut order = serde_json::to_vec(&self.order).map_err(|e| AskError::Socket(e.into()))?;
         order.push(b'\n');
         stream.write_all(&order).map_err(AskError::Socket)?;
@@ -156,7 +179,7 @@ impl Asked {
             life_seconds,
         } = first
         else {
-            return self.finish(first, config, out);
+            return self.finish(first, &folder, out);
         };
         let link = format!("{at}/pair#{}", code.0);
         let qr = QrCode::encode_text(&link, QrCodeEcc::Medium).ok();
@@ -176,60 +199,126 @@ impl Asked {
         .and_then(|()| out.flush())
         .map_err(AskError::Output)?;
         let last = hear(&mut answers)?.ok_or(AskError::Stopped)?;
-        self.finish(last, config, out)
+        self.finish(last, &folder, out)
     }
 
-    /// Calls the service that runs with the configuration at `config`.
-    fn call(&self, config: &Path) -> Result<UnixStream, AskError> {
-        let store = Config::read(config)?.store;
-        let folder = store.parent().unwrap_or(&store);
-        call(folder)?.ok_or_else(|| AskError::NotRunning {
-            socket: folder.join(SOCKET_NAME),
-            program: self.program.clone(),
-            config: config.to_owned(),
-        })
-    }
-
-    /// Calls the one service of this user that runs, and says with which configuration it does. One that
-    /// could not be asked may be the one the owner means, so then none is.
-    fn find(&self) -> Result<(PathBuf, UnixStream), AskError> {
-        let order = self.order.typed();
-        let (mut found, mut lines, mut is_sure) = (vec![], String::new(), true);
-        for Running { config, folder } in running::listed()? {
-            let called = call(&folder);
-            if matches!(called, Ok(None)) {
-                continue;
+    /// Calls the service whose store the file at `config` names. Not when another one runs that was started
+    /// with the same file: the owner may mean that one, and the file does not lead there any more.
+    fn by_config(&self, config: &Path) -> Result<Called, AskError> {
+        let called = Config::read(config)
+            .map_err(AskError::from)
+            .and_then(|read| {
+                let folder = read.store.parent().unwrap_or(&read.store);
+                call(folder)?.ok_or_else(|| AskError::NotRunning {
+                    socket: folder.join(SOCKET_NAME),
+                    program: self.program.clone(),
+                    config: config.to_owned(),
+                })
+            });
+        let others = self.others(config, called.as_ref().ok());
+        if others.is_empty() {
+            return called;
+        }
+        let why = match called {
+            Ok(Called { folder, .. }) => {
+                let named = Running::unlisted(config, &folder);
+                return Err(AskError::ManyRun(self.choice(&named, None) + &others));
             }
-            let config_word = quoted(&config);
-            lines += &format!("\n  {} {order} --config {config_word}", self.program);
-            match called {
-                Ok(stream) => found.extend(stream.map(|stream| (config, stream))),
+            // Not to be started: that one would have no device.
+            Err(AskError::NotRunning { socket, .. }) => {
+                format!("no service answers at {}", socket.display())
+            }
+            Err(e) => e.to_string(),
+        };
+        Err(AskError::Elsewhere { why, others })
+    }
+
+    /// The choices among the services in the list that were started with the file at `config`, but for the
+    /// one that was `called`.
+    fn others(&self, config: &Path, called: Option<&Called>) -> String {
+        // The file may be gone, and the way to it is still there.
+        let way = config.parent().and_then(|way| way.canonicalize().ok());
+        let config = way
+            .zip(config.file_name())
+            .map(|(way, name)| way.join(name));
+        // For who has no list the file alone says which.
+        let listed = running::listed().unwrap_or_default().into_iter();
+        listed
+            .filter(|one| Some(&one.config) == config.as_ref())
+            .filter(|one| called.is_none_or(|called| called.folder != one.folder))
+            .filter_map(|one| match call(&one.folder) {
+                Ok(None) => None,
+                called => Some(self.choice(&one, called.err().as_ref())),
+            })
+            .collect()
+    }
+
+    /// Calls the one service of this user that runs, and says which it is. One that could not be asked may
+    /// be the one the owner means, so then none is.
+    fn find(&self) -> Result<Called, AskError> {
+        let (mut found, mut choices, mut is_sure) = (vec![], String::new(), true);
+        for one in running::listed()? {
+            match call(&one.folder) {
+                Ok(None) => {}
+                Ok(Some(called)) => {
+                    choices += &self.choice(&one, None);
+                    found.push((one, called));
+                }
                 Err(e) => {
+                    choices += &self.choice(&one, Some(&e));
                     is_sure = false;
-                    lines += &format!("\n    {e}");
                 }
             }
         }
         if !is_sure {
-            return Err(AskError::Unsure(lines));
+            return Err(AskError::Unsure(choices));
         }
         if found.len() > 1 {
-            return Err(AskError::ManyRun(lines));
+            return Err(AskError::ManyRun(choices));
         }
-        found.pop().ok_or_else(|| AskError::NoneRuns {
+        let (one, called) = found.pop().ok_or_else(|| AskError::NoneRuns {
             program: self.program.clone(),
-            order,
-        })
+            order: self.order.typed(),
+        })?;
+        // Another may run that is not in the list. The owner sees which one this is, where they see anything.
+        writeln!(
+            io::stderr(),
+            "{}: asking the service started with {}, whose store is in {}",
+            self.program,
+            quoted(&one.config),
+            quoted(&one.folder),
+        )
+        .ok();
+        Ok(called)
     }
 
-    fn finish(&self, told: Told, config: &Path, out: &mut dyn Write) -> Result<(), AskError> {
+    /// The command that asks this service and no other, and `why` it could not be asked.
+    fn choice(&self, one: &Running, why: Option<&AskError>) -> String {
+        let mut choice = format!(
+            "\n  {} {} --store {}\n    started with {}",
+            self.program,
+            self.order.typed(),
+            quoted(&one.folder),
+            quoted(&one.config),
+        );
+        if let Some(why) = why {
+            choice += &format!("\n    could not be asked: {why}");
+            if let Some(place) = &one.place {
+                let place = quoted(place);
+                choice += &format!("\n    if it runs no more, take it off the list: rm {place}");
+            }
+        }
+        choice
+    }
+
+    fn finish(&self, told: Told, folder: &Path, out: &mut dyn Write) -> Result<(), AskError> {
         let program = &self.program;
         let said = match told {
             Told::Used { client_id, name } => format!(
-                "Authorised: {}. If this was not you: {program} remove {} --config {}\n",
+                "Authorised: {}. If this was not you: {program} remove {} --store {}\n",
                 shown(name.as_str()),
                 shown(&client_id.0),
-                quoted(config),
+                quoted(folder),
             ),
             Told::Devices { devices } if devices.is_empty() => {
                 format!("No device is authorised yet. Let one in with: {program} pair\n")
@@ -255,8 +344,15 @@ impl Asked {
     }
 }
 
+/// A service that was called, and not asked yet.
+struct Called {
+    /// The folder of its store, with no link in the path.
+    folder: PathBuf,
+    stream: UnixStream,
+}
+
 /// Calls the service whose store is in `folder`. None when no one is there.
-fn call(folder: &Path) -> Result<Option<UnixStream>, AskError> {
+fn call(folder: &Path) -> Result<Option<Called>, AskError> {
     use io::ErrorKind::{ConnectionRefused, NotADirectory, NotFound};
     let is_gone = |e: &io::Error| matches!(e.kind(), NotFound | ConnectionRefused | NotADirectory);
     // An address holds a short path alone, and the one with no link in it is what the service has.
@@ -268,7 +364,7 @@ fn call(folder: &Path) -> Result<Option<UnixStream>, AskError> {
         // Judged before it is asked anything, and only now: of a service that is gone it does not matter.
         Ok(stream) => {
             private::folder(&folder)?;
-            Ok(Some(stream))
+            Ok(Some(Called { folder, stream }))
         }
         Err(e) if is_gone(&e) => Ok(None),
         Err(e) => Err(AskError::Socket(e)),
@@ -370,6 +466,8 @@ mod tests {
             "Remove { client_id: ClientId(\"client_1\") }",
         );
         is("pair", "Pair");
+        is("devices --store /s", "Devices");
+        is("--store pair devices", "Devices");
         for wrong in [
             "pair --config",
             "pair now --config /c",
@@ -379,6 +477,8 @@ mod tests {
             "remove a b --config /c",
             "remove a --all --config /c",
             "pair --lab --config /c",
+            "pair --store",
+            "pair --store /s --config /c",
         ] {
             assert_eq!(order(wrong), Some(None), "{wrong}");
         }

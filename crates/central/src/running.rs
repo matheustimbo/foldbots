@@ -40,6 +40,18 @@ pub(crate) struct Running {
     pub config: PathBuf,
     /// The folder of its store.
     pub folder: PathBuf,
+    /// Its link. None for one that is not in the list.
+    pub place: Option<PathBuf>,
+}
+
+impl Running {
+    pub fn unlisted(config: &Path, folder: &Path) -> Self {
+        Self {
+            config: config.to_owned(),
+            folder: folder.to_owned(),
+            place: None,
+        }
+    }
 }
 
 /// The place of a service in the list, until this drops.
@@ -66,8 +78,8 @@ pub(crate) fn list(config: &Path, folder: &Path) -> Result<Listed, Unfit> {
     let there = std::fs::canonicalize(there).map_err(failed(there))?;
     private_socket::check_ancestors(&there)?;
     let mut builder = DirBuilder::new();
-    let made = builder.recursive(true).mode(0o700).create(&list);
-    made.map_err(failed(&list))?;
+    let there = builder.recursive(true).mode(0o700).create(&list);
+    there.map_err(failed(&list))?;
     // A name holds 255 bytes, and the folder of a socket has at most 94: 126 as text.
     let place = own(&list)?.join(base64url(folder.as_os_str().as_bytes()));
     // Of a service that was killed: this one has its store now.
@@ -93,9 +105,14 @@ pub(crate) fn listed() -> Result<Vec<Running>, Unfit> {
             ) else {
                 continue;
             };
-            found.push(Running { config, folder });
+            let place = Some(entry.path());
+            found.push(Running {
+                config,
+                folder,
+                place,
+            });
         }
-        found.sort_by(|a, b| a.config.cmp(&b.config));
+        found.sort_by(|a, b| (&a.config, &a.folder).cmp(&(&b.config, &b.folder)));
         Ok(found)
     };
     Ok(read().map_err(|e| NotPrivate::Io(list.clone(), e))?)

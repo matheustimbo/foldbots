@@ -24,6 +24,13 @@ async fn run(install: &Install, args: &[&str]) -> Output {
     soon(install.command(args).output()).await.expect("it runs")
 }
 
+/// The same for an owner whose home folder is `home`.
+async fn run_at(home: &Path, install: &Install, args: &[&str]) -> Output {
+    let mut command = install.command(args);
+    command.env("HOME", home);
+    soon(command.output()).await.expect("it runs")
+}
+
 fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -171,9 +178,22 @@ fn real(path: &Path) -> PathBuf {
 
 /// The one line that says which service a command found.
 fn asks(config: &Path) -> String {
+    let store = real(&config.with_file_name("store"));
     format!(
-        "foldbots-central: asking the service of '{}'\n",
-        real(config).display()
+        "foldbots-central: asking the service started with '{}', whose store is in '{}'\n",
+        real(config).display(),
+        store.display()
+    )
+}
+
+/// How a command names a service it asks the owner to choose: by what reaches it, whatever its file says now.
+fn choice(order: &str, install: &Install) -> String {
+    let config = install.config();
+    let folder = real(config.parent().expect("a folder"));
+    format!(
+        "\n  foldbots-central {order} --store '{}'\n    started with '{}'",
+        folder.join("store").display(),
+        folder.join("central.json").display()
     )
 }
 
@@ -243,13 +263,9 @@ async fn a_command_with_two_services_to_choose_from_asks_which() {
     let which = typed(home, &["remove", "--all"]).await;
     assert_eq!(which.status.code(), Some(1));
     for install in [&one, &two] {
-        let config = install.config();
-        let line = format!(
-            "\n  foldbots-central remove --all --config '{}'",
-            config.display()
-        );
-        complaint_is(&which, &line);
+        complaint_is(&which, &choice("remove --all", install));
     }
+    assert!(!complaint(&which).contains("--config"));
     // Named, it is that one, and no other is asked.
     let named = run(&two, &["devices"]).await;
     assert!(named.status.success());
@@ -315,22 +331,103 @@ async fn a_service_whose_configuration_changed_since_is_still_one_of_two() {
         change();
         let which = typed(home, &["remove", "--all"]).await;
         assert_eq!(which.status.code(), Some(1), "{changed}");
-        for config in [main.config(), test.config()] {
-            let folder = real(config.parent().expect("a folder"));
-            let config = folder.join("central.json");
-            let line = format!(
-                "\n  foldbots-central remove --all --config '{}'",
-                config.display()
-            );
-            complaint_is(&which, &line);
+        for install in [&main, &test] {
+            complaint_is(&which, &choice("remove --all", install));
         }
+        // Named by the file, it is said to run, and never to be started: a second one would have no device.
+        let named = run_at(home, &main, &["remove", "--all"]).await;
+        assert_eq!(named.status.code(), Some(1), "{changed}");
+        complaint_is(&named, &choice("remove --all", &main));
+        assert!(!complaint(&named).contains("Start it"), "{changed}");
         assert_eq!(phone.refused(service.addr()).await, None, "{changed}");
         assert_eq!(laptop.refused(other.addr()).await, None, "{changed}");
     }
+    // The line it gives reaches it.
+    let folder = main.store().parent().expect("a folder").to_owned();
+    let folder = folder.to_str().expect("text");
+    let removed = typed(home, &["remove", "--all", "--store", folder]).await;
+    assert_eq!(said(&removed), "Removed: phone\n");
     // Alone, it is found all the same.
     end(other, Signal::KILL).await;
     let removed = typed(home, &["remove", "--all"]).await;
+    assert_eq!(said(&removed), "There was no device.\n");
+}
+
+/// The file leads to the second, and the lost phone is in the first.
+#[tokio::test]
+async fn a_file_that_two_services_were_started_with_names_neither() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let first = start_at(home, &install).await;
+    let phone = install.let_in(&first, "phone").await;
+    let next = install.store().with_file_name("next");
+    install.write_config(&config_of(&next.join("central.db")), 0o600);
+    let second = start_at(home, &install).await;
+    let next = choice("remove --all", &install).replace("/store'", "/store/next'");
+    for which in [
+        run_at(home, &install, &["remove", "--all"]).await,
+        typed(home, &["remove", "--all"]).await,
+    ] {
+        assert_eq!(which.status.code(), Some(1));
+        complaint_is(&which, &choice("remove --all", &install));
+        complaint_is(&which, &next);
+    }
+    assert_eq!(phone.refused(first.addr()).await, None);
+    end(first, Signal::TERM).await;
+    let named = run_at(home, &install, &["remove", "--all"]).await;
+    assert_eq!(said(&named), "There was no device.\n");
+    end(second, Signal::TERM).await;
+    let gone = typed(home, &["remove", "--all", "--store", "/nowhere"]).await;
+    assert_eq!(gone.status.code(), Some(1));
+    complaint_is(&gone, "no service answers at /nowhere/control.sock");
+}
+
+/// What the owner is to run against a stranger reaches the service the stranger is in.
+#[tokio::test]
+async fn the_way_to_undo_a_link_outlives_a_change_of_the_file() {
+    let install = Install::new();
+    let service = install.start(&[]).await;
+    let pairing = Pairing::start(&install).await;
+    let body = pair_body(&pairing.code(), "stranger");
+    assert_eq!(post(service.addr(), "/pair", "", &body).await.status, 200);
+    let (ok, printed, _) = pairing.ended().await;
+    let (_, undo) = printed.split_once("If this was not you: ").expect("a way");
+    assert!(ok);
+    install.write_config("{", 0o600);
+    let words: Vec<&str> = undo
+        .split_whitespace()
+        .map(|w| w.trim_matches('\''))
+        .collect();
+    assert_eq!(words[0], "foldbots-central");
+    let removed = typed(Path::new("/nowhere"), &words[1..]).await;
+    assert_eq!(said(&removed), "Removed: stranger\n");
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_say_which_service_it_found_goes_on() {
+    let (install, home) = (Install::new(), a_home());
+    let home = home.path();
+    let service = start_at(home, &install).await;
+    install.let_in(&service, "phone").await;
+    let full = || {
+        std::fs::File::options()
+            .write(true)
+            .open("/dev/full")
+            .expect("there")
+    };
+    let mut asked = typing(home, &["remove", "--all"]);
+    // Not `output()`, which takes the standard error for itself.
+    let asked = asked.stdout(Stdio::piped()).stderr(full()).spawn();
+    let removed = soon(asked.expect("it runs").wait_with_output())
+        .await
+        .expect("ended");
+    assert_eq!(removed.status.code(), Some(0));
     assert_eq!(said(&removed), "Removed: phone\n");
+    // Nor does a service end that cannot say why it is not in the list.
+    let other = Install::new();
+    let mut started = other.command(&[]);
+    started.stderr(full());
+    Process::listening(started).await.addr();
 }
 
 /// One that cannot be asked may be the one the owner means.
@@ -343,14 +440,11 @@ async fn a_service_that_cannot_be_asked_is_named_beside_the_one_that_answers() {
     let laptop = test.let_in(&other, "laptop").await;
     let folder = main.store().parent().expect("a folder").to_owned();
     mode(&folder, 0o755);
-    let of = |install: &Install| {
-        let config = real(&install.config());
-        format!(
-            "\n  foldbots-central remove --all --config '{}'",
-            config.display()
-        )
-    };
-    let why = format!("\n    {} is open to other users", real(&folder).display());
+    let of = |install: &Install| choice("remove --all", install);
+    let why = format!(
+        "\n    could not be asked: {} is open to other users",
+        real(&folder).display()
+    );
     let which = typed(home, &["remove", "--all"]).await;
     assert_eq!(which.status.code(), Some(1));
     complaint_is(&which, &(of(&main) + &why));

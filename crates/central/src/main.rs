@@ -7,8 +7,8 @@
 //! foldbots-central remove <id> | --all [--config <absolute path>]
 //! ```
 //!
-//! The last three ask the running service. They are of [`central::run`], so every program that calls it
-//! has them.
+//! The last three ask the running service. `--store <folder>` in place of `--config` names it by the folder of
+//! its store. They are of [`central::run`], so every program that calls it has them.
 //!
 //! With `--lab`, the bots follow the scripts of [`central::lab`]: those the configuration declares,
 //! or, when it has no `bots`, every bot the store has, one that left an earlier list included. A new

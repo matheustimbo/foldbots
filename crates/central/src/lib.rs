@@ -254,13 +254,17 @@
 //! works once, for 5 minutes. `foldbots-central devices` lists who is in, and `remove <id>` and
 //! `remove --all` take them out. Every program that calls [`run`] has these commands under its own name.
 //!
-//! They find the service by themselves, and say on the standard error which configuration it runs with. One
-//! that runs keeps a link to its configuration in `~/.local/state/foldbots/running`, whichever program started
-//! it, and takes it away when it stops. The link says where the service listens too, so one whose
-//! configuration changed since it started is found all the same. One that was killed leaves its link, and is
-//! not taken for one that runs, whatever became of its files: the command asks at its socket. When none runs,
-//! or more than one, or one in the list cannot be asked, the command does nothing and says what to type.
-//! `--config` names one, and nothing is looked for.
+//! They find the service by themselves, and say on the standard error which configuration it was started with
+//! and where its store is. One that runs keeps a link to its configuration in
+//! `~/.local/state/foldbots/running`, whichever program started it, and takes it away when it stops. The link
+//! says where its store is too, so one whose configuration changed since it started is found all the same. One that was killed leaves
+//! its link, and is not taken for one that runs: the command asks at its socket. When none runs, or more than
+//! one, or one in the list cannot be asked, the command does nothing and says what to type.
+//!
+//! `--store <folder>` names a service by the folder its store is in now, and nothing is looked for. The
+//! commands name it so themselves, since that is where the service listens. `--config <file>` names the one
+//! whose store that file names today. When another that was started with the same file still runs, the
+//! command does nothing and names each by its store: a device the owner takes for removed could else stay in.
 //!
 //! The list is there whatever `XDG_STATE_HOME` says: the service and the terminal may have different ones. That
 //! folder is its user's alone, and no one else may be able to change a folder on the way to it: they could lead
