@@ -20,6 +20,7 @@ import { chromium } from "playwright-core";
 import { geometry } from "../../../packages/foldies/src/geometry.ts";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
+import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -134,9 +135,8 @@ class Service {
     this.port = Number(line.split(":").at(-1));
   }
 
-  async end(signal) {
-    this.child.kill(signal);
-    await this.ended;
+  end(signal) {
+    return end(this.child, signal, WITHIN);
   }
 
   /** Runs `use` on the store. The service locks it, so only while it is stopped. */

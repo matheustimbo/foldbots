@@ -85,8 +85,8 @@ pub struct Running {
 
 /// What the launcher refused of a bot, as it leaves it in the bot's `private` folder
 /// ([`launch::refused`]), which no bot sees. The engine starts the launcher, so this is the one way
-/// the service learns of it. A refusal is removed as it is told, so a later start of the service
-/// does not tell it again.
+/// the service learns of it. A refusal is removed once it is told, so a later start of the service
+/// does not tell it again, unless this one ended between the two: told twice is better than never.
 pub(crate) struct Refused {
     folder: PathBuf,
     /// What was told and is still there: a file that is not the launcher's, or could not be
@@ -102,14 +102,13 @@ impl Refused {
         }
     }
 
-    /// What there is to tell since the last call, the oldest first: one line each, its control
-    /// characters escaped.
-    pub(crate) fn untold(&mut self) -> Vec<String> {
+    /// Gives `tell` what there is to tell since the last call, the oldest first: one line each, its
+    /// control characters escaped. Each is still in its file while `tell` has it.
+    pub(crate) fn untold(&mut self, mut tell: impl FnMut(&str)) {
         let found = launch::refused::read(&self.folder)
             .unwrap_or_else(|e| vec![(self.folder.clone(), Err(e))]);
         self.stays
             .retain(|path| found.iter().any(|(p, _)| p == path));
-        let mut lines = Vec::new();
         for (path, record) in found {
             if self.stays.contains(&path) {
                 continue;
@@ -128,12 +127,11 @@ impl Refused {
                 },
                 Err(e) => format!("why the launcher refused a run cannot be read: {e}"),
             };
-            lines.push(crate::one_line(line.chars()));
+            tell(&crate::one_line(line.chars()));
             if record.is_err() || remove(&path).is_err() {
                 self.stays.insert(path);
             }
         }
-        lines
     }
 }
 
@@ -315,6 +313,8 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path) -> Value {
     out.insert("tools".into(), Value::Object(tools));
     out.insert("socket".into(), json!(socket_dir.join(SOCKET_NAME)));
     out.insert("port".into(), json!(PROVIDER_PORT));
+    let wait = launch::queue::WAIT.as_secs();
+    out.insert("wait_seconds".into(), json!(wait));
     let tools = json!({
         "type": "http",
         "url": format!("http://127.0.0.1:{PROVIDER_PORT}{}", node::TOOLS_PATH),

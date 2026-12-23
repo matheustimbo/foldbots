@@ -8,7 +8,9 @@
 //!    `--version` or one in another folder, goes on over an empty project of its own, without the
 //!    lock and without step 4 ([`asks`]);
 //! 2. takes a lock on `<private>/lock`, so one session of the bot runs at a time, and refuses to
-//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`;
+//!    start while any mount namespace of the machine still has a mount at `<private>/mnt`. It waits
+//!    for the lock, [`queue::WAIT`] at most, in the order the starts came, and gives the mount of a
+//!    session that was just killed 2 seconds more if it needs them;
 //! 3. refuses to start when a `protect` path, a folder above one or anything below a protected
 //!    folder is a symbolic link, or a protected file that is not a folder has more than one hard link
 //!    ([`protected`]);
@@ -49,7 +51,8 @@
 //!   ends the provider, and confirms the unmount.
 //! - [`inner::LAUNCH_FAILED`] (125) when it failed itself: settings it refuses, a start it
 //!   refuses or could not make, or an unmount it could not confirm after the run. A session
-//!   refused because another of the bot's is open leaves its reason in `<private>/refused` too.
+//!   refused because another of the bot's is open, or left its mount, leaves its reason in
+//!   `<private>/refused` too.
 //! - Otherwise the provider's status, as the jail's bubblewrap passes it on: 128 plus the
 //!   signal's number when a signal ended the provider (`lifecycle_provider_killed`: 137).
 //!
@@ -117,15 +120,22 @@
 //!   and what it can do from any folder (`a_turn_in_another_folder_is_refused`).
 //! - What an engine asks so is answered while a session of the bot is open, and the provider that
 //!   answers sees an empty project (`what_starts_no_turn_answers_beside_an_open_session`). A
-//!   provider asked in the project's own folder is taken for a session, whatever it is asked: it
-//!   waits for no one and is refused while one is open, and one that comes first refuses a session
-//!   for as long as it runs.
+//!   provider asked in the project's own folder is taken for a session, whatever it is asked: a
+//!   session that comes meanwhile waits for it to end, and it waits for an open one. Whoever waits
+//!   more than [`queue::WAIT`] is refused.
+//! - A start that finds the bot's lock held waits for it and has nothing of a session meanwhile: no
+//!   jail, no filter, no mount. Starts that wait are served one at a time, and one that is killed
+//!   as it waits is in no one's way (`lifecycle_waiting_starts`,
+//!   `lifecycle_waiting_for_a_killed_start`). One whose engine closes its end of the standard input
+//!   as it waits is refused then, and what the engine wrote before is not run
+//!   (`engine_leaves_as_it_waits`). One that need not wait runs it.
 //! - The inner half takes less than [`input::RESERVED`] with the longest line a filter takes
 //!   (`the_longest_line_takes_no_more_memory_than_is_reserved`).
 //! - No descriptor the launcher's caller left open reaches anything the launcher starts, and the
-//!   provider holds none above 2: the lock, the filter's FUSE descriptor and the launcher's
-//!   folders stay with the launcher and the filter, the plan with the inner half, close-on-exec,
-//!   and the filter's standard input is `/dev/null` once it has read its arguments
+//!   provider holds none above 2: the lock stays with the launcher and the inner half, the
+//!   filter's FUSE descriptor and the launcher's folders with the launcher and the filter, the plan
+//!   and the socket to the launcher with the inner half, close-on-exec, and the filter's standard
+//!   input is `/dev/null` once it has read its arguments
 //!   (`descriptors_stop_at_the_launcher`).
 //! - The mount is visible only in the launcher's namespace. While it runs, the host's
 //!   `mountinfo` has no mount there, the folder is empty and git finds no repository in it
@@ -160,10 +170,34 @@
 //!   runs ends the provider, with status 124 (`lifecycle_filter_killed`). No thread of the
 //!   inner half holds a capability while the jail runs, and the jail starts only while the
 //!   filter runs and its mount is the mount point's last (`inner_half_threads_hold_no_capability`,
-//!   unit tests in `inner`). When the launcher is killed, the kernel
-//!   ends its namespace, and the mount with it, and the next start finds nothing in its way. A
-//!   second launcher for the same bot, two starts racing before either mounts, or a mount left
-//!   at the mount point on the host or in any namespace, stops the start (`lifecycle_*`;
+//!   unit tests in `inner`).
+//! - One session of a bot runs at a time, also when any of the launcher's processes is killed, at
+//!   any moment. The inner half starts nothing before it holds the bot's lock itself, which it asks
+//!   its launcher for, and holds it until it ends: a launcher that is gone by then gives none, and
+//!   nothing starts. When the launcher goes later the kernel ends the session, or else the inner half
+//!   sees it and stops as on a stop signal (`lifecycle_orphaned_start`, `lifecycle_launcher_killed`,
+//!   `killed_session_keeps_its_lock`, `killed_two_at_once`). The lock may come free an instant before
+//!   the kernel has ended the rest of the session, so the next start also waits for the mount to go
+//!   (`lifecycle_mount_that_goes_late`).
+//! - No bot stays locked by a start that was killed. Only the launcher and an inner half that runs
+//!   ever hold the lock. The first process of a namespace waits for ever when its bubblewrap ends
+//!   before letting it go on, and holds none: the launcher kills it, or the bot's next start does when
+//!   the launcher was killed (`killed_stuck_before_it_runs`, `killed_launcher_as_it_starts`). Until
+//!   then it keeps the launcher's standard streams open. The same holds for the folder of a start that
+//!   runs no turn (`killed_asks_keeps_its_folder`).
+//! - Nothing a process outside this bot's own start can do makes the look for such a left process
+//!   wait, grow without bound, or end a process that does not hold this bot's plan. It is by its plan
+//!   that one is known: a memory file at descriptor 3 that no one can change and that begins with
+//!   this bot's mount point. A process that forges one is ended, and it alone
+//!   (`killed_others_hold_no_start_up`, unit tests in `handoff` and [`asks`]).
+//! - Nothing a process outside this bot's own start can do makes the launcher wait without bound
+//!   while it holds the lock. The inner half has [`handoff::ASKS_WITHIN`] to ask for it. When it does
+//!   not, or the lock cannot be sent to it, the launcher kills the namespace, tells the owner why and
+//!   ends with 125, and the lock is free (`killed_others_keep_no_lock_from_a_start`, unit tests in
+//!   `handoff`).
+//! - A second launcher for the same bot, two starts racing before either mounts, or a mount left
+//!   at the mount point on the host or in any namespace, stops the start when it outlasts
+//!   [`queue::WAIT`] (`lifecycle_*`;
 //!   `lifecycle_held_start` holds the first start after its lock and before its mount). An
 //!   inner half that runs in any of the launcher's namespaces starts nothing
 //!   (`an_inner_half_in_the_launchers_namespaces_starts_nothing`).
@@ -240,6 +274,9 @@
 //!   provider reaches none of them (no process, no signal, no keyring call: the jail's probe
 //!   holds `keyring-*`, `processes`, `signal` and `procroot` through the launcher), but nothing
 //!   here limits what they do themselves.
+//! - A start while another process of the user, the provider of another bot among them, keeps more
+//!   descriptors in flight over sockets than the launcher may have open. The kernel then sends none
+//!   for the launcher: the start ends at once, and says why.
 //! - A mount made on the host between the launcher's check and the jail's start. The rules of
 //!   [`tools`] on mounts and layers read `mountinfo` once, before the start: a bind or an overlay
 //!   made after that read, at or below a folder the bot writes or a tool's, is not seen.
@@ -355,6 +392,7 @@ pub mod mounts;
 pub mod owner;
 pub mod protected;
 pub mod pump;
+pub mod queue;
 pub mod refused;
 pub mod run;
 pub mod settings;
