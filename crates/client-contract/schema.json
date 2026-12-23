@@ -3495,7 +3495,7 @@
             "boolean",
             "null"
           ],
-          "description": "The device that let this one in is no longer among the owner's devices, whether the owner\nremoved it or the service forgot it after 90 days without use. In both, `addedBy` no longer\nnames the one that authorised this device: it names the device this one passed to, or none.\nAbsent from a service older than version 5, which does not tell: a client takes that for not\nknown, and not for false."
+          "description": "The device that let this one in left the list since, whether the owner removed it or the\nservice forgot it after 90 days without use. In both, `addedBy` no longer names the one that\nauthorised this device: it names the device this one passed to, or none. This stays true when\nthe one that left comes back by a new link.\nAbsent from a service older than version 5, which does not tell: a client takes that for not\nknown, and not for false."
         }
       },
       "required": [

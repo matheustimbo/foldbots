@@ -168,10 +168,12 @@ request this build does not know can only be refused.
   question back. It never waits for a connection: with none it fails at once and says that nothing was removed.
 - **The service passes the devices that one let in to its author, so the app notes them before it removes it**, and shows
   them in a card afterwards. This device is never in the card. The note is in `localStorage` (`foldbots.removedDevices`), and
-  the tabs of the browser share it. It stays as long as one of those devices is in the list, because only the note tells that
-  a device moved up when its author left: the app then says "Entrou por um aparelho removido", and not that the one above let
-  it in. `authorOf` in `devices.ts` is the one place that says who let a device in. On every other device of the owner nothing
-  tells it, and they still read "Por" and the one above, until the contract says so itself.
+  the tabs of the browser share it. It goes once the owner looked at them.
+- **"Entrou por um aparelho removido" is said on every device**, of one whose author left the list, by whoever's hand or for 90
+  days without use. The service says it (`authorRemoved`, version 5), and what this browser noted counts only for a device of
+  which it says nothing: every one of an older service, and one that was in the list before the service kept it, until the
+  one above it leaves. For such a device the note stays as long as it is in the list, and with no note the app still reads
+  "Por" and the one above, which may have inherited it. `authorOf` in `devices.ts` is the one place that says who let a device in.
 - **The code of a link is a secret.** It is in the client's memory while the link is open, and is drawn and copied from there. It is in no
   address of the app, in nothing the browser keeps, and in no log. The owner may leave the page and come back to the
   same link while it is open. It is forgotten when the link ends, is cancelled, or runs out by this client's clock. No

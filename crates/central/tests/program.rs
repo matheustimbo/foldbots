@@ -97,9 +97,16 @@ async fn a_configuration_that_is_not_safe_and_whole_stops_the_program() {
         &["--port", "1"][..],
         &["--lab-kill-at", "3"],
         &["--lab", "x"],
+        &["--lab-link-life", "3"],
+        &["--lab", "--lab-link-life", "soon"],
+        // The lab shortens the life of a link, and gives none more than the owner's five minutes.
+        &["--lab", "--lab-link-life", "0"],
+        &["--lab", "--lab-link-life", "301"],
     ] {
         let (ok, said) = install.refused(args).await;
         assert!(!ok && said.contains("usage:"), "{args:?}: {said}");
+        let lab = "[--lab [--lab-kill-at <step>] [--lab-link-life <seconds, 1 to 300>]]";
+        assert!(said.contains(lab), "{args:?}: {said}");
     }
 }
 
@@ -254,6 +261,23 @@ async fn ended(client: &mut Client) -> (MessageId, bool) {
         _ => None,
     });
     end.await
+}
+
+#[tokio::test]
+async fn a_link_of_the_lab_lasts_as_long_as_the_test_says() {
+    let install = Install::new();
+    let service = install.start(&["--lab", "--lab-link-life", "2"]).await;
+    let web = install.let_in(&service, "web").await;
+    let mut client = web.client(service.addr()).await;
+    let Reply::DeviceLinkMade(made) = client.ask(Command::MakeDeviceLink).await else {
+        panic!("no link");
+    };
+    let ending = client.event(|e| match e {
+        Event::DeviceLinkEnded(e) => Some((e.link_id.clone(), e.ending.clone())),
+        _ => None,
+    });
+    let ending = soon(ending).await;
+    assert_eq!(ending, (made.link_id, DeviceLinkEnding::Expired));
 }
 
 #[tokio::test]

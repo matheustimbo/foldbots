@@ -425,7 +425,9 @@
 //!   name `__Host-foldbots-<port>` with `Secure`, which no script reads, and an app in the answer. The cookie
 //!   counts only in a request with an `Origin`, `Authorization` only in one without.
 //! - **A removal takes the device it names and no other.** What that one had let in stays, and passes to
-//!   its author, or to none. The door forgets the credential first, and then its connections end, one that
+//!   its author, or to none. Every device is told of each such one that its author left (`authorRemoved`), after a
+//!   restart too. A store of before schema 7 did not keep that: its devices say nothing of it until the one
+//!   they stand under leaves. The door forgets the credential first, and then its connections end, one that
 //!   did not say `hello` yet too. A command of its that got no reply may have been done or not: what waited
 //!   for it was dropped, replies too. If it is let in again it is the client it was, and sending the command
 //!   again under the same id tells, by `alreadyApplied`.

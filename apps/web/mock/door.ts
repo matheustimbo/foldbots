@@ -73,6 +73,11 @@ export class MockDoor {
     for (const link of this.#links.values()) link.over = true;
   }
 
+  /** The service starts again: its links were in its memory alone. */
+  restart(): void {
+    this.#links.clear();
+  }
+
   /** Every device leaves. */
   leave(why: Gone): void {
     for (const device of this.#devices.values()) device.standing = why;

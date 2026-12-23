@@ -64,6 +64,7 @@ export function devicesOf(set: DeviceSet, me: string, now: Date = new Date()): D
       way: "network",
       noticed: fresh !== true,
       ...(author === undefined ? {} : { addedBy: idOf(author) }),
+      authorRemoved: false,
     };
   });
 }
