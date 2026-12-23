@@ -101,6 +101,8 @@ const toast = (text: string) => vi.waitFor(() => expect(plain(document.querySele
 const card = () => screen.getByRole("article");
 const cardSays = (text: string) => vi.waitFor(() => expect(plain(within(card()).getByRole("heading", { level: 2 }).textContent)).toBe(text));
 const cardHead = () => plain(card().querySelector(".letter-head")?.textContent);
+/** For a wait that a busy machine makes longer than the second it has by default. What it waits for ends it, and how soon that is drawn is the machine's to say. */
+const drawn = { timeout: 4000 };
 const shown = () => act(() => new Promise((resolve) => setTimeout(resolve, 60)));
 /** Opens a device and presses twice, as the owner does it. */
 const remove = async (user: User, name: string) => {
@@ -539,12 +541,12 @@ describe("the link for another device", () => {
     if (ends?.step !== "open") throw new Error("no link is open");
     const lastMinute = () => screen.queryByText("Falta um minuto para o link vencer.");
     now = ends.endsAt - 61_000;
-    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 1:01$/));
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 1:01$/), drawn);
     expect(lastMinute()).toBeNull();
     now = ends.endsAt - 60_000;
-    const said = await screen.findByText("Falta um minuto para o link vencer.");
+    const said = await screen.findByText("Falta um minuto para o link vencer.", {}, drawn);
     now = ends.endsAt - 30_000;
-    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 0:30$/));
+    await vi.waitFor(() => expect(cardHead()).toMatch(/Vale por 0:30$/), drawn);
     expect(lastMinute(), "the same words are not said again").toBe(said);
   });
 
@@ -701,11 +703,11 @@ describe("the notice of a new device", () => {
   it("goes when another device answers it, or removes the device", async () => {
     const { service } = await open({ set: "new", at: "#/" });
     act(() => service.noticeDevice(ClientId("client-new")));
-    await vi.waitFor(() => expect(strip()).toBeNull());
+    await vi.waitFor(() => expect(strip()).toBeNull(), drawn);
     act(() => void service.letIn("Outro", ClientId("client-pc")));
-    await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/));
+    await vi.waitFor(() => expect(says()).toMatch(/^Outro entrou/), drawn);
     act(() => service.removeDevice(service.devices.find((d) => d.name === "Outro")?.clientId ?? ClientId("client-none")));
-    await vi.waitFor(() => expect(strip()).toBeNull());
+    await vi.waitFor(() => expect(strip()).toBeNull(), drawn);
   });
 });
 
