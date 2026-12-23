@@ -8,21 +8,22 @@
 //! | The commands that make both | the thread |
 //! | Message, and the command that sends it | the message's id |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
-//! | The answer to a request | T3 Code's id of the request |
-//! | The end of a turn, for whatever reason | T3 Code's id of the turn |
+//! | The owner's answer to a request, and this program's refusal of one | the thread, and T3 Code's id of the request |
+//! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
+//! | The end of a turn, for any other reason | T3 Code's id of the turn |
 //! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
 //! message says that the bot got the message in a thread it was in before.
 //!
-//! In the other direction a [`Key`] is made from T3 Code's id of the message, which can be longer
-//! than a key.
+//! In the other direction a [`Key`] is made from T3 Code's id of the message or of the request, which
+//! can be longer than a key.
 
 use central::engine::Key;
 use client_contract::{BotId, ChannelId, MessageId as OwnerMessage};
 use sha2::{Digest, Sha256};
 
-use crate::ids::{CommandId, MessageId, ProjectId, ThreadId};
+use crate::ids::{CommandId, MessageId, ProjectId, RuntimeRequestId, ThreadId};
 
 /// 32 hexadecimal digits of the parts, each with its length so that no two lists of parts read the
 /// same.
@@ -59,6 +60,13 @@ pub(super) fn message(id: &OwnerMessage) -> MessageId {
     MessageId::new(format!("foldbots-{}", short(&["message", &id.0])))
 }
 
+/// A request of the bot, for the central service and in the ids of what is told to T3 Code about it.
+/// The thread is in it: T3 Code looks a request up by both, and takes a command's id for one thread.
+pub(super) fn request(thread: &ThreadId, id: &RuntimeRequestId) -> Key {
+    let id = short(&["request", thread.as_str(), id.as_str()]);
+    Key::parse(&id).unwrap_or_else(|_| unreachable!("32 hexadecimal digits are a key"))
+}
+
 /// What a command does, as part of its id: two commands for one thing never share one.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Does {
@@ -70,6 +78,7 @@ pub(super) enum Does {
     KeepTitle,
     TakeBack,
     Refuse,
+    Answer,
     Stop,
 }
 
@@ -133,6 +142,7 @@ mod tests {
             Does::KeepTitle,
             Does::TakeBack,
             Does::Refuse,
+            Does::Answer,
             Does::Stop,
         ]
         .map(|does| command(does, of));
@@ -155,6 +165,12 @@ mod tests {
         assert_eq!(send.as_str(), "foldbots-72c7d7b8760c206405bda389e56bcb7a");
         let key = text(&MessageId::new("a"), 0);
         assert_eq!(key, "6dc4cbd509b3bb9734448e1b542cf0a8");
+        let asked =
+            |thread: &str, id: &str| request(&ThreadId::new(thread), &RuntimeRequestId::new(id));
+        assert_eq!(asked("t", "r").as_str(), "6e1015bb913844948969037c5994c9a5");
+        // T3 Code may name a request in two threads alike.
+        assert_ne!(asked("t", "r"), asked("t2", "r"));
+        assert_ne!(asked("t", "r"), asked("t", "r2"));
     }
 
     #[test]

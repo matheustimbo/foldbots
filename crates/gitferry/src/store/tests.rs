@@ -247,10 +247,14 @@ fn a_pack_another_import_is_moving_in_is_waited_for() {
     let (_dir, objects) = objects();
     let pack = objects.join("pack");
     let mut staging = Staging::new(&objects, Shared::Umask).expect("staging");
+    // What an import waits when no test says otherwise: the rest of this test writes over it.
+    assert_eq!(staging.another_import, Duration::from_secs(2));
     // Another import of the same objects moved its `.pack` and `.rev` in; its `.idx` follows.
     for ext in ["pack", "rev"] {
         std::fs::write(pack.join(format!("pack-ee.{ext}")), "theirs").expect("write");
     }
+    // It follows as soon as the machine lets it, so the wait here has no end that a busy one meets.
+    staging.another_import = Duration::from_secs(120);
     let idx = pack.join("pack-ee.idx");
     let other = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -274,6 +278,7 @@ fn a_pack_another_import_is_moving_in_is_waited_for() {
     theirs(&pack, &["idx", "pack", "rev"]);
     // An index that never comes: the move fails once the wait ends, the other's files stay.
     std::fs::remove_file(pack.join("pack-ee.idx")).expect("rm");
+    staging.another_import = ANOTHER_IMPORT;
     let at = staged(&staging);
     let started = Instant::now();
     assert!(matches!(
