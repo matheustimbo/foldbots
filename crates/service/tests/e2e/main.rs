@@ -3,7 +3,8 @@
 //! service registered with a lab engine, as an engine would. A lab engine and a lab model
 //! upstream on loopback record what reaches them. The host judges.
 //!
-//! This binary is also the service (`serve CONFIG ENGINE`), with the lab engine, and the
+//! This binary is also the service (`serve CONFIG ENGINE`, and `serve-app CONFIG ENGINE`, which
+//! takes the steps of a bot from the app on its input), with the lab engine, and the
 //! providers: the jail's probe (`probe PLAN`), the broker's hostile client (`client ME OTHER`),
 //! a peek at the other bot (`peek PLAN`), a provider that keeps calling (`calling-decoy BOT
 //! MARK`), the launcher's targets (`reach`), a record of what it gets (`session`), a provider that calls
@@ -16,6 +17,7 @@
 
 mod bound;
 mod client;
+mod comes;
 mod jailprobe;
 mod labnet;
 mod lifecycle;
@@ -41,6 +43,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "first_launch_after_a_commit",
         lifecycle::first_launch_after_a_commit,
+    ),
+    (
+        "a_third_bot_comes_and_goes",
+        comes::a_third_bot_comes_and_goes,
     ),
     ("lifecycle_sigterm", lifecycle::sigterm),
     ("lifecycle_sigkill", lifecycle::sigkill),
@@ -75,6 +81,7 @@ fn main() -> std::process::ExitCode {
                 Ok((engine, Vec::new()))
             });
         }
+        Some("serve-app") => comes::serve(&args[1..]),
         Some("probe") => {
             if let Err(error) = jailprobe::probe::run(std::path::Path::new(&args[1])) {
                 eprintln!("probe: {error}");

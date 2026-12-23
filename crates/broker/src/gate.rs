@@ -16,7 +16,7 @@ use crate::git::{Git, GitAction, NoGit};
 use crate::grant::{AuthorizationId, Granted, Grants};
 use crate::log::{Asked, Decision, DecisionLog, Detail, Reason, Verdict};
 use crate::pending::{Pending, PendingRequest};
-use crate::policy::{Access, Policy, PolicyError};
+use crate::policy::{Access, Policy, PolicyError, Revisions};
 use crate::tools::{Call, GitCall};
 
 /// A listing passes on at most this many threads.
@@ -126,9 +126,8 @@ pub(crate) struct Inner<E, G> {
 struct State {
     /// `None` refuses everything.
     policy: Option<Policy>,
-    /// The highest revision ever loaded and its file's bytes, so an older file, or a changed one
-    /// that kept its revision, is never taken.
-    seen: Option<(u64, Arc<[u8]>)>,
+    /// So an older file, or a changed one that kept its revision, is never taken.
+    seen: Revisions,
     /// Launches each bot spent since the broker started. A reload does not refill them.
     launched: HashMap<BotId, u32>,
     /// Each bot's engine calls running now, up to [`MAX_ENGINE_CALLS_PER_BOT`].
@@ -247,6 +246,15 @@ impl<E: Engine, G: Git> Broker<E, G> {
         self.reload_with(|| {}, || (self.0.source)())
     }
 
+    /// [`Broker::reload`] with the policy `read` gives, once, in place of the one the broker's own
+    /// source reads.
+    pub fn reload_from(
+        &self,
+        read: impl FnOnce() -> Result<Policy, PolicyError>,
+    ) -> Result<u64, PolicyError> {
+        self.reload_with(|| {}, read)
+    }
+
     /// [`Broker::reload`] with the file read by `read`, and `waits` run when the reload must wait
     /// for another to end: the seams where tests make reloads overlap.
     pub(crate) fn reload_with(
@@ -267,16 +275,7 @@ impl<E: Engine, G: Git> Broker<E, G> {
         };
         let read = read();
         let mut state = self.lock();
-        let read = read.and_then(|policy| match &state.seen {
-            Some((seen, _)) if policy.revision() < *seen => Err(PolicyError::Rollback {
-                offered: policy.revision(),
-                seen: *seen,
-            }),
-            Some((seen, bytes)) if policy.revision() == *seen && policy.bytes() != bytes => {
-                Err(PolicyError::SameRevision { revision: *seen })
-            }
-            _ => Ok(policy),
-        });
+        let read = read.and_then(|policy| state.seen.take(&policy).map(|()| policy));
         match read {
             Ok(policy) => {
                 let revision = policy.revision();
@@ -286,7 +285,6 @@ impl<E: Engine, G: Git> Broker<E, G> {
                 state
                     .pending
                     .keep_reachable(|bot, project| policy.reaches(bot, project));
-                state.seen = Some((revision, policy.bytes().clone()));
                 state.policy = Some(policy);
                 Ok(revision)
             }

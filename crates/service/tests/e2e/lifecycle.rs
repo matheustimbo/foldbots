@@ -12,7 +12,7 @@ use crate::world::{
     World, decoy_status, eventually, git, kill_group, next_decoy_outcome, nonce, processes_naming,
 };
 
-fn decoys(world: &World) -> Vec<Child> {
+pub fn decoys(world: &World) -> Vec<Child> {
     let mark = format!("decoy-mark-{}", nonce());
     let children: Vec<Child> = world
         .bots

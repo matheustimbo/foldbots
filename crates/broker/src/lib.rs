@@ -172,4 +172,4 @@ pub use log::{
 /// The identity an exit gives its bot, which the engine port names too.
 pub use node::BotId;
 pub use pending::{MAX_PENDING_PER_BOT, PendingRequest};
-pub use policy::{GitMode, MAX_POLICY_FILE, POLICY_FORMAT, Policy, PolicyError};
+pub use policy::{GitMode, MAX_POLICY_FILE, POLICY_FORMAT, Policy, PolicyError, Revisions};
