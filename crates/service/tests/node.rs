@@ -71,6 +71,8 @@ async fn the_launcher_settings_name_this_bots_exit_and_our_tool_server_alone() {
         json!({"foldbots": {"type": "http", "url": ours}})
     );
     assert_eq!(written["port"], json!(service::PROVIDER_PORT));
+    // How long a start waits for another is the launcher's to say, not a bot's.
+    assert_eq!(written["wait_seconds"], json!(10));
     let env = written["env"].as_array().unwrap();
     let base = format!("http://127.0.0.1:{}", service::PROVIDER_PORT);
     assert!(
@@ -1139,6 +1141,30 @@ async fn a_bot_whose_repository_never_answers_is_refused_and_the_next_runs() {
     .await;
 }
 
+/// What the launcher refused is still in its file while it is told, so a service that ends in the
+/// middle of it leaves it to the next one.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_launcher_refused_goes_only_once_it_is_told() {
+    use launch::refused::{What, write};
+    let lab = Lab::new();
+    let folder = lab.root.join("a-private/refused");
+    let left = || std::fs::read_dir(&folder).unwrap().count();
+    let bot = lab.bot("a");
+    write(&folder, What::Run, "line 3: one").unwrap();
+    let mut node = start(&lab, LabEngine::default(), vec![bot]).await;
+
+    let ends = std::panic::AssertUnwindSafe(|| node.refused_runs(|_, _| panic!("it ended here")));
+    assert!(std::panic::catch_unwind(ends).is_err(), "control: untold");
+    assert_eq!(left(), 1, "gone, and no one was told");
+    let mut told = 0;
+    node.refused_runs(|_, why| {
+        assert!(why.contains("line 3: one"), "{why}");
+        assert_eq!(left(), 1, "gone before it was told");
+        told += 1;
+    });
+    assert_eq!((told, left()), (1, 0));
+}
+
 /// What the launcher refused is told once, with the bot's name, whether it was there at the start or
 /// came later, and all of it when several come at once; another bot's stays its own; a control
 /// character of a reason is shown escaped; and a later start tells none of it again.
@@ -1152,8 +1178,9 @@ async fn what_the_launcher_refused_is_told_once_and_for_its_bot_alone() {
     write(&at("a"), What::Run, "argument 2: an old one").unwrap();
     let mut node = start(&lab, LabEngine::default(), made).await;
     let told = |node: &mut Node<LabEngine>| -> Vec<(String, String)> {
-        let new = node.refused_runs().into_iter();
-        new.map(|(bot, why)| (bot.to_string(), why)).collect()
+        let mut new = Vec::new();
+        node.refused_runs(|bot, why| new.push((bot.to_string(), why.to_owned())));
+        new
     };
     let first = told(&mut node);
     assert_eq!(first.len(), 1, "{first:?}");

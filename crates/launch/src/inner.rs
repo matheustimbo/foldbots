@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, getpid, kill_process};
 use rustix::thread::{CapabilitySet, CapabilitySets, clear_ambient_capability_set};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
 use crate::args::{self, Own};
-use crate::handoff::{self, PLAN_FD};
+use crate::handoff::{self, Launcher, PLAN_FD};
 use crate::input::Filter;
 use crate::mounts::{filter_mounted_here, mounted_here};
 use crate::owner::{Error, error};
@@ -44,6 +44,7 @@ pub const INPUT_REFUSED: i32 = 123;
 /// What the host half hands to this one. No `Debug`: the engine's arguments may hold credentials.
 #[derive(Serialize, Deserialize)]
 pub struct Plan {
+    /// The first field: [`handoff::reap`] knows a bot's plan by how it begins.
     pub mount: PathBuf,
     /// The filter's program and arguments.
     pub daemon: Vec<String>,
@@ -136,10 +137,15 @@ impl Plan {
 /// Runs the plan and returns the status to exit with: the jail's, or 128 plus the stop signal,
 /// or [`INPUT_REFUSED`], or [`FILTER_DIED`], or [`LAUNCH_FAILED`].
 ///
+/// It starts nothing before it holds the launcher's lock itself, which it keeps to the end: with
+/// the launcher gone by then it holds none and starts nothing, and with the launcher gone later no
+/// other session starts beside it.
+///
 /// Capabilities are a thread's own, so the order matters: the filter starts from this process's
 /// one thread, which then drops every capability before any other thread exists. The signal
-/// handler is registered first, and the thread that reads it starts after the drop, as does the
-/// one that reads the filter's ready line and the one that carries the provider's standard input.
+/// handler is registered first, and the thread that reads it starts after the drop, as do the one
+/// that waits for the launcher's end, the one that reads the filter's ready line and the one that
+/// carries the provider's standard input.
 /// No thread of the inner half holds `CAP_SYS_ADMIN` while the jail runs
 /// (`inner_half_threads_hold_no_capability` reads them from the host).
 pub fn run(plan: &Plan) -> i32 {
@@ -157,12 +163,18 @@ pub fn run(plan: &Plan) -> i32 {
         Ok(signals) => signals,
         Err(e) => return failed(error!("cannot watch signals: {e}")),
     };
+    let held = Launcher::new().and_then(|launcher| launcher.lock().map(|lock| (launcher, lock)));
+    let (launcher, _lock) = match held {
+        Ok(held) => held,
+        Err(e) => return failed(error!("no lock from the launcher: {e}")),
+    };
     let mut daemon = match spawn_filter(plan) {
         Ok(daemon) => daemon,
         Err(e) => return failed(e),
     };
     let started = drop_capabilities()
         .and_then(|()| watch_signals(signals, Arc::clone(&stop), Arc::clone(&jail_pid)))
+        .and_then(|()| watch_launcher(launcher))
         .and_then(|()| wait_ready(plan, &mut daemon, &stop));
     if let Err(e) = started {
         let _ = daemon.kill();
@@ -252,6 +264,19 @@ fn watch_signals(
         })
         .map(|_| ())
         .map_err(|e| error!("cannot start the signal thread: {e}"))
+}
+
+/// Stops this half when the launcher ends, as a stop signal does. The kernel ends the namespace
+/// with its bubblewrap, and that one with the launcher, but each only from the moment it asked to.
+fn watch_launcher(launcher: Launcher) -> Result<(), Error> {
+    std::thread::Builder::new()
+        .name("launcher".into())
+        .spawn(move || {
+            launcher.ended();
+            let _ = kill_process(getpid(), Signal::TERM);
+        })
+        .map(|_| ())
+        .map_err(|e| error!("cannot start the thread that watches the launcher: {e}"))
 }
 
 /// Starts the filter with its arguments on standard input and the plan's environment.

@@ -20,6 +20,7 @@ import { chromium } from "playwright-core";
 import { geometry } from "../../../packages/foldies/src/geometry.ts";
 import { BUSY_FIRST_MS, BUSY_TRIES } from "../src/core/client.ts";
 import { read, stands, watch } from "./approval-lock.mjs";
+import { end } from "./end.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
@@ -134,9 +135,8 @@ class Service {
     this.port = Number(line.split(":").at(-1));
   }
 
-  async end(signal) {
-    this.child.kill(signal);
-    await this.ended;
+  end(signal) {
+    return end(this.child, signal, WITHIN);
   }
 
   /** Runs `use` on the store. The service locks it, so only while it is stopped. */
@@ -303,7 +303,7 @@ const flows = {
     assert.deepEqual(await texts(page), ["Good morning", "Can you fix the HEIC test?"]);
   },
 
-  async "a message of the owner lands once"({ open, client, service }) {
+  async "a message of the owner lands once"({ open, client, service, wire }) {
     const page = await open("ch_nino");
     await say(page, "Olá 👩\u200D💻, uma vez");
     await page.getByText(answerTo("Olá 👩\u200D💻, uma vez")).first().waitFor();
@@ -315,11 +315,12 @@ const flows = {
     assert.ok(before);
     assert.deepEqual([after, more], [before, []], "the reloaded page is the same client");
     assert.equal(times(await texts(page), "Olá 👩\u200D💻, uma vez"), 1);
+    wire.mayFail = true; // the page is still open, and tries again
     await service.end("SIGTERM");
     assert.equal(service.onStore((db) => db.prepare("SELECT count(*) AS n FROM messages WHERE text = ?").get("Olá 👩\u200D💻, uma vez").n), 1);
   },
 
-  async "a request is read whole, approved with its token, and only once"({ open, client, service }) {
+  async "a request is read whole, approved with its token, and only once"({ open, client, service, wire }) {
     const page = await open("ch_bento");
     // The request of the lab fits a common window. In this one it takes a scroll to read.
     await page.setViewportSize({ width: 1440, height: 400 });
@@ -362,6 +363,7 @@ const flows = {
     assert.deepEqual(await answer(theirs, token), { type: "commandRejected", reason: "requestEnded" });
 
     const me = (await welcomes(page)).at(-1);
+    wire.mayFail = true; // the page is still open, and tries again
     await service.end("SIGTERM");
     const resolution = service.onStore((db) => db.prepare("SELECT resolution FROM requests WHERE request_id = ?").get(request.requestId).resolution);
     assert.deepEqual(JSON.parse(resolution), { by: "client", clientId: me, answer: "approveOnce" });

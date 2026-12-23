@@ -21,7 +21,9 @@ mod hostview;
 mod input;
 mod inside;
 mod jailprobe;
+mod killed;
 mod lab;
+mod leftovers;
 mod lifecycle;
 mod procs;
 mod routes;
@@ -143,7 +145,44 @@ const TESTS: &[(&str, fn())] = &[
         "lifecycle_second_start_while_running",
         lifecycle::second_start,
     ),
+    ("lifecycle_waiting_starts", lifecycle::waiting_starts),
+    (
+        "lifecycle_waiting_for_a_killed_start",
+        lifecycle::waiting_for_a_killed_start,
+    ),
+    ("lifecycle_orphaned_start", lifecycle::orphaned_start),
+    ("killed_stuck_before_it_runs", killed::stuck_before_it_runs),
+    (
+        "killed_others_hold_no_start_up",
+        killed::others_hold_no_start_up,
+    ),
+    (
+        "killed_others_keep_no_lock_from_a_start",
+        killed::others_keep_no_lock_from_a_start,
+    ),
+    (
+        "killed_session_keeps_its_lock",
+        killed::session_keeps_its_lock,
+    ),
+    (
+        "killed_asks_keeps_its_folder",
+        killed::asks_keeps_its_folder,
+    ),
+    ("killed_two_at_once", killed::two_killed),
+    (
+        "killed_launcher_as_it_starts",
+        killed::launcher_killed_as_it_starts,
+    ),
+    (
+        "engine_leaves_as_it_waits",
+        killed::engine_leaves_as_it_waits,
+    ),
+    (
+        "lifecycle_mount_that_goes_late",
+        lifecycle::mount_that_goes_late,
+    ),
     ("lifecycle_leftover_mount", lifecycle::leftover_mount),
+    ("leftovers_are_seen", leftovers::leftovers_are_seen),
     ("lifecycle_racing_starts", lifecycle::racing_starts),
     ("lifecycle_held_start", lifecycle::held_start),
     (

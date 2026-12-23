@@ -150,17 +150,23 @@ impl Read for Endless {
     }
 }
 
+/// A session holds a turn's longest line at most, and a start that runs no turn 1 MiB.
 #[test]
 fn a_line_with_no_end_is_refused_past_the_longest() {
-    let read = std::sync::Arc::default();
-    let (mut pump, _provider) = start(Endless(std::sync::Arc::clone(&read)));
-    let refused = refusal(&mut pump);
-    assert_eq!(refused.reason, "line 1: larger than its bound");
-    let read = read.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(
-        (LONGEST_LINE + 1..=LONGEST_LINE + CHUNK).contains(&read),
-        "{read}"
-    );
+    for (elsewhere, longest) in [(false, LONGEST_LINE), (true, 1 << 20)] {
+        let read = std::sync::Arc::default();
+        let (_provider, out) = pipe().unwrap();
+        let input = Endless(std::sync::Arc::clone(&read));
+        let filter = Filter::default().elsewhere(elsewhere);
+        let mut pump = Pump::start(move || input, out, filter).unwrap();
+        let refused = refusal(&mut pump);
+        assert_eq!(refused.reason, "line 1: larger than its bound");
+        let read = read.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (longest + 1..=longest + CHUNK).contains(&read),
+            "elsewhere {elsewhere}: {read}"
+        );
+    }
 }
 
 struct Fails;

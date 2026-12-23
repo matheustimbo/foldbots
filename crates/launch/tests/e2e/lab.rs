@@ -8,8 +8,9 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::disk::{folders, git_entries, names, tree};
@@ -471,14 +472,50 @@ impl Drop for Lab {
     }
 }
 
-/// Waits for a child for at most `limit`, then kills its process group.
+/// How long what a test has killed or closed may take to go: past it the test fails, and does not
+/// hang.
+const GOES: Duration = Duration::from_secs(60);
+
+/// Waits for a child for at most `limit`, then kills its process group. Fails when a process that is
+/// not of that group keeps the child's output open.
 pub fn finish(mut child: Child, limit: Duration) -> Output {
     let deadline = Instant::now() + limit;
     while child.try_wait().expect("wait").is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
     kill_group(child.id());
-    child.wait_with_output().expect("the child's output")
+    let out = child.stdout.take().map(all_of);
+    let err = child.stderr.take().map(all_of);
+    Output {
+        status: ended(&mut child),
+        stdout: out.map(joined).unwrap_or_default(),
+        stderr: err.map(joined).unwrap_or_default(),
+    }
+}
+
+fn all_of(mut pipe: impl std::io::Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        pipe.read_to_end(&mut all).expect("the child's output");
+        all
+    })
+}
+
+/// The end of a child that was killed or told to stop.
+pub fn ended(child: &mut Child) -> ExitStatus {
+    let mut status = None;
+    eventually(GOES, || {
+        status = child.try_wait().expect("wait");
+        status.is_some()
+    });
+    status.expect("the child runs on")
+}
+
+/// What a thread gives that ends once its pipe is closed at the other end.
+pub fn joined<T>(thread: JoinHandle<T>) -> T {
+    let ends = eventually(GOES, || thread.is_finished());
+    assert!(ends, "a process that is left keeps a pipe open");
+    thread.join().expect("a thread of the test")
 }
 
 /// Kills a process group this suite started.
