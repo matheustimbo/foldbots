@@ -1,0 +1,1028 @@
+#!/usr/bin/env bash
+# The first bot, on its owner's own computer: puts together a separate T3 Code, the node service and
+# the central service in one test folder, starts and stops them, and deletes them.
+# docs/first-bot.md is the page the owner follows. scripts/first-bot-check.sh tests this script with
+# stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path.
+#
+# What it holds to:
+# - Everything it writes is in the test folder, mode 0700, and in this repository's build folders.
+# - Of the owner's home it looks at two things: the kind, owner and mode of the Claude Code login's
+#   file, which it never opens, and the project the owner names, which it copies. It looks for a file
+#   with a login's name in that project and in the folders above it, to refuse it.
+# - T3 Code runs with a home of its own and a search path with no provider in it. With the owner's it
+#   would start the installed Claude Code, not confined, to ask what it is. `wrap_engine` and
+#   `start_engine` close the ways to it. `start` looks afterwards whether it found one all the same:
+#   that tells, and does not prevent.
+# - No secret is printed, logged or put on a command line. T3 Code prints a pairing token when it
+#   starts, so what it prints passes `engine_words` first. The code of a link is printed once, to the
+#   terminal, because the owner opens it.
+# - Every process it starts carries MARK in its environment, and only those are ever ended.
+set +x
+set -euo pipefail
+umask 077
+export LC_ALL=C.UTF-8
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+ME="scripts/first-bot.sh"
+
+usage() {
+  cat <<'END'
+usage: scripts/first-bot.sh COMMAND
+
+  setup            prepare the test folder, and ask three things
+  start            start everything, and print a link that lets one device in
+  link             print another link
+  restart-server   restart the service the page talks to, and nothing else
+  status           what runs, and the last lines of each log
+  stop             stop everything, and look that nothing is left
+  clean            stop, show what is in the test folder, ask, and delete it
+
+Each answer of setup may come as a flag or a variable, and then it is not asked:
+  --project FOLDER   FOLDBOTS_TEST_PROJECT   what the bot works on: a copy of it
+  --name NAME        FOLDBOTS_TEST_NAME      the bot's name
+  --model MODEL      FOLDBOTS_TEST_MODEL     claude-opus-5-6 or claude-sonnet-5-6
+  --login FOLDER     FOLDBOTS_TEST_LOGIN     where Claude Code keeps its login (~/.claude)
+  --claude FILE      FOLDBOTS_TEST_CLAUDE    the Claude Code program (the one on PATH)
+  --yes              setup: take every default. clean: do not ask
+
+  FOLDBOTS_TEST               the test folder (~/foldbots-test)
+  FOLDBOTS_TEST_PAGE_PORT     the page's port (5180)
+  FOLDBOTS_TEST_ENGINE_PORT   T3 Code's port (4773)
+
+For the rehearsal and the tests alone: FOLDBOTS_TEST_HOME (the owner's home), FOLDBOTS_TEST_UPSTREAM
+(a model server on this computer), FOLDBOTS_TEST_BUILT (programs that are built already).
+END
+}
+
+say() { printf '%s\n' "$*"; }
+fail() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
+
+# --- What is asked for ------------------------------------------------------------------------------
+
+command="${1:-}"
+[ "$#" -eq 0 ] || shift
+project="${FOLDBOTS_TEST_PROJECT-}"
+name="${FOLDBOTS_TEST_NAME-}"
+name_given="${FOLDBOTS_TEST_NAME+yes}"
+model="${FOLDBOTS_TEST_MODEL-}"
+login="${FOLDBOTS_TEST_LOGIN-}"
+program="${FOLDBOTS_TEST_CLAUDE-}"
+yes=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --yes) yes=yes; shift; continue ;;
+    --project | --name | --model | --login | --claude) [ "$#" -ge 2 ] || { usage >&2; exit 2; } ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  case "$1" in
+    --project) project="$2" ;;
+    --name) name="$2" name_given=yes ;;
+    --model) model="$2" ;;
+    --login) login="$2" ;;
+    --claude) program="$2" ;;
+  esac
+  shift 2
+done
+
+home="${FOLDBOTS_TEST_HOME:-${HOME:?this needs HOME}}"
+upstream="${FOLDBOTS_TEST_UPSTREAM:-https://api.anthropic.com}"
+built="${FOLDBOTS_TEST_BUILT:-}"
+page_port="${FOLDBOTS_TEST_PAGE_PORT:-}"
+engine_port="${FOLDBOTS_TEST_ENGINE_PORT:-}"
+folder="${FOLDBOTS_TEST:-$home/foldbots-test}"
+[[ "$folder" = /* ]] || fail "The test folder must be a whole path, and \"$folder\" is not one."
+# As it resolves, whether it is there or not: the services take no path with a link in it.
+folder="$(realpath -m -- "$folder")"
+
+BOT=lia
+MARK="FOLDBOTS_FIRST_BOT=$folder"
+# The one file that says this script made the folder. It holds the answers of setup too.
+marker="$folder/made-by-first-bot"
+PIECES="engine node server"
+
+title() {
+  case "$1" in
+    engine) echo "T3 Code" ;;
+    node) echo "the node service" ;;
+    server) echo "the page's service" ;;
+  esac
+}
+
+# --- The test folder --------------------------------------------------------------------------------
+
+remembered() { sed -n "s/^$1=//p" "$marker"; }
+
+# Whether this script made the folder, at this very path: a copy of one is not one.
+is_ours() { [ -f "$marker" ] && [ ! -L "$marker" ] && [ -O "$marker" ] && [ "$(remembered folder)" = "$folder" ]; }
+
+need_folder() {
+  is_ours || {
+    [ -e "$folder" ] && fail "$folder is not a test folder that this script made. Nothing in it was touched."
+    fail "There is no test folder at $folder yet. Make it first: $ME setup"
+  }
+}
+
+# Text as it is safe to show, though a bot wrote it: whole characters, and none that drives a
+# terminal, neither the controls of 7 bits nor those of 8, U+0080 to U+009F.
+shown() {
+  { iconv -c -f UTF-8 -t UTF-8 || true; } | tr -d '\000-\010\013-\037\177' | LC_ALL=C sed 's/\xc2[\x80-\x9f]//g'
+}
+
+need_set_up() {
+  need_folder
+  [ -f "$folder/central.json" ] || fail "The setup of $folder did not end. Run it again: $ME setup"
+  page_port="$(remembered page_port)"
+  engine_port="$(remembered engine_port)"
+}
+
+# The first folder above the test folder that someone else could change, and why.
+open_ancestor() {
+  local at="$folder" mode owner
+  while [ "$at" != / ]; do
+    at="$(dirname -- "$at")"
+    [ -e "$at" ] || continue
+    read -r mode owner < <(stat -c '%a %u' -- "$at")
+    if [ "$owner" != 0 ] && [ "$owner" != "$(id -u)" ]; then
+      say "$at belongs to another user"
+      return
+    fi
+    if [ $((8#$mode & 8#022)) -ne 0 ] && [ $((8#$mode & 8#1000)) -eq 0 ]; then
+      say "$at can be changed by other users of this computer (chmod go-w \"$at\" closes it)"
+      return
+    fi
+  done
+}
+
+# --- Processes --------------------------------------------------------------------------------------
+
+# Whether process $1 is one this script started, by its environment and not by its number alone. The
+# environment is empty for an instant when a process becomes another program, so a "no" about one that
+# starts right now is not yet an end: `ended` tells that.
+is_marked() { grep -qzxF -- "$MARK" "/proc/$1/environ" 2>/dev/null; }
+
+piece_pid() {
+  local pid
+  pid="$(cat "$folder/pids/$1" 2>/dev/null)" || return 1
+  [ -n "$pid" ] && is_marked "$pid" && say "$pid"
+}
+
+# Every process of the test: what this script started, the launcher's part of a bot's session, and the
+# bot's provider with all it runs.
+marked() {
+  { grep -lazxF -e "$MARK" -e "FOLDBOTS_LAUNCH_LABEL=$folder" -e "HOME=$folder/bots/$BOT/state" \
+    /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3
+}
+
+# Every mount in the folder, in any view of the disk that a process of this user has. Each is as the
+# kernel writes it, a space as \040 and a backslash as \134: `plain` gives the path itself.
+mounts() {
+  local at="${folder//\\/\\134}/"
+  at="${at// /\\040}"
+  { grep -haF -- " $at" /proc/[0-9]*/mountinfo 2>/dev/null || true; } |
+    at="$at" awk 'index($5, ENVIRON["at"]) == 1 { print $5 }' | sort -ru
+}
+plain() { printf '%b' "$1"; }
+
+# Runs a command with nothing of the caller's environment. It leads a session of its own, so it stays
+# when the terminal or the SSH connection that started it ends.
+apart() { exec setsid env -i "$MARK" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@"; }
+
+# Waits $1 seconds at most, until the rest is true.
+within() {
+  local until=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 0.1
+  done
+}
+
+gone() { ! is_marked "$1"; }
+none_marked() { [ -z "$(marked)" ]; }
+
+stop_piece() {
+  local pid
+  if pid="$(piece_pid "$1")"; then
+    kill -TERM "$pid" 2>/dev/null || true
+    within 15 gone "$pid" || kill -KILL "$pid" 2>/dev/null || true
+    within 5 gone "$pid" || true
+  fi
+  rm -f -- "$folder/pids/$1"
+}
+
+# Stops everything, looks, and says what is left. It fails if anything is.
+stop_all() {
+  local piece pid mount left=0
+  for piece in server engine node; do stop_piece "$piece"; done
+  # A bot's session ends with T3 Code, a moment later.
+  if ! within 10 none_marked; then
+    # shellcheck disable=SC2046 # PIDs, one per word.
+    kill -TERM $(marked) 2>/dev/null || true
+    # shellcheck disable=SC2046
+    within 10 none_marked || kill -KILL $(marked) 2>/dev/null || true
+    within 5 none_marked || true
+  fi
+  while IFS= read -r mount; do
+    fusermount3 -uz -- "$(plain "$mount")" </dev/null 2>/dev/null || true
+  done < <(mounts)
+  for pid in $(marked); do
+    say "Still running: process $pid ($(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/comm" | shown || true))"
+    left=1
+  done
+  while IFS= read -r mount; do
+    say "Still mounted: $(plain "$mount" | shown)"
+    left=1
+  done < <(mounts)
+  return "$left"
+}
+
+# For a `start` that does not go on: ends what it began, before a word of it. The connection may be gone,
+# and then every word fails and whoever speaks first never acts. What is to say of it is in $outcome.
+outcome=
+bring_down() {
+  local pid
+  trap '' INT TERM HUP PIPE
+  trap - EXIT
+  # What it began a moment ago does not carry the mark yet, and it is this script's own child.
+  for pid in $(jobs -pr); do is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true; done
+  if outcome="$(stop_all)"; then
+    outcome="What had started is stopped."
+  else
+    outcome+=$'\n'"The lines above are what is left. Stop it with: $ME stop"
+  fi
+  # One that was becoming another program at each look.
+  for pid in $(jobs -pr); do kill -KILL "$pid" 2>/dev/null || true; done
+}
+
+# --- Words -----------------------------------------------------------------------------------------
+
+# T3 Code's own words, without what is secret in them. When it starts it prints a pairing token, twice
+# in links, and once more as a picture made of blocks (U+2580 to U+259F) that a camera reads. Of a line
+# that speaks of a token, of pairing or of a secret only CUT is left, and the picture and empty lines are
+# left out. The rest is kept: what it says when it fails is there.
+CUT="(cut)"
+engine_words() {
+  apart LC_ALL=C sed -uE -e 's/\x1b\[[0-9;?]*[A-Za-z]//g; s/[\x00-\x08\x0b-\x1f\x7f]//g' \
+    -e "/\\xe2\\x96[\\x80-\\x9f]/d; /^\\s*\$/d; s/.*(token|pair|secret).*/$CUT/I"
+}
+
+# The last lines of a log. None should hold a secret. What looks like one is cut all the same.
+last_lines() {
+  local log="$folder/logs/$1.log" cut
+  [ -s "$log" ] || { say "    (its log is empty)"; return; }
+  cut="$(grep -acxF -- "$CUT" "$log" || true)"
+  { grep -avxF -- "$CUT" "$log" || true; } | tail -n "$2" | shown |
+    sed -E 's/sk-ant-[A-Za-z0-9_-]+/(cut)/g; s/(#|token=|Bearer )[A-Za-z0-9._-]{16,}/\1(cut)/g; s/^/    /'
+  [ "$cut" = 0 ] || say "    Lines cut, since they could hold a secret: $cut"
+}
+
+json() {
+  local text="$1"
+  text="${text//\\/\\\\}"
+  printf '"%s"' "${text//\"/\\\"}"
+}
+
+# --- setup -----------------------------------------------------------------------------------------
+
+missing=()
+lacks() { missing+=("- $1"$'\n'"  $2"); }
+
+# What the computer needs, as the suites of the launcher and the node check it.
+check_computer() {
+  local tool helper version major minor
+  [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] ||
+    fail "This test runs on Linux on a 64-bit Intel or AMD computer only, and this is $(uname -s) on $(uname -m)."
+  for tool in git curl flock setsid tar sha256sum unshare; do
+    command -v "$tool" >/dev/null ||
+      lacks "$tool is missing." "Arch: sudo pacman -S git curl util-linux tar coreutils. Debian or Ubuntu: sudo apt-get install git curl util-linux tar coreutils"
+  done
+  [ -x /usr/bin/git ] || lacks "git is not at /usr/bin/git." "Install the system's own git."
+  [ -n "$built" ] || command -v mise >/dev/null ||
+    lacks "mise is not on PATH. It brings Rust, Node and pnpm in the versions this repository names." "See https://mise.jdx.dev, and open a new terminal after you install it."
+  [ -x /usr/bin/bwrap ] ||
+    lacks "bubblewrap is missing: it is the wall around the bot." "Arch: sudo pacman -S bubblewrap. Debian or Ubuntu: sudo apt-get install bubblewrap"
+  if ! [ -c /dev/fuse ] || ! [ -r /dev/fuse ] || ! [ -w /dev/fuse ]; then
+    lacks "/dev/fuse is not there, or this user cannot use it." "sudo modprobe fuse"
+  fi
+  # The launcher looks for it here, whatever PATH is.
+  if helper="$(PATH=/usr/local/bin:/usr/bin:/bin command -v fusermount3)"; then
+    [ -u "$helper" ] || lacks "$helper may not mount for this user." "sudo chmod u+s $helper"
+    version="$("$helper" -V | sed -n 's/.*version: *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p')"
+    read -r major minor <<<"${version:-0 0}"
+    [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 15 ]; } ||
+      lacks "fusermount3 is version $major.$minor, and the bot needs 3.15 or newer." "Update fuse3, or install libfuse 3.15 or newer."
+  else
+    lacks "fusermount3 is missing." "Arch: sudo pacman -S fuse3. Debian or Ubuntu: sudo apt-get install fuse3"
+  fi
+  unshare -Urm true 2>/dev/null ||
+    lacks "This user may not make user namespaces, and the wall around the bot needs them." "On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
+  [ "${#missing[@]}" -eq 0 ] || {
+    say "This computer is not ready. What is missing, and what to do:" >&2
+    printf '%s\n' "${missing[@]}" >&2
+    exit 1
+  }
+}
+
+check_ports() {
+  local port
+  for port in "$page_port" "$engine_port"; do
+    [[ "$port" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$port" -ge 1024 ] && [ "$port" -le 65535 ] ||
+      fail "\"$port\" is not a port this test can use. Name one from 1024 to 65535."
+    [ "$port" != 3773 ] || fail "Port 3773 is your own T3 Code's, and this test never uses it. Name another."
+  done
+  [ "$page_port" != "$engine_port" ] || fail "The page and T3 Code need a port each, and both are $page_port."
+  # One that answers is in use. Nothing is sent to it.
+  if (exec 3<>"/dev/tcp/127.0.0.1/$page_port") 2>/dev/null; then
+    fail "Port $page_port, for the page, is in use by another program. Nothing was started. Stop that program, or name another port and set up again: FOLDBOTS_TEST_PAGE_PORT=5181 $ME setup"
+  fi
+  if (exec 3<>"/dev/tcp/127.0.0.1/$engine_port") 2>/dev/null; then
+    fail "Port $engine_port, for the test's T3 Code, is in use by another program. Nothing was started. Stop that program, or name another port and set up again: FOLDBOTS_TEST_ENGINE_PORT=4774 $ME setup"
+  fi
+}
+
+is_program() {
+  local magic=
+  IFS= LC_ALL=C read -r -N 4 magic <"$1" 2>/dev/null || true
+  [ "$magic" = $'\x7fELF' ]
+}
+
+# Where `claude` leads: through links, and through a shell script whose last act is to start another
+# program by its whole path. A script that names none is passed over for the next `claude` on PATH.
+find_claude() {
+  local at real
+  while IFS= read -r at; do
+    real="$(readlink -f -- "$at")" || continue
+    for _ in 1 2 3; do
+      is_program "$real" && { say "$real"; return; }
+      real="$(sed -nE 's/^[[:space:]]*exec[[:space:]]+"?(\/[^"[:space:]]+).*/\1/p' "$real" 2>/dev/null | tail -n 1)"
+      [ -n "$real" ] || break
+      real="$(readlink -f -- "$real")" || break
+    done
+  done < <(type -aP claude)
+  return 1
+}
+
+check_login() {
+  local file="$login/.credentials.json" kind mode owner
+  if ! [ -e "$file" ] && ! [ -L "$file" ]; then
+    fail "There is no Claude Code login in $login. Open Claude Code and sign in, then run setup again. If your login is in another folder: $ME setup --login FOLDER"
+  fi
+  # Its kind, mode and owner. This script never opens it.
+  IFS='|' read -r kind mode owner < <(stat -c '%F|%a|%u' -- "$file")
+  [[ "$kind" = regular* ]] || fail "$file is a $kind, and the bot's launcher takes only a plain file."
+  [ "$owner" = "$(id -u)" ] || fail "$file belongs to another user."
+  [ "$mode" = 600 ] || fail "$file can be read by others (its mode is $mode). Close it, and run setup again: chmod 600 \"$file\""
+}
+
+# $1 is what to ask, $2 the default. With no terminal, or with --yes, the default is the answer.
+ask() {
+  local answer=
+  if [ -z "$yes" ] && [ -t 0 ]; then
+    read -r -p "$1 [$2]: " answer || true
+  fi
+  say "${answer:-$2}"
+}
+
+SAMPLE="a small sample project"
+
+# The folders where neither the project nor the test folder may be: what they are, and where.
+private_folders() {
+  local name
+  say "Claude Code's own folder|$home/.claude"
+  say "the folder of the login|$login"
+  for name in .ssh .gnupg .config .t3; do say "your ~/$name|$home/$name"; done
+}
+
+# Which of the lines on standard input, as `private_folders` writes them, names folder $1 or one above it.
+inside_one() {
+  local rule kept
+  while IFS= read -r rule; do
+    kept="$(realpath -m -- "${rule#*|}")"
+    case "$1/" in "$kept/"*) say "it is in ${rule%%|*} ($kept)"; return ;; esac
+  done
+}
+
+not_for_a_bot() { fail "$project cannot be the project: $1. A copy of it would hand the bot what is private. Name the folder of one project."; }
+
+# The git repository that folder $1 is in, itself or a folder above it.
+repository_of() {
+  local at="$1"
+  while ! [ -e "$at/.git" ]; do
+    [ "$at" != / ] || return 1
+    at="$(dirname -- "$at")"
+  done
+  say "$at"
+}
+
+# git's own folder of a repository, bare or not, that folder $1 is or is in.
+gits_own_folder() {
+  local at="$1"
+  while ! { [ -e "$at/HEAD" ] && [ -d "$at/objects" ] && [ -d "$at/refs" ]; }; do
+    [ "$at" != / ] || return 1
+    at="$(dirname -- "$at")"
+  done
+  say "$at"
+}
+
+# The first repository in folder $1, at any depth: a `.git`, or a folder that is git's own by another name.
+repository_below() {
+  # shellcheck disable=SC2016 # It is the other shell's.
+  find "$1" \( -name .git -o -name objects -type d -exec sh -c '[ -e "$1/../HEAD" ] && [ -d "$1/../refs" ]' _ {} \; \) -printf '%h\n' -quit 2>/dev/null || true
+}
+refuse_the_one_below() { fail "$project is in no git repository, and has one in it: ${1/#"$2"/"$project"}. A copy of the whole would hand the bot that one's history, and what git ignores there. Name that folder itself, or one with no repository in it."; }
+
+# The path of folder $1 in its repository $2. Nothing, for the repository's own folder.
+path_in() {
+  local inside="${1#"${2%/}"}"
+  say "${inside#/}"
+}
+
+check_project() {
+  local kept why at
+  [ "$project" != "$SAMPLE" ] || return 0
+  # The copy that is there stays, whatever became of the original.
+  [ ! -d "$folder/bots/$BOT/project" ] || return 0
+  # What is typed at the question reaches no shell, which would have made a home of the tilde.
+  # shellcheck disable=SC2088
+  case "$project" in "~" | "~/"*) project="$home${project#\~}" ;; esac
+  [ -d "$project" ] || fail "There is no folder at $project. Name one that is there, or none for a sample project."
+  project="$(realpath -- "$project")"
+  why="$(inside_one "$project" < <(private_folders && say "the test folder|$folder"))"
+  [ -z "$why" ] || not_for_a_bot "$why"
+  for kept in "$home" "$login" "$folder"; do
+    kept="$(realpath -m -- "$kept")"
+    case "$kept/" in "${project%/}/"*) not_for_a_bot "it is $kept, or holds it" ;; esac
+  done
+  # Another account's login, wherever it is.
+  at="$project"
+  while :; do
+    if [ -e "$at/.credentials.json" ] || [ -L "$at/.credentials.json" ]; then
+      not_for_a_bot "a Claude Code login is in it, or in a folder above it ($at/.credentials.json)"
+    fi
+    [ "$at" != / ] || break
+    at="$(dirname -- "$at")"
+  done
+  at="$(find "$project" -name .credentials.json -print -quit 2>/dev/null || true)"
+  [ -z "$at" ] || not_for_a_bot "a Claude Code login is in it ($at)"
+  if at="$(gits_own_folder "$project")"; then
+    not_for_a_bot "it is git's own folder of a repository ($at), with the whole history, and not the files of a project"
+  fi
+  # Said now, and not after the build. git's own words, if it has any, come before these.
+  if at="$(repository_of "$project")"; then
+    # Its files, without the submodules (160000): of those a repository has only the name.
+    [ -n "$(plain_git -C "$at" ls-tree -r "HEAD:$(path_in "$project" "$at")" | grep -av '^160000 ' | head -n 1)" ] ||
+      fail "Nothing in $project is in the last commit of the git repository at $at, and this script copies only what is. What git does not have can be private, such as a .env file. Commit what the bot may have, or name another folder."
+  else
+    at="$(repository_below "$project")"
+    [ -z "$at" ] || refuse_the_one_below "$at" "$project"
+  fi
+}
+
+# git with none of the owner's settings, and with no maintenance that goes on after it ends.
+plain_git() {
+  env -i PATH=/usr/bin:/bin HOME="$folder/engine-home" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 \
+    /usr/bin/git -c maintenance.auto=false -c gc.auto=0 -c user.name="First bot test" -c user.email=first-bot@example.invalid -c init.defaultBranch=main "$@"
+}
+
+# Makes folder $1 a repository with one commit. The rest goes to `git add`.
+commit_all() {
+  plain_git -C "$1" init -q
+  plain_git -C "$1" add -A "${@:2}"
+  plain_git -C "$1" commit -q --allow-empty -m "The project as the bot got it"
+}
+
+make_project() {
+  local at="$folder/bots/$BOT/project" new="$folder/bots/$BOT/project.new" whole="$folder/bots/$BOT/project.whole" top inside below
+  if [ -d "$at" ]; then
+    say "Kept the bot's project with all it did there: $at"
+    return
+  fi
+  rm -rf -- "$new" "$whole"
+  if [ "$project" = "$SAMPLE" ]; then
+    mkdir "$new"
+    printf '# Corner bakery\n\nA made-up project for a first test: the price list of a bakery, and a script that adds up an order.\n' >"$new/README.md"
+    printf 'item,price\nbread,4.50\ncake,12.00\ncoffee,3.25\n' >"$new/prices.csv"
+    # shellcheck disable=SC2016 # It is the sample's own text.
+    printf '#!/bin/sh\n# Adds up an order: ./order.sh bread coffee\ntotal=0\nfor item; do\n  price=$(sed -n "s/^$item,//p" prices.csv)\n  total=$(echo "$total $price" | awk "{ print \\$1 + \\$2 }")\ndone\necho "Total: $total"\n' >"$new/order.sh"
+    chmod 755 "$new/order.sh"
+    commit_all "$new"
+  elif top="$(repository_of "$project")"; then
+    inside="$(path_in "$project" "$top")"
+    # A repository keeps what was taken out of it: deleted files, stashes, commits that were amended,
+    # other branches. So the bot gets the files of the last commit, in a repository that begins there.
+    if ! plain_git clone -q --no-local --depth 1 --no-tags --no-checkout -- "$top" "$whole" ||
+      ! plain_git -C "$whole" checkout -q HEAD -- ":(top,literal)$inside"; then
+      fail "git could not copy $project. Its own words are above."
+    fi
+    rm -rf -- "$whole/.git"
+    mv -T -- "$whole${inside:+/$inside}" "$new"
+    rm -rf -- "$whole"
+    # What is committed goes in, also where a .gitignore names it.
+    commit_all "$new" -f
+    say "Copied the files of the last commit in $project. Not copied: what is not committed, such as a .env that git ignores, and the history, with its deleted files, other branches and stashes."
+  else
+    cp -a -- "$project" "$new"
+    # Once more, in the copy itself: the build took minutes.
+    below="$(repository_below "$new")"
+    if [ -n "$below" ]; then
+      rm -rf -- "$new"
+      refuse_the_one_below "$below" "$new"
+    fi
+    commit_all "$new"
+    say "Copied all of $project, because it is in no git repository, and none is in it: hidden files too, such as a .env, and what a .gitignore names. The bot can read all of it."
+  fi
+  mv -T -- "$new" "$at"
+}
+
+# Copies file $1 to $2 under one name of its own: the launcher takes no program with a second one.
+place() {
+  cp --reflink=auto -- "$1" "$2.new"
+  chmod 700 "$2.new"
+  mv -fT -- "$2.new" "$2"
+}
+
+# Copies the Claude Code program $1, after the copy itself said that it is one: a shortcut can lead to
+# another program, such as `env` or `node`. It is asked with an empty home and no network.
+place_claude() {
+  local copy="$folder/claude/claude" empty="$folder/engine-tmp/empty" version
+  say "Copying the Claude Code program: $1"
+  [ "$(readlink -f -- "$(type -P claude || true)")" = "$1" ] ||
+    say "  The \`claude\` you type is a shortcut that starts it. If the shortcut switches between accounts, check that the login below is the right one."
+  place "$1" "$copy.asked"
+  mkdir -p "$empty"
+  version="$(env -i PATH=/usr/bin:/bin HOME="$empty" CLAUDE_CONFIG_DIR="$empty" \
+    timeout 60 unshare -Urn "$copy.asked" --version </dev/null 2>/dev/null | shown)" || true
+  version="${version%%$'\n'*}"
+  rm -rf -- "$empty"
+  if [[ "$version" != *"(Claude Code)"* ]]; then
+    rm -f -- "$copy.asked"
+    fail "$1 is not Claude Code. Asked for its version, it said: ${version:-nothing}. The setup stopped here. Name the program's own file: $ME setup --claude FILE. On Arch Linux that is /usr/lib/claude-code/claude"
+  fi
+  mv -fT -- "$copy.asked" "$copy"
+  say "  Its version: $version"
+}
+
+place_folder() {
+  rm -rf -- "$2.new"
+  cp -a --reflink=auto -- "$1" "$2.new"
+  chmod -R u+rwX,go-w "$2.new"
+  rm -rf -- "$2"
+  mv -T -- "$2.new" "$2"
+}
+
+build() {
+  local from="$root/target/release" name engine web="$root/apps/web/dist"
+  local programs=(foldbots-node foldbots-server foldbots-launch foldbots-gitfilter jail-entry)
+  if [ -n "$built" ]; then
+    from="$built/bin" engine="$built/engine-program" web="$built/web"
+  else
+    say "Building the programs and the page. The first time takes several minutes..."
+    # Cargo puts back in an instant what it has built and is still right. So what is not there after the
+    # build, this build did not make: an older one would else run in its place, and nobody would know.
+    rm -f -- "${programs[@]/#/$from/}"
+    (cd "$root" && mise run first-bot-build) >"$folder/logs/build.log" 2>&1 || {
+      last_lines build 25 >&2
+      fail "The build failed. Its last lines are above, and all of them in $folder/logs/build.log"
+    }
+    for name in "${programs[@]}"; do
+      [ -f "$from/$name" ] || fail "The build made no $name, and this test does not run without it. Nothing was started. This is a mistake in this repository, and not in your computer: tell whoever looks after it."
+    done
+    say "Getting T3 Code 0.1.17, and checking that it is the one this repository names..."
+    engine="$("$root/scripts/fetch-t3.sh")" || fail "T3 Code could not be downloaded or is not the right one. The reason is above."
+    engine="$(dirname -- "$engine")"
+  fi
+  for name in "${programs[@]}"; do
+    place "$from/$name" "$folder/bin/$name"
+  done
+  place_folder "$web" "$folder/web"
+  place_folder "$engine" "$folder/engine-program"
+}
+
+# T3 Code as this test runs it, for its server and for each of its commands: a home of its own, and a
+# search path with these tools and no provider.
+#
+# It looks further than its search path (0.1.17, by runs with made-up programs; the times are from its
+# text):
+# - In .local/bin of its home, whatever the path is. That home is `engine-home`. The bot cannot write
+#   there, nothing in this script may put a program there, and `start` refuses if one is.
+# - Its server asks a login shell for the path: $SHELL, and when that one fails or takes more than 25
+#   seconds, the one in /etc/passwd and /bin/bash. Those answer with the system's path, and it ran the
+#   Claude Code that is on it. `start_engine` tells it to ask none.
+# - Later, for a tool server's variables, it asks $SHELL alone. That one answers with this path, for
+#   which it needs printenv.
+wrap_engine() {
+  local tool tools="$folder/engine-tools"
+  rm -rf -- "$tools"
+  mkdir -p "$tools/bin" "$folder/engine-home" "$folder/engine-tmp"
+  for tool in sh bash env git mktemp setsid fusermount3 sleep head cat rm rmdir mkdir ls uname ps pgrep kill \
+    dirname basename readlink tr sed grep printenv id; do
+    [ ! -e "/usr/bin/$tool" ] || ln -s "/usr/bin/$tool" "$tools/bin/$tool"
+  done
+  # shellcheck disable=SC2016 # It is the stand-in's own text.
+  printf '#!/bin/sh\nfor command; do :; done\nexec /bin/sh -c "$command"\n' >"$tools/shell"
+  {
+    printf '#!/bin/bash\nexec env -i'
+    printf ' %q' "$MARK" HOME="$folder/engine-home" TMPDIR="$folder/engine-tmp" PATH="$tools/bin" \
+      SHELL="$tools/shell" LANG=C.UTF-8 T3CODE_HOME="$folder/engine" T3CODE_NO_BROWSER=1 DO_NOT_TRACK=1 \
+      GIT_CONFIG_NOSYSTEM=1 "$folder/engine-program/t3"
+    printf ' "$@"\n'
+  } >"$folder/bin/t3"
+  chmod 700 "$tools/shell" "$folder/bin/t3"
+}
+
+# Writes standard input to $1, whole or not at all.
+write() { cat >"$1.new" && mv -fT -- "$1.new" "$1"; }
+
+write_files() {
+  local at="$folder/bots/$BOT"
+  # Without `credential` and `kind`, upstream has no key: the one bot pays with the login.
+  write "$folder/node.json" <<END
+{
+  "format": 1,
+  "run": $(json "$folder/run"),
+  "launcher": $(json "$folder/bin/foldbots-launch"),
+  "policy": $(json "$folder/policy.json"),
+  "upstream": { "origin": $(json "$upstream") },
+  "bots": [{
+    "id": "$BOT",
+    "provider": "claude-code",
+    "model_credential": "claude-login-in-jail",
+    "claude_config_dir": $(json "$login"),
+    "socket_dir": $(json "$at/exit"),
+    "launch": {
+      "project": $(json "$at/project"),
+      "private": $(json "$at/private"),
+      "state": $(json "$at/state"),
+      "home": $(json "$home"),
+      "read_only": [$(json "$folder/claude")],
+      "env": [["HOME", $(json "$at/state")], ["LANG", "C.UTF-8"]],
+      "provider": $(json "$folder/claude/claude"),
+      "protect": [".claude", ".mcp.json"],
+      "label": $(json "$folder"),
+      "tools": {
+        "bwrap": "/usr/bin/bwrap",
+        "gitfilter": $(json "$folder/bin/foldbots-gitfilter"),
+        "entry": $(json "$folder/bin/jail-entry"),
+        "git": "/usr/bin/git"
+      }
+    }
+  }],
+  "engine": {
+    "endpoint": "http://127.0.0.1:$engine_port",
+    "session": $(json "$folder/keys/engine-node"),
+    "cli": $(json "$folder/bin/t3"),
+    "base_dir": $(json "$folder/engine"),
+    "model": $(json "$model")
+  }
+}
+END
+  # The bot reaches no other thread and starts none.
+  write "$folder/policy.json" <<END
+{ "format": 1, "revision": 1, "bots": { "$BOT": { "launch_budget": 0, "projects": {} } } }
+END
+  # Last: `start` takes a folder that has it as set up.
+  write "$folder/central.json" <<END
+{
+  "store": $(json "$folder/central/space.db"),
+  "listen": "127.0.0.1:$page_port",
+  "web": $(json "$folder/web"),
+  "space": "My space",
+  "machine": "Desktop",
+  "bots": [{
+    "id": "$BOT",
+    "name": $(json "$name"),
+    "job": "Code",
+    "role": "Helps with my test project",
+    "look": { "shape": "cat", "color": "mint", "eyes": "round", "mouth": "smile", "cheek": "freckles", "temperament": "curious" }
+  }],
+  "engine": {
+    "node": $(json "$folder/node.json"),
+    "session": $(json "$folder/keys/engine-central")
+  }
+}
+END
+}
+
+setup() {
+  local again='' open found why
+  if is_ours; then
+    again=yes
+    [ -z "$(marked)" ] || fail "The test is running. Stop it before you set it up again: $ME stop"
+  elif [ -e "$folder" ] && [ -n "$(ls -A -- "$folder" 2>&1)" ]; then
+    fail "$folder is there already, and this script did not make it. Nothing in it was touched. Name another folder: FOLDBOTS_TEST=/a/whole/path $ME setup"
+  fi
+  open="$(open_ancestor)"
+  [ -z "$open" ] || fail "$folder is not a safe place for this test: $open. Close it, or name another folder with FOLDBOTS_TEST."
+  # A socket's path has 107 bytes, and this is the longest one in the folder.
+  [ "${#folder}" -le 80 ] || fail "The path $folder is too long for this test, which takes 80 characters at most. Name a shorter one with FOLDBOTS_TEST."
+  if [[ "$folder$home" == *[[:cntrl:]]* ]]; then fail "The test folder's path holds a character that cannot be written in a file."; fi
+
+  # What an earlier setup was told holds until it is told otherwise.
+  if [ -n "$again" ]; then
+    if [ -n "$project" ] && [ -d "$folder/bots/$BOT/project" ]; then
+      fail "This test already has a project, with the bot's work in it. To begin with another one, delete the test first: $ME clean"
+    fi
+    project="${project:-$(remembered project)}"
+    [ -n "$name_given" ] || name="$(remembered name)" name_given=yes
+    model="${model:-$(remembered model)}"
+    login="${login:-$(remembered login)}"
+    page_port="${page_port:-$(remembered page_port)}"
+    engine_port="${engine_port:-$(remembered engine_port)}"
+  fi
+  page_port="${page_port:-5180}"
+  engine_port="${engine_port:-4773}"
+  check_ports
+  check_computer
+
+  login="$(realpath -m -- "${login:-$home/.claude}")"
+  why="$(inside_one "$folder" < <(private_folders))"
+  [ -z "$why" ] || fail "$folder cannot be the test folder: $why. Name another with FOLDBOTS_TEST."
+  check_login
+  if [ -n "$program" ]; then
+    found="$(readlink -f -- "$program" || true)"
+    is_program "$found" ||
+      fail "$program is not the Claude Code program itself. Name the program's own file with --claude."
+  else
+    found="$(find_claude)" ||
+      fail "The Claude Code program was not found behind the \`claude\` on PATH. Install Claude Code, or name the program's own file: $ME setup --claude FILE"
+  fi
+
+  if [ -z "$project" ]; then
+    project="$(ask "The project the bot works on. Name a folder and the bot gets a copy, or press Enter for" "$SAMPLE")"
+  fi
+  check_project
+  [ -n "$name_given" ] || name="$(ask "The bot's name" Lia)"
+  [[ "$name" =~ [^[:space:]] ]] && [ "${#name}" -le 40 ] && [[ "$name" != *[[:cntrl:]]* ]] ||
+    fail "The bot's name must have 1 to 40 characters, on one line."
+  [ -n "$model" ] || model="$(ask "The model, claude-opus-5-6 or claude-sonnet-5-6" claude-opus-5-6)"
+  case "$model" in
+    claude-opus-5-6 | claude-sonnet-5-6) ;;
+    *) fail "This test runs claude-opus-5-6 or claude-sonnet-5-6, and not \"$model\"." ;;
+  esac
+
+  mkdir -p -- "$folder"
+  chmod 700 "$folder"
+  write "$marker" <<END
+$ME made this folder, and its \`clean\` deletes it.
+folder=$folder
+project=$project
+name=$name
+model=$model
+login=$login
+page_port=$page_port
+engine_port=$engine_port
+END
+  mkdir -p "$folder"/{bin,claude,keys,run,central,logs,pids,engine,engine-home} \
+    "$folder/bots/$BOT"/{private,state,exit}
+  [ -z "$again" ] || say "Kept the answers of the last setup, but for what you named now."
+  say "The bot is called $name and runs $model."
+  place_claude "$found"
+  build
+  wrap_engine
+  say "The bot will use the Claude login in $login. This script did not open it."
+  make_project
+  write_files
+  say ""
+  say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
+  say "Next: $ME start"
+}
+
+# --- start -----------------------------------------------------------------------------------------
+
+# Stops everything, and then says that piece $1 did not start, why, and what its log says.
+did_not_start() {
+  local words
+  words="$(last_lines "$1" 15)"
+  bring_down
+  {
+    say "Did not start: $(title "$1"). $2"
+    say "The last lines of its log ($folder/logs/$1.log):"
+    say "$words"
+    say "$outcome"
+  } >&2 2>/dev/null || true
+  exit 1
+}
+
+# `start` was interrupted, or failed where nothing else says so. $1 is how it ends.
+cut_short() {
+  bring_down
+  say "Start did not finish. $outcome" >&2 2>/dev/null || true
+  exit "$1"
+}
+
+# Starts piece $1 with its words in its log, and the last run's log beside it.
+launch() {
+  local piece="$1" log="$folder/logs/$1.log"
+  shift
+  [ ! -e "$log" ] || mv -fT -- "$log" "$log.before"
+  (apart "$@") </dev/null >"$log" 2>&1 &
+  echo "$!" >"$folder/pids/$piece"
+}
+
+# Whether piece $1, which this very command started, is no more.
+ended() { ! kill -0 "$(cat "$folder/pids/$1")" 2>/dev/null; }
+
+# Whether the log of piece $1 has the line $2, or the piece ended: `began` tells the two apart.
+told_or_ended() { grep -qE -- "$2" "$folder/logs/$1.log" || ended "$1"; }
+
+# Waits for the line $2 in the log of piece $1.
+began() {
+  within 60 told_or_ended "$1" "$2" || did_not_start "$1" "It said nothing for a minute."
+  grep -qE -- "$2" "$folder/logs/$1.log" || did_not_start "$1" "It ended by itself."
+}
+
+start_engine() {
+  local words="$folder/pids/engine.words" log="$folder/logs/engine.log" seen="$folder/engine/caches" told
+  # What a desktop app tells it when it starts it. `shellEnvironmentPrepared` is what matters here: it
+  # asks no login shell for a search path. It does not start if it cannot read this. The empty token
+  # opens nothing, and the flags below say the rest.
+  told='{"mode":"desktop","noBrowser":true,"port":'"$engine_port"',"host":"127.0.0.1","desktopBootstrapToken":"","shellEnvironmentPrepared":true,"tailscaleServeEnabled":false,"tailscaleServePort":443}'
+  [ ! -e "$log" ] || mv -fT -- "$log" "$log.before"
+  rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json"
+  mkfifo "$words"
+  (engine_words) <"$words" >"$log" 2>/dev/null &
+  (cd "$folder/engine-home" && exec setsid "$folder/bin/t3" serve --host 127.0.0.1 --port "$engine_port" \
+    --no-browser --base-dir "$folder/engine" --mode web --bootstrap-fd 3) </dev/null >"$words" 2>&1 3<<<"$told" &
+  echo "$!" >"$folder/pids/engine"
+  within 90 engine_answers_or_ended || did_not_start engine "It did not answer for a minute and a half."
+  rm -f -- "$words"
+  ! ended engine || did_not_start engine "It ended by itself."
+  # It says there which providers it found by itself. It must find none.
+  within 60 test -s "$seen/claudeAgent.json" -a -s "$seen/codex.json" ||
+    did_not_start engine "It did not say which programs it found, so this script cannot tell that it runs none of yours."
+  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" ||
+    did_not_start engine "It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it."
+}
+
+engine_answers_or_ended() {
+  curl -sf -m 2 -o /dev/null --noproxy '*' "http://127.0.0.1:$engine_port/.well-known/t3/environment" ||
+    ended engine
+}
+
+# Writes a session of the test's T3 Code to file $1, with the rights that follow.
+session() {
+  local file="$folder/keys/$1" right rights=()
+  shift
+  for right in "$@"; do rights+=(--scope "$right"); done
+  "$folder/bin/t3" auth session issue --token-only --ttl 30d "${rights[@]}" --base-dir "$folder/engine" \
+    2>"$folder/logs/session.log" </dev/null | sed -n 1p >"$file.new" && [ -s "$file.new" ] ||
+    did_not_start engine "It gave no session to the other two. Why is in $folder/logs/session.log"
+  mv -fT -- "$file.new" "$file"
+}
+
+# The page's service lists itself below its home while it runs, and `pair` looks there. So both have one
+# in the test folder: nothing is written in the owner's, and no service of theirs is found.
+start_server() {
+  launch server HOME="$folder/central" "$folder/bin/foldbots-server" --config "$folder/central.json"
+  began server '^listening on '
+}
+
+# Makes a new link, in $link. The command that made it must go on for the link to hold, and says more
+# later: something reads that and drops it, since it can quote the link.
+link=
+make_link() {
+  local words="$folder/pids/link.words" line=
+  rm -f -- "$words"
+  mkfifo "$words"
+  (apart HOME="$folder/central" "$folder/bin/foldbots-server" pair --config "$folder/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
+  exec 3<"$words"
+  rm -f -- "$words"
+  IFS= read -r -t 30 line <&3 || true
+  (apart cat) <&3 >/dev/null 2>&1 &
+  exec 3<&-
+  line="${line##* }"
+  [[ "$line" =~ ^http://127\.0\.0\.1:$page_port/pair#[A-Za-z0-9_-]+$ ]] || {
+    say "No link was made:" >&2
+    last_lines link 5 >&2
+    return 1
+  }
+  link="$line"
+}
+
+print_link() {
+  say "The link below lets in one device, once, in the next 5 minutes. For another: $ME link"
+  say "On another device, first run there: ssh -L $page_port:127.0.0.1:$page_port $(id -un)@THIS-COMPUTER"
+  say "ready: $link"
+}
+
+start() {
+  local own="$folder/engine-home/.local/bin" piece
+  need_set_up
+  if [ -n "$(marked)" ]; then
+    need_all
+    fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
+  fi
+  check_ports
+  [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
+    fail "There are programs in $own, and T3 Code would run them outside the bot's walls. Nothing was started. This script puts none there. Look at what they are, and delete that folder."
+  # An SSH connection that drops is one of these too.
+  trap 'cut_short 130' INT TERM HUP PIPE
+  trap 'cut_short "$?"' EXIT
+  say "Starting T3 Code..."
+  start_engine
+  session engine-node orchestration:read orchestration:operate settings:write providers:manage
+  session engine-central orchestration:read orchestration:operate
+  say "Starting the node service..."
+  launch node "$folder/bin/foldbots-node" "$folder/node.json"
+  began node '^foldbots-node: ready$'
+  say "Starting the page's service..."
+  start_server
+  make_link || did_not_start server "It runs, and made no link."
+  for piece in $PIECES; do
+    ! ended "$piece" || did_not_start "$piece" "It ended right after it was ready."
+  done
+  print_link
+  trap - INT TERM HUP PIPE EXIT
+}
+
+# Ends with what to type, unless all three pieces run.
+need_all() {
+  local piece up='' down=''
+  for piece in $PIECES; do
+    if piece_pid "$piece" >/dev/null; then up+=", $(title "$piece")"; else down+=", $(title "$piece")"; fi
+  done
+  [ -n "$down" ] || return 0
+  [ -n "$(marked)" ] || fail "The test is not running. Start everything: $ME start"
+  up="${up:-, only what an earlier start left}"
+  fail "Only a part of the test runs. Running: ${up:2}. Not running: ${down:2}. Stop it all, and start again: $ME stop, and then $ME start"
+}
+
+need_server() {
+  need_set_up
+  piece_pid server >/dev/null || need_all
+}
+
+restart_server() {
+  need_server
+  stop_piece server
+  start_server
+  say "The page's service started again. A page that is open connects by itself. A link that was not used yet is gone: $ME link makes another."
+}
+
+# --- status, stop, clean ---------------------------------------------------------------------------
+
+# For a command that goes on to its end when the connection drops, though its words reach nobody.
+finish_alone() {
+  trap '' HUP PIPE
+  say() { printf '%s\n' "$*" 2>/dev/null || true; }
+}
+
+status() {
+  local piece pid
+  need_set_up
+  for piece in $PIECES; do
+    if pid="$(piece_pid "$piece")"; then
+      say "$(title "$piece"): running, for $(ps -o etime= -p "$pid" | tr -d ' ')"
+    elif [ -e "$folder/pids/$piece" ]; then
+      say "$(title "$piece"): not running. It ended by itself"
+    else
+      say "$(title "$piece"): not running"
+    fi
+    [ ! -e "$folder/logs/$piece.log" ] || last_lines "$piece" 6
+  done
+}
+
+stop() {
+  finish_alone
+  need_folder
+  if stop_all; then
+    say "Stopped: no process and no mount of the test is left."
+  else
+    fail "The lines above are what is left. Run it once more: $ME stop"
+  fi
+}
+
+clean() {
+  local answer="$yes"
+  finish_alone
+  need_folder
+  stop
+  say "What is in $folder:"
+  du -sh -- "$folder"/* 2>/dev/null | sed 's/^/  /' || true
+  say "The bot's work is in $folder/bots/$BOT/project. Copy what you want to keep before you go on."
+  if [ -z "$answer" ]; then
+    [ -t 0 ] || fail "Nothing was deleted. With no terminal to ask on, say it with: $ME clean --yes"
+    read -r -p "Delete all of it? Type yes: " answer || true
+    [ "$answer" = yes ] || fail "Nothing was deleted."
+  fi
+  # A bot can close a folder of its own. Neither of these follows a link or leaves this disk.
+  chmod -R u+rwX -- "$folder" 2>/dev/null || true
+  rm -rf --one-file-system -- "$folder"
+  [ ! -e "$folder" ] || fail "Something in $folder could not be deleted. See the lines above."
+  say "Deleted $folder. Your own Claude Code, its login and your projects were not touched."
+}
+
+case "$command" in
+  setup) setup ;;
+  start) start ;;
+  link) need_server && make_link && print_link ;;
+  restart-server) restart_server ;;
+  status) status ;;
+  stop) stop ;;
+  clean) clean ;;
+  -h | --help | help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
