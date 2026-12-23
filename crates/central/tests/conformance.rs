@@ -971,10 +971,21 @@ async fn play(path: &Path) -> (Value, Value) {
         .into_iter()
         .map(|(place, value)| (place.to_owned(), value))
         .collect();
-    assert_eq!(SERVED_VERSION, CONTRACT_VERSION);
-    // The recorded service has an outside address, which this one does not have yet.
-    let (outside, others): (Differences, Differences) = run
+    // The recording is of a service that speaks the contract's own version. This one says at each
+    // `hello` that it speaks the one before.
+    let (versions, others): (Differences, Differences) = run
         .differ
+        .into_iter()
+        .partition(|(place, _)| place.ends_with("/reply/contractVersion"));
+    let steps = recorded["steps"].as_array().expect("steps");
+    let hellos = steps
+        .iter()
+        .filter(|step| step["envelope"]["command"]["type"] == "hello")
+        .count();
+    let told: Vec<Value> = versions.into_iter().map(|(_, told)| told).collect();
+    assert_eq!(told, vec![json!(SERVED_VERSION); hellos], "{name}: hello");
+    // The recorded service has an outside address, which this one does not have yet.
+    let (outside, others): (Differences, Differences) = others
         .into_iter()
         .partition(|(place, _)| place.ends_with("/way") || place.ends_with("/reply/address"));
     for (place, here) in &outside {
@@ -990,7 +1001,6 @@ async fn play(path: &Path) -> (Value, Value) {
     let (devices, others): (Differences, Differences) = others
         .into_iter()
         .partition(|(place, _)| place.ends_with("/reply/devices"));
-    let steps = recorded["steps"].as_array().expect("steps");
     let states = steps
         .iter()
         .filter(|step| step["envelope"]["reply"]["type"] == "stateRead")
@@ -1029,9 +1039,27 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
+/// Runs of a service that makes and removes bots, which this one does not do yet: it answers those
+/// commands with `unknownCommand`. The slice that serves version 5 plays them, and empties the list.
+const NOT_SERVED: [&str; 4] = [
+    "bot_made_again",
+    "bot_removed_while_read",
+    "notice_seen_late",
+    "notices_of_removed_bots",
+];
+
+/// The recorded sequences this service can play.
+fn sequences() -> Vec<PathBuf> {
+    let (left_out, played): (Vec<_>, Vec<_>) = files("sequences")
+        .into_iter()
+        .partition(|path| NOT_SERVED.contains(&stem(path).as_str()));
+    assert_eq!(left_out.len(), NOT_SERVED.len(), "{left_out:?}");
+    played
+}
+
 #[tokio::test]
 async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
-    let sequences = files("sequences");
+    let sequences = sequences();
     for path in &sequences {
         play(path).await;
     }
@@ -1043,7 +1071,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
 #[tokio::test]
 #[ignore = "needs Node: run it with `mise run central`"]
 async fn the_contracts_own_client_ends_in_the_same_state() {
-    for path in files("sequences") {
+    for path in sequences() {
         let (steps, ended) = play(&path).await;
         let dir = tempfile::tempdir().expect("a scratch folder");
         let file = dir.path().join("steps.json");
@@ -1115,7 +1143,13 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
     let world = World::new().await;
     let mut client = world.client("web").await;
     let mut sent = 0;
-    for version in ["golden/v1", "golden/v2", "golden/v3", "golden/v4"] {
+    for version in [
+        "golden/v1",
+        "golden/v2",
+        "golden/v3",
+        "golden/v4",
+        "golden/v5",
+    ] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {
                 continue;

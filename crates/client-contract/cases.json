@@ -1,5 +1,5 @@
 {
-  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, the reason of each close frame with its code, which devices are left when one is removed, which devices have an author the list does not hold, what a client says of a link that ended while it was away, and what it does with the answer to `makeDeviceLink`. Written by hand. A close reason in `unknown` reads as one the client does not know. `left` is the list after `removeDevice` names `remove`. Of each list in `authors`, a view that puts every device under its author shows every device once. In `openLinks`, `me` made a link while it held the list `before`, and reads a state with the list `after` and no `openLinkId`: `then` is what it says of the link. `waiting` says whether the owner still waits for the link.",
+  "about": "Rules of the contract that no frame carries, as cases every language must agree on: which texts are blank, the reason of each close frame with its code, which devices are left when one is removed, which devices have an author the list does not hold, what a client says of a link that ended while it was away, what it does with the answer to `makeDeviceLink`, which commands it may send to a service, and which bots answer a message. Written by hand. A close reason in `unknown` reads as one the client does not know. `left` is the list after `removeDevice` names `remove`. Of each list in `authors`, a view that puts every device under its author shows every device once. In `openLinks`, `me` made a link while it held the list `before`, and reads a state with the list `after` and no `openLinkId`: `then` is what it says of the link. `waiting` says whether the owner still waits for the link. In `offers`, `version` is that of the `welcome` and `abilities` the list of the state, absent when the state has none. In `hearers`, `botIds` are the bots of the channel and `to` those the message names, absent when it has none: `then` holds the bots that answer, in the order of the channel, or the reason of the refusal.",
   "blank": [
     { "text": "", "blank": true },
     { "text": "\u0008", "blank": false },
@@ -122,6 +122,34 @@
         { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true },
         { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a" },
         { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b" }
+      ]
+    },
+    {
+      "about": "From version 5 the one that passes also says that its author was removed. The one below it does not.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "authorRemoved": false },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a", "authorRemoved": false },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "b", "authorRemoved": false },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c", "authorRemoved": false }
+      ],
+      "remove": "b",
+      "left": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "authorRemoved": false },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a", "authorRemoved": true },
+        { "clientId": "d", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "c", "authorRemoved": false }
+      ]
+    },
+    {
+      "about": "Under no other now, and no more from the computer than before. One whose author was removed earlier still says so.",
+      "devices": [
+        { "clientId": "a", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "authorRemoved": false },
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a", "authorRemoved": false },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "addedBy": "a", "authorRemoved": true }
+      ],
+      "remove": "a",
+      "left": [
+        { "clientId": "b", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "authorRemoved": true },
+        { "clientId": "c", "name": "Phone", "addedAt": "2026-12-22T10:00:00Z", "lastSeenAt": "2026-12-22T10:00:00Z", "way": "network", "noticed": true, "authorRemoved": true }
       ]
     }
   ],
@@ -250,5 +278,61 @@
     { "about": "The same, and nobody waits for the link.", "reply": { "type": "commandRejected", "reason": "busy" }, "waiting": false, "then": "nothing" },
     { "about": "The space has as many devices as it takes.", "reply": { "type": "commandRejected", "reason": "tooManyDevices" }, "waiting": true, "then": "sayWhy" },
     { "about": "A reason of a newer service.", "reply": { "type": "commandRejected", "reason": "x-unknown-reason" }, "waiting": true, "then": "sayWhy" }
+  ],
+  "offers": [
+    { "about": "A command of version 2, to a service of version 4.", "version": 4, "command": { "type": "readState" }, "offered": true },
+    { "about": "A new bot, to a service of version 4, whose state has no list.", "version": 4, "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": false },
+    { "about": "A service of version 5 that does nothing of it yet.", "version": 5, "abilities": [], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": false },
+    { "about": "A state of version 5 without the list says the same.", "version": 5, "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": false },
+    { "about": "A new bot in a folder made for it.", "version": 5, "abilities": ["makeBots"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": true },
+    { "about": "The same, to a service of a later version, with an ability this build does not know.", "version": 6, "abilities": ["x-unknown-ability", "makeBots"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": true },
+    { "about": "In a folder that exists, which the service does not do yet.", "version": 5, "abilities": ["makeBots"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "use", "path": "Projetos/festa" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": false },
+    { "about": "In a folder that exists.", "version": 5, "abilities": ["makeBots", "existingFolders"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "use", "path": "Projetos/festa" }, "acts": "directly", "publishes": "asksAlways", "strength": "strongest" }, "offered": true },
+    { "about": "A bot that asks before it acts.", "version": 5, "abilities": ["makeBots", "publishOnItsOwn"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "asksFirst", "publishes": "asksAlways", "strength": "strongest" }, "offered": false },
+    { "about": "A bot that sends on its own.", "version": 5, "abilities": ["makeBots", "asksFirst"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "directly", "publishes": "onItsOwn", "strength": "strongest" }, "offered": false },
+    { "about": "A bot that does both.", "version": 5, "abilities": ["makeBots", "asksFirst", "publishOnItsOwn"], "command": { "type": "makeBot", "spaceId": "sp_1", "name": "Pipa", "job": "Invitations", "look": { "shape": "cat", "color": "peach", "eyes": "round", "mouth": "smile", "cheek": "plain", "temperament": "calm" }, "folder": { "kind": "fresh", "name": "convites" }, "acts": "asksFirst", "publishes": "onItsOwn", "strength": "strongest" }, "offered": true },
+    { "about": "The folders, for the owner to choose one.", "version": 5, "abilities": ["editBots", "existingFolders"], "command": { "type": "readFolders" }, "offered": false },
+    { "about": "The settings of a bot, where bots are made.", "version": 5, "abilities": ["makeBots"], "command": { "type": "readBotSettings", "botId": "bot_1" }, "offered": true },
+    { "about": "A new name for a bot.", "version": 5, "abilities": ["editBots"], "command": { "type": "editBot", "botId": "bot_1", "name": "Pipa" }, "offered": true },
+    { "about": "Another folder, which takes an ability of its own.", "version": 5, "abilities": ["editBots"], "command": { "type": "editBot", "botId": "bot_1", "folder": { "kind": "fresh", "name": "convites" } }, "offered": false },
+    { "about": "Another folder alone.", "version": 5, "abilities": ["changeFolder"], "command": { "type": "editBot", "botId": "bot_1", "folder": { "kind": "fresh", "name": "convites" } }, "offered": true },
+    { "about": "A name and a folder, with the ability of the folder alone.", "version": 5, "abilities": ["changeFolder"], "command": { "type": "editBot", "botId": "bot_1", "name": "Pipa", "folder": { "kind": "fresh", "name": "convites" } }, "offered": false },
+    { "about": "Another folder, one that exists.", "version": 5, "abilities": ["changeFolder", "makeBots"], "command": { "type": "editBot", "botId": "bot_1", "folder": { "kind": "use", "path": "Projetos/festa" } }, "offered": false },
+    { "about": "A pause.", "version": 5, "abilities": ["pauseBots"], "command": { "type": "pauseBot", "botId": "bot_1" }, "offered": true },
+    { "about": "The end of a pause, where only bots are removed.", "version": 5, "abilities": ["removeBots"], "command": { "type": "resumeBot", "botId": "bot_1" }, "offered": false },
+    { "about": "A removal.", "version": 5, "abilities": ["removeBots"], "command": { "type": "removeBot", "botId": "bot_1" }, "offered": true },
+    { "about": "The bots removed earlier.", "version": 5, "abilities": ["pauseBots"], "command": { "type": "readRemovedBots" }, "offered": false },
+    { "about": "A channel, where only spaces are made.", "version": 5, "abilities": ["spaces"], "command": { "type": "makeChannel", "spaceId": "sp_1", "name": "Equipe", "botIds": ["bot_1", "bot_2"] }, "offered": false },
+    { "about": "A channel edited.", "version": 5, "abilities": ["channels"], "command": { "type": "editChannel", "channelId": "ch_1", "name": "Equipe" }, "offered": true },
+    { "about": "A channel removed.", "version": 5, "abilities": ["channels"], "command": { "type": "removeChannel", "channelId": "ch_1" }, "offered": true },
+    { "about": "A space.", "version": 5, "abilities": ["spaces"], "command": { "type": "makeSpace", "name": "Casa" }, "offered": true },
+    { "about": "A space renamed, where only channels are made.", "version": 5, "abilities": ["channels"], "command": { "type": "renameSpace", "spaceId": "sp_1", "name": "Casa" }, "offered": false },
+    { "about": "A space removed.", "version": 5, "abilities": ["spaces"], "command": { "type": "removeSpace", "spaceId": "sp_1" }, "offered": true },
+    { "about": "The notice of a folder, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": true },
+    { "about": "Every notice of one bot, which takes none.", "version": 5, "abilities": [], "command": { "type": "readFolderNotices", "botId": "bot_1" }, "offered": true },
+    { "about": "The notices of bots removed earlier, which take none either: the owner sees them where no bot can be removed.", "version": 5, "abilities": [], "command": { "type": "readRemovedBotNotices", "before": "bot_1" }, "offered": true },
+    { "about": "The same, to a service of version 4.", "version": 4, "command": { "type": "noticeBots", "notices": [{ "botId": "bot_1", "noticeId": "notice_1" }] }, "offered": false },
+    { "about": "A message for one bot, which takes no ability.", "version": 5, "abilities": [], "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [], "to": ["bot_1"] }, "offered": true },
+    { "about": "The same, to a service of version 4, where every bot would answer.", "version": 4, "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [], "to": ["bot_1"] }, "offered": false },
+    { "about": "A message that names nobody, to a service of version 4.", "version": 4, "command": { "type": "postMessage", "channelId": "ch_1", "text": "Oi", "attachments": [] }, "offered": true }
+  ],
+  "hearers": [
+    { "about": "Nobody named: all answer.", "botIds": ["bot_1", "bot_2", "bot_3"], "then": ["bot_1", "bot_2", "bot_3"] },
+    { "about": "An empty list says the same.", "botIds": ["bot_1", "bot_2"], "to": [], "then": ["bot_1", "bot_2"] },
+    { "about": "One named.", "botIds": ["bot_1", "bot_2", "bot_3"], "to": ["bot_2"], "then": ["bot_2"] },
+    { "about": "Two named, in another order.", "botIds": ["bot_1", "bot_2", "bot_3"], "to": ["bot_3", "bot_1"], "then": ["bot_1", "bot_3"] },
+    { "about": "One that is not in the channel.", "botIds": ["bot_1", "bot_2"], "to": ["bot_1", "bot_3"], "then": "invalid" },
+    { "about": "One named twice.", "botIds": ["bot_1", "bot_2"], "to": ["bot_1", "bot_1"], "then": "invalid" },
+    { "about": "The bot's own conversation, which names it.", "botIds": ["bot_1"], "to": ["bot_1"], "then": ["bot_1"] },
+    { "about": "Every bot of the channel was removed.", "botIds": [], "then": "notFound" }
+  ],
+  "folderPages": [
+    { "about": "The home, with FoldBots among the others: it comes first, and once.", "home": true, "names": ["Documentos", "FoldBots", "Projetos"], "size": 4, "then": ["FoldBots", "Documentos", "Projetos"], "more": false },
+    { "about": "The home before FoldBots exists.", "home": true, "names": ["Documentos", "Projetos"], "size": 4, "then": ["FoldBots", "Documentos", "Projetos"], "more": false },
+    { "about": "A home with more names before it than a page holds. The page still starts with it, and the last name is another.", "home": true, "names": ["A", "B", "C", "D", "E", "FoldBots", "G"], "size": 4, "then": ["FoldBots", "A", "B", "C"], "more": true },
+    { "about": "The next page, which passes the place of its name and does not repeat it.", "home": true, "names": ["A", "B", "C", "D", "E", "FoldBots", "G"], "after": "C", "size": 4, "then": ["D", "E", "G"], "more": false },
+    { "about": "A page that is full, and the last.", "home": true, "names": ["A", "B", "FoldBots"], "size": 3, "then": ["FoldBots", "A", "B"], "more": false },
+    { "about": "Another folder, where a folder of that name is one like the others.", "home": false, "names": ["A", "FoldBots", "G"], "size": 2, "then": ["A", "FoldBots"], "more": true },
+    { "about": "The page after it there.", "home": false, "names": ["A", "FoldBots", "G"], "after": "FoldBots", "size": 2, "then": ["G"], "more": false }
   ]
 }

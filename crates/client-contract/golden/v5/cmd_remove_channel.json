@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_remove_channel-0f3a9c2e7b5d",
+  "command": {
+    "type": "removeChannel",
+    "channelId": "ch_team"
+  }
+}

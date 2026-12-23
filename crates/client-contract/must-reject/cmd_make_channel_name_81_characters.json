@@ -1,0 +1,12 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "command": {
+    "type": "makeChannel",
+    "spaceId": "sp_1",
+    "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+    "botIds": [
+      "bot_1",
+      "bot_2"
+    ]
+  }
+}

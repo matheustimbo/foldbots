@@ -1,0 +1,377 @@
+{
+  "contractVersion": 5,
+  "about": "The owner makes a bot and the answer is lost. After the reload the client sends the same envelope and hears which bot it made: one bot, not two. A new command for the same name is refused.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 5
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 5,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "900",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [],
+          "channels": [],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": false,
+          "computer": "reachable",
+          "abilities": [
+            "makeBots",
+            "removeBots"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeBot",
+          "spaceId": "sp_lume",
+          "name": "Pipa",
+          "job": "Invitations",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          },
+          "folder": {
+            "kind": "fresh",
+            "name": "convites"
+          },
+          "acts": "directly",
+          "publishes": "asksAlways",
+          "strength": "strongest"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "901",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "botChanged",
+          "bot": {
+            "botId": "bot_pipa",
+            "name": "Pipa",
+            "role": "Keeps the release green",
+            "look": {
+              "shape": "cat",
+              "color": "peach",
+              "eyes": "sparkle",
+              "mouth": "double",
+              "cheek": "freckles",
+              "temperament": "calm"
+            },
+            "pinned": false,
+            "activity": "idle",
+            "spaceId": "sp_lume",
+            "paused": false,
+            "madeInFile": false
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "902",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "channelChanged",
+          "channel": {
+            "channelId": "ch_pipa",
+            "name": null,
+            "botIds": [
+              "bot_pipa"
+            ],
+            "unread": 0,
+            "readUpTo": null,
+            "lastMessage": null,
+            "spaceId": "sp_lume"
+          }
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 5
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 5,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "902",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_pipa",
+              "name": "Pipa",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_pipa",
+              "name": null,
+              "botIds": [
+                "bot_pipa"
+              ],
+              "unread": 0,
+              "readUpTo": null,
+              "lastMessage": null,
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "makeBots",
+            "removeBots"
+          ]
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeBot",
+          "spaceId": "sp_lume",
+          "name": "Pipa",
+          "job": "Invitations",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          },
+          "folder": {
+            "kind": "fresh",
+            "name": "convites"
+          },
+          "acts": "directly",
+          "publishes": "asksAlways",
+          "strength": "strongest"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "botMade",
+          "botId": "bot_pipa",
+          "channelId": "ch_pipa",
+          "folder": "FoldBots/convites"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "make-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "makeBot",
+          "spaceId": "sp_lume",
+          "name": "Pipa",
+          "job": "Invitations",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          },
+          "folder": {
+            "kind": "fresh",
+            "name": "convites"
+          },
+          "acts": "directly",
+          "publishes": "asksAlways",
+          "strength": "strongest"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "make-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "nameTaken",
+          "botId": "bot_pipa"
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "902",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_pipa": "idle"
+    },
+    "channels": {
+      "ch_pipa": {
+        "unread": 0,
+        "readUpTo": null,
+        "lastMessageId": null,
+        "page": null,
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": null,
+    "links": {},
+    "removedBots": [],
+    "notices": {},
+    "made": {
+      "make-1-7c1e44b09a2d4f63": "bot_pipa ch_pipa"
+    },
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "hello-2-7c1e44b09a2d4f63": "answered",
+      "state-2-7c1e44b09a2d4f63": "answered",
+      "make-1-7c1e44b09a2d4f63": "answered",
+      "make-2-7c1e44b09a2d4f63": "rejected nameTaken"
+    }
+  }
+}
