@@ -783,14 +783,14 @@ stop_says_each_time_what_still_ends() {
   kill "$parent"
   (exec setsid env -i "FOLDBOTS_FIRST_BOT=$test" "$at/slow" "$page" 900) &
   slow=$!
-  until_true answers "$page"
+  until_true has_a_door "$page"
   local _
   for _ in first second; do
     run stop
     is 1
     says "Still ending: process $slow"
     hides "Stopped:"
-    answers "$page" || die "the case is another one"
+    has_a_door "$page" || die "the case is another one"
   done
   (sleep 5 && kill -KILL "$slow") &
   run start
