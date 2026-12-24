@@ -8,6 +8,7 @@
 @Timeout(Duration(minutes: 2))
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -43,7 +44,11 @@ const _says = r'''
 final class _Page {
   _Page._(this._tab, this._service);
 
-  static Future<_Page> open(Chrome chrome, Service service) async {
+  static Future<_Page> open(Service service) async {
+    // A browser of its own: one that has the pages of other flows open may hide this one, and draws nothing of
+    // a page that is hidden.
+    final chrome = await Chrome.open();
+    addTearDown(chrome.close);
     final page = _Page._(await chrome.tab(width: 1024, height: 1000), service);
     final tab = page._tab;
     final hearing = tab.heard.listen(page._hears);
@@ -67,6 +72,14 @@ final class _Page {
   /// What it got of the page's files: the path and the status, in order.
   final got = <(String, int)>[];
 
+  /// What came over the network for each request: the path, the status and the `Content-Encoding`. A file that
+  /// the browser had, and asked for again, is a 304 here and a 200 in [got].
+  final came = <(String, int, String?)>[];
+  final _paths = <String, String>{};
+
+  /// The tag that the parts that load late get in the place of the service's, as from a proxy.
+  String? _tag;
+
   /// The connection was cut on purpose, and the browser says so.
   bool mayFail = false;
 
@@ -87,7 +100,33 @@ final class _Page {
         }
       case 'Network.requestWillBeSent':
         final request = params['request']! as Map<String, Object?>;
-        _asked(Uri.parse('${request['url']}'));
+        final address = Uri.parse('${request['url']}');
+        _paths['${params['requestId']}'] = address.path;
+        _asked(address);
+      case 'Network.responseReceivedExtraInfo':
+        final headers = params['headers']! as Map<String, Object?>;
+        final encoding = headers.entries
+            .where((header) => header.key.toLowerCase() == 'content-encoding')
+            .firstOrNull;
+        came.add((
+          _paths['${params['requestId']}'] ?? '',
+          (params['statusCode']! as num).toInt(),
+          encoding?.value as String?,
+        ));
+      case 'Fetch.requestPaused':
+        final headers = (params['responseHeaders']! as List<Object?>)
+            .cast<Map<String, Object?>>();
+        unawaited(
+          _tab.send('Fetch.continueResponse', {
+            'requestId': params['requestId'],
+            'responseCode': params['responseStatusCode'],
+            'responseHeaders': [
+              for (final header in headers)
+                if ('${header['name']}'.toLowerCase() != 'etag') header,
+              {'name': 'etag', 'value': _tag},
+            ],
+          }),
+        );
       case 'Network.webSocketCreated':
         _asked(Uri.parse('${params['url']}'));
       case 'Network.responseReceived':
@@ -115,6 +154,16 @@ final class _Page {
     await _tab.until('$button !== null');
     await _tab.evaluate('$button.click()');
     await _tab.until("document.querySelector('flt-semantics-host *') !== null");
+  }
+
+  /// Has every part that loads late come with this tag.
+  Future<void> tagsParts(String tag) {
+    _tag = tag;
+    return _tab.send('Fetch.enable', {
+      'patterns': [
+        {'urlPattern': '*/main.dart_module*', 'requestStage': 'Response'},
+      ],
+    });
   }
 
   Future<void> goTo(String hash) =>
@@ -231,17 +280,13 @@ Future<Directory> _build(String name) async {
 }
 
 void main() {
-  late final Chrome chrome;
-  setUpAll(() async => chrome = await Chrome.open());
-  tearDownAll(() => chrome.close());
-
   test('a device is let in, reads, writes, approves, stays in, and is out '
       'once another removed it', () async {
     final web = await _build('whole');
     final service = await Service.start('whole', web: web.path);
     final other = await App.paired(service, name: 'Outro');
     await other.show(_nino);
-    final page = await _Page.open(chrome, service);
+    final page = await _Page.open(service);
 
     // By a link that works once.
     final link = await service.link();
@@ -252,6 +297,9 @@ void main() {
       () => page.shows('button', '^Release Bento'),
     );
     expect(await page.text(), contains('Lume'));
+    // The service knew the compressed forms of the build for what they are.
+    expect(page.came, contains(('/main.dart.wasm', 200, 'br')));
+    expect(page.came, contains(('/main.dart.mjs', 200, 'br')));
     await until(
       () => expect(other.state.devices!.map((d) => d.name), [
         'Outro',
@@ -284,14 +332,21 @@ void main() {
     );
     await until(() => expect(other.state.requests, isEmpty));
 
-    // The same device after the page loaded again, with nothing sent twice over the network.
+    // The same device after the page loaded again, with no file sent twice over the network.
     final device = other.state.devices!.last.clientId;
-    page.got.clear();
+    page.came.clear();
     await page.load();
     await page.says('You said yes, once.');
     expect(other.state.devices!.last.clientId, device);
-    final engine = page.got.where((file) => file.$1.endsWith('.wasm'));
-    expect(engine, isNotEmpty);
+    final files = {
+      for (final (path, status, _) in page.came)
+        if (path != '/' && File('${web.path}$path').existsSync()) path: status,
+    };
+    expect(
+      files.keys,
+      containsAll(['/main.dart.wasm', '/canvaskit/skwasm.wasm']),
+    );
+    expect(files.values.toSet(), {304}, reason: '$files');
     page.isClean();
 
     // Another device removes it.
@@ -303,11 +358,29 @@ void main() {
     page.isClean();
   });
 
+  test(
+    'a part that loads late comes by a proxy with tags of its own',
+    () async {
+      final web = await _build('tags');
+      final service = await Service.start('tags', web: web.path);
+      final page = await _Page.open(service);
+      await page.tagsParts('"6767f1c2-9c40"');
+      await page.load(await service.link());
+      await page.press(
+        r'^(Entrar|Abrir o FoldBots)$',
+        () => page.shows('button', '^Release Bento'),
+      );
+      await page.goTo('#/ajustes/aparelhos');
+      await page.says('Adicionar aparelho');
+      page.isClean();
+    },
+  );
+
   test('a page that was open when a newer version came runs no part of it, and '
       'is whole again once it loads', () async {
     final web = await _build('newer');
     final service = await Service.start('newer', web: web.path);
-    final page = await _Page.open(chrome, service);
+    final page = await _Page.open(service);
     await page.load(await service.link());
     await page.press(
       r'^(Entrar|Abrir o FoldBots)$',

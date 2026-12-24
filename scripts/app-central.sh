@@ -5,6 +5,11 @@
 # browser's profiles and every process live under one fresh directory. When the script ends, by success,
 # failure, Ctrl-C or SIGTERM, it stops every process that names that directory and removes it. A run that
 # ended on its own and still left a process fails.
+#
+# The browser never reaches a keyring or the home of whoever runs this. apps/app/tool/chrome.dart starts it with
+# HOME, every folder that XDG names and its profile under that fresh directory, with no address for the
+# session's bus, with --password-store=basic (Linux: no GNOME Keyring and no KWallet) and with
+# --use-mock-keychain (macOS).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
