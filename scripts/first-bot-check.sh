@@ -3,7 +3,7 @@
 # (scripts/first-bot-stand-in.mjs): what it refuses, what it keeps, what it prints and what it leaves.
 # No bot runs and nothing is built, so it takes one to two minutes, most of it the cases that wait as long
 # as `stop` does. The whole path with the real programs is scripts/first-bot-rehearsal.sh. Each case
-# has a folder and ports of its own, and all run at once.
+# has a folder and ports of its own, and many run at once.
 # shellcheck disable=SC2329 # The cases are called by name.
 set -euo pipefail
 
@@ -2719,7 +2719,7 @@ setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
   [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
-# --- All of them, at once --------------------------------------------------------------------------
+# --- All of them, many at once ---------------------------------------------------------------------
 
 # shellcheck source=scripts/first-bot-updater-cases.sh
 source scripts/first-bot-updater-cases.sh
@@ -2735,8 +2735,13 @@ done
 ports="$(cat "$LAB/ports")"
 made_up_claude "$LAB/claude"
 declare -A running=()
+# How many go at once. A case mostly waits. But with all of them on the four cores of a small computer each is so
+# slow that what the script itself waits for comes too late.
+most=$(($(nproc) * 8))
 for case in $cases; do
   [ -z "$wanted" ] || [[ " $wanted " = *" $case "* ]] || continue
+  # One more is there: it holds the ports.
+  while [ "$(jobs -pr | wc -l)" -gt "$most" ]; do sleep 0.2; done
   (
     trap - EXIT INT TERM
     lab "$case" "${#running[@]}"
