@@ -124,3 +124,17 @@ extends = "web-tools"
 description = "Foldies: frame times with 50 avatars at 1x, 4x and 6x CPU, off screen and hidden. Needs FOLDIES_CHROMIUM; pass the output folder"
 dir = "packages/foldies"
 run = "node check/frames.mjs"
+
+# The Flutter app. Flutter is not among mise's tools: the scripts take the version that .fvmrc pins from
+# PATH, from fvm, or from FOLDBOTS_FLUTTER, and refuse any other.
+[tasks.app-check]
+description = "Flutter app: format, lints with no warning, the generated tokens, and every test"
+run = "apps/app/tool/check.sh"
+
+[tasks.app-web]
+description = "Flutter app: the release build for the web, in WebAssembly with the JavaScript fallback, and its size budget"
+run = "apps/app/tool/web.sh"
+
+[tasks.app-tokens]
+description = "Flutter app: writes lib/theme/tokens.g.dart anew from design/tokens.json"
+run = "bash -c 'cd apps/app && source tool/flutter.sh && dart run tool/tokens.dart'"

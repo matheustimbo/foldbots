@@ -1,0 +1,14 @@
+/* The ground of the list, in the owner's theme, until the app draws its first frame over it.
+   test/web_shell_test.dart holds these colours to the theme's. */
+html {
+  height: 100%;
+  background: #17151b;
+}
+
+html[data-theme="blue"] {
+  background: #0f1521;
+}
+
+html[data-theme="light"] {
+  background: #eaebee;
+}

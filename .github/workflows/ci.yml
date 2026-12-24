@@ -459,3 +459,35 @@ jobs:
       - run: scripts/client-contract-golden-frozen.sh "origin/$BASE_REF"
         env:
           BASE_REF: ${{ github.base_ref }}
+
+  app:
+    name: Flutter app checks and web build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # The app's checks need no Rust: leave the [tools] toolchain out. Flutter comes below, by the
+    # SHA-256 that its own list of releases gives: .fvmrc says which version, and tool/flutter.sh
+    # refuses any other.
+    env:
+      MISE_DISABLE_TOOLS: rust
+      FLUTTER_URL: https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz
+      FLUTTER_SHA256: 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-web
+      - name: Install the pinned Flutter
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o flutter.tar.xz "$FLUTTER_URL"
+          echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
+          tar -xJf flutter.tar.xz
+          rm flutter.tar.xz
+          echo "FOLDBOTS_FLUTTER=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
+          # The archive is another user's to git, and Flutter asks git for its version.
+          git config --global --add safe.directory "$RUNNER_TEMP/flutter"
+          flutter/bin/flutter --version
+      - run: mise run app-check
+      - run: mise run app-web

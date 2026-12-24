@@ -1,0 +1,37 @@
+name: app
+description: "FoldBots, on every platform."
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  foldbots_client_contract:
+    path: ../../packages/client-contract-dart
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+# No `uses-material-design`: the app draws its own controls, and the icon font alone is 1.6 MB.
+flutter:
+  fonts:
+    - family: Figtree
+      fonts:
+        - asset: assets/fonts/figtree-400.ttf
+          weight: 400
+        - asset: assets/fonts/figtree-600.ttf
+          weight: 600
+    - family: Bricolage Grotesque
+      fonts:
+        - asset: assets/fonts/bricolage-grotesque-800.ttf
+          weight: 800
+    - family: Geist Mono
+      fonts:
+        - asset: assets/fonts/geist-mono-400.ttf
+          weight: 400
+  assets:
+    - assets/licenses/
