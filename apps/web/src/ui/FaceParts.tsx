@@ -18,7 +18,7 @@ const nameOf = (part: FacePart, value: string): string => (words.parts[part] as 
 export const lookInWords = (look: Look): string => t.face.both(words.parts.paint[lookOf(look).paint], words.temperaments[lookOf(look).temperament].name);
 
 /** The bot over what is said of it, drawn as it will be. `drawn` counts the faces drawn at random: each comes in with a hop. */
-export function BotOnTop({ look, size, thinking = false, typing = false, drawn = 0, name, children }: { look: Look; size: number; thinking?: boolean; typing?: boolean; drawn?: number; name: ReactNode; children?: ReactNode }) {
+export function BotOnTop({ look, size, thinking = false, paused = false, typing = false, drawn = 0, name, children }: { look: Look; size: number; thinking?: boolean; paused?: boolean; typing?: boolean; drawn?: number; name: ReactNode; children?: ReactNode }) {
   const face = useRef<FoldieHandle>(null);
   const shown = useRef(look);
   useEffect(() => {
@@ -34,7 +34,7 @@ export function BotOnTop({ look, size, thinking = false, typing = false, drawn =
           className="avatar"
           style={{ "--avatar-size": `${size}px` } as CSSProperties}
           look={lookOf(look)}
-          state={thinking ? "thinking" : "idle"}
+          state={thinking ? "thinking" : paused ? "paused" : "idle"}
           name=""
           size={size}
           modifiers={typing ? TYPING : NOTHING}

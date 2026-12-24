@@ -229,7 +229,11 @@ export const making = [
   notice("av-juntos", "devices=blueNew&placed=1"),
   notice("av-varios", "devices=blue&placed=3"),
   notice("av-nao", "devices=blue&placed=1", notMine),
-  notice("av-nao-feito", "devices=four&placed=3", notMine),
+  notice("av-nao-feito", "devices=four&placed=3", async (page) => {
+    await notMine(page);
+    await press(page, "Pausar os 3 bots");
+    await says(page, "Os bots estão em pausa");
+  }),
   notice("av-removido", "devices=blue&placed=1", async (page) => {
     await strip(page);
     await service(page, () => globalThis.mock.service.removeBot("bot-nuno"));

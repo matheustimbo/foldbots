@@ -3,7 +3,7 @@
 # (scripts/first-bot-stand-in.mjs): what it refuses, what it keeps, what it prints and what it leaves.
 # No bot runs and nothing is built, so it takes one to two minutes, most of it the cases that wait as long
 # as `stop` does. The whole path with the real programs is scripts/first-bot-rehearsal.sh. Each case
-# has a folder and ports of its own, and all run at once.
+# has a folder and ports of its own, and many run at once.
 # shellcheck disable=SC2329 # The cases are called by name.
 set -euo pipefail
 
@@ -24,8 +24,9 @@ guard first-bot-check
 lab() {
   at="$LAB/$2"
   test="$at/test"
-  # What the case types, the programs that are built already, and the step at which an update is to stay.
-  script="$root/scripts/first-bot.sh" built="$at/built" hold=
+  # What the case types, the programs that are built already, the step at which an update is to stay, and
+  # after how many seconds old versions go. Then what the first version says that it changed.
+  script="$root/scripts/first-bot.sh" built="$at/built" hold='' keep='' first_changes=''
   mkdir -m 700 "$at" "$at/home" "$at/home/.claude" "$at/orders" "$at/path"
   mkdir -p "$at/built/bin" "$at/built/engine-program" "$at/built/web"
   printf 'MADE-UP-LOGIN-%s\n' "$1" >"$at/home/.claude/.credentials.json"
@@ -109,7 +110,7 @@ as_owner() {
   exec env -i --default-signal HOME="$at/home" PATH="$at/path:$at/path/system:/usr/bin:/bin" LANG=C.UTF-8 \
     ANTHROPIC_BASE_URL=http://127.0.0.1:9 OWNERS_OWN=MADE-UP-word FOLDBOTS_TEST="$test" FOLDBOTS_TEST_BUILT="$built" \
     FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$at/published" \
-    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} "$@"
+    ${hold:+FOLDBOTS_TEST_HOLD="$hold"} ${keep:+FOLDBOTS_TEST_KEEP="$keep"} "$@"
 }
 
 # The script as a person runs it, with no terminal. What it says goes to $said, how it ended to $code.
@@ -146,7 +147,8 @@ until_true() {
 }
 # What the script started in this case, and the script itself.
 pieces() { naming "FOLDBOTS_FIRST_BOT=$test"; }
-no_script() { [ -z "$(naming "FOLDBOTS_TEST=$test")" ]; }
+# The updater names the test too, and stays.
+no_script() { [ -z "$(comm -23 <(naming "FOLDBOTS_TEST=$test" | sort) <(naming "FOLDBOTS_UPDATER=$test" | sort))" ]; }
 
 # --- The cases --------------------------------------------------------------------------------------
 
@@ -416,7 +418,7 @@ setup_makes_a_copy_that_stands_alone() {
 set_up_from_a_build() {
   local repo="$at/repo" name
   mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
-  cp scripts/first-bot.sh scripts/first-bot-update.sh "$repo/scripts/"
+  cp scripts/first-bot.sh scripts/first-bot-update.sh scripts/first-bot-updater.sh "$repo/scripts/"
   cp -R "$at/built/web" "$repo/apps/web/dist"
   printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
   for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
@@ -749,7 +751,7 @@ int main(int count, char **given) {
 }
 END
 }
-answers() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+has_a_door() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
 stop_and_start_wait_for_what_still_has_a_port() {
   run setup
@@ -760,17 +762,17 @@ stop_and_start_wait_for_what_still_has_a_port() {
     run start
     is 0
     kill "$(cat "$test/pids/server")"
-    no_door() { ! answers "$page"; }
+    no_door() { ! has_a_door "$page"; }
     until_true no_door
     (exec setsid env -i "FOLDBOTS_FIRST_BOT=$test" "$at/slow" "$page") &
     slow=$!
-    until_true answers "$page"
+    until_true has_a_door "$page"
     if [ "$how" = "no piece, stop" ]; then rm "$test/pids/server"; else echo "$slow" >"$test/pids/server"; fi
     case "$how" in
       *stop)
         run stop
         is 0
-        ! answers "$page" || die "$how: it says that nothing is left, and the page's port is taken"
+        ! has_a_door "$page" || die "$how: it says that nothing is left, and the page's port is taken"
         ;;
       *restart-server)
         run restart-server
@@ -785,7 +787,7 @@ stop_and_start_wait_for_what_still_has_a_port() {
         kill $others "$slow"
         no_piece() { [ -z "$(pieces)" ]; }
         until_true no_piece
-        answers "$page" || die "the case is another one"
+        has_a_door "$page" || die "the case is another one"
         run start
         is 0
         run stop
@@ -861,14 +863,14 @@ stop_says_each_time_what_still_ends() {
   kill "$parent"
   (exec setsid env -i "FOLDBOTS_FIRST_BOT=$test" "$at/slow" "$page" 900) &
   slow=$!
-  until_true answers "$page"
+  until_true has_a_door "$page"
   local _
   for _ in first second; do
     run stop
     is 1
     says "Still ending: process $slow"
     hides "Stopped:"
-    answers "$page" || die "the case is another one"
+    has_a_door "$page" || die "the case is another one"
   done
   (sleep 5 && kill -KILL "$slow") &
   run start
@@ -1269,7 +1271,7 @@ versions() {
   mkdir -p "$tree/scripts" "$tree/apps/web"
   own_git -C "$tree" init -q
   printf '%s\n' dist target .cache >"$tree/.gitignore"
-  cp scripts/first-bot-update.sh "$tree/scripts/"
+  cp scripts/first-bot-update.sh scripts/first-bot-updater.sh "$tree/scripts/"
   # shellcheck disable=SC2016 # It is the other script's.
   printf '#!/bin/bash\ncd "$(dirname "$0")/.."\nmkdir -p .cache/engine\nprintf "#!/bin/bash\\nexec %%q %%q engine@%%s %%q \\"\\$@\\"\\n" %q %q "$(cat tag)" %q >.cache/engine/t3\nchmod 755 .cache/engine/t3\necho "$PWD/.cache/engine/t3"\n' \
     "$node" "$root/scripts/first-bot-stand-in.mjs" "$at/orders" >"$tree/scripts/fetch-t3.sh"
@@ -1283,14 +1285,14 @@ MISE
 [ "$*" = "run first-bot-build" ] || exit 1
 # What each process of an update's build has in its environment, from this one up.
 at=$$
-while grep -qaz '^FOLDBOTS_UPDATE=' "/proc/$at/environ"; do
+while grep -qazE '^FOLDBOTS_UPDATER?=' "/proc/$at/environ"; do
   tr '\0' '\n' <"/proc/$at/environ" >>"$orders/build-environment"
   at="$(sed -n 's/^PPid:\t//p' "/proc/$at/status")"
 done
 touch "$orders/build-began"
 while [ -e "$orders/build-waits" ]; do sleep 0.05; done
 mkdir -p "${CARGO_TARGET_DIR:-target}"
-[ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile"; exit 1; }
+[ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile: /home/planted/main.rs"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
 mkdir -p "$out" apps/web/dist
 echo "the page of $tag" >apps/web/dist/index.html
@@ -1301,6 +1303,7 @@ for role in node server; do
 done
 MISE
   chmod 755 "$at/path/mise"
+  [ -z "$first_changes" ] || printf '%s' "$first_changes" >"$tree/apps/web/changes.pt-BR.json"
   publish 1
   own_git clone -q "$at/published" "$at/checkout"
   script="$at/checkout/scripts/first-bot.sh" built=
@@ -1400,7 +1403,7 @@ update_changes_the_version_and_keeps_the_conversation() {
   after="$(whole "$test/v/1")"
   [ "$before" = "$after" ] || die "the old version changed: $(diff <(echo "$before") <(echo "$after"))"
   hides "The bot is at work"
-  # The third brings the first to an end: two versions are kept. A bot that works now stops, and it says so.
+  # The third leaves the first for a while: see updater_deletes_old_versions_later. A bot that works now stops, and it says so.
   publish 3
   (exec setsid env -i HOME="$test/bots/lia/state" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
   local bot=$!
@@ -1412,7 +1415,7 @@ update_changes_the_version_and_keeps_the_conversation() {
   [ ! -e "$test/update/source/left" ] || die "it built with a file that is in no commit"
   says "The bot is at work"
   ! runs "$bot" || die "the bot of the old version still works"
-  [ "$(cd "$test/v" && echo *)" = "2 3" ] || die "these versions are there: $(ls "$test/v")"
+  [ "$(cd "$test/v" && echo *)" = "1 2 3" ] || die "these versions are there: $(ls "$test/v")"
   page_says "{\"version\":\"3\",$all_of_it"
   run stop
   is 0
@@ -1488,6 +1491,7 @@ as_before_versions() {
 }
 
 update_takes_a_test_from_before_there_were_versions() {
+  keep=1
   talked
   run stop
   is 0
@@ -1538,7 +1542,8 @@ update_takes_a_test_from_before_there_were_versions() {
   publish 3
   run update --yes
   is 0
-  [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ] || die "the version from before the last is still there"
+  gone_from_there() { [ ! -e "$test/central.json" ] && [ ! -e "$test/central" ]; }
+  until_true gone_from_there
   page_says '{"version":"3","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
@@ -1955,9 +1960,8 @@ END
 # A test folder inside a repository of the owner's, as in a home whose settings are kept in git, and a clone
 # that a death in the middle left as $1 makes it. git looks for a repository in the folders above, so without
 # care the update would fetch into the owner's, and write over the files there.
-below_a_repository() {
-  local up="$at/up" before
-  test="$up/test"
+puts_a_repository_above() {
+  up="$at/up" test="$at/up/test"
   above() { (cd "$up" && find . -path ./test -prune -o -printf '%p %y %m %s %T@\n' | sort && find . -path ./test -prune -o -type f -exec sha256sum {} + | sort); }
   mkdir "$up"
   own_git -C "$up" init -q
@@ -1967,6 +1971,10 @@ below_a_repository() {
   own_git -C "$up" commit -q -m "the owner's"
   echo "changed, and in no commit" >"$up/tag"
   echo "in no commit" >"$up/notes"
+}
+below_a_repository() {
+  local up before
+  puts_a_repository_above
   talked
   publish 2
   own_git clone -q "$at/published" "$test/update/source"
@@ -2105,7 +2113,8 @@ update_that_is_not_done_keeps_what_back_left() {
   at_a_terminal update
   answered yes
   is 0
-  [ "$(cd "$test/v" && echo *)" = "1 3" ] || die "these versions are there: $(ls "$test/v")"
+  # It goes a while later: see updater_deletes_old_versions_later.
+  [ "$(cd "$test/v" && echo *)" = "1 2 3" ] || die "these versions are there: $(ls "$test/v")"
   page_says '{"version":"2","said":["a message of the owner"],"devices":[]}'
   run stop
   is 0
@@ -2244,21 +2253,25 @@ update_goes_on_after_a_git_that_died() {
   is 0
 }
 
-# The script is killed while git waits for a server that says nothing. Nobody waits for that git.
-stop_ends_the_fetch_of_a_killed_update() {
-  talked
-  local one signal
+# Newer versions come from a server that says nothing from now on. $at/silent.asked is there once it was asked.
+from_a_silent_server() {
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e '
     const { writeFileSync } = require("fs");
     const silent = require("net").createServer((asked) => { asked.on("error", () => {}); writeFileSync(process.argv[1] + ".asked", ""); });
     silent.listen(0, "127.0.0.1", () => writeFileSync(process.argv[1], `${silent.address().port}\n`));
     setTimeout(() => process.exit(), 900_000)' "$at/silent" &
-  local silent=$!
+  silent=$!
   until_true test -s "$at/silent"
   sed -i "s#^address=.*#address=https://127.0.0.1:$(cat "$at/silent")/a/b.git#" "$test/update/from"
+}
+
+# The script is killed while git waits for a server that says nothing. Nobody waits for that git.
+stop_ends_the_fetch_of_a_killed_update() {
+  talked
+  local one signal silent typed
+  from_a_silent_server
   # HUP is what an SSH connection that drops sends, and it ends the update by itself.
-  local typed
   for typed in "KILL stop" "HUP stop" "KILL start" "KILL update"; do
     signal="${typed% *}"
     rm -f "$at/silent.asked"
@@ -2342,6 +2355,8 @@ update_leaves_a_version_when_the_disk_is_full() {
   publish 2
   touch "$at/orders/node-waits-2" "$at/orders/server-dies-2"
   rm -f "$at/orders/node-began"
+  # It would bring everything back before `start` does: see updater_brings_all_back_when_there_is_room_again.
+  kill -KILL "$(pid updater)"
   { code=0; (as_owner /usr/bin/env --ignore-signal=XFSZ "$script" update --yes) </dev/null 2>&1 || code=$?; echo "ended with $code"; } | cat >"$at/said" &
   local one=$!
   until_true test -e "$at/orders/node-began"
@@ -2432,6 +2447,43 @@ update_and_setup_keep_what_was_said_in_a_version_that_does_not_look_whole() {
   says "What was said in $test/v/1, $test/v/2, $test/v/3 is not in this version"
   grep -qx "the last message" "$test/v/3/central/said" || die "setup deleted what was said"
   grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what was said"
+}
+
+# The first setup was killed when its version was whole and nothing named it yet.
+setup_begins_again_after_one_that_was_killed_at_its_end() {
+  run setup
+  is 0
+  rm "$test/current"
+  run setup
+  is 0
+  hides "integer"
+  hides "first-bot.sh: line"
+  [ "$(cd "$test/v" && echo "$(number) of" *)" = "1 of 1" ] || die "these versions are there: $(ls "$test/v")"
+}
+
+# What `back` left goes only once the version that `setup` made has run for a while.
+setup_keeps_what_back_left() {
+  keep=20
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run back --yes
+  is 0
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what back left"
+  run start
+  is 0
+  are_there() { [ "$(cd "$test/v" && echo *)" = "$1" ]; }
+  until_true are_there "1 3"
+  run stop
+  is 0
 }
 
 # A test from before there were versions lost its `central.json`, and what was said is there. No command starts
@@ -2964,22 +3016,29 @@ setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
   [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
-# --- All of them, at once --------------------------------------------------------------------------
+# --- All of them, many at once ---------------------------------------------------------------------
 
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back)_' | grep -vxE 'stop_tests|clean_lab' || true)"
+# shellcheck source=scripts/first-bot-updater-cases.sh
+source scripts/first-bot-updater-cases.sh
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
 # All the cases, or those that are named.
 wanted="$*"
 hold_ports "$LAB/ports" &
 holder=$!
 until [ -s "$LAB/ports" ]; do
-  kill -0 "$holder" 2>/dev/null || { echo "this computer has no four hundred free ports" >&2; exit 1; }
+  kill -0 "$holder" 2>/dev/null || { echo "this computer has no four hundred free ports in a row" >&2; exit 1; }
   sleep 0.05
 done
 ports="$(cat "$LAB/ports")"
 made_up_claude "$LAB/claude"
 declare -A running=()
+# How many go at once. A case mostly waits. But with all of them on the four cores of a small computer each is so
+# slow that what the script itself waits for comes too late.
+most=$(($(nproc) * 8))
 for case in $cases; do
   [ -z "$wanted" ] || [[ " $wanted " = *" $case "* ]] || continue
+  # One more is there: it holds the ports.
+  while [ "$(jobs -pr | wc -l)" -gt "$most" ]; do sleep 0.2; done
   (
     trap - EXIT INT TERM
     lab "$case" "${#running[@]}"
@@ -2987,6 +3046,7 @@ for case in $cases; do
   ) >"$LAB/$case.txt" 2>&1 &
   running[$case]=$!
 done
+[ "${#running[@]}" -lt 200 ] || { echo "there are more cases than ports for them" >&2; exit 1; }
 [ "${#running[@]}" -gt 0 ] || { echo "no case is called ${wanted}" >&2; exit 1; }
 failed=0
 for case in $cases; do

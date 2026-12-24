@@ -232,7 +232,7 @@ cat ~/FoldBots/textos/hello.txt
 - Nothing is started again, and the other bot goes on meanwhile.
 - A bot made in the app has your Claude login's token too, and all that [the start of this page](#what-to-know-before-you-start) says of a bot is true of it. Under `Como trabalha` you choose its model, and whether it acts directly or asks first. That choice stays after an `update`.
 - **In a folder of yours it works on the files themselves, not on a copy.** What it changes or deletes does not come back by itself. Have a copy.
-- No page and no command pauses or removes one yet. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
+- Nothing pauses or removes one yet, alone. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
 
 If the plus button offers no bot, `scripts/first-bot.sh status` says why, below the version.
 
@@ -271,7 +271,7 @@ Do not put a bot in the folder of this repository: you run its scripts.
 scripts/first-bot.sh status
 ```
 
-It says which of the three parts run, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
+It says which of the three parts run, and the updater beside them, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
 
 | What you see | Likely cause, and what to do |
 |---|---|
@@ -285,6 +285,7 @@ It says which of the three parts run, and shows the last lines of each log. T3 C
 | A session of the bot ends while you use your own Claude Code | Your Claude Code renewed the login. Write to the bot again. |
 | T3 Code's log says `Claude Agent CLI health check failed` or `keep-awake sleep inhibitor stopped` | Nothing is wrong. The first is on purpose: this T3 Code must not find your own Claude Code. |
 | `start` says that a port is in use | It says which one, and how to use another. |
+| `the updater: not running` | Everything else works. Run `start`: it brings the updater back and touches nothing else. |
 
 The whole logs are in `~/foldbots-test/logs`.
 
@@ -330,7 +331,11 @@ scripts/first-bot.sh update
 It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
-2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and you have to ask it again. The page connects by itself. Load it again to get the new page.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself. Load it again to get the new page. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+   - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
+   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
+   - **It had not begun to answer your message.** That message waits until you write another one.
 
 At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
@@ -346,6 +351,8 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours. No page of the app asks it yet: until one does, type `update`.
+
 ## 11. Go back
 
 ```sh
@@ -358,7 +365,7 @@ This brings back the version from before the last update, with the conversations
 - What the bots did in their folders stays, so the files can be ahead of the conversation.
 - Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
 
-Only the last version is kept, so you can go back once. What you left stays on the disk until the next `update` is done, which brings the newest version again.
+Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until ten minutes after the next `update` is done, which brings the newest version again. After a `setup` it stays until the new version has run for ten minutes.
 
 ## What is not proven
 

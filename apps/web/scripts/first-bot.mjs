@@ -8,7 +8,7 @@
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -41,6 +41,13 @@ const session = () =>
       return false; // it ended, or is another user's
     }
   });
+
+/** The two files of docs/update-files.md. No service writes the first one yet, so the owner's part does. */
+const state = () => Object.fromEntries(readFileSync(join(test, "update/state"), "utf8").trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+const ask = (number, word, offer) => {
+  writeFileSync(join(test, "update/asked.new"), `format=1\nnumber=${number}\nword=${word}\n${offer ? `offer=${offer}\n` : ""}`, { mode: 0o600 });
+  renameSync(join(test, "update/asked.new"), join(test, "update/asked"));
+};
 
 const until = async (what, read, limit = WITHIN) => {
   const deadline = Date.now() + limit;
@@ -255,13 +262,31 @@ try {
   const answers = async (at, word) => (await messages(at)).filter(({ text, cut }) => cut === null && text.includes(word));
   const isNew = async (at) => (await at.locator('meta[name="rehearsal"]').count()) === 1;
   assert.ok(!(await isNew(page)), "the page is the new one before the update");
+  // First as the app will ask for it: by the file, with the bot in the middle of an answer.
+  const BUILD = 1_800_000;
+  ask(1, "look");
+  const { offer, change1, more_changes: more } = await until("the offer", () => state().order === "1" && state().phase === "idle" && state());
+  assert.deepEqual([change1, more], ["A sentence of the rehearsal.", "0"], "what the offer says that changed");
   const updating = Date.now();
-  await command("update", "--yes");
-  tell(`10   updated, in ${Math.round((Date.now() - updating) / 1000)} s`);
+  ask(2, "start", offer);
+  await until("the build", () => state().phase === "building", BUILD);
+  await say(page, "Tell me a story with no end.");
+  await until("the endless story begins", async () => (await messages(page)).some(({ text }) => text.includes("Part 4 of 5000")));
+  await until("the change", () => state().phase === "changing", BUILD);
+  const away = Date.now();
+  const how = await until("the end of the update", () => state().phase === "idle" && state(), BUILD);
+  assert.deepEqual([how.last_result, how.last_offer, how.last_run_order, how.running], ["updated", offer, "2", "2"]);
+  assert.ok(!Object.values(how).some((value) => value.includes("/")), "the state holds a path");
+  tell(`10   updated by the file, in ${Math.round((Date.now() - updating) / 1000)} s, of which everything was stopped for ${Math.round((Date.now() - away) / 1000)} s`);
+  const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
+  assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
   await page.reload();
   assert.ok(await isNew(page), "the page is not the new version's");
   await open(page, "Lia");
   await answer(page, "REHEARSAL-6");
+  await answer(page, "REHEARSAL-9");
+  await rests(page);
+  tell("     the bot was cut in the middle of an answer, and went on with it by itself in the new version");
   await say(page, "Are you still there, after the update?");
   const remembers = await until("the answer after the update", async () => (await answers(page, "REHEARSAL-7"))[1]);
   assert.doesNotMatch(remembers.text, /I do not know/, "the bot forgot the conversation at the update");
@@ -284,12 +309,22 @@ try {
   const again2 = await device({ width: 1280, height: 860 });
   await enter(again2, link2);
   await open(again2, "Lia");
+  // What the update cut goes on here too.
+  await answer(again2, "REHEARSAL-9");
   await answer(again2, "REHEARSAL-7");
   assert.equal((await answers(again2, "REHEARSAL-7")).length, 1, "what was said after the update came back too");
   assert.ok(!(await isNew(again2)), "the page is still the new version's");
   await toNuno(again2);
   assert.equal((await answers(again2, "REHEARSAL-7")).length, 0, "what was said after the update to the bot made in the app came back too");
   tell("     back: both devices are out, a new link let one in, and the conversation is as it was at the update");
+
+  const again3 = Date.now();
+  await command("update", "--yes");
+  await again2.reload();
+  assert.ok(await isNew(again2), "the page is not the new version's after the update that was typed");
+  await open(again2, "Lia");
+  await answer(again2, "REHEARSAL-7");
+  tell(`     the same version once more, typed, in ${Math.round((Date.now() - again3) / 1000)} s, with no new link`);
 } catch (error) {
   // What failed may quote the link, and with it its code.
   console.log(`FAIL ${error.stack}`.replace(/pair#[\w-]+/g, "pair#(cut)"));
