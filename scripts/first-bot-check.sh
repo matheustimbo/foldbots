@@ -50,7 +50,7 @@ lab() {
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
-# Finds four hundred ports for this run, and keeps them from another run of this check for as long as this
+# Finds five hundred ports for this run, and keeps them from another run of this check for as long as this
 # one goes on: it holds the last of them. They are below those that the kernel gives to whoever asks
 # for any port, so no other program gets one by chance.
 hold_ports() {
@@ -61,12 +61,12 @@ hold_ports() {
       const server = net.createServer().on("error", () => yes(null)).listen(port, "127.0.0.1", () => yes(server));
     });
     (async () => {
-      const first = Math.floor(Math.random() * 50);
-      for (let tried = 0; tried < 50; tried++) {
-        const from = 12000 + 400 * ((first + tried) % 50);
-        const held = await free(from + 399);
+      const first = Math.floor(Math.random() * 40);
+      for (let tried = 0; tried < 40; tried++) {
+        const from = 12000 + 500 * ((first + tried) % 40);
+        const held = await free(from + 499);
         if (!held) continue;
-        const others = await Promise.all(Array.from({ length: 399 }, (_, at) => free(from + at)));
+        const others = await Promise.all(Array.from({ length: 499 }, (_, at) => free(from + at)));
         await Promise.all(others.map((server) => server && new Promise((done) => server.close(done))));
         if (others.every(Boolean)) {
           setInterval(() => process.ppid === parent || process.exit(), 500);
@@ -3594,7 +3594,7 @@ wanted="$*"
 hold_ports "$LAB/ports" &
 holder=$!
 until [ -s "$LAB/ports" ]; do
-  kill -0 "$holder" 2>/dev/null || { echo "this computer has no four hundred free ports in a row" >&2; exit 1; }
+  kill -0 "$holder" 2>/dev/null || { echo "this computer has no five hundred free ports in a row" >&2; exit 1; }
   sleep 0.05
 done
 ports="$(cat "$LAB/ports")"
@@ -3614,7 +3614,7 @@ for case in $cases; do
   ) >"$LAB/$case.txt" 2>&1 &
   running[$case]=$!
 done
-[ "${#running[@]}" -lt 200 ] || { echo "there are more cases than ports for them" >&2; exit 1; }
+[ "${#running[@]}" -lt 250 ] || { echo "there are more cases than ports for them" >&2; exit 1; }
 [ "${#running[@]}" -gt 0 ] || { echo "no case is called ${wanted}" >&2; exit 1; }
 failed=0
 for case in $cases; do
