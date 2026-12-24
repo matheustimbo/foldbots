@@ -176,6 +176,13 @@ try {
   await rests(page);
   tell("5    restart-server in a long answer: the cut message says why, and the whole one came after");
 
+  // The address that other devices call. No Tailscale is there: this looks at the words alone.
+  const outside = "https://machine.example-tailnet.ts.net:8443";
+  await command("address", outside);
+  const both = await command("link");
+  assert.ok(both.includes(`${outside}/pair#${both.trim().split("#").at(-1)}\n`), "the two links are not one");
+  tell("     address: the page's service has it, and one link comes at both addresses");
+
   const idle = Date.now();
   assert.ok(session().length > 0, "the bot has no session to begin with");
   // Meanwhile, another device: a new link lets it in, and shows it the same conversation.
@@ -330,6 +337,8 @@ try {
   await answer(page, "REHEARSAL-7");
   await rests(page);
   tell("     the bot made in the app is there too, with its conversation, and answers");
+
+  assert.ok((await command("address")).includes(outside), "the update lost the address");
 
   const link2 = (await command("back", "--yes")).trim().split("\n").at(-1).replace(/^ready: /, "");
   for (const out of [page, phone]) {

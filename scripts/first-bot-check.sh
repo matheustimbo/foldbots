@@ -3269,6 +3269,199 @@ setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
   [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
+# --- The address that other devices call ------------------------------------------------------------
+
+OUTSIDE=https://machine.example-tailnet.ts.net
+# What version $1 has as its address. It has to be JSON still.
+address_of_version() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).address ?? "none")' "$test/v/$1/central.json"
+}
+has_address() { [ "$(address_of_version "$1")" = "$2" ] || die "version $1 has the address $(address_of_version "$1"), and not $2"; }
+# As an owner put one in before the script had a word for it: a line of their own, and no answer that is kept.
+by_hand() {
+  sed -i "s#^{\$#{\n  \"address\": \"$2\",#" "$test/v/$1/central.json"
+  sed -i '/^outside_address=/d' "$test/made-by-first-bot"
+}
+# Whether what was said has a link for each: this computer's last, and the other device's at $1, with one code.
+two_links() {
+  local last code
+  last="$(tail -n 1 <<<"$said")"
+  [[ "$last" =~ ^ready:\ http://127\.0\.0\.1:$page/pair#[A-Za-z0-9_-]{22}$ ]] || die "the last line is no link"
+  code="${last#*#}"
+  says "$1/pair#$code"
+  [ "$(grep -c '/pair#' <<<"$said")" = 2 ] || die "there are not two links"
+  says "On another device"
+  hides "ssh -L"
+}
+one_link() {
+  [[ "$(tail -n 1 <<<"$said")" = "ready: http://127.0.0.1:$page/pair#"* ]] || die "the last line is no link"
+  [ "$(grep -c '/pair#' <<<"$said")" = 1 ] || die "there is not one link"
+  says "ssh -L"
+}
+
+an_address_is_set_shown_and_dropped() {
+  talked
+  # A line of the owner's stays.
+  sed -i 's/^  "engine": {$/&\n    "asksFirst": ["lia"],/' "$test/v/1/central.json"
+  local others of_server before wrong
+  others="$(pid engine) $(pid node) $(pid updater)" of_server="$(pid server)"
+  run address
+  is 0
+  says "no address"
+  before="$(cat "$test/v/1/central.json" "$test/made-by-first-bot")"
+  for wrong in machine.example-tailnet.ts.net http://machine.example-tailnet.ts.net "$OUTSIDE/" "$OUTSIDE/path" "$OUTSIDE?a=1" "$OUTSIDE#a" \
+    https://me@machine.example-tailnet.ts.net https://Machine.example-tailnet.ts.net https://machine "$OUTSIDE:443" "$OUTSIDE:0" \
+    "$OUTSIDE:08443" "$OUTSIDE:65536" "$OUTSIDE:" https://100.64.0.1 'https://[::1]' https://machine..ts.net "$OUTSIDE." "$OUTSIDE\"" "$OUTSIDE"$'\n' \
+    "https://$(printf 'a%.0s' {1..260}).net"; do
+    run address "$wrong"
+    is 1
+    says "Write https://"
+  done
+  run address "$OUTSIDE" more
+  is 2
+  [ "$before" = "$(cat "$test/v/1/central.json" "$test/made-by-first-bot")" ] || die "a wrong address changed a file"
+  [ "$(pid server)" = "$of_server" ] || die "a wrong address started the service again"
+  run address "$OUTSIDE:8443"
+  is 0
+  has_address 1 "$OUTSIDE:8443"
+  grep -qxF "outside_address=$OUTSIDE:8443" "$test/made-by-first-bot" || die "it is not kept with the other answers"
+  grep -qF '"asksFirst": ["lia"],' "$test/v/1/central.json" || die "the owner's line is gone"
+  [ "$(mode "$test/v/1/central.json")" = 600 ] || die "central.json is open"
+  [ "$others" = "$(pid engine) $(pid node) $(pid updater)" ] || die "more than the page's service started again"
+  [ "$(pid server)" != "$of_server" ] || die "the page's service did not start again"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run address
+  is 0
+  says "$OUTSIDE:8443"
+  run link
+  is 0
+  two_links "$OUTSIDE:8443"
+  # A link is a secret, at whatever address.
+  run status
+  hides MadeUpCode
+  ! grep -rqF MadeUpCode "$test" || die "a link is in a file"
+  # shellcheck disable=SC2062 # The path is a file to read, not the pattern.
+  [ -z "$(grep -laF -f "$at/orders/code" /proc/[0-9]*/cmdline 2>/dev/null || true)" ] || die "a link is on a command line"
+  # Another in its place, and then none.
+  run address "$OUTSIDE"
+  is 0
+  has_address 1 "$OUTSIDE"
+  run address none
+  is 0
+  has_address 1 none
+  [ -z "$(sed -n 's/^outside_address=//p' "$test/made-by-first-bot")" ] || die "it is still kept"
+  run link
+  is 0
+  one_link
+  # With nothing running it starts nothing, and counts from the next start on.
+  run stop
+  is 0
+  run address "$OUTSIDE:8443"
+  is 0
+  says "next start"
+  [ -z "$(pieces)" ] || die "it started something"
+  run start
+  is 0
+  two_links "$OUTSIDE:8443"
+  run stop
+  is 0
+}
+
+# A line that an owner wrote can be anywhere in the file.
+an_address_put_in_by_hand_can_be_dropped() {
+  versions
+  run setup
+  is 0
+  local line how
+  line="\"address\" : \"$OUTSIDE\""
+  for how in "s#^  \"space\"#  $line,\n&#" "s#^{\$#{ $line,#" "s#^  \"engine\": {#  $line,&#" "s#^}\$#, $line\n}#"; do
+    sed -i "$how" "$test/v/1/central.json"
+    has_address 1 "$OUTSIDE"
+    run address
+    says "$OUTSIDE"
+    run address none
+    is 0
+    has_address 1 none
+    # shellcheck disable=SC2016 # It is JavaScript.
+    "$node" -e 'if (Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1]))).length !== 8) process.exit(1)' "$test/v/1/central.json" ||
+      die "something else went with it"
+  done
+}
+
+update_and_back_keep_the_address() {
+  talked
+  by_hand 1 "$OUTSIDE:8443"
+  run restart-server
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  has_address 2 "$OUTSIDE:8443"
+  grep -qxF "outside_address=$OUTSIDE:8443" "$test/made-by-first-bot" || die "it is not kept with the other answers"
+  run link
+  is 0
+  two_links "$OUTSIDE:8443"
+  # By the app's button, whose updater has nothing of the owner's environment.
+  run address "$OUTSIDE"
+  is 0
+  publish 3
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  has_address 3 "$OUTSIDE"
+  # Version 2 had another one when it stopped.
+  has_address 2 "$OUTSIDE"
+  run address "$OUTSIDE:10000"
+  is 0
+  run back --yes
+  is 0
+  [ "$(number)" = 2 ] || die "the version is $(number)"
+  has_address 2 "$OUTSIDE:10000"
+  two_links "$OUTSIDE:10000"
+  # What was closed since stays closed.
+  run update --yes
+  is 0
+  run address none
+  is 0
+  run back --yes
+  is 0
+  has_address 2 none
+  one_link
+  run stop
+  is 0
+}
+
+setup_again_keeps_the_address() {
+  versions
+  run setup
+  is 0
+  by_hand 1 "$OUTSIDE"
+  run setup
+  is 0
+  has_address 2 "$OUTSIDE"
+  # With no version left, the answer that was kept is all there is.
+  rm -r "$test/v" "$test/current"
+  run setup
+  is 0
+  has_address "$(number)" "$OUTSIDE"
+}
+
+# The checkout can be newer than what runs, whose own script has no such command.
+an_address_for_a_version_from_before_it_says_what_to_do() {
+  versions
+  run setup
+  is 0
+  sed -i 's/outside_address/of_a_later_version/g' "$test/v/1/first-bot.sh"
+  run address "$OUTSIDE"
+  is 1
+  says "first-bot.sh update"
+  has_address 1 none
+}
+
 # --- All of them, many at once ---------------------------------------------------------------------
 
 # shellcheck source=scripts/first-bot-updater-cases.sh

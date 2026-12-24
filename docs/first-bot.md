@@ -8,7 +8,7 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 
 - One bot, on your own Claude Code login, working in a folder made for the test. No API key. You can [make more in the app](#make-another-bot-in-the-app).
 - A separate T3 Code, 0.1.17, on port 4773 and with a home of its own. Your own T3 Code is not used or changed.
-- A page on port 5180 that only this computer can open. Another device reaches it through SSH.
+- A page on port 5180 that only this computer can open. Another device reaches it through SSH, or [through Tailscale](#from-your-other-devices-through-tailscale).
 
 ## What to know before you start
 
@@ -192,6 +192,35 @@ The page loses its connection and comes back by itself. The half story stays, wi
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
 
+### From your other devices, through Tailscale
+
+With this, a phone opens the page with no SSH line, wherever it is. Read [steps 5 to 7 of the installation](install.md#5-look-at-the-computers-name-and-change-it-now-if-it-is-private) first: they say what it costs, how to see what this computer shows already, and what never to do. In short, the computer's name becomes public, and every device on your Tailscale network can open the page, though none gets further without a link of yours.
+
+1. Point Tailscale at the page of this test. `8443` is the door that the other devices use, so take one that `tailscale serve status` does not show, and `5180` is the page's port:
+
+   ```sh
+   sudo tailscale serve --bg --https=8443 5180
+   ```
+
+2. Tell the test the address that this printed, with the port and without the `/` at the end:
+
+   ```sh
+   scripts/first-bot.sh address https://machine.example-tailnet.ts.net:8443
+   ```
+
+If it answers only with the list of commands, run `git pull` in this folder first. If it says that the version that runs is from before `address`, run `update`.
+
+This restarts the page's service and nothing else, so a bot that is at work goes on. From then on `start`, `link` and `back` print two links: one for another device, with Tailscale on there, and in the last line the one for this computer. They are one link at two addresses, so the first device that uses either of them uses up both.
+
+The address stays through `update`, the button in the app, `back` and `setup`. An address that you wrote in `central.json` yourself stays too. `scripts/first-bot.sh address` shows it.
+
+To end it, type both. The script never runs `tailscale`, so the first one is yours:
+
+```sh
+sudo tailscale serve --https=8443 off
+scripts/first-bot.sh address none
+```
+
 ### Have the bot ask you first
 
 Open `~/foldbots-test/v/1/central.json` and add this line right below `"engine": {`. The `1` is the number of the version that runs: `scripts/first-bot.sh status` says it in its first line. When that line says that your test is from before there were versions, the file is `~/foldbots-test/central.json`.
@@ -277,7 +306,7 @@ It says which of the three parts run, and the updater beside them, and shows the
 
 | What you see | Likely cause, and what to do |
 |---|---|
-| The browser finds nothing at the address | On another device, the SSH line is closed: run it again. On the computer, look at `status`. |
+| The browser finds nothing at the address | On another device, the SSH line is closed: run it again. With Tailscale, see that it is on, on both. On the computer, look at `status`. |
 | `Este link não vale mais.` | Make another with `link`. |
 | `Outro aparelho já entrou com este link.` | Make another with `link`. If it was not you who used it, look in `Ajustes`, `Aparelhos` on a device that is in, and remove the one you do not know. |
 | `Este aparelho já estava dentro.` | This browser did not need the link. Press `Abrir o FoldBots`. |
