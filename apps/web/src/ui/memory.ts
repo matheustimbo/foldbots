@@ -3,7 +3,7 @@
 import { isBlank, type BotId, type BotRequestId, type ChannelId, type FolderPath, type Timestamp } from "@foldbots/client-contract";
 import { createContext } from "react";
 import { isChanged } from "../core/channels.ts";
-import { changesOf, isChanged as isBotChanged } from "../core/edit-bot.ts";
+import { hasBotEdit } from "../core/edit-bot.ts";
 import { hasUnsentText, type ClientState } from "../core/model.ts";
 import type { Draft } from "./draft.ts";
 import type { Filled } from "./Letter.tsx";
@@ -31,7 +31,7 @@ export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), 
 export const hasUnsent = ({ drafts, filled }: Memory, state: ClientState): boolean =>
   [...drafts.values()].some(({ text }) => !isBlank(text)) ||
   hasUnsentText(state) ||
-  (state.edit !== null && isBotChanged(changesOf(state, state.edit))) ||
+  hasBotEdit(state) ||
   (state.channelDraft !== null && isChanged(state.channelDraft)) ||
   state.requests.some(({ requestId }) => {
     const letter = filled.get(requestId);

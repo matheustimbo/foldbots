@@ -241,7 +241,12 @@ function Space() {
   useChannelPages(state, route, memory);
   /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[here, last], setHere] = useState<readonly [Route, Route | null]>([route, null]);
-  if (here.at !== route.at || (isEditing(here) && isEditing(route) && here.botId !== route.botId)) setHere([route, here]);
+  if (here.at !== route.at || (isEditing(here) && isEditing(route) && here.botId !== route.botId)) {
+    setHere([route, here]);
+    // A menu is of the page that it opened on: going back to that page is not opening it.
+    setMenuOf(null);
+    setRowMenu(null);
+  }
   const [at, before] = [here.at, last?.at ?? null];
   // The page of a channel that was removed goes, and the focus with it.
   useEffect(() => {

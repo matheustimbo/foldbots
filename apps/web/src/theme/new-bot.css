@@ -1206,6 +1206,14 @@ li:has(> .fold) {
   box-shadow: inset 0 0 0 1px var(--fb-talk-border);
 }
 
+.removed-end .unsent {
+  max-height: 30vh;
+  overflow-y: auto;
+  user-select: text;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .conversation .card.letter {
   align-self: flex-start;
   margin-inline: 0;
@@ -1293,11 +1301,28 @@ li:has(> .fold) {
   }
 }
 
-/* A phone at 200% zoom: beside the pencil the name keeps its room, and the face gives up its own. */
+/* A phone at 200% zoom: beside the pencil the name keeps its room, and the face gives up its own. What a closed group
+   has inside goes under its name. */
 @media (width < 260px) {
-  .conversation-header:has(.edit-this) .conversation-face,
-  .group-inside {
+  .conversation-header:has(.edit-this) .conversation-face {
     display: none;
+  }
+
+  .group-button {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .group-inside {
+    flex: 1 0 100%;
+    order: 1;
+    padding-bottom: 6px;
+    text-align: left;
+  }
+
+  /* The first group's head is then taller than the room that the next one leaves for it. */
+  .group:has([data-head="waiting"] .group-inside) ~ .group .group-head {
+    position: static;
   }
 }
 

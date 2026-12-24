@@ -1,6 +1,6 @@
 // How a bot works: its strength, how it acts and what it publishes. Each is a row that opens on its choices.
 import type { Acts, Publishes, Strength } from "@foldbots/client-contract";
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Work } from "../core/bots.ts";
 import { offers, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
@@ -38,9 +38,17 @@ export function Fold({ part, icon, name, says, locked = false, open, onToggle, c
     if (open && !was.current) box.current?.scrollIntoView({ block: "nearest" });
     was.current = open;
   }, [open]);
+  const row = useRef<HTMLButtonElement>(null);
+  /** The focus is on something in it. One that goes away takes the focus with it, and says nothing. */
+  const holds = useRef(false);
+  useLayoutEffect(() => {
+    if (!holds.current || document.activeElement !== document.body) return;
+    holds.current = false;
+    row.current?.focus({ preventScroll: true });
+  });
   return (
     <li ref={box} data-fold={part}>
-      <button type="button" className="row fold" aria-expanded={open} aria-controls={open && children !== null ? id : undefined} onClick={onToggle}>
+      <button ref={row} type="button" className="row fold" aria-expanded={open} aria-controls={open && children !== null ? id : undefined} onClick={onToggle}>
         <span className="row-face">
           <Plate icon={icon} />
         </span>
@@ -58,7 +66,7 @@ export function Fold({ part, icon, name, says, locked = false, open, onToggle, c
         )}
       </button>
       {open && children !== null && (
-        <div id={id} className="fold-inside">
+        <div id={id} className="fold-inside" onFocus={() => (holds.current = true)} onBlur={() => (holds.current = false)}>
           {children}
         </div>
       )}

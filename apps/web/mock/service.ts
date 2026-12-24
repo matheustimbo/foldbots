@@ -301,12 +301,12 @@ export class MockService {
     this.#held.add(type);
   }
 
-  /** Those that wait get their answer, and the next ones do not wait. */
+  /** Those that wait are done and get their answer, and the next ones do not wait. One whose connection ended is done too, and nobody hears so. */
   letGo(): void {
     this.#held.clear();
     const waiting = this.#waiting;
     this.#waiting = [];
-    for (const { open, envelope } of waiting) if (this.#open.has(open)) this.#handle(open, envelope);
+    for (const { open, envelope } of waiting) this.#handle(open, envelope);
   }
 
   /** The computer the bots run on no longer answers the service, or does again. */

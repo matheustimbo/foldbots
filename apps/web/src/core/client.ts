@@ -31,8 +31,8 @@ import {
 import { canMakeBots, decodeKept, encodeKept, lastMade, makeCommand, newDraft, pageFor, type BotDraft } from "./bots.ts";
 import { askedDraft, canMakeChannels, channelCommand, channelDraft, editable, isChanged, type ChannelDraft } from "./channels.ts";
 import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
-import { canSave, changesOf, editCommand, editedOf, hasEditPage, isChanged as isBotChanged, isWithoutFolder, mayPause, mayRemove, removedIn, type Changes, type Edited } from "./edit-bot.ts";
-import { ABILITIES_SINCE, TEXT_MAX, botById, channelStays, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, noticeOf, offeredAnswers, offers, received, refused, removalFailed, sent, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
+import { canSave, changesAsked, changesOf, editCommand, editedOf, hasEditPage, isChanged as isBotChanged, isInAir, isWithoutFolder, mayPause, mayRemove, removedIn, without, type Changes, type Edited } from "./edit-bot.ts";
+import { ABILITIES_SINCE, TEXT_MAX, botById, channelStays, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, lostTimeOver, nextLostAt, noticeOf, offeredAnswers, offers, received, refused, removalFailed, sent, settled, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
@@ -156,6 +156,10 @@ export class FoldClient {
   #saying: Cancel | null = null;
   /** Runs until the time of the link this client made is over. */
   #linkTimer: Cancel | null = null;
+  /** This client's clock less the service's, by the last frame. Null: none came yet. */
+  #ahead: number | null = null;
+  /** Runs until the time of the next lost answer is over, which is `at`. */
+  #lostAnswers: { readonly at: number; readonly cancel: Cancel } | null = null;
   readonly origin: string | undefined;
   readonly #keepRemoved: (removed: readonly RemovedDevice[]) => void;
   readonly #keepNewBot: (kept: string | null) => void;
@@ -256,13 +260,16 @@ export class FoldClient {
     this.#saying = null;
     this.#justAnswered?.cancel();
     this.#justAnswered = null;
-    this.#set({ ...this.#state, link: null }); // its code is not to outlive what shows it
+    this.#set({ ...this.#state, link: null, savings: new Map(), pauses: new Map(), botRemovals: new Map() }); // its code is not to outlive what shows it
   }
 
   /** The clock that `endsAt` of a link is on, in ms. */
   clock(): number {
     return this.#now();
   }
+
+  /** The time that it is for the service, in ms. This device's clock may be minutes off, and what the service dates is counted against its own. */
+  readonly serviceNow = (): number => (this.#ahead === null ? Date.now() : this.#now() - this.#ahead);
 
   // How this device gets in
 
@@ -682,6 +689,8 @@ export class FoldClient {
    * was its answer to those ids, and stays so: the text goes as a new one.
    */
   retry(textId: CommandId): void {
+    // The conversation of a bot that was removed takes nothing any more.
+    if (this.#state.outgoing.some((o) => o.textId === textId && !this.#state.channels.some((c) => c.channelId === o.channelId))) return;
     const refusedFull = this.#state.outgoing.filter((o) => o.textId === textId && o.status === "failed" && isKept(o.refusal));
     if (refusedFull.length > 0) {
       this.dismiss(textId);
@@ -719,10 +728,12 @@ export class FoldClient {
     const bot = botById(state, botId);
     if (state.edit?.botId === botId || bot === undefined || !hasEditPage(state, bot)) return;
     const read = state.settings.get(botId);
+    const saving = state.savings.get(botId);
     this.#set({
       ...state,
-      edit: { botId, changes: {} },
-      saving: this.#isSaving() ? state.saving : null,
+      // What is being saved shows as it was asked for.
+      edit: { botId, changes: saving !== undefined && isInAir(saving) ? changesAsked(saving.command) : {} },
+      savings: isInAir(saving) ? state.savings : this.#withoutSaving(botId),
       // Another device may have changed how it works, and no event says so.
       settings: read === undefined ? state.settings : new Map(state.settings).set(botId, { ...read, stale: true, refusal: null }),
     });
@@ -733,35 +744,37 @@ export class FoldClient {
   changeEdit(change: (edited: Edited, random: () => number) => Changes): void {
     const { edit } = this.#state;
     const edited = edit && editedOf(this.#state, edit);
-    if (edit === null || edited === null || this.#isSaving()) return;
+    if (edit === null || edited === null || this.#isSaving(edit.botId)) return;
     const { bot } = edited;
     const changes = { ...edit.changes, ...change(edited, this.#random) };
     const { name, job } = changes;
     // A text that is again as it was is no change, whatever another device does to it next. A space at its end stays: more may follow.
     const texts = { ...(name === undefined || name === bot.name ? {} : { name }), ...(job === undefined || job === (bot.job ?? "") ? {} : { job }) };
-    this.#set({ ...this.#state, edit: { botId: edit.botId, changes: { ...changesOf(this.#state, { botId: edit.botId, changes }), ...texts } }, saving: null });
+    this.#set({ ...this.#state, edit: { botId: edit.botId, changes: { ...changesOf(this.#state, { botId: edit.botId, changes }), ...texts } }, savings: this.#withoutSaving(edit.botId) });
   }
 
-  /** The bot keeps the folder it has. */
-  keepFolder(): void {
+  /** A part of the bot stays as it is. */
+  keepPart(part: keyof Changes): void {
     const { edit } = this.#state;
-    if (edit === null || this.#isSaving()) return;
-    const changes: Changes = Object.fromEntries(Object.entries(edit.changes).filter(([part]) => part !== "folder"));
-    this.#set({ ...this.#state, edit: { botId: edit.botId, changes }, saving: null });
+    if (edit !== null) this.#putEdit(edit.botId, without(edit.changes, [part]));
   }
 
   /** The bot goes back to what it is. */
   dropEdit(): void {
     const { edit } = this.#state;
-    if (edit !== null && !this.#isSaving()) this.#set({ ...this.#state, edit: { botId: edit.botId, changes: {} }, saving: null });
+    if (edit !== null) this.#putEdit(edit.botId, {});
+  }
+
+  #putEdit(botId: BotId, changes: Changes): void {
+    if (!this.#isSaving(botId)) this.#set({ ...this.#state, edit: { botId, changes }, savings: this.#withoutSaving(botId) });
   }
 
   /** The owner leaves the page. Returns whether changes were lost: what is being saved is not. */
   leaveEdit(): boolean {
-    const { edit, saving } = this.#state;
+    const { edit, savings } = this.#state;
     if (edit === null) return false;
-    const lost = !this.#isSaving() && isBotChanged(changesOf(this.#state, edit));
-    this.#set({ ...this.#state, edit: null, saving: saving?.status === "failed" ? null : saving });
+    const lost = !this.#isSaving(edit.botId) && isBotChanged(changesOf(this.#state, edit));
+    this.#set({ ...this.#state, edit: null, savings: savings.get(edit.botId)?.status === "failed" ? this.#withoutSaving(edit.botId) : savings });
     return lost;
   }
 
@@ -777,22 +790,20 @@ export class FoldClient {
   saveEdit(): boolean {
     const { edit, status } = this.#state;
     const command = edit && editCommand(this.#state, edit);
-    if (command === null || this.#isSaving()) return false;
+    if (command === null || this.#isSaving(command.botId)) return false;
     const refusal = status !== "live" ? "noAnswer" : canSave(this.#state, command) ? null : "notOffered";
     if (refusal === null) this.#make(command);
-    else this.#set({ ...this.#state, saving: { commandId: this.#newCommandId(), command, status: "failed", refusal } });
+    else this.#set({ ...this.#state, savings: new Map(this.#state.savings).set(command.botId, { commandId: this.#newCommandId(), command, status: "failed", refusal }) });
     return true;
   }
 
   /** The page said that the changes were saved, or that they were not to who had left it. */
-  heardSaving(): void {
-    if (!this.#isSaving() && this.#state.saving !== null) this.#set({ ...this.#state, saving: null });
+  heardSaving(botId: BotId): void {
+    if (!this.#isSaving(botId) && this.#state.savings.has(botId)) this.#set({ ...this.#state, savings: this.#withoutSaving(botId) });
   }
 
-  #isSaving(): boolean {
-    const status = this.#state.saving?.status;
-    return status === "sending" || status === "unsure";
-  }
+  readonly #isSaving = (botId: BotId): boolean => isInAir(this.#state.savings.get(botId));
+  readonly #withoutSaving = (botId: BotId): ClientState["savings"] => new Map([...this.#state.savings].filter(([id]) => id !== botId));
 
   /** Pauses the bot, or ends its pause. Does nothing while the last one is on its way. */
   setPaused(botId: BotId, paused: boolean): void {
@@ -944,7 +955,7 @@ export class FoldClient {
 
   /** The reads of version 5: folders, how a bot works, and notices. */
   #wantOfBots(commands: readonly Command[]): Command[] {
-    const { draft, edit, saving, settings, folders, folderNotices, noticesBefore } = this.#state;
+    const { draft, edit, savings, settings, folders, folderNotices, noticesBefore } = this.#state;
     const wanted: Command[] = [];
     if (noticesBefore !== null && !commands.some((c) => c.type === "readRemovedBotNotices")) wanted.push({ type: "readRemovedBotNotices", before: noticesBefore });
     for (const botId of this.#shownNotices.keys()) {
@@ -960,7 +971,7 @@ export class FoldClient {
     };
     // The conversation of a bot whose folder is gone says which one it was.
     const lost = this.#state.bots.filter((bot) => isWithoutFolder(bot) && hasEditPage(this.#state, bot) && this.#state.channels.some((c) => c.name === null && c.botIds[0] === bot.botId && this.#shownChannels.has(c.channelId)));
-    const shown = [edit?.botId, saving?.status === "unsure" ? saving.command.botId : undefined, ...lost.map((bot) => bot.botId)].filter((id) => id !== undefined && isUnread(id));
+    const shown = [edit?.botId, ...[...savings].map(([botId, { status }]) => (status === "unsure" ? botId : undefined)), ...lost.map((bot) => bot.botId)].filter((id) => id !== undefined && isUnread(id));
     for (const botId of new Set([follows, ...shown])) {
       if (botId == null || commands.some((c) => c.type === "readBotSettings" && c.botId === botId)) continue;
       wanted.push({ type: "readBotSettings", botId });
@@ -1194,6 +1205,8 @@ export class FoldClient {
       this.#lost();
       return;
     }
+    const at = Date.parse(frame.at);
+    if (!Number.isNaN(at)) this.#ahead = this.#now() - at;
     if (!("commandId" in frame)) {
       const before = this.#state.owed;
       this.#set(received(this.#state, frame), "soon");
@@ -1332,7 +1345,7 @@ export class FoldClient {
       timers.clear();
     }
     const before = this.#state.pending;
-    this.#set(disconnected(this.#state, reason));
+    this.#set(disconnected(this.#state, reason, this.#now()));
     for (const commandId of before.keys()) if (!this.#state.pending.has(commandId)) this.#forget(commandId);
   }
 
@@ -1354,11 +1367,21 @@ export class FoldClient {
       this.#linkTimer?.();
       this.#linkTimer = state.link?.step === "open" ? this.#setTimer(() => this.#set(linkTimeOver(this.#state)), Math.max(0, state.link.endsAt - this.#now())) : null;
     }
+    const lostAt = nextLostAt(state, this.#now());
+    if (lostAt !== (this.#lostAnswers?.at ?? null)) {
+      this.#lostAnswers?.cancel();
+      this.#lostAnswers = lostAt === null ? null : { at: lostAt, cancel: this.#setTimer(() => this.#lostTimeOver(), lostAt - this.#now()) };
+    }
     if (when === "soon") {
       this.#publishing ??= this.#setTimer(() => this.#publish(), PUBLISH_MS);
       return;
     }
     this.#publish();
+  }
+
+  #lostTimeOver(): void {
+    this.#set(settled(lostTimeOver(this.#state, this.#now()), this.#now()));
+    this.#pump();
   }
 
   #publish(): void {

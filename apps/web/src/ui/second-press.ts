@@ -14,9 +14,13 @@ export interface SecondPress {
   readonly onKeyDown: (e: KeyboardEvent) => void;
 }
 
-/** `of`: what the question that is on screen is about, or null while there is none. */
-export function useSecondPress(of: string | null, on: { readonly ask: () => void; readonly confirm: () => void; readonly withdraw: () => void }): SecondPress {
-  const { ref, saw } = useStill(of, ARM_MS, (el) => {
+/**
+ * `of`: what the question that is on screen is about, or null while there is none. `first`: what the button does before it
+ * asks, for one that does something else at times: a press on what it was a moment ago does nothing. Null: it is always the same.
+ */
+export function useSecondPress(of: string | null, on: { readonly ask: () => void; readonly confirm: () => void; readonly withdraw: () => void }, first: string | null = null): SecondPress {
+  const { ref, saw } = useStill(of ?? first, ARM_MS, (el) => {
+    if (of === null) return;
     on.withdraw();
     // "Cancelar" goes, and must not take the focus with it.
     if (el.parentElement?.contains(document.activeElement)) el.focus({ preventScroll: true });
@@ -27,7 +31,9 @@ export function useSecondPress(of: string | null, on: { readonly ask: () => void
       if (e.repeat) e.preventDefault(); // a held key presses once
     },
     onClick: (e) => {
-      if (of === null) on.ask();
+      if (of === null) {
+        if (first === null || saw(e)) on.ask();
+      }
       else if (saw(e)) on.confirm();
     },
   };
@@ -44,30 +50,33 @@ export interface Asking {
   readonly cancel: () => void;
 }
 
-/** A button that asks. `about`: all that its question says. */
-export function useAsking(about: string, { onAsk, onConfirm }: { readonly onAsk?: () => void; readonly onConfirm: () => void }): Asking {
+/** A button that asks. `about`: all that its question says, or null when there is nothing to ask and the first press does it. */
+export function useAsking(about: string | null, { onAsk, onConfirm }: { readonly onAsk?: () => void; readonly onConfirm: () => void }, first: string | null = null): Asking {
   const [asked, setAsked] = useState<string | null>(null);
   const [withdrawn, setWithdrawn] = useState(false);
-  const asks = asked === about;
+  const asks = asked !== null && asked === about;
   if (asked !== null && !asks) {
     setAsked(null);
     setWithdrawn(true);
   }
-  const button = useSecondPress(asks ? about : null, {
-    ask: () => {
-      onAsk?.();
-      setAsked(about);
-      setWithdrawn(false);
-    },
-    confirm: () => {
-      setAsked(null);
+  const ask = () => {
+    if (about === null) {
       onConfirm();
-    },
-    withdraw: () => {
-      setAsked(null);
-      setWithdrawn(true);
-    },
-  });
+      return;
+    }
+    onAsk?.();
+    setAsked(about);
+    setWithdrawn(false);
+  };
+  const confirm = () => {
+    setAsked(null);
+    onConfirm();
+  };
+  const withdraw = () => {
+    setAsked(null);
+    setWithdrawn(true);
+  };
+  const button = useSecondPress(asks ? about : null, { ask, confirm, withdraw }, first);
   useEffect(() => {
     if (!asks) return;
     const key = (e: globalThis.KeyboardEvent) => {

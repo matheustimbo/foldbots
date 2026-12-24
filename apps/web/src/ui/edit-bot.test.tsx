@@ -4,11 +4,13 @@ import { FolderPath, MessageId, PersonId, Timestamp, type Ability, type Bot, typ
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Clock } from "../../mock/clock.ts";
 import { devicesOf } from "../../mock/devices.ts";
 import { withPlaced } from "../../mock/making.ts";
 import { DUNA, IRIS, KIKO, VEGA, channelOf, scenario } from "../../mock/scenario.ts";
 import { BOT_ABILITIES, MockService, OWNER, WAITING_MAX, type MockOptions, type MockSeed } from "../../mock/service.ts";
-import { FoldClient } from "../core/client.ts";
+import { FoldClient, RECONNECT_FIRST_MS } from "../core/client.ts";
+import { LOST_ANSWER_MS } from "../core/edit-bot.ts";
 import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { GuardContext } from "./lock.ts";
@@ -16,86 +18,8 @@ import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { HOLD_MS } from "./RowMenu.tsx";
 import { ARM_MS } from "./second-press.ts";
 
-const clients: FoldClient[] = [];
-let width = 390;
+import { BUSY, FREE, REMOVE, RENAME, armed, button, field, having, menuRows, noButton, open, page, passes, plain, rename, reopen, row, sees, sees_not, settled, talk, toast } from "./edit-bot.kit.tsx";
 
-beforeEach(() => {
-  vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
-  vi.stubGlobal("matchMedia", (query: string) => {
-    const least = /min-width: (\d+)px/.exec(query)?.[1];
-    return { matches: least !== undefined && width >= Number(least), addEventListener: () => {}, removeEventListener: () => {} };
-  });
-  Element.prototype.scrollIntoView = () => {};
-});
-afterEach(() => {
-  cleanup();
-  for (const client of clients.splice(0)) client.stop();
-  window.history.replaceState(null, "", "/");
-  fireEvent.blur(window);
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
-});
-
-const BUSY = scenario("busy");
-/** The busy space with one bot as `over` has it. */
-const having = (botId: Bot["botId"], over: Partial<Bot>): Partial<MockSeed> => ({ bots: BUSY.bots.map((b) => (b.botId === botId ? { ...b, ...over } : b)) });
-const FREE = having(IRIS, { activity: "idle" });
-const page = (botId: string) => `#/bot/${botId}`;
-const talk = (botId: Bot["botId"]) => `#/c/${channelOf(botId)}`;
-
-interface Opened {
-  seed?: Partial<MockSeed>;
-  at?: string;
-  px?: number;
-  service?: MockOptions;
-  /** How long a button has to be on screen before a press counts, in ms. */
-  guard?: number;
-}
-
-async function open({ seed = FREE, at = "#/", px = 390, service: served, guard = 0 }: Opened = {}) {
-  width = px;
-  window.history.replaceState(null, "", at);
-  const service = new MockService({ ...BUSY, devices: devicesOf("four", "cel"), ...seed }, { schedule: () => {}, abilities: BOT_ABILITIES, ...served });
-  const client = new FoldClient(service.transport, { random: () => 0.5 });
-  clients.push(client);
-  client.start();
-  render(
-    <ClientContext value={client}>
-      <BotReactionsContext value={botReactions()}>
-        <GuardContext value={guard}>
-          <App />
-        </GuardContext>
-      </BotReactionsContext>
-    </ClientContext>,
-  );
-  await screen.findAllByRole("heading", { level: 1 });
-  await settled();
-  return { service, client, user: userEvent.setup() };
-}
-
-/** The text without the marks that keep each name's direction to itself. */
-const plain = (text: string | null | undefined) => (text ?? "").replace(/[\u2068\u2069]/g, "").replaceAll("\u00a0", " ").replace(/\s+/g, " ").trim();
-const button = (name: string | RegExp) => screen.getByRole("button", { name });
-const noButton = (name: string | RegExp) => expect(screen.queryByRole("button", { name })).toBeNull();
-const field = (name: string | RegExp) => screen.getByRole<HTMLInputElement>("textbox", { name });
-const sees = (text: string) => vi.waitFor(() => expect(plain(document.body.textContent)).toContain(text));
-const sees_not = (text: string) => expect(plain(document.body.textContent)).not.toContain(text);
-const toast = (text: string) => vi.waitFor(() => expect(plain(document.querySelector(".toast")?.textContent)).toBe(text));
-const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-const armed = () => act(() => new Promise((resolve) => setTimeout(resolve, ARM_MS + 60)));
-const row = (botId: Bot["botId"]) => {
-  const found = document.querySelector<HTMLElement>(`.home [data-channel="${channelOf(botId)}"]`);
-  if (found === null) throw new Error(`no row of ${botId}`);
-  return found;
-};
-const menuRows = () => within(screen.getByRole("dialog")).getAllByRole("button").map((b) => plain(b.textContent));
-/** The name stands between two marks that keep its direction to itself. */
-const REMOVE = /^Remover .?Íris/;
-const RENAME = "Texto novo";
-const rename = async (user: ReturnType<typeof userEvent.setup>) => {
-  await user.clear(field(/^Função/));
-  await user.type(field(/^Função/), RENAME);
-};
 describe("the menu of a bot's row", () => {
   it.each([
     ["the right button", (el: HTMLElement) => fireEvent.contextMenu(el)],
@@ -233,11 +157,52 @@ describe("the page that edits a bot", () => {
   it("goes back to what the bot is with Descartar", async () => {
     const { user, service } = await open({ at: page(IRIS) });
     await rename(user);
+    // What was typed is not lost with one press.
     await user.click(button("Descartar"));
+    expect(field(/^Função/).value).toBe(RENAME);
+    await user.click(button("Confirmar: descartar"));
     await toast("Voltou ao que era.");
     expect(field(/^Função/).value).toBe("Alertas");
     noButton("Salvar");
     expect(service.received("editBot")).toEqual([]);
+  });
+
+  it("takes back at one press what was only chosen", async () => {
+    const { user } = await open({ at: page(IRIS) });
+    await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
+    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await user.click(button("Descartar"));
+    await toast("Voltou ao que era.");
+  });
+
+  it("asks again about Descartar when more was typed since", async () => {
+    const { user } = await open({ at: page(IRIS) });
+    await rename(user);
+    await user.click(button("Descartar"));
+    await user.type(field(/^Função/), "!");
+    await user.click(button("Descartar"));
+    expect(field(/^Função/).value).toBe(`${RENAME}!`);
+  });
+
+  it("works for another bot while the first one is being saved, and says Salvando on that one", async () => {
+    const { user, service } = await open({ at: page(IRIS) });
+    service.hold("editBot");
+    await rename(user);
+    await user.click(button("Salvar"));
+    act(() => {
+      window.location.hash = page(KIKO);
+    });
+    await sees("Editar Kiko");
+    await rename(user);
+    expect(field(/^Função/).value).toBe(RENAME);
+    act(() => {
+      window.location.hash = page(IRIS);
+    });
+    await screen.findByRole("button", { name: "Salvando" });
+    expect(field(/^Função/).value).toBe(RENAME);
+    expect(button("Salvando").getAttribute("aria-disabled")).toBe("true");
+    act(() => service.letGo());
+    await toast("Salvo.");
   });
 
   it("says that the changes were lost when it is left without saving", async () => {
@@ -345,7 +310,114 @@ describe("a bot at work", () => {
   });
 });
 
+describe("a bot that begins to work after its folder and its model were chosen", () => {
+  it("has them set aside, and saves the rest", async () => {
+    const { user, service } = await open({ at: page(IRIS) });
+    await user.click(await screen.findByRole("button", { name: /^Pasta no computador/ }));
+    await moves(user);
+    await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
+    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await rename(user);
+    act(() => void service.emit({ type: "botActivityChanged", botId: IRIS, activity: "working" }));
+    await sees("O que você escolheu aqui fica de lado até lá. O resto você já pode salvar.");
+    await user.click(button("Salvar"));
+    await toast("Salvo. O que está com cadeado continua de lado.");
+    expect(service.received("editBot")).toEqual([{ type: "editBot", botId: IRIS, job: RENAME }]);
+    expect(window.location.hash).toBe(page(IRIS));
+    await user.click(button("Manter como está"));
+    sees_not("O que você escolheu aqui");
+    await user.click(button(/^Pasta no computador/));
+    await user.click(button("Manter a pasta de antes"));
+    noButton("Salvar");
+  });
+});
+
+describe("an answer that was lost with the connection", () => {
+  const lose = async (clock: Clock, service: MockService) => {
+    await passes(clock, 100);
+    act(() => service.dropConnections());
+    await passes(clock, RECONNECT_FIRST_MS + 100);
+  };
+
+  it("is not known on the page until the time of the service is over, and then nothing changed", async () => {
+    const clock = new Clock();
+    const { user, service } = await open({ at: page(IRIS), clock });
+    await passes(clock, 100);
+    service.hold("editBot");
+    await rename(user);
+    await user.click(button("Salvar"));
+    await lose(clock, service);
+    await sees("A conexão caiu antes da resposta. Ainda não dá para saber se mudou.");
+    sees_not("Nada mudou.");
+    expect(button("Salvando")).toBeDefined();
+    await passes(clock, LOST_ANSWER_MS);
+    await sees("Nada mudou. O que você preencheu continua aqui.");
+    sees_not("Ainda não dá para saber");
+  });
+
+  it("is told of when the change arrives after all, wherever the owner is", async () => {
+    const clock = new Clock();
+    const { user, service } = await open({ at: `${page(IRIS)}?c=${channelOf(IRIS)}`, clock });
+    await passes(clock, 100);
+    service.hold("editBot");
+    await rename(user);
+    await user.click(button("Salvar"));
+    await user.click(button("Voltar"));
+    await lose(clock, service);
+    expect(document.querySelector(".toast")).toBeNull();
+    act(() => service.letGo());
+    await passes(clock, 100);
+    await toast("Salvo.");
+  });
+
+  it("says of a bot that did not change which one it was, away from its page", async () => {
+    const clock = new Clock();
+    const { user, service } = await open({ at: `${page(IRIS)}?c=${channelOf(IRIS)}`, clock });
+    await passes(clock, 100);
+    service.hold("editBot");
+    await rename(user);
+    await user.click(button("Salvar"));
+    await user.click(button("Voltar"));
+    await lose(clock, service);
+    await passes(clock, LOST_ANSWER_MS);
+    await toast("As mudanças de Íris não foram salvas. O computador do FoldBots não respondeu.");
+  });
+
+  it("does not say that the bot stays while it may still leave, and says so when it does", async () => {
+    const clock = new Clock();
+    const { user, service } = await open({ at: page(IRIS), clock });
+    await passes(clock, 100);
+    service.hold("removeBot");
+    await user.click(button(/^Remover/));
+    await user.click(button(REMOVE));
+    await user.click(button("Confirmar: remover"));
+    await lose(clock, service);
+    await sees("A conexão caiu antes da resposta. Ainda não dá para saber se o bot saiu.");
+    expect(button("Removendo")).toBeDefined();
+    await user.click(button("Voltar"));
+    expect(document.querySelector(".toast")).toBeNull();
+    act(() => service.letGo());
+    await passes(clock, 100);
+    await toast("Íris saiu. A conversa ficou para leitura.");
+  });
+});
+
 describe("another folder", () => {
+  it("is not thrown away, with the rest, by a double tap on Cancelar", async () => {
+    const { user, service } = await open({ at: page(IRIS), guard: ARM_MS });
+    await user.click(await screen.findByRole("button", { name: /^Pasta no computador/ }));
+    await moves(user);
+    await user.click(button("Salvar"));
+    await user.click(button("Cancelar"));
+    await user.click(button("Descartar"));
+    expect(button("Descartar")).toBeDefined();
+    expect(button("Manter a pasta de antes")).toBeDefined();
+    await armed();
+    await user.click(button("Descartar"));
+    await toast("Voltou ao que era.");
+    expect(service.received("editBot")).toEqual([]);
+  });
+
   it("says before what is forgotten, and asks for a second press that is no double tap", async () => {
     const { user, service } = await open({ at: page(IRIS), guard: ARM_MS });
     await user.click(await screen.findByRole("button", { name: /^Pasta no computador/ }));
@@ -653,20 +725,3 @@ async function moves(user: ReturnType<typeof userEvent.setup>) {
 }
 
 /** The page is loaded again on the same service. */
-async function reopen(service: MockService): Promise<FoldClient> {
-  const client = new FoldClient(service.transport, { random: () => 0.5 });
-  clients.push(client);
-  client.start();
-  render(
-    <ClientContext value={client}>
-      <BotReactionsContext value={botReactions()}>
-        <GuardContext value={0}>
-          <App />
-        </GuardContext>
-      </BotReactionsContext>
-    </ClientContext>,
-  );
-  await screen.findAllByRole("heading", { level: 1 });
-  await settled();
-  return client;
-}

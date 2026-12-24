@@ -479,13 +479,14 @@ function Working({ row: { bot, channel }, state, now, ...rest }: RowProps<Workin
 }
 
 function Talk({ row, state, now, ...rest }: RowProps<TalkRow>) {
+  const client = useClient();
   const { bot, channel } = row;
   const { unread, lastMessage } = channel;
   const when = lastMessage && <When at={lastMessage.sentAt} now={now} />;
   const finished = hasFinished(row);
   const removed = row.removed === true;
   const paused = bot?.activity === "paused" && !removed;
-  const isSilent = useOnceAfter(bot === undefined ? null : silentSince(state, bot, channel.channelId), SILENT_MS);
+  const isSilent = useOnceAfter(bot === undefined ? null : silentSince(state, bot, channel.channelId), SILENT_MS, client.serviceNow);
   return (
     <Row
       state={state}

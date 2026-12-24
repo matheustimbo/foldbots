@@ -860,6 +860,9 @@ export const ptBR = {
     open: (bot: string) => `Editar ${bot}`,
     isWorking: (name: string) => `${name} está trabalhando.`,
     whatWaits: "O que está com cadeado espera o trabalho terminar. O resto muda na hora.",
+    /** In a row with a lock, of what the owner chose there before. */
+    setAside: "O que você escolheu aqui fica de lado até lá. O resto você já pode salvar.",
+    keepAsIs: "Manter como está",
     locked: (name: string) => `${name} está trabalhando. Isto só muda com o trabalho terminado ou em pausa.`,
     pauseNow: "Pausar agora",
     works: "Trabalho",
@@ -881,12 +884,26 @@ export const ptBR = {
     save: "Salvar",
     saving: "Salvando",
     discard: "Descartar",
+    confirmDiscard: "Confirmar: descartar",
     saved: "Salvo.",
+    savedRest: "Salvo. O que está com cadeado continua de lado.",
     startsOver: (name: string) => `Salvo. ${name} começa do zero na pasta nova.`,
     discarded: "Voltou ao que era.",
     notSaved: "As mudanças não foram salvas.",
     failed: "Nada mudou. O que você preencheu continua aqui.",
     isItOn: "Veja se o computador está ligado e tente de novo.",
+    /** The answer was lost with the connection, and the computer may still be at it. */
+    notKnownYet: "A conexão caiu antes da resposta. Ainda não dá para saber se mudou.",
+    neverKnown: "A conexão caiu antes da resposta, e não deu para saber se mudou.",
+    checkFirst: "O que você preencheu continua aqui. Confira o bot antes de salvar de novo.",
+    /** Of a bot whose page is not on screen. */
+    away: {
+      notSaved: (name: string, why: string) => `As mudanças de ${name} não foram salvas. ${why}`,
+      neverKnown: (name: string) => `Não deu para saber se ${name} mudou. Confira antes de tentar de novo.`,
+      notRemoved: (name: string, why: string) => `${name} não saiu. ${why}`,
+      /** Another device removed it with changes on the page. */
+      left: (name: string) => `${name} saiu do app. As mudanças que você fazia não foram salvas.`,
+    },
     pause: { name: "Pausar", says: "Não começa nada até você retomar.", atWork: "Para agora. O que já foi feito fica na pasta." },
     resume: { name: "Retomar", says: "Volta a trabalhar e lê o que você escreveu." },
     paused: (name: string) => `${name} está em pausa.`,
@@ -905,6 +922,7 @@ export const ptBR = {
       theTalk: "A conversa, só para leitura.",
       ask: (name: string) => `Remover ${name}`,
       done: (name: string) => `${name} saiu. A conversa ficou para leitura.`,
+      notKnownYet: "A conexão caiu antes da resposta. Ainda não dá para saber se o bot saiu.",
     },
   },
   /** The menu of a bot's row. */
@@ -914,13 +932,19 @@ export const ptBR = {
     paused: "Em pausa. O que você escrever espera.",
     full: "Já são 256 mensagens esperando, o máximo. Retome para enviar mais.",
     fullAndAway: "Já são 256 mensagens esperando, o máximo. O computador não responde. Quando ele voltar, elas seguem.",
+    /** Neither the pause nor the computer lets them go by itself. */
+    fullPausedAndAway: "Já são 256 mensagens esperando, o máximo. O computador não responde. Elas seguem quando ele voltar e você retomar.",
+    fullNoFolder: "Já são 256 mensagens esperando, o máximo. Elas seguem quando a pasta voltar ou você escolher outra.",
     notSent: "A mensagem não foi enviada. O texto continua aqui.",
+    /** The app does not know what they wait for. */
+    tooMany: "Já há mensagens demais esperando este bot. O texto continua aqui.",
   },
   /** `day`: "hoje", "em 5 nov". */
   removedBot: {
     sign: "Removido",
     on: (day: string) => `Removido ${day}`,
     left: (name: string, day: string) => `${name} saiu do app ${day}. A conversa ficou só para leitura.`,
+    unsent: "Você escreveu isto e não enviou:",
   },
   /** The folder of a bot was deleted, moved, or given another name. */
   noFolder: {

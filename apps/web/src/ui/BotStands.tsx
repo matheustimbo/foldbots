@@ -6,11 +6,11 @@ import { Card } from "./Card.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { isolate } from "./text.tsx";
 
-/** `full`: no more messages wait. `paused`: the owner can end that here. */
-export function Held({ full, paused, onResume }: { full: boolean; paused: boolean; onResume: () => void }) {
+/** `paused`: the owner can end that here. */
+export function Held({ says, paused, onResume }: { says: string; paused: boolean; onResume: () => void }) {
   return (
     <div className="held fb-text-hint">
-      <span role="status">{!paused ? t.held.fullAndAway : full ? t.held.full : t.held.paused}</span>
+      <span role="status">{says}</span>
       {paused && (
         <button type="button" className="fb-text-strong" onClick={onResume}>
           {t.editBot.resume.name}

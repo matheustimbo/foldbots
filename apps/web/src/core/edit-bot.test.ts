@@ -5,7 +5,7 @@ import { Clock } from "../../mock/clock.ts";
 import { CORAL, DUNA, IRIS, KIKO, MUSGO, TOME, VEGA, channelOf, scenario } from "../../mock/scenario.ts";
 import { BOT_ABILITIES, MockService, WAITING_MAX, type MockOptions, type MockSeed } from "../../mock/service.ts";
 import { FoldClient, RECONNECT_FIRST_MS } from "./client.ts";
-import { SILENT_MS, changesOf, editedOf, hasEditPage, isAtWork, isChanged, isWithoutFolder, mayEdit, mayMove, mayPause, mayRemove, removedIn, silentSince, waitsIn, wrongInEdit } from "./edit-bot.ts";
+import { LOST_ANSWER_MS, SILENT_MS, changesOf, editedOf, hasEditPage, isAtWork, isChanged, isWithoutFolder, mayEdit, mayMove, mayPause, mayRemove, removedIn, silentSince, waitsIn, wrongInEdit } from "./edit-bot.ts";
 import { botById, type ClientState } from "./model.ts";
 
 const running = new Set<FoldClient>();
@@ -48,7 +48,8 @@ describe("a bot the owner changes", () => {
     expect(client.saveEdit()).toBe(false); // one at a time
     await clock.settle();
     expect(service.received("editBot")).toEqual([{ type: "editBot", botId: IRIS, job: "Revisão final", strength: "fastest" }]);
-    expect(state()).toMatchObject({ saving: { status: "saved" }, edit: null });
+    expect(state().savings.get(IRIS)?.status).toBe("saved");
+    expect(state().edit).toBeNull();
     expect(bot(IRIS).job).toBe("Revisão final");
     await edit(IRIS);
     expect(state().settings.get(IRIS)?.settings?.strength).toBe("fastest");
@@ -107,20 +108,20 @@ describe("a bot the owner changes", () => {
     service.loseComputer(true);
     client.saveEdit();
     await clock.settle();
-    expect(state().saving).toMatchObject({ status: "failed", refusal: "computerUnreachable" });
+    expect(state().savings.get(IRIS)).toMatchObject({ status: "failed", refusal: "computerUnreachable" });
     expect(state().edit?.changes.folder?.path).toBe("Documentos/Textos novos");
     expect(state().settings.get(IRIS)?.settings?.folder).toBe("Documentos/Textos das salas");
     service.loseComputer(false);
     client.saveEdit();
     await clock.settle();
-    expect(state().saving?.status).toBe("saved");
+    expect(state().savings.get(IRIS)?.status).toBe("saved");
     // It began to work between the owner's look and the service's.
     await edit(IRIS);
     client.changeEdit(() => ({ strength: "fastest" }));
     service.refuseNext("botWorking", "editBot");
     client.saveEdit();
     await clock.settle();
-    expect(state().saving).toMatchObject({ status: "failed", refusal: "botWorking" });
+    expect(state().savings.get(IRIS)).toMatchObject({ status: "failed", refusal: "botWorking" });
     expect(bot(IRIS).name).toBe("Íris");
   });
 
@@ -166,11 +167,101 @@ describe("a bot the owner changes", () => {
     await clock.settle();
     if (!isApplied) service.dropConnections();
     await clock.settle();
-    expect(state()).toMatchObject({ status: "offline", saving: { status: "unsure" } });
+    expect(state().status).toBe("offline");
+    expect(state().savings.get(IRIS)?.status).toBe("unsure");
     await clock.advance(RECONNECT_FIRST_MS);
-    expect(state().saving).toMatchObject(isApplied ? { status: "saved" } : { status: "failed", refusal: "noAnswer" });
+    expect(state().savings.get(IRIS)?.status).toBe(isApplied ? "saved" : "unsure");
+    await clock.advance(LOST_ANSWER_MS);
+    expect(state().savings.get(IRIS)).toMatchObject(isApplied ? { status: "saved" } : { status: "failed", refusal: "noAnswer" });
     expect(state().edit === null).toBe(isApplied);
     expect(service.received("editBot")).toHaveLength(1);
+  });
+
+  it("being saved keeps no other bot from being changed and saved", async () => {
+    const { client, clock, service, state, bot, edit } = await setup();
+    await edit(IRIS);
+    service.hold("editBot");
+    client.changeEdit(() => ({ job: "Final" }));
+    client.saveEdit();
+    client.leaveEdit();
+    await edit(KIKO);
+    client.changeEdit(() => ({ ...place("Projetos/outra", "make"), job: "Capas" }));
+    client.keepPart("folder");
+    expect(changed(state())).toEqual({ job: "Capas" });
+    client.dropEdit();
+    expect(changed(state())).toEqual({});
+    client.changeEdit(() => ({ job: "Capas" }));
+    expect(client.saveEdit()).toBe(true);
+    client.leaveEdit();
+    // The page of one that is being saved shows what was asked for, and holds it.
+    await edit(IRIS);
+    expect(changed(state())).toEqual({ job: "Final" });
+    client.changeEdit(() => ({ job: "Outra" }));
+    client.dropEdit();
+    expect(changed(state())).toEqual({ job: "Final" });
+    expect(client.saveEdit()).toBe(false);
+    service.letGo();
+    await clock.settle();
+    expect([bot(IRIS).job, bot(KIKO).job]).toEqual(["Final", "Capas"]);
+    expect([...state().savings.values()].map((s) => s.status)).toEqual(["saved", "saved"]);
+  });
+
+  it("takes the rest at once when a folder was chosen before it began to work, and the folder once it stops", async () => {
+    const { client, clock, service, state, edit } = await setup();
+    await edit(IRIS);
+    client.changeEdit(() => ({ ...place("Projetos/outra", "make"), strength: "fastest", acts: "asksFirst", name: "Iara", publishes: "asksAlways" }));
+    service.emit({ type: "botActivityChanged", botId: IRIS, activity: "working" });
+    await clock.settle();
+    expect(client.saveEdit()).toBe(true);
+    await clock.settle();
+    expect(service.received("editBot")).toEqual([{ type: "editBot", botId: IRIS, name: "Iara", publishes: "asksAlways" }]);
+    expect(state().savings.get(IRIS)?.status).toBe("saved");
+    client.heardSaving(IRIS);
+    expect(Object.keys(changed(state())).sort()).toEqual(["acts", "folder", "strength"]);
+    client.keepPart("acts");
+    service.emit({ type: "botActivityChanged", botId: IRIS, activity: "idle" });
+    await clock.settle();
+    expect(client.saveEdit()).toBe(true);
+    await clock.settle();
+    expect(service.received("editBot").at(-1)).toEqual({ type: "editBot", botId: IRIS, strength: "fastest", folder: { kind: "make", path: "Projetos/outra" } });
+    expect(state().edit).toBeNull();
+  });
+
+  it.each([
+    ["the folder", place("Documentos/Textos novos", "make")],
+    ["the name", { name: "Iara" }],
+  ] as const)("whose answer was lost, with the computer still at it, is found saved when the change arrives: %s", async (_, change) => {
+    const { client, clock, service, state, edit } = await setup();
+    await edit(IRIS);
+    client.changeEdit(() => change);
+    service.hold("editBot");
+    client.saveEdit();
+    await clock.settle();
+    service.dropConnections();
+    await clock.advance(RECONNECT_FIRST_MS + 10_000);
+    expect(state().status).toBe("live");
+    expect(state().savings.get(IRIS)?.status).toBe("unsure");
+    expect(client.saveEdit()).toBe(false);
+    client.leaveEdit();
+    service.letGo();
+    await clock.advance(LOST_ANSWER_MS);
+    expect(state().savings.get(IRIS)?.status).toBe("saved");
+    expect(service.received("editBot")).toHaveLength(1);
+  });
+
+  it("whose answer was lost is not said to have changed or not when the service no longer tells how it works", async () => {
+    const { client, clock, service, state, edit } = await setup();
+    await edit(IRIS);
+    client.changeEdit(() => ({ strength: "fastest" }));
+    service.hold("editBot");
+    client.saveEdit();
+    await clock.settle();
+    service.offer([]);
+    service.dropConnections();
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(state().savings.get(IRIS)?.status).toBe("unsure");
+    await clock.advance(LOST_ANSWER_MS);
+    expect(state().savings.get(IRIS)).toMatchObject({ status: "failed", refusal: "neverKnown" });
   });
 
   it("loses what was not saved when the owner leaves, and says so", async () => {
@@ -238,6 +329,8 @@ describe("a pause", () => {
     await clock.settle();
     if (!isApplied) service.dropConnections();
     await clock.advance(RECONNECT_FIRST_MS);
+    expect(state().pauses.get(CORAL)?.status).toBe(isApplied ? "done" : "unsure");
+    await clock.advance(LOST_ANSWER_MS);
     expect(state().pauses.get(CORAL)?.status).toBe(isApplied ? "done" : "failed");
     expect(service.received("pauseBot")).toHaveLength(1);
   });
@@ -323,6 +416,33 @@ describe("a bot that was removed", () => {
     expect(bot(IRIS).name).toBe("Íris");
     client.heardRemoval(IRIS);
     expect(state().botRemovals.size).toBe(0);
+  });
+
+  it("whose answer was lost is not said to stay while the computer may be at it, and is not removed again", async () => {
+    const { client, clock, service, state } = await setup();
+    service.hold("removeBot");
+    client.removeBot(IRIS);
+    await clock.settle();
+    service.dropConnections();
+    await clock.advance(RECONNECT_FIRST_MS + 10_000);
+    expect(state().status).toBe("live");
+    expect(state().botRemovals.get(IRIS)?.status).toBe("unsure");
+    service.letGo();
+    await clock.settle();
+    expect(botById(state(), IRIS)).toBeUndefined();
+    expect(state().botRemovals.has(IRIS)).toBe(true); // until the page said that it left
+    expect(service.received("removeBot")).toHaveLength(1);
+  });
+
+  it("whose answer was lost stays, once the time of the service is over", async () => {
+    const { client, clock, service, state } = await setup();
+    service.hold("removeBot");
+    client.removeBot(IRIS);
+    await clock.settle();
+    service.dropConnections();
+    await clock.advance(RECONNECT_FIRST_MS + LOST_ANSWER_MS);
+    expect(state().botRemovals.get(IRIS)).toEqual({ status: "failed", refusal: "noAnswer" });
+    expect(service.received("removeBot")).toHaveLength(1);
   });
 
   it("without a connection stays, and no removal is sent later", async () => {

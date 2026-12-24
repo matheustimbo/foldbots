@@ -136,8 +136,19 @@ const cuts = () => {
     if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);
   }
-  // Each control in view is what a finger there would press, but for those out of reach behind an open menu. What
-  // closes the menu lies under it, and is pressed around it.
+  // What closes an open menu lies under it, and is what a finger presses everywhere around it.
+  const veil = document.querySelector(".menu-veil");
+  if (veil !== null) {
+    const [v, m] = [veil.getBoundingClientRect(), veil.parentElement.querySelector(".menu").getBoundingClientRect()];
+    const [midX, midY] = [(m.left + m.right) / 2, (m.top + m.bottom) / 2];
+    const around = [[m.top - v.top, midX, (v.top + m.top) / 2], [m.left - v.left, (v.left + m.left) / 2, midY], [v.right - m.right, (m.right + v.right) / 2, midY], [v.bottom - m.bottom, midX, (m.bottom + v.bottom) / 2]].filter(([room]) => room > 4);
+    if (around.length === 0) bad.push(`${name(veil)} has no room around the menu`);
+    for (const [, x, y] of around) {
+      const at = document.elementFromPoint(x, y);
+      if (at !== veil) bad.push(`${name(veil)} is under ${at === null ? "nothing" : name(at)}`);
+    }
+  }
+  // Each control in view is what a finger there would press, but for those out of reach behind an open menu.
   for (const el of document.querySelectorAll(":is(button, input):not([inert] *, .menu-veil)")) {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];

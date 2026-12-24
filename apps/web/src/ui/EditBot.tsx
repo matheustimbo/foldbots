@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Bot } from "@foldbots/client-contract";
 import { JOB_MAX, NAME_MAX, drawnLook, tidy, type Wrong } from "../core/bots.ts";
-import { changesOf, editedOf, isAtWork, isChanged, mayEdit, mayMove, mayPause, mayRemove, waitsIn, wrongInEdit, type BotEdit, type Changes, type Edited } from "../core/edit-bot.ts";
+import { changesOf, editedOf, isAtWork, isChanged, isInAir, mayEdit, mayMove, mayPause, mayRemove, waitsIn, wrongInEdit, type BotEdit, type Changes, type Edited } from "../core/edit-bot.ts";
 import type { ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { JOB_NEAR, Line, NAME_NEAR, Touches, useTyping } from "./BotFields.tsx";
@@ -70,8 +70,8 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
   const [edits, moves] = [mayEdit(state, bot), mayMove(state, bot)];
   const changes = changesOf(state, edit);
   const changed = isChanged(changes);
-  const saving = state.saving?.command.botId === botId ? state.saving : null;
-  const busy = saving?.status === "sending" || saving?.status === "unsure";
+  const saving = state.savings.get(botId);
+  const busy = isInAir(saving);
   const failed = saving?.status === "failed" ? failedEditText(state, saving) : null;
   const failedField = failed?.field ?? null;
   const latestOpen = useRef(onOpen);
@@ -99,11 +99,10 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
     if (first !== undefined) {
       setTried(new Set(wrongs.map((w) => w.field)));
       (first.field === "job" ? job : name).current?.focus();
-    } else if (waits !== null) onOpen(waits);
-    else client.saveEdit();
+    } else if (!client.saveEdit()) onOpen(waits); // all that changed waits: the page shows why
   };
   // What the bot would forget is said before, in the row of the folder, and the button asks.
-  const asksFirst = changes.folder !== undefined && wrongs.length === 0 && waits === null && !busy;
+  const asksFirst = changes.folder !== undefined && wrongs.length === 0 && !working && !busy;
   const { asks, withdrawn, button: { ref: asker, onClick: ask, onKeyDown: askKey }, stop, cancel } = useAsking(JSON.stringify([botId, bot.name, changes, working, asksFirst]), {
     onAsk: () => {
       onOpen("folder");
@@ -111,6 +110,22 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
     },
     onConfirm: save,
   });
+  /** What was typed is not taken back with one press. */
+  const hasTyped = changes.name !== undefined || changes.job !== undefined;
+  const dropping = useAsking(
+    hasTyped && !asks && !busy ? JSON.stringify([botId, changes]) : null,
+    {
+      onConfirm: () => {
+        client.dropEdit();
+        setTried(new Set());
+        say(t.editBot.discarded);
+        scroll.current?.focus({ preventScroll: true });
+      },
+    },
+    // It is "Cancelar" while the other one asks.
+    asks ? null : "discard",
+  );
+  const { asks: asksToDrop, withdrawn: keptAll, button: { ref: dropper, onClick: drop, onKeyDown: dropKey } } = dropping;
   const show = (fold: EditFold | null) => {
     stop();
     onOpen(fold);
@@ -145,21 +160,8 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
     </button>
   );
   const drops = !busy && (
-    <button
-      type="button"
-      className="quiet-button fb-text-strong"
-      onClick={() => {
-        if (asks) {
-          cancel();
-          return;
-        }
-        client.dropEdit();
-        setTried(new Set());
-        say(words.discarded);
-        scroll.current?.focus({ preventScroll: true });
-      }}
-    >
-      {asks ? t.devices.cancel : words.discard}
+    <button ref={dropper} type="button" className="quiet-button fb-text-strong" data-asks={asksToDrop ? "" : undefined} onKeyDown={dropKey} onClick={asks ? cancel : drop}>
+      {asks ? t.devices.cancel : asksToDrop ? words.confirmDiscard : words.discard}
     </button>
   );
   const buttons = changed && (
@@ -167,7 +169,7 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
       {side && drops}
       {saves}
       {!side && drops}
-      <AskedAloud asks={asks} withdrawn={withdrawn} />
+      <AskedAloud asks={asks || asksToDrop} withdrawn={withdrawn || keptAll} />
     </>
   );
 
@@ -175,23 +177,29 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
   const setPaused = (paused: boolean) => {
     if (pausing === undefined) client.setPaused(botId, paused);
   };
-  const lock = (
+  const lockOn = (part: "folder" | "strength" | "acts") => (
     <>
       <p className="fb-text-hint">{words.locked(called)}</p>
-      {mayPause(state) && (
-        <div className="fold-actions">
+      {changes[part] !== undefined && <p className="fb-text-hint">{words.setAside}</p>}
+      <div className="fold-actions">
+        {mayPause(state) && (
           <button type="button" className="fb-text-strong" onClick={() => setPaused(true)}>
             {words.pauseNow}
           </button>
-        </div>
-      )}
+        )}
+        {changes[part] !== undefined && (
+          <button type="button" className="take-back fb-text-strong" onClick={() => client.keepPart(part)}>
+            {part === "folder" ? words.folder.keep : words.keepAsIs}
+          </button>
+        )}
+      </div>
     </>
   );
   const ownNotice = bot.folderNotice !== undefined && bot.folderNotice.clientId === state.clientId && (state.devices?.length ?? 0) > 1;
   const folderFold = !moves ? (
     <p className="fb-text-hint">{t.refusal.unknownCommand}</p>
   ) : working ? (
-    lock
+    lockOn("folder")
   ) : changes.folder !== undefined ? (
     <>
       {failed?.field === "folder" && <WrongLine>{failed.says}</WrongLine>}
@@ -204,7 +212,7 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
         <button type="button" className="fb-text-strong" onClick={onFolder}>
           {words.folder.another}
         </button>
-        <button type="button" className="take-back fb-text-strong" onClick={() => client.keepFolder()}>
+        <button type="button" className="take-back fb-text-strong" onClick={() => client.keepPart("folder")}>
           {words.folder.keep}
         </button>
       </div>
@@ -242,6 +250,11 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
           <WrongLine>{failed.says}</WrongLine>
           <p className="fb-text-hint">{failed.what}</p>
         </div>
+      )}
+      {saving?.status === "unsure" && (
+        <p className="works-now fb-text-hint" role="status">
+          {words.notKnownYet}
+        </p>
       )}
       {working && (edits || moves) && (
         <p className="works-now fb-text-hint">
@@ -343,7 +356,7 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
                         state={state}
                         work={work}
                         phrased={false}
-                        locks={working ? { strength: lock, acts: lock } : {}}
+                        locks={working ? { strength: lockOn("strength"), acts: lockOn("acts") } : {}}
                         open={open === "folder" || open === "remove" ? null : open}
                         onOpen={show}
                         onChange={(next) => change(null, () => next)}
@@ -396,6 +409,7 @@ function Removal({ state, bot, working, onAsk }: { state: ClientState; bot: Bot;
   const channels = state.channels.filter((c) => c.botIds.includes(botId) && directBot(state, c) === undefined).map((c) => isolate(channelName(state, c)));
   const removal = state.botRemovals.get(botId);
   const busy = removal !== undefined && removal.status !== "failed";
+  const isUnsure = removal?.status === "unsure";
   const { asks, withdrawn, button: { ref: asker, onClick: ask, onKeyDown: askKey }, cancel } = useAsking(JSON.stringify([botId, bot.name, channels, working, busy]), {
     onAsk: () => {
       onAsk();
@@ -407,8 +421,8 @@ function Removal({ state, bot, working, onAsk }: { state: ClientState; bot: Bot;
   const acts = useRef<HTMLDivElement>(null);
   const isFailed = removal?.status === "failed";
   useLayoutEffect(() => {
-    if (asks || isFailed) acts.current?.scrollIntoView({ block: "nearest" });
-  }, [asks, isFailed]);
+    if (asks || isFailed || isUnsure) acts.current?.scrollIntoView({ block: "nearest" });
+  }, [asks, isFailed, isUnsure]);
   const goes = [words.theBot, ...(channels.length === 0 ? [] : [words.leavesChannels(t.newBot.list(channels), channels.length)]), ...(working ? [words.endsWork] : [])];
   return (
     <>
@@ -421,6 +435,11 @@ function Removal({ state, bot, working, onAsk }: { state: ClientState; bot: Bot;
         <dd>{words.theTalk}</dd>
       </dl>
       {removal?.status === "failed" && <WrongLine>{t.devices.nothingRemoved(notDone(removal.refusal))}</WrongLine>}
+      {isUnsure && (
+        <p className="fb-text-hint" role="status">
+          {words.notKnownYet}
+        </p>
+      )}
       <div ref={acts} className="fold-actions">
         <button
           ref={asker}

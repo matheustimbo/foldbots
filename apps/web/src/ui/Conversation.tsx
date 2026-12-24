@@ -137,16 +137,17 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
   );
   const { arrived } = useContext(MemoryContext);
   const own = channel && directBot(state, channel);
-  const isSilent = useOnceAfter(own === undefined ? null : silentSince(state, own, channelId), SILENT_MS);
+  const isSilent = useOnceAfter(own === undefined ? null : silentSince(state, own, channelId), SILENT_MS, client.serviceNow);
   // The text that a bot with too many waiting did not take goes back to the field: there is nothing to do about it here.
-  const back = own === undefined ? undefined : outgoing.find((o) => o.status === "failed" && o.refusal === "waitingFull");
+  const back = own === undefined || removedIn(state, channelId) !== undefined ? undefined : outgoing.find((o) => o.status === "failed" && o.refusal === "waitingFull");
   const takeBack = useRef<(id: CommandId) => void>(() => {});
   useLayoutEffect(() => {
     takeBack.current = (id) => {
       const text = client.takeBack(id);
       if (text === "") return;
       draft.write(isBlank(draft.text) ? text : `${text} ${draft.text}`);
-      say(t.held.notSent);
+      // Over the field it says why, when the owner can do something about it.
+      say(own === undefined || heldBack(state, own, channelId) === null ? t.held.tooMany : t.held.notSent);
     };
   });
   const backId = back?.id;
@@ -298,7 +299,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
               </p>
             )}
             {outgoing.map((o) => (
-              <OutgoingMessage key={o.id} outgoing={o} onRetry={(id) => client.retry(id)} onDismiss={(id) => client.dismiss(id)} />
+              <OutgoingMessage key={o.id} outgoing={o} onRetry={removed === undefined ? (id) => client.retry(id) : null} onDismiss={(id) => client.dismiss(id)} />
             ))}
             {first && !isSilent && history?.hasOlder === false && isFirstRequest(state, messages, outgoing) && <p className="can-leave fb-text-hint">{t.newBot.arrived.canLeave}</p>}
             {noFolder && history !== undefined && <NoFolder bot={bot} path={state.settings.get(bot.botId)?.settings?.folder ?? null} onChoose={onEdit !== undefined && mayMove(state, bot) ? () => onEdit(bot, true) : null} />}
@@ -332,9 +333,19 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
               <Icon name="chevronDown" size={16} stroke={2.4} />
             </button>
           )}
-          {held !== null && bot !== undefined && <Held {...held} onResume={() => client.setPaused(bot.botId, false)} />}
+          {held !== null && bot !== undefined && <Held says={held.says} paused={held.paused} onResume={() => client.setPaused(bot.botId, false)} />}
           {removed !== undefined && bot !== undefined ? (
-            <p className="removed-end fb-text-hint wraps">{t.removedBot.left(isolate(bot.name), onDay(removed.removedAt, now))}</p>
+            <div className="removed-end fb-text-hint">
+              <p className="wraps">{t.removedBot.left(isolate(bot.name), onDay(removed.removedAt, now))}</p>
+              {!isBlank(draft.text) && (
+                <>
+                  <p>{t.removedBot.unsent}</p>
+                  <Said as="p" className="unsent fb-text-body">
+                    {draft.text}
+                  </Said>
+                </>
+              )}
+            </div>
           ) : (
           <Composer
             botIds={channel.botIds}
@@ -361,10 +372,14 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
 }
 
 /** Why what the owner writes waits, when they can do something about it, or no more of it can. */
-function heldBack(state: ClientState, bot: Bot, channelId: ChannelId): { full: boolean; paused: boolean } | null {
+function heldBack(state: ClientState, bot: Bot, channelId: ChannelId): { full: boolean; paused: boolean; says: string } | null {
   const paused = bot.paused === true && mayPause(state);
-  const full = state.waitingFull.has(channelId) && (paused || state.computerAway);
-  return paused || full ? { full, paused } : null;
+  const isLost = isWithoutFolder(bot);
+  const full = state.waitingFull.has(channelId) && (paused || state.computerAway || isLost);
+  if (!paused && !full) return null;
+  const { held } = t;
+  const says = !full ? held.paused : state.computerAway ? (paused ? held.fullPausedAndAway : held.fullAndAway) : isLost ? held.fullNoFolder : held.full;
+  return { full, paused, says };
 }
 
 /** The owner asked for one thing, and its answer is still on its way. */
@@ -799,7 +814,8 @@ function OutgoingMessage({
   onDismiss,
 }: {
   outgoing: OutgoingText;
-  onRetry: (id: CommandId) => void;
+  /** Null: the conversation takes nothing any more. */
+  onRetry: ((id: CommandId) => void) | null;
   onDismiss: (id: CommandId) => void;
 }) {
   const tone = { sending: "message-sending", accepted: "", failed: "message-failed" }[outgoing.status];
@@ -814,7 +830,7 @@ function OutgoingMessage({
           <p className="fb-text-note danger" role="status">
             {t.conversation.notSent(refusalText(outgoing.refusal))}
           </p>
-          {retryable(outgoing.refusal) && (
+          {onRetry !== null && retryable(outgoing.refusal) && (
             <button type="button" className="link fb-text-note" onClick={() => onRetry(outgoing.id)}>
               {t.conversation.retry}
             </button>

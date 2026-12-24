@@ -118,13 +118,13 @@ export function useNow(): Date {
   return new Date(useSyncExternalStore(everyTick, () => Math.ceil(Date.now() / TICK_MS) * TICK_MS));
 }
 
-/** Whether `ms` passed since `at`, in ms by the clock. It turns true by itself. Null: there is nothing to wait for. */
-export function useOnceAfter(at: number | null, ms: number): boolean {
+/** Whether `ms` passed since `at`. It turns true by itself. Null: there is nothing to wait for. `clock`: the one that `at` is on. */
+export function useOnceAfter(at: number | null, ms: number, clock: () => number): boolean {
   const [over, setOver] = useState<number | null>(null);
   useEffect(() => {
     if (at === null) return;
-    const timer = setTimeout(() => setOver(at), Math.max(0, at + ms - Date.now()));
+    const timer = setTimeout(() => setOver(at), Math.max(0, at + ms - clock()));
     return () => clearTimeout(timer);
-  }, [at, ms]);
+  }, [at, ms, clock]);
   return at !== null && over === at;
 }
