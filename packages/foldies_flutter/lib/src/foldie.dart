@@ -147,10 +147,14 @@ class _Repaint extends ChangeNotifier {
 class _FoldieWidgetState extends State<Foldie> implements Animated {
   final _loop = FoldieLoop.instance;
   final _repaint = _Repaint();
+  final _picture = GlobalKey();
   late final FoldieEngine _engine;
   late Drawing _drawing;
   bool _reduced = false;
   bool _started = false;
+
+  /// The modifiers held, copied: the caller may change its own set and build again.
+  var _held = const <FoldieModifier>{};
 
   bool _selfHovered = false;
   bool _near = false;
@@ -180,21 +184,22 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
     if (!_started) {
       _started = true;
       _redraw();
-      _holdModifiers(const {});
+      _holdModifiers();
       if (widget.hovered ?? false) _arrive();
     } else if (was != _reduced) {
-      _holdModifiers(widget.modifiers);
+      _holdModifiers();
     }
     _loop.wake(this);
   }
 
   void _updateReduced() {
-    final asked = widget.reducedMotion;
-    // Android and the web ask for no animations, iOS for reduced motion.
+    // Where tickers are off nothing may move, and what is on screen still has to be true. Android and
+    // the web ask for no animations, iOS for reduced motion.
     _reduced =
-        asked ??
-        ((MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
-            (MediaQuery.maybeReduceMotionOf(context) ?? false));
+        !TickerMode.valuesOf(context).enabled ||
+        (widget.reducedMotion ??
+            (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+                (MediaQuery.maybeReduceMotionOf(context) ?? false));
   }
 
   @override
@@ -213,8 +218,8 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
     }
     _engine.setSize(widget.size);
     if (old.look != widget.look || mouthless(old.size) != mouthless(widget.size)) _redraw();
-    if (!sameState || was != _reduced || !setEquals(old.modifiers, widget.modifiers)) {
-      _holdModifiers(old.modifiers);
+    if (!sameState || was != _reduced || !setEquals(_held, widget.modifiers)) {
+      _holdModifiers();
     }
     if ((widget.hovered ?? false) && !(old.hovered ?? false)) _arrive();
     _loop.wake(this);
@@ -227,13 +232,14 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
   }
 
   /// Lets go of what is no longer held and holds the rest, also what the state had ended.
-  void _holdModifiers(Set<FoldieModifier> before) {
+  void _holdModifiers() {
     final now = _loop.now;
-    for (final m in before) {
+    for (final m in _held) {
       if (!widget.modifiers.contains(m)) _engine.hold(m, false, now, reduced: _reduced);
     }
     // The later one wins, so the order is the names', whatever the set's.
-    final next = widget.modifiers.toList()..sort((a, b) => a.name.compareTo(b.name));
+    _held = widget.modifiers.toSet();
+    final next = _held.toList()..sort((a, b) => a.name.compareTo(b.name));
     for (final m in next) {
       _engine.hold(m, true, now, reduced: _reduced);
     }
@@ -271,11 +277,10 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
 
   // What the loop asks.
 
-  RenderBox get _box => context.findRenderObject()! as RenderBox;
+  RenderBox get _box => _picture.currentContext!.findRenderObject()! as RenderBox;
 
   @override
-  bool get onScreen =>
-      !_repaint.due && TickerMode.getValuesNotifier(context).value.enabled && isOnScreen(_box);
+  bool get onScreen => !_repaint.due && isOnScreen(_box);
 
   @override
   Offset get center {
@@ -414,6 +419,7 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
   @override
   Widget build(BuildContext context) {
     Widget face = RepaintBoundary(
+      key: _picture,
       child: CustomPaint(
         size: Size.square(widget.size),
         painter: _FoldiePainter(_drawing, widget.outline, _repaint),
@@ -460,7 +466,8 @@ class _FoldieWidgetState extends State<Foldie> implements Animated {
   }
 }
 
-/// A face as a screen reader finds it: an image named "name, state", or nothing at all.
+/// A face as a screen reader finds it: an image named "name, state", or nothing at all. It keeps its
+/// size in the middle of a parent that gives it more room, as a list does.
 Widget labelled(
   Widget face, {
   required String name,
@@ -468,12 +475,20 @@ Widget labelled(
   required bool decorative,
   required FoldieStrings strings,
 }) {
-  if (decorative) return ExcludeSemantics(child: face);
-  return Semantics(
-    container: true,
-    image: true,
-    label: strings.label(boundedName(name, strings.unnamed), strings.states[state.index].name),
-    child: face,
+  return Center(
+    widthFactor: 1,
+    heightFactor: 1,
+    child: decorative
+        ? ExcludeSemantics(child: face)
+        : Semantics(
+            container: true,
+            image: true,
+            label: strings.label(
+              boundedName(name, strings.unnamed),
+              strings.states[state.index].name,
+            ),
+            child: face,
+          ),
   );
 }
 

@@ -19,17 +19,17 @@ Foldie(look: look, state: FoldieState.working, name: 'Bento', size: 48);
 
 ## What a frame costs
 
-One callback moves every Foldie. It asks for a frame only while one of them, on screen, has something to move: a page of still faces costs none, and nor do faces scrolled away, on a covered route or in an app that is not in front. A moving Foldie repaints alone and rebuilds nothing.
+One callback moves every Foldie. It asks for a frame only while one of them, on screen, has something to move: a page of still faces costs none, and nor do faces scrolled away, on a covered route or in an app that is hidden. A window that is only out of focus keeps moving, as in a browser. A moving Foldie repaints alone and rebuilds nothing.
 
 [`perf/budget.json`](perf/budget.json) holds what a frame may cost and [`perf/results`](perf/results) what was measured. In profile mode on an Apple M1 Max, 50 Foldies of 48 px that never rest:
 
 | Where | Build p50 / p95 | Raster p50 / p95 | Refreshes dropped, of 300 |
 |---|---|---|---|
-| Chrome 159, WebAssembly | 1.6 / 3.3 ms | 2.2 / 3.1 ms | 1 |
+| Chrome 159, WebAssembly | 1.5 / 3.0 ms | 2.1 / 3.1 ms | 0 |
 | The same, with the processor asked to be 4x slower | 2.4 / 3.2 ms | 3.7 / 4.5 ms | 0 |
 | Android 16 emulator | 1.2 / 1.7 ms | see below | 0 |
 
-The emulator's raster time says nothing about a Foldie: it is 16.4 ms with 50 of them and 16.4 ms with none, the wait for its screen. Flutter has no profile mode for the iOS Simulator. No real phone has been measured.
+The emulator's raster time says nothing about a Foldie: it is 16.2 ms with 50 of them and 16.4 ms with none, the wait for its screen. Flutter has no profile mode for the iOS Simulator. No real phone has been measured.
 
 ## Work on it
 

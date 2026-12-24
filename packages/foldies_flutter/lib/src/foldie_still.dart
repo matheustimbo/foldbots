@@ -38,7 +38,7 @@ class FoldieStill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => labelled(
-    CustomPaint(size: Size.square(size), painter: _StillPainter(look, state)),
+    CustomPaint(size: Size.square(size), painter: _StillPainter(look, state, size)),
     name: name,
     state: state,
     decorative: decorative,
@@ -47,18 +47,22 @@ class FoldieStill extends StatelessWidget {
 }
 
 class _StillPainter extends CustomPainter {
-  const _StillPainter(this.look, this.state);
+  const _StillPainter(this.look, this.state, this.asked);
 
   final FoldieLook look;
   final FoldieState state;
 
+  /// The size asked for, which decides what a face shows, however little room it got.
+  final double asked;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final drawing = Drawing(look, small: mouthless(size.width))
-      ..draw(_stillFrame(state, look.temperament, size.width));
+    final drawing = Drawing(look, small: mouthless(asked))
+      ..draw(_stillFrame(state, look.temperament, asked));
     paintFoldie(canvas, size.width, drawing);
   }
 
   @override
-  bool shouldRepaint(_StillPainter old) => look != old.look || state != old.state;
+  bool shouldRepaint(_StillPainter old) =>
+      look != old.look || state != old.state || asked != old.asked;
 }

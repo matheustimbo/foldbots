@@ -88,6 +88,18 @@ class Pixels {
 
   Uint8List get bytes => data.buffer.asUint8List();
 
+  /// How far right the picture's weight is, in units of the drawing box.
+  double get middle {
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var i = 0; i < data.lengthInBytes ~/ 4; i++) {
+      final alpha = data.getUint8(i * 4 + 3);
+      weight += alpha;
+      sum += alpha * (i % width);
+    }
+    return sum / weight / width * 100;
+  }
+
   /// The colour at a point of the 100-unit drawing box.
   ui.Color at(double x, double y) {
     final column = (x / 100 * width).floor();

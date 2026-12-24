@@ -16,7 +16,7 @@ void main() {
       final semantics = tester.ensureSemantics();
       await tester.pumpWidget(page(foldie(still: true)));
       expect(
-        tester.getSemantics(find.byType(Foldie)),
+        tester.getSemantics(face),
         matchesSemantics(label: 'Bento, Trabalhando', isImage: true),
       );
       await tester.pumpWidget(page(foldie(state: FoldieState.awaitingApproval, still: true)));
@@ -128,14 +128,30 @@ void main() {
     });
   });
 
-  group('touch', () {
-    // A paused bot rests, so whatever moves it is what the test did.
-    Future<void> rest(WidgetTester tester, Foldie avatar) async {
-      await tester.pumpWidget(page(avatar));
-      await tester.frames(second * 3);
-      expect(tester.moving, isFalse);
-    }
+  // A paused bot rests, so whatever moves it is what the test did.
+  Future<void> rest(WidgetTester tester, Foldie avatar) async {
+    await tester.pumpWidget(page(avatar));
+    await tester.frames(second * 3);
+    expect(tester.moving, isFalse);
+  }
 
+  testWidgets('is as big as asked, in the middle of whatever room it is given', (tester) async {
+    const still = FoldieStill(look: bento, state: FoldieState.idle, name: 'Bento', size: 40);
+    final painted = find.descendant(
+      of: find.byType(FoldieStill),
+      matching: find.byType(CustomPaint),
+    );
+    for (final (avatar, picture) in [(foldie(size: 40), face), (still, painted)]) {
+      await tester.pumpWidget(page(avatar));
+      expect(tester.getRect(picture), const Rect.fromLTWH(0, 0, 40, 40));
+      await tester.pumpWidget(page(SizedBox.square(dimension: 200, child: avatar)));
+      expect(tester.getRect(picture), const Rect.fromLTWH(80, 80, 40, 40));
+      await tester.pumpWidget(page(ListView(children: [avatar])));
+      expect(tester.getRect(picture), const Rect.fromLTWH(380, 0, 40, 40));
+    }
+  });
+
+  group('touch', () {
     testWidgets('a tap moves it, and it comes to rest again', (tester) async {
       for (final size in [48.0, 200.0]) {
         await rest(tester, foldie(state: FoldieState.paused, size: size));
@@ -189,6 +205,74 @@ void main() {
       expect(tester.moving, isFalse);
     });
 
+    testWidgets('a drag pulls it along until the finger lifts', (tester) async {
+      await rest(tester, foldie(state: FoldieState.paused, size: 200));
+      final before = (await tester.pixels(face)).middle;
+      final finger = await tester.startGesture(tester.getCenter(find.byType(Foldie)));
+      await finger.moveBy(const Offset(60, 0));
+      await tester.frames(second);
+      expect((await tester.pixels(face)).middle, greaterThan(before + 5));
+      await finger.up();
+      await tester.frames(second * 5);
+      expect((await tester.pixels(face)).middle, closeTo(before, 0.1));
+    });
+
+    testWidgets('a petted one leans with the finger, and there and back strokes it', (
+      tester,
+    ) async {
+      final controller = FoldieController();
+      await rest(
+        tester,
+        foldie(
+          state: FoldieState.paused,
+          size: 200,
+          controller: controller,
+          attention: FoldieAttention.none,
+        ),
+      );
+      final finger = await tester.startGesture(tester.getCenter(find.byType(Foldie)));
+      await tester.pump(const Duration(milliseconds: 500));
+      await finger.moveBy(const Offset(50, 0));
+      await tester.frames(second);
+      final right = (await tester.pixels(face)).middle;
+      expect(controller.react(FoldieReaction.stroke), isTrue, reason: 'not stroked yet');
+      await tester.frames(second * 10);
+      await finger.moveBy(const Offset(-100, 0));
+      expect(controller.react(FoldieReaction.stroke), isFalse, reason: 'it has just played');
+      await tester.frames(second * 2);
+      expect((await tester.pixels(face)).middle, lessThan(right - 1));
+      await finger.up();
+    });
+
+    testWidgets('a finger elsewhere is looked at until it lifts', (tester) async {
+      await rest(tester, foldie(state: FoldieState.paused, size: 100));
+      final before = await tester.pixels(face);
+      final finger = await tester.startGesture(const Offset(400, 50));
+      await tester.frames(second);
+      expect((await tester.pixels(face)).bytes, isNot(before.bytes));
+      await finger.up();
+      await tester.frames(second * 5);
+      expect(tester.moving, isFalse);
+      expect((await tester.pixels(face)).middle, closeTo(before.middle, 0.1));
+    });
+
+    testWidgets('two fingers on a trackpad are no finger on the screen', (tester) async {
+      await rest(tester, foldie(state: FoldieState.paused, size: 100));
+      final pad = await tester.createGesture(kind: PointerDeviceKind.trackpad);
+      await pad.panZoomStart(const Offset(300, 50));
+      await pad.panZoomUpdate(const Offset(300, 50), pan: const Offset(0, 40));
+      await pad.panZoomEnd();
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(
+          kind: PointerDeviceKind.trackpad,
+          position: Offset(300, 50),
+          scrollDelta: Offset(0, 40),
+        ),
+      );
+      await tester.frames(second);
+      expect(tester.moving, isFalse);
+    });
+
     testWidgets('leaving during a long press leaves no timer', (tester) async {
       await tester.pumpWidget(page(foldie(size: 200)));
       await tester.startGesture(tester.getCenter(find.byType(Foldie)));
@@ -234,6 +318,56 @@ void main() {
     expect(await tester.frames(second), greaterThan(10));
     await tester.pumpWidget(page(const SizedBox()));
     expect(controller.react(FoldieReaction.tap), isFalse);
+  });
+
+  testWidgets('a controller turns its eyes for a while, and drags it with the page', (
+    tester,
+  ) async {
+    final controller = FoldieController();
+    await rest(
+      tester,
+      foldie(
+        state: FoldieState.paused,
+        size: 100,
+        controller: controller,
+        attention: FoldieAttention.none,
+      ),
+    );
+    final before = await tester.pixels(face);
+    for (final (what, begin, end) in [
+      ('lookAt', () => controller.lookAt(() => const Offset(400, 50), second), () {}),
+      ('scroll', () => controller.scroll(1, 1), () => controller.scroll(0, 0)),
+    ]) {
+      begin();
+      await tester.frames(const Duration(milliseconds: 800));
+      expect((await tester.pixels(face)).bytes, isNot(before.bytes), reason: what);
+      end();
+      await tester.frames(second * 5);
+      expect(tester.moving, isFalse, reason: what);
+      expect((await tester.pixels(face)).middle, closeTo(before.middle, 0.1), reason: what);
+    }
+  });
+
+  testWidgets('shows a new state where tickers are off, and then holds still', (tester) async {
+    Widget muted(FoldieState state) =>
+        page(TickerMode(enabled: false, child: foldie(state: state, size: 100)));
+    await tester.pumpWidget(muted(FoldieState.idle));
+    await tester.frames(second);
+    await tester.pumpWidget(muted(FoldieState.error));
+    expect(await tester.frames(second), lessThan(3));
+    expect((await tester.pixels(face)).at(71.5, 72), const Color(0xFFEB8080));
+  });
+
+  testWidgets('sees a change in the very set it was given', (tester) async {
+    final modifiers = <FoldieModifier>{};
+    Widget held() =>
+        page(foldie(state: FoldieState.idle, size: 100, modifiers: modifiers, still: true));
+    await tester.pumpWidget(held());
+    final awake = await tester.pixels(face);
+    modifiers.add(FoldieModifier.asleep);
+    await tester.pumpWidget(held());
+    await tester.frames(second);
+    expect((await tester.pixels(face)).bytes, isNot(awake.bytes));
   });
 
   testWidgets('a held modifier shows, and lets go', (tester) async {

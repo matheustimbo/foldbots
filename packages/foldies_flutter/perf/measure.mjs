@@ -77,6 +77,7 @@ for (const c of report.cases) {
     if (most !== undefined && value > most) over.push(`${c.name}: ${what} ${Number(value.toFixed(3))}, budget ${most}`);
   };
   hold('frames', c.frames, limit.frames);
+  if (c.frames < (limit.least ?? 0)) over.push(`${c.name}: only ${c.frames} frames, of at least ${limit.least}`);
   hold('build p95 ms', c.build[1], limit.build);
   hold('raster p95 ms over a frame with no Foldie', c.raster[1] - floor, limit.raster);
   hold('dropped', c.dropped ?? 0, limit.dropped);

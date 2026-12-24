@@ -190,6 +190,8 @@ class FoldieLoop {
   }
 
   void _onPointer(PointerEvent event) {
+    // Scrolling on a trackpad: no finger is on the screen, and none would lift.
+    if (event.kind == PointerDeviceKind.trackpad) return;
     if (event.kind == PointerDeviceKind.mouse) {
       mouse = event is PointerRemovedEvent ? null : event.position;
       mouseAt = now;
