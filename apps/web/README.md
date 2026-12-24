@@ -249,7 +249,8 @@ of all is made one question at a time. From the second on one page has every fie
   without, before it uses the link. The draft is still there when the link lets the device in, because it goes only by a press.
 - **What was asked of one computer is never sent to another at the same address.** Each service has its own id for this browser, which is kept
   beside the request: the id of the service whose space was on the screen. When the space comes from a service with another id, as in a tab
-  left open while a second one paired, all that has no answer ends before anything goes: a text comes back to the owner as not sent, and the draft stays. A request that an older version of the app kept has no id, and goes as before.
+  left open while a second one paired, all that has no answer ends before anything goes: a text comes back to the owner as not sent, and the draft stays. A request that an older version of the app
+  kept has no id: it is of the first service that takes it, and gets the id of that one before it goes.
 - **The tabs of one browser share what is kept** (`kept.ts`). A tab erases only what it wrote itself or loaded with, and opening the page
   writes nothing. A bot or a channel that another tab asked for and has no answer yet is never written over. Of two drafts, the last one
   typed is kept. So of two requests in two tabs only the first is kept, and while it waits the other tab's draft is in its memory alone.

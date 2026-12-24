@@ -1428,11 +1428,10 @@ export class FoldClient {
    */
   #letGoOfOthers(): void {
     const { clientId, pending } = this.#state;
+    if (clientId === null) return;
     for (const [commandId, { type }] of pending) {
       if (type === "hello" || type === "readState" || type === "ping") continue; // of the connection, not of the space
-      const of = this.#askedOf.get(commandId) ?? null;
-      if (of === null) this.#askedOf.set(commandId, clientId); // it goes to this one, and to no other after it
-      if (of === null || of === clientId) continue;
+      if ((this.#askedOf.get(commandId) ?? this.#adopt(commandId, type, clientId)) === clientId) continue;
       this.#set(refused(this.#state, commandId, "computerUnreachable"));
       this.#forget(commandId);
     }
@@ -1441,6 +1440,30 @@ export class FoldClient {
       this.#toMark.clear();
     }
     this.#spaceOf = clientId;
+  }
+
+  /**
+   * Nobody knows whom a command was asked of when an older version of the app kept it, or when it was made before any state was
+   * read. It is of the first service that takes it. What is kept says so before the command goes, for the other tabs and for a
+   * page that loads later. Returns whose it is: null when the browser keeps it no more, because another tab had the answer, or
+   * let go of it.
+   */
+  #adopt(commandId: CommandId, type: Command["type"], clientId: ClientId): ClientId | null {
+    if (type !== "makeBot" && type !== "makeChannel") {
+      this.#askedOf.set(commandId, clientId); // only those two are kept
+      return clientId;
+    }
+    const text = this.#texts.get(commandId);
+    const isBot = type === "makeBot";
+    const { draft, asked } = isBot ? decodeKept(this.#newBot.read()) : { draft: null, asked: decodeChannel(this.#newChannel.read()) };
+    if (text === undefined || asked?.text !== text) return null;
+    const of = asked.clientId ?? clientId;
+    this.#askedOf.set(commandId, of);
+    if (of !== clientId) return of; // another tab waits for that one's answer
+    const kept = isBot ? this.#newBot : this.#newChannel;
+    const encode = (request: Asked | null) => (isBot ? encodeKept({ draft, asked: request }) : encodeChannel(request));
+    if (!kept.take(encode({ text, clientId: of }))) kept.take(encode(null)); // a full browser: rather not kept than kept for anyone
+    return of;
   }
 
   /** What was asked of an update on an older connection, and is not to go on this one. */

@@ -63,6 +63,14 @@ export class Kept {
     if (this.read() === text) this.#own = text; // a browser that is full keeps what it had
   }
 
+  /** Writes over what is kept, whoever wrote it, and goes on from there as from its own. Returns whether the browser kept it. */
+  take(text: string | null): boolean {
+    this.#store?.write(text);
+    if (this.read() !== text) return false;
+    this.#own = text;
+    return true;
+  }
+
   /** Whoever wrote what is kept, whose it stays: for a browser that the service refused, which is every tab of it. */
   force(text: string | null): void {
     const now = this.read();

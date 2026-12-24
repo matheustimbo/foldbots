@@ -153,6 +153,22 @@ describe("a new channel, in two tabs", () => {
   });
 });
 
+describe("a browser that is full", () => {
+  it("does not keep, for anyone to take, a request with no id that it could not write the id to", async () => {
+    const all = browser();
+    const tab = await all.open();
+    askBot(tab, "Nuno");
+    tab.client.stop();
+    const { asked, ...rest } = JSON.parse(all.newBot.read() ?? "") as { asked: { text: string } };
+    const old = JSON.stringify({ ...rest, asked: { text: asked.text } });
+    all.newBot.write(old);
+    const first = another();
+    first.service.hold("makeBot");
+    await all.open({ newBot: { read: all.newBot.read, write: (text) => (text !== null && text.length > old.length ? undefined : all.newBot.write(text)) } }, first);
+    expect([first.service.received("makeBot").length, all.asked(), all.draft()]).toEqual([1, null, "Nuno"]);
+  });
+});
+
 describe("a browser that is refused", () => {
   const entry = (door: MockDoor, link: string | null) => ({ door: door.browser(), key: "k".repeat(22), kept: true, name: "Navegador", link: link === null ? null : { code: link } });
 
@@ -422,6 +438,95 @@ describe("what is kept of a request", () => {
     first.service.dropConnections();
     await tab.clock.advance(RECONNECT_MAX_MS);
     expect([tab.state().clientId, second.received("makeBot")]).toEqual([THIS_CLIENT, []]);
+  });
+});
+
+describe("what an older version of the app kept, which does not say whom it asked", () => {
+  /** A browser with a bot and a channel kept in the old form. */
+  const old = async () => {
+    const all = browser();
+    const tab = await all.open();
+    askBot(tab, "Nuno");
+    askChannel(tab, "abertura");
+    tab.client.stop();
+    const bot = JSON.parse(all.newBot.read() ?? "") as { asked: { text: string } };
+    const channel = JSON.parse(all.newChannel.read() ?? "") as { asked: { text: string } };
+    all.newBot.write(JSON.stringify({ ...bot, asked: { text: bot.asked.text } }));
+    all.newChannel.write(channel.asked.text);
+    return all;
+  };
+  const asks = ({ service }: { service: MockService }) => [service.received("makeBot").length, service.received("makeChannel").length];
+  const silent = () => {
+    const to = another();
+    to.service.hold("makeBot");
+    to.service.hold("makeChannel");
+    return to;
+  };
+  /** A tab that has not reached any service yet. */
+  const away = async (open: ReturnType<typeof browser>["open"]) => {
+    const service = new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
+    service.refuseConnections(true);
+    return open({}, { service, transport: service.transport });
+  };
+
+  it("is of the first service that takes it, also for a page that loads again at another", async () => {
+    const { open, newBot, newChannel, draft } = await old();
+    const first = silent();
+    const tab = await open({}, first);
+    expect(asks(first)).toEqual([1, 1]);
+    for (const { read } of [newBot, newChannel]) expect(read()).toContain('"clientId":"client-of-another"');
+    tab.client.stop();
+    const later = await open();
+    expect([later.state().status, asks(later), draft()]).toEqual(["live", [0, 0], "Nuno"]);
+  });
+
+  it("is not sent to a second service by another tab that had loaded it too", async () => {
+    const { open, newBot, newChannel } = await old();
+    const late = await away(open);
+    expect(late.state().making?.status).toBe("sending");
+    const first = silent();
+    await open({}, first);
+    late.service.refuseConnections(false);
+    await late.clock.advance(RECONNECT_MAX_MS);
+    expect([late.state().status, asks(first), asks(late)]).toEqual(["live", [1, 1], [0, 0]]);
+    for (const { read } of [newBot, newChannel]) expect(read(), "the first still has to answer").toContain('"clientId":"client-of-another"');
+  });
+
+  it("nor once this browser dropped it", async () => {
+    const { open } = await old();
+    const late = await away(open);
+    const door = new MockDoor();
+    await open({ entry: { door: door.browser(), key: "k".repeat(22), kept: true, name: "Navegador", link: { code: door.link(MOCK_CODE) } } });
+    late.service.refuseConnections(false);
+    await late.clock.advance(RECONNECT_MAX_MS);
+    expect([late.state().status, asks(late)]).toEqual(["live", [0, 0]]);
+  });
+
+  it("is erased by each tab that hears the answer, whoever wrote down whom it asked", async () => {
+    const { open, newBot, newChannel } = await old();
+    const first = silent();
+    await open({}, first);
+    const second = await open({}, another());
+    expect([asks(second), newBot.read(), newChannel.read()]).toEqual([[1, 1], null, null]);
+  });
+});
+
+describe("a message written before the first state is read", () => {
+  it("goes to the service whose state comes first, and to no other after it", async () => {
+    const { open } = browser();
+    const first = another();
+    first.service.refuseConnections(true);
+    const tab = await open({}, first);
+    tab.client.postMessage(channelOf(BENTO), "um");
+    first.service.hold("postMessage");
+    first.service.refuseConnections(false);
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect([tab.state().outgoing[0]?.status, first.service.received("postMessage").length]).toEqual(["sending", 1]);
+    const second = new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
+    tab.address.transport = second.transport;
+    first.service.dropConnections();
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect([tab.state().clientId, tab.state().outgoing[0]?.status, second.received("postMessage")]).toEqual([THIS_CLIENT, "failed", []]);
   });
 });
 
