@@ -47,7 +47,7 @@ void main() {
     await show(tester);
     moves(0);
     await tester.pump();
-    await tester.tap(button);
+    await tester.tap(button, warnIfMissed: false); // the lock is over it
     focusIn(tester, button);
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -124,7 +124,7 @@ void main() {
     );
     moves(0);
     await tester.pump();
-    await tester.tap(press);
+    await tester.tap(press, warnIfMissed: false); // the lock is over it
     focusIn(tester, press);
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
