@@ -12,6 +12,7 @@ class MainButton extends StatelessWidget {
     this.before,
     this.faint = false,
     this.busy = false,
+    this.fades = true,
     this.off = false,
     this.inHeader = false,
     this.label,
@@ -31,6 +32,9 @@ class MainButton extends StatelessWidget {
   /// What it does goes on: dots before the words, and a press does nothing.
   final bool busy;
 
+  /// Its ground is faint while it is [busy] or [off]. In a card it keeps its colour.
+  final bool fades;
+
   /// A press does nothing.
   final bool off;
 
@@ -42,7 +46,7 @@ class MainButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dim = busy || off;
-    final look = dim || faint ? MainLook.faint : MainLook.strong;
+    final look = dim && fades || faint ? MainLook.faint : MainLook.strong;
     final ground = look._ground(context);
     return Press(
       onPress: dim ? () {} : onPress,

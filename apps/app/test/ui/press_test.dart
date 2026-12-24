@@ -91,6 +91,65 @@ void main() {
     expect(grounds, [true]);
     await finger.up();
   });
+
+  testWidgets('a box says whether it is checked, and Space checks it and Enter does not', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final toggled = <bool>[];
+    final began = <Duration>[];
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    Widget box({bool dim = false}) => CheckPress(
+      checked: true,
+      dim: dim,
+      onToggle: toggled.add,
+      onBegan: began.add,
+      focusNode: focus,
+      child: const SizedBox(width: 100, height: 44, child: Text('Nina')),
+    );
+    await showWidget(tester, box());
+    final said = tester.getSemantics(find.text('Nina')).getSemanticsData();
+    expect(said.flagsCollection.isChecked, CheckedState.isTrue);
+    expect(said.flagsCollection.isInMutuallyExclusiveGroup, isFalse);
+    expect(said.flagsCollection.isButton, isFalse);
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(toggled, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.tap(find.text('Nina'));
+    expect(toggled, [false, false]);
+    expect(began, hasLength(2));
+    await showWidget(tester, box(dim: true));
+    await tester.tap(find.text('Nina'));
+    expect(toggled, hasLength(2));
+    semantics.dispose();
+  });
+
+  testWidgets('a radio says when a press of it began, and takes the focus node of its page', (tester) async {
+    final began = <Duration>[];
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await showWidget(
+      tester,
+      Radios<int>(
+        label: 'Cor',
+        value: null,
+        onPick: (_) {},
+        child: RadioPress<int>(
+          value: 1,
+          onBegan: began.add,
+          focusNode: focus,
+          builder: (context, {required chosen}) => const SizedBox(width: 100, height: 44, child: Text('menta')),
+        ),
+      ),
+    );
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.tap(find.text('menta'));
+    expect(began, hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+  });
 }
 
 /// What has a [Press], and shows whether the pointer is on it, as a row does.

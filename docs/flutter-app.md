@@ -152,6 +152,7 @@ The test must show that:
 | `Plate` | The picture of what is no bot |
 | `Picks` | One choice among a few, each with what it means |
 | `Radios` with `RadioPress` | One choice with a look of its own, such as a colour |
+| `CheckPress` | What is checked or not, with a look of its own. In a sheet, a `SheetRow` with `checked` |
 | `MainButton`, `QuietButton` | What a page is for, and the other way out of it, at its foot or in its header. `MainFace` and `QuietFace` are their looks alone, for an `AskPress` |
 | `CountDown` with `TimeRing` | What is left of the time of a link |
 | `Trouble` | What went wrong, inside a card or a page |
