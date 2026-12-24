@@ -1,0 +1,188 @@
+// Small made-up things of the contract. Each has what a test did not say.
+import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+
+import '../bots.dart';
+import '../collections.dart';
+import '../history.dart';
+import '../read.dart';
+import '../state.dart';
+
+/// The day of every made-up time.
+const sampleAt = Timestamp('2026-12-24T09:00:00.000Z');
+
+/// [seconds] after [sampleAt].
+Timestamp sampleTime(int seconds) => Timestamp(
+  DateTime.parse(sampleAt.value)
+      .add(Duration(seconds: seconds))
+      .toUtc()
+      .toIso8601String(),
+);
+
+const sampleOwner = PersonId('person-owner');
+
+Bot aBot(
+  String id, {
+  String? name,
+  String role = 'Answers what is asked of it',
+  String? job,
+  Look look = firstLook,
+  bool pinned = false,
+  BotActivity activity = BotActivityKnown.idle,
+  bool? paused,
+  BotTrouble? trouble,
+}) => Bot(
+  botId: BotId(id),
+  name: name ?? id,
+  role: role,
+  job: job,
+  look: look,
+  pinned: pinned,
+  activity: activity,
+  paused: paused,
+  trouble: trouble,
+);
+
+/// The conversation of one bot, or a channel when [name] is given.
+Channel aChannel(
+  String id, {
+  String? name,
+  required List<String> bots,
+  int unread = 0,
+  Message? last,
+}) => Channel(
+  channelId: ChannelId(id),
+  name: name,
+  botIds: [for (final bot in bots) BotId(bot)],
+  unread: unread,
+  readUpTo: null,
+  lastMessage: last == null
+      ? null
+      : MessagePreview(
+          messageId: last.messageId,
+          author: last.author,
+          sentAt: last.sentAt,
+          text: last.text,
+        ),
+);
+
+/// Of the owner, or of [bot] when it is given.
+Message aMessage(
+  String id, {
+  required String channel,
+  String? bot,
+  String text = 'Hello',
+  Timestamp sentAt = sampleAt,
+  MessageState state = MessageStateKnown.complete,
+}) => Message(
+  messageId: MessageId(id),
+  channelId: ChannelId(channel),
+  author: bot == null
+      ? const PersonAuthor(personId: sampleOwner)
+      : BotAuthor(botId: BotId(bot)),
+  sentAt: sentAt,
+  text: text,
+  attachments: const [],
+  state: state,
+);
+
+/// A bot asks to run a command. [aState] holds it as read.
+BotRequest aRequest(
+  String id, {
+  required String channel,
+  required String bot,
+  String title = 'Run a command',
+  String summary = 'Runs the tests',
+  Timestamp openedAt = sampleAt,
+  RequestDetail detail = const RunCommand(
+    command: CommandLine('make test'),
+    directory: ClaimedPath('/work'),
+    destination: [],
+  ),
+  List<Approval> approvals = const [
+    ApprovalKnown.approveOnce,
+    ApprovalKnown.approveForSession,
+  ],
+  List<Refusal> refusals = const [RefusalKnown.deny, RefusalKnown.denyWithNote],
+}) => BotRequest(
+  requestId: BotRequestId(id),
+  botId: BotId(bot),
+  channelId: ChannelId(channel),
+  openedAt: openedAt,
+  machine: 'machine',
+  title: title,
+  summary: ClaimedSummary(summary),
+  reason: null,
+  detail: detail,
+  approvals: approvals,
+  refusals: refusals,
+);
+
+/// What the lists of a client hold of a request.
+RequestSummary summaryOf(BotRequest request) => RequestSummary(
+  requestId: request.requestId,
+  botId: request.botId,
+  channelId: request.channelId,
+  openedAt: request.openedAt,
+  title: request.title,
+  summary: request.summary,
+);
+
+/// The token that approves a made-up request.
+ApprovalToken sampleTokenOf(BotRequestId id) =>
+    ApprovalToken('token-${id.value}'.padRight(32, '0'));
+
+/// A client that is connected and read the space. [messages]: the whole history of their channels.
+ClientState aState({
+  String space = 'Space',
+  List<Bot> bots = const [],
+  List<Channel> channels = const [],
+  List<Message> messages = const [],
+  List<BotRequest> requests = const [],
+  Set<AbilityKnown>? abilities,
+  List<Device>? devices,
+}) {
+  final byChannel = <ChannelId, List<Message>>{
+    for (final channel in channels) channel.channelId: [],
+  };
+  for (final message in messages) {
+    byChannel[message.channelId]?.add(message);
+  }
+  return ClientState(
+    status: ConnectionStatus.live,
+    clientId: const ClientId('client-this'),
+    serviceVersion: contractVersion,
+    position: BigInt.zero,
+    space: SpaceProfile(name: space),
+    owner: sampleOwner,
+    abilities: abilities ?? AbilityKnown.values.toSet(),
+    hadBots: bots.isNotEmpty,
+    bots: bots,
+    channels: channels,
+    recent: [
+      for (final channel in sortedBy(
+        channels,
+        (a, b) =>
+            milliseconds(b.lastMessage?.sentAt)
+                .compareTo(milliseconds(a.lastMessage?.sentAt)),
+      ))
+        channel.channelId,
+    ],
+    histories: {
+      for (final MapEntry(key: id, value: messages) in byChannel.entries)
+        id: History(messages, hasOlder: false),
+    },
+    endedPages: {
+      for (final id in byChannel.keys)
+        id: const EndedPage(requests: [], hasOlder: false, isStale: false),
+    },
+    requests: [for (final request in requests) summaryOf(request)],
+    details: {
+      for (final request in requests)
+        request.requestId: RequestDetailRead(
+          request: request,
+          approvalToken: sampleTokenOf(request.requestId),
+        ),
+    },
+    devices: devices,
+  );
+}

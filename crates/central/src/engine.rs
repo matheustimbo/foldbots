@@ -7,8 +7,8 @@
 //! the contract's bounds before any of it reaches the store or a client.
 
 use client_contract::{
-    Approval, BotActivity, BotId, ChannelId, FailureReason, MessageId, QuestionReply, Refusal,
-    RequestAnswer,
+    Acts, Approval, BotActivity, BotId, ChannelId, FailureReason, FolderPath, MessageId,
+    QuestionReply, Refusal, RequestAnswer, Strength,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -41,6 +41,34 @@ pub trait Engine: Send + Sync + 'static {
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
+
+    /// Tells the engine of a bot made from the app: of each at the start of the service, and of a new one as
+    /// soon as it is in the space, always before the first delivery to it. The configuration the engine
+    /// reads by itself does not name these. The last word on a bot holds, and the same word twice changes
+    /// nothing. It must not wait: the deliveries to every bot wait for it.
+    ///
+    /// An engine that does not know such bots leaves this as it is. They then get nothing from it.
+    fn runs(&self, _bot: AppBot) {}
+}
+
+/// A bot made from the app, as the engine is to run it. The folder and the program that confines it are the
+/// node service's, and the engine finds where they are by the id and the folder. This service has no real
+/// path of either.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppBot {
+    pub bot: BotId,
+    pub name: String,
+    /// Every channel it is in.
+    pub channels: Vec<ChannelId>,
+    /// From the owner's home on.
+    pub folder: FolderPath,
+    /// Which of its places are meant: a bot that moves to another folder is in the next one.
+    pub generation: u64,
+    pub strength: Strength,
+    pub acts: Acts,
+    /// It is to do nothing and get nothing for now. No command pauses a bot yet, so the service says it of
+    /// none.
+    pub paused: bool,
 }
 
 /// The engine could not take a delivery now. The service tries again later.

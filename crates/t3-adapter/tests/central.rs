@@ -1,6 +1,8 @@
 //! `foldbots-server` between a client of the owner's and a T3 Code that does on demand what the real
 //! one does not. The contract suite has the same path over the real one, with the bot confined.
 
+#[path = "central/joined.rs"]
+mod joined;
 #[path = "central/requests.rs"]
 mod requests;
 #[path = "central/t3.rs"]
@@ -15,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use central::engine::{Delivery, Engine, EngineError};
+use central::engine::{AppBot, Delivery, Engine, EngineError};
 use central::{
     Bots, Clock, EngineSection, Options, Seed, SeedChannel, Setup, Store, Timing, serve,
 };
@@ -179,9 +181,16 @@ impl Lab {
     }
 
     fn setup(&self) -> Setup {
+        self.setup_over("node.json")
+    }
+
+    /// With `node` for the node service's file.
+    fn setup_over(&self, node: &str) -> Setup {
         let read = |value: Value| serde_json::from_value::<EngineSection>(value);
+        let mut section = self.section();
+        section["node"] = json!(self.at(node));
         Setup {
-            section: read(self.section()).expect("a section"),
+            section: read(section).expect("a section"),
             bots: serde_json::from_value::<Bots>(Self::bots()).expect("bots"),
         }
     }
@@ -1595,10 +1604,20 @@ impl Engine for Swap {
             None => Err(EngineError),
         }
     }
+
+    fn runs(&self, bot: AppBot) {
+        let engine = self.0.try_read().expect("no engine is made meanwhile");
+        engine.as_ref().expect("an engine").runs(bot);
+    }
 }
 
 impl Inside {
     async fn new(lab: &Lab) -> Self {
+        Self::over(lab, "node.json").await
+    }
+
+    /// Over the node service's file `node`.
+    async fn over(lab: &Lab, node: &str) -> Self {
         let passed = Arc::new(AtomicU64::new(0));
         let (started, more) = (std::time::Instant::now(), passed.clone());
         let steady = move || started.elapsed() + Duration::from_secs(more.load(Ordering::SeqCst));
@@ -1608,17 +1627,19 @@ impl Inside {
             .seed(&Seed::empty(text("Casa"), text("torre")))
             .expect("seeded");
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
-        options.bots = Some(lab.setup().bots);
+        options.bots = Some(lab.setup_over(node).bots);
         options.timing = Timing {
             tick: Duration::from_millis(20),
             ..Timing::default()
         };
-        let make = t3_adapter::central::engine(lab.setup())
+        let make = t3_adapter::central::engine(lab.setup_over(node))
             .await
             .expect("good files");
         let mut engine = None;
         let central = serve(store, options, |reports| {
-            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some(make(reports)))));
+            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some((make.engine)(
+                reports,
+            )))));
             engine.insert(made).clone()
         });
         let central = central.await.expect("it serves");
@@ -1635,7 +1656,7 @@ impl Inside {
         let make = t3_adapter::central::engine(lab.setup())
             .await
             .expect("good files");
-        *engine = Some(make(self.central.reports()));
+        *engine = Some((make.engine)(self.central.reports()));
     }
 }
 

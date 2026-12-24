@@ -1,0 +1,52 @@
+import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+
+import '../../routes/route.dart';
+import '../../routes/router.dart';
+import '../../shell/layout.dart';
+import '../../store/memory.dart';
+import '../new_bot/work.dart';
+
+/// A row of the page that edits a bot, which opens on what it is about.
+enum EditFold {
+  folder,
+  strength,
+  acts,
+  publishes,
+  remove;
+
+  static EditFold of(WorkPart part) => switch (part) {
+    WorkPart.strength => strength,
+    WorkPart.acts => acts,
+    WorkPart.publishes => publishes,
+  };
+
+  /// Null: it is not about how the bot works.
+  WorkPart? get part => switch (this) {
+    strength => WorkPart.strength,
+    acts => WorkPart.acts,
+    publishes => WorkPart.publishes,
+    folder || remove => null,
+  };
+}
+
+/// What the pages that make and edit a bot remember for as long as the space is open. The `BotWatch` writes the first
+/// two.
+final class BotPages {
+  /// The page that was on screen before this one: a page gives the focus back by it.
+  AppRoute? last;
+
+  /// Where each bot made since the app started works, for the first look at its conversation.
+  final arrived = <BotId, FolderPath>{};
+
+  /// The row that is open on the page that edits a bot.
+  final fold = ValueNotifier<EditFold?>(null);
+
+  static BotPages of(BuildContext context) => PageMemory.of(context).one(BotPages.new);
+}
+
+/// Goes to the page that edits a bot, with the row [fold] open. [back]: the conversation that it was opened from.
+void openBotEdit(BuildContext context, BotId botId, {ChannelId? back, EditFold? fold}) {
+  BotPages.of(context).fold.value = fold;
+  RouterScope.of(context).go(EditBotRoute(EditPart.all, botId, back: back), beside: context.shellWidth.beside);
+}

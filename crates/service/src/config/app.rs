@@ -58,7 +58,7 @@ pub const PROTECTED: [&str; 9] = [
 const MADE_FOR_EACH: [&str; 4] = ["project", "private", "state", "socket_dir"];
 
 /// The highest generation a bot may have. With [`MAX_BOT_ID`] it bounds the path of its socket.
-pub const MAX_GENERATION: u32 = 9999;
+pub const MAX_GENERATION: u32 = node_protocol::GENERATION_MAX;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -320,9 +320,19 @@ impl App {
             .collect()
     }
 
-    /// The owner's home, as it resolves.
-    pub(crate) fn owners_home(&self) -> &Path {
+    /// The owner's home, as it resolves. A folder the socket names is below it.
+    pub fn owners_home(&self) -> &Path {
         &self.owner
+    }
+
+    /// The folder of the socket the node is asked by, and of the bots' records.
+    pub(crate) fn node(&self) -> PathBuf {
+        self.home.path().join("node")
+    }
+
+    /// The socket the node is asked by.
+    pub fn socket(&self) -> PathBuf {
+        self.node().join(node_protocol::SOCKET_NAME)
     }
 
     /// `folder` as it is named from the owner's home on.

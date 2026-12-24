@@ -1,0 +1,432 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart';
+
+import '../../store/channels.dart';
+import '../../store/select.dart';
+import '../../text/names.dart';
+import '../../theme/theme.dart';
+import '../../ui/answer.dart';
+import '../../ui/icon.dart';
+import '../../ui/press.dart';
+import '../../ui/reactions.dart';
+import '../../ui/shared_width.dart';
+import '../../words/words.dart';
+import 'draft.dart';
+import 'facts.dart';
+import 'lock.dart';
+import 'open_talk.dart';
+import 'words_field.dart';
+
+/// The owner stops typing, for the bot's faces, after this long with no keystroke.
+const typingQuiet = Duration(milliseconds: 3000);
+
+/// A window this short, or a zoomed one, has little room for what is around a request.
+const _shortWindow = 420.0;
+
+bool isShort(BuildContext context) => MediaQuery.heightOf(context) <= _shortWindow;
+
+typedef _Facts = ({String name, Destination to, String? gone, bool besideRequest});
+
+/// The field, and over it where its text goes. What the owner types plays on the bots' faces: the package says what it
+/// means.
+class Composer extends StatefulWidget {
+  const Composer({required this.talk, super.key});
+  final OpenTalk talk;
+
+  @override
+  State<Composer> createState() => ComposerState();
+}
+
+class ComposerState extends State<Composer> {
+  OpenTalk get _talk => widget.talk;
+  late final _reactions = BotReactions.of(context);
+
+  /// Why the text did not go, or in how many parts it did.
+  String _note = '';
+
+  /// The request the owner tried to send the text to, when it was gone. Only then is a button there that sends it as a
+  /// message.
+  BotRequestId? _tried;
+  ComposerMemory _memory = emptyComposer;
+
+  /// The bots whose faces see the owner typing.
+  List<BotId> _watching = const [];
+  Timer? _quiet;
+
+  @override
+  void initState() {
+    super.initState();
+    _talk.field.addListener(_focused);
+  }
+
+  @override
+  void dispose() {
+    _talk.field.removeListener(_focused);
+    _quiet?.cancel();
+    // The faces are drawn again, which they cannot be while this goes.
+    scheduleMicrotask(_stopTyping);
+    super.dispose();
+  }
+
+  bool _had = false;
+  void _focused() {
+    final has = _talk.field.hasFocus;
+    if (has == _had) return;
+    _had = has;
+    if (has) {
+      _talk.draft.enter();
+    } else {
+      _stopTyping();
+      _talk.draft.leave();
+    }
+  }
+
+  List<BotId> get _bots => talkIn(_talk.state, _talk.channelId)?.botIds ?? const [];
+
+  void _stopTyping() {
+    _quiet?.cancel();
+    for (final bot in _watching) {
+      _reactions.hold(bot, FoldieModifier.typing, on: false);
+    }
+    _watching = const [];
+  }
+
+  void _typed() {
+    if (_watching.isEmpty) {
+      _watching = _bots;
+      for (final bot in _watching) {
+        _reactions.hold(bot, FoldieModifier.typing, on: true);
+      }
+    }
+    _quiet?.cancel();
+    _quiet = Timer(typingQuiet, _stopTyping);
+  }
+
+  void _play(FoldieReaction reaction) {
+    for (final bot in _bots) {
+      _reactions.play(bot, reaction);
+    }
+  }
+
+  final _words = GlobalKey<WordsFieldState>();
+
+  /// A letter typed with the conversation in focus.
+  void type(String character) => _words.currentState?.type(character);
+
+  void edit(String next) {
+    // No keystroke brings this many: it was pasted.
+    final added = next.length - _talk.draft.text.length;
+    if (added > 0 && isLongPaste(next.substring(next.length - added))) _play(FoldieReaction.pastedLong);
+    final (:reactions, :memory) = composerEdit(_memory, next);
+    _memory = memory;
+    reactions.forEach(_play);
+    setState(() {
+      _note = '';
+      _tried = null;
+    });
+    _talk.log.makeRoom();
+    _talk.draft.write(next);
+    next.isEmpty ? _stopTyping() : _typed();
+  }
+
+  void _send(Sent Function(String text) send) {
+    final draft = _talk.draft;
+    if (isBlank(draft.text)) return;
+    _talk.log.makeRoom();
+    // The face takes the message when the service accepts it: see `reactionsBetween`.
+    final sent = send(draft.text.trim());
+    switch (sent) {
+      case Held(:final why):
+        setState(() => _note = why);
+      case Went(:final parts):
+        setState(() {
+          _note = parts > 1 ? t.conversation.split(parts) : '';
+          _tried = null;
+        });
+        _memory = emptyComposer;
+        draft.sent();
+        _stopTyping();
+    }
+  }
+
+  void _submit() {
+    switch (_talk.draft.to) {
+      case ToTalk():
+        _send(_talk.post);
+      case final AnswerTo to:
+        if (_goneFor(_talk.state, to) == null) return _send((text) => _talk.answer(text, to));
+        _talk.log.makeRoom();
+        setState(() => _tried = to.requestId);
+    }
+  }
+
+  String? _goneFor(ClientState state, Destination to) =>
+      to is AnswerTo ? whyGone(state, _talk.ended(state), _talk.channelId, to) : null;
+
+  _Facts _facts(ClientState state) {
+    final to = _talk.draft.to;
+    final channel = talkIn(state, _talk.channelId);
+    final bot = channel == null ? null : directBot(state, channel);
+    return (
+      name: bot != null ? calledBy(bot) : (channel == null ? '' : channelName(state, channel)),
+      to: to,
+      gone: _goneFor(state, to),
+      besideRequest: requestsIn(state, _talk.channelId).any((request) => isOpenIn(state, request.requestId)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _talk.draft,
+    builder: (context, _) => Select(_facts, builder: (context, facts, _) => _look(context, facts)),
+  );
+
+  Widget _look(BuildContext context, _Facts facts) {
+    final talk = context.talk;
+    final short = isShort(context);
+    final draft = _talk.draft;
+    final (:name, :to, :gone, :besideRequest) = facts;
+    final pointed = to is AnswerTo ? to : null;
+    final blank = isBlank(draft.text);
+    final lost = gone != null && !blank;
+    // In the field and not over it: a text that starts takes no room from the letters.
+    final goesAs = pointed == null && besideRequest && draft.isSettled;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: short ? 4 : 8,
+      children: [
+        if (_note.isNotEmpty) ComposerNote(_note),
+        if (pointed != null)
+          _GoingTo(
+            to: pointed,
+            gone: gone == null ? null : (lost ? t.conversation.answerGone(gone) : '$gone.'),
+            lock: _talk.lock,
+            onMessage: () {
+              _talk.log.makeRoom();
+              draft.point(const ToTalk());
+              _talk.field.requestFocus();
+            },
+            onSendAsMessage: lost && _tried == pointed.requestId
+                ? () {
+                    _send(_talk.post);
+                    _talk.field.requestFocus();
+                  }
+                : null,
+          ),
+        ListenableBuilder(
+          listenable: _talk.field,
+          builder: (context, child) {
+            final focused = _talk.field.hasFocus;
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                color: talk.balloon,
+                borderRadius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
+                border: Border.all(color: focused ? talk.strong : talk.border, width: focused ? 2 : Sizes.border),
+              ),
+              child: child,
+            );
+          },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: Sizes.field),
+            child: Padding(
+              padding: const EdgeInsets.only(left: 18, right: 5),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (goesAs)
+                          Semantics(
+                            container: true,
+                            liveRegion: true,
+                            label: '${t.conversation.goesAsMessage} ${t.conversation.notAnAnswer}',
+                            excludeSemantics: true,
+                            child: Text(
+                              t.conversation.goesAsMessage,
+                              style: TextStyles.note.copyWith(color: talk.support),
+                            ),
+                          ),
+                        WordsField(
+                          key: _words,
+                          text: draft.text,
+                          label: pointed == null
+                              ? t.conversation.placeholder(name)
+                              : t.conversation.answerTo(pointed.question),
+                          placeholder: pointed == null
+                              ? t.conversation.placeholder(isolate(name))
+                              : t.conversation.orInWords,
+                          focusNode: _talk.field,
+                          onChanged: edit,
+                          onSubmit: _submit,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _SendButton(isOff: blank, onPress: _submit),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SendButton extends StatelessWidget {
+  const _SendButton({required this.isOff, required this.onPress});
+  final bool isOff;
+  final VoidCallback onPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final talk = context.talk;
+    final face = DecoratedBox(
+      decoration: BoxDecoration(shape: BoxShape.circle, color: isOff ? talk.answer : talk.strong),
+      child: SizedBox.square(
+        dimension: Sizes.send,
+        child: Center(
+          child: PicIcon(Pic.arrowUp, size: 21, stroke: 2.1, color: isOff ? talk.answerText : talk.strongText),
+        ),
+      ),
+    );
+    if (isOff) return DisabledAnswer(label: t.conversation.send, child: face);
+    return Press(
+      label: t.conversation.send,
+      onPress: onPress,
+      radius: const BorderRadius.all(Radius.circular(Sizes.send / 2)),
+      focusOutside: true,
+      child: face,
+    );
+  }
+}
+
+/// What the app says over the field, on a sheet that scrolls when it is long.
+class ComposerNote extends StatelessWidget {
+  const ComposerNote(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    liveRegion: true,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: context.talk.balloon,
+        borderRadius: AnswerFace.radius,
+        border: Border.all(color: context.talk.border),
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.heightOf(context) * 0.3),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Text(text, style: TextStyles.hint),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Where the text of the field goes, when it goes to a request, and the ways to a message.
+class _GoingTo extends StatelessWidget {
+  const _GoingTo({
+    required this.to,
+    required this.gone,
+    required this.lock,
+    required this.onMessage,
+    required this.onSendAsMessage,
+  });
+  final AnswerTo to;
+  final String? gone;
+  final LetterLock lock;
+  final VoidCallback onMessage;
+
+  /// Set once the owner tried to send a text that can answer nothing.
+  final VoidCallback? onSendAsMessage;
+
+  @override
+  Widget build(BuildContext context) {
+    final short = isShort(context);
+    final color = context.fold.color;
+    final hint = TextStyles.hint.copyWith(color: context.talk.support);
+    final says = Semantics(
+      container: true,
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // Its start is enough to know it by. All of it is in the letter, and in the field's name.
+          Text.rich(
+            TextSpan(
+              text: '${t.conversation.answering(to.bot)} ',
+              children: [
+                TextSpan(
+                  text: isolate(to.question),
+                  style: TextStyle(color: color.text),
+                ),
+              ],
+            ),
+            maxLines: short ? 1 : 2,
+            overflow: TextOverflow.ellipsis,
+            style: hint,
+          ),
+          if (gone case final gone?) Text(gone, style: hint.copyWith(color: color.stoppedTalk)),
+          if (onSendAsMessage != null) Text(t.conversation.nothingSent, style: hint),
+        ],
+      ),
+    );
+    Widget way(String text, VoidCallback onPress) => LockGate(
+      lock: lock,
+      child: LetterPress(
+        lock: lock,
+        onPress: onPress,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: short ? 24 : 32),
+          child: Align(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Text(text, style: hint.copyWith(decoration: TextDecoration.underline)),
+          ),
+        ),
+      ),
+    );
+    // Ten letters of the text have room beside the ways, or these go under it.
+    final least = MediaQuery.textScalerOf(context).scale(16) * (short ? 4 : 10);
+    return Padding(
+      padding: short ? EdgeInsets.zero : const EdgeInsets.only(left: 18, right: 6),
+      child: SharedWidth(
+        gap: 12,
+        lineGap: 0,
+        children: [
+          Share(
+            from: least,
+            child: Align(alignment: Alignment.bottomLeft, child: says),
+          ),
+          // Its words alone beside the text, and the whole of a line of its own.
+          Share(
+            of: 0.001,
+            child: Align(
+              alignment: Alignment.bottomRight,
+              // The first is at the end of the last line, and stays there when another comes beside it or over it.
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
+                children: [
+                  if (onSendAsMessage case final send?) way(t.conversation.sendAsMessage, send),
+                  way(t.conversation.writeMessage, onMessage),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

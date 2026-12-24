@@ -105,9 +105,10 @@
 //!    | `notUnderstood` | Final | Final | The same line is not understood the next time. The adapter keeps a generation over 9999 from being asked for |
 //!
 //!    At `keep`, `takeBack` and `stop` each of these but `notStarted` and `noApp` is `Cannot`.
-//! 8. **`Made.project` and `Made.program` are not sent: the adapter builds them**, from the configuration
-//!    file the node was started with. `project` is `app.bot.launch.home`, with every link in it followed,
-//!    and [`Placed::folder`] below it. `program` is `run` and below it `<bot>/provider`. Nothing else tells
+//! 8. **The bot's real folder and its program are not sent, and the port has no place for them.** The engine
+//!    alone needs the two, and its connector builds them, in one place, from the configuration file the node
+//!    was started with. The folder is `app.bot.launch.home`, with every link in it followed,
+//!    and [`Placed::folder`] below it. The program is `run` and below it `<bot>/provider`. Nothing else tells
 //!    where they are, and neither goes to a client.
 //! 9. **A folder that was listed as [`Free`](FolderIs::Free) may be refused at `make`**, with `notAllowed`:
 //!    a list does not look inside the folders it shows, and `make` does, for a copy of a home. The refusal
@@ -144,6 +145,9 @@ pub const FOLDERS_MAX: usize = 96;
 
 /// The most characters of a folder's path from the home on.
 pub const FOLDER_PATH_MAX: usize = 1024;
+
+/// The highest [generation](BotAt::generation) a bot may have. The first is 1.
+pub const GENERATION_MAX: u32 = 9999;
 
 /// The most places one [`Question::Forbid`] names.
 pub const FORBIDDEN_MAX: usize = 16;
@@ -206,7 +210,7 @@ impl Question {
 pub struct BotAt {
     /// Up to 32 lower case letters, digits, `-` and `_`.
     pub bot: String,
-    /// 1 to 9999.
+    /// 1 to [`GENERATION_MAX`].
     pub generation: u32,
 }
 

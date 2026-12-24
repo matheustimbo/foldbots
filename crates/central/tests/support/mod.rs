@@ -11,7 +11,9 @@ pub mod process;
 pub mod proxy;
 pub mod updater;
 
-use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
+use central::engine::{
+    AppBot, Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report,
+};
 use central::{
     Address, Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store,
     Timing, Web, serve,
@@ -76,10 +78,17 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    told: Mutex<Vec<(AppBot, usize)>>,
     changed: Notify,
 }
 
 impl Engine for Hand {
+    fn runs(&self, bot: AppBot) {
+        let tries = self.tries().len();
+        let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
+        told.push((bot, tries));
+    }
+
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
         self.0
             .tries
@@ -104,6 +113,12 @@ impl Engine for Hand {
 }
 
 impl Hand {
+    /// The bots of the app it was told of, each with how many deliveries it had been handed before.
+    pub fn told(&self) -> Vec<(AppBot, usize)> {
+        let told = self.0.told.lock();
+        told.unwrap_or_else(|e| panic!("{e}")).clone()
+    }
+
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
     }
@@ -406,6 +421,27 @@ impl World {
             move || UNIX_EPOCH + millis(now.load(Ordering::SeqCst) + set_by.load(Ordering::SeqCst)),
             move || millis(steady.load(Ordering::SeqCst)),
         )
+    }
+
+    /// A service that has not started, over a copy of the store as it is on the disk now: what a process killed
+    /// now leaves.
+    pub fn as_killed(&self) -> Self {
+        let mut new = Self::empty();
+        for end in ["", "-wal", "-shm"] {
+            let named = |world: &World| {
+                let mut name = world.path().into_os_string();
+                name.push(end);
+                std::path::PathBuf::from(name)
+            };
+            std::fs::remove_file(named(&new)).ok();
+            // The index of the log is made again from the log.
+            if end != "-shm" && named(self).exists() {
+                std::fs::copy(named(self), named(&new)).expect("copied");
+            }
+        }
+        new.timing = self.timing.clone();
+        new.tower = self.tower.clone();
+        new
     }
 
     pub fn connected(&self) -> usize {
