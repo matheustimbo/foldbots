@@ -13,8 +13,10 @@ fi
 
 built="$(mktemp -d)"
 trap 'rm -rf "$built"' EXIT
-# Chromium writes in its HOME beside its profile, and dart needs the real one for its packages.
-printf '#!/bin/sh\nHOME=%q exec %q "$@"\n' "$built" "$chromium" >"$built/chromium"
+# Chromium writes in its HOME and in the folders that XDG names, beside its profile. Dart needs the
+# real ones for its packages.
+printf '#!/bin/sh\nHOME=%q XDG_CONFIG_HOME=%q XDG_CACHE_HOME=%q XDG_DATA_HOME=%q exec %q "$@"\n' \
+  "$built" "$built/config" "$built/cache" "$built/data" "$chromium" >"$built/chromium"
 chmod +x "$built/chromium"
 
 dart pub get
