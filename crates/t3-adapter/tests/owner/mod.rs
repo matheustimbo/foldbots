@@ -210,7 +210,7 @@ pub struct Owner {
 
 impl Owner {
     pub async fn open(addr: SocketAddr) -> Self {
-        let mut client = soon(async {
+        let client = soon(async {
             loop {
                 if let Some(client) = Self::greeted(addr).await {
                     return client;
@@ -218,25 +218,38 @@ impl Owner {
             }
         })
         .await;
-        client.state().await;
         Self { client }
     }
 
-    /// A connection that was welcomed. `None` when its `hello` took the service's 10 s to arrive, as
-    /// on a busy machine: a client connects again then.
+    /// A connection that was welcomed and read the state. `None` when its `hello` took the service's
+    /// 10 s, as on a busy machine: a client connects again then. A welcome alone does not say that it
+    /// was in time, since the service sends the replies due before it closes.
     async fn greeted(addr: SocketAddr) -> Option<Client> {
         let mut client = Client::connect(addr, "owner").await;
-        let hello = envelope(Command::Hello(Hello {
-            contract_version: CONTRACT_VERSION,
-        }));
-        let hello = serde_json::to_string(&hello).expect("json");
-        // The service may have closed it already, and says why below.
-        client.try_send(hello).await.ok();
-        match client.next().await {
-            Ok(ServiceFrame::Reply(r)) if matches!(r.reply, Reply::Welcome(_)) => Some(client),
-            Err(Some((1008, why))) if why == "helloTimeout" => None,
-            other => panic!("not welcomed: {other:?}"),
+        for command in [
+            Command::Hello(Hello {
+                contract_version: CONTRACT_VERSION,
+            }),
+            Command::ReadState,
+        ] {
+            let asked = envelope(command);
+            let text = serde_json::to_string(&asked).expect("json");
+            // The service may have closed it already, and says why below.
+            client.try_send(text).await.ok();
+            loop {
+                match client.next().await {
+                    Ok(ServiceFrame::Reply(r)) if r.command_id == asked.command_id => {
+                        let good = matches!(r.reply, Reply::Welcome(_) | Reply::StateRead(_));
+                        assert!(good, "not welcomed: {:?}", r.reply);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(Some((1008, why))) if why == "helloTimeout" => return None,
+                    Err(closed) => panic!("closed before the reply: {closed:?}"),
+                }
+            }
         }
+        Some(client)
     }
 
     pub async fn channel(&mut self, bot: &str) -> String {
