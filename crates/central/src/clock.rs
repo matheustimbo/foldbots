@@ -93,6 +93,13 @@ impl Now {
     }
 }
 
+/// The moment a timestamp names, in whole milliseconds.
+pub(crate) fn parse(at: &Timestamp) -> Option<Now> {
+    let at = OffsetDateTime::parse(&at.0, &Rfc3339).ok()?;
+    let ms = i64::try_from(at.unix_timestamp_nanos() / 1_000_000).ok()?;
+    Some(Now(ms))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +115,7 @@ mod tests {
         ] {
             let at = Now(ms).timestamp();
             assert_eq!(at.0, written);
+            assert_eq!(parse(&at).expect("a time").0, ms.clamp(0, LAST));
             let json = serde_json::to_string(&at).expect("written");
             assert_eq!(serde_json::from_str::<Timestamp>(&json).expect("read"), at);
         }
