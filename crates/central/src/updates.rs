@@ -1223,6 +1223,13 @@ fn leave_notice(tx: &Tx<'_>, by: &UpdateDevice, commit: &Commit, at: &Timestamp)
         .map(drop)
 }
 
+/// What a device that left began is in nobody's way: whoever removes one that did it again and again may begin
+/// an update at once.
+pub(crate) fn forget_starts(tx: &Tx<'_>, client: &str) -> Sql<()> {
+    let starts = "DELETE FROM update_starts WHERE client_id = ?1";
+    tx.sql.execute(starts, [client]).map(drop)
+}
+
 /// Whether the device may begin one more now, and counts it when it may.
 fn may_begin(tx: &Tx<'_>, device: &Authorised, limits: &Limits) -> Sql<bool> {
     let since = tx.age.saturating_sub(millis(limits.update_starts_within));

@@ -1784,6 +1784,31 @@ fn folder() -> tempfile::TempDir {
     folder.expect("a folder")
 }
 
+/// Four devices hold back every other. The owner removes one, and need not wait for the hour to end.
+#[tokio::test]
+async fn the_updates_of_a_removed_device_hold_back_nobody() {
+    let (world, _desk) = world().await;
+    for name in ["phone", "third", "a", "b"] {
+        let mut client = world.client(name).await;
+        for _ in 0..5 {
+            starts_and_leaves(&mut client).await;
+        }
+    }
+    let mut web = world.client("web").await;
+    let offer = web.update().await.offer.expect("one").offer_id;
+    let busy = rejected(CommandRejection::Busy);
+    assert_eq!(web.ask(start(&offer)).await, busy);
+    let gone = web.ask(remove(&ClientId("client_a".into()))).await;
+    assert!(matches!(gone, Reply::DevicesRemoved(_)), "{gone:?}");
+    for _ in 0..5 {
+        starts_and_leaves(&mut web).await;
+    }
+    // The others count as before.
+    assert_eq!(web.ask(start(&offer)).await, busy);
+    let mut phone = world.client("phone").await;
+    assert_eq!(phone.ask(start(&offer)).await, busy);
+}
+
 async fn behind_files() -> (World, Desk, tempfile::TempDir) {
     let (mut world, desk) = world().await;
     world.stop().await;
