@@ -1310,15 +1310,115 @@ an_engine_that_fails_is_heard() {
   hides "[31m"
 }
 
+# What T3 Code leaves of provider $1, as the real one writes it: installed or not, its version, its status and
+# its message, each as JSON.
+leaves() {
+  cat >"$at/orders/leaves-$1" <<END
+{
+  "displayName": "MADE-UP-name",
+  "installed": $2,
+  "version": $3,
+  "status": $4,
+  "auth": {
+    "status": "unknown",
+    "email": "MADE-UP-owner@example.invalid"
+  },
+  "checkedAt": "2026-12-24T10:00:00.000Z",
+  "message": $5,
+  "versionAdvisory": {
+    "status": "MADE-UP-advice",
+    "message": null
+  }
+}
+END
+}
+
+# The start that follows stops, says why, and keeps the same words. Nothing of an account is in either.
+stops_for_the_provider() {
+  run start
+  is 1
+  says "The bot did not start"
+  hides MADE-UP-
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  [ -e "$test/update/outside" ] || die "the updater would start it again"
+  [ "$(mode "$test/logs/found.log")" = 600 ] || die "others can read the reason"
+  grep -qF "$(grep -F "    claudeAgent: " <<<"$said")" "$test/logs/found.log" || die "the reason was not kept"
+  ! grep -qF MADE-UP- "$test/logs/found.log" || die "it kept what may name an account"
+}
+
 an_engine_that_finds_a_program_of_the_owner_is_stopped() {
   run setup
   is 0
   touch "$at/orders/finds-claudeAgent"
-  run start
-  is 1
+  stops_for_the_provider
   says "outside the bot's walls"
   says "does not prevent"
-  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  says "    claudeAgent: installed=true status=ready version=2.1.355 checkedAt=2026-12-24T10:00:00.000Z message=(none)"
+  says "    codex: installed=false status=error version=null"
+  hides "did not get an answer in time"
+}
+
+# T3 Code writes `installed` also for a program that it had no answer about.
+an_engine_that_had_no_answer_in_time_is_stopped_and_says_so() {
+  run setup
+  is 0
+  leaves claudeAgent true null '"error"' '"Claude Agent CLI is installed but failed to run. Timed out while running command."'
+  stops_for_the_provider
+  says "did not get an answer in time"
+  says "message=Claude Agent CLI is installed but failed to run. Timed out while running command."
+  hides "It found a Claude Code"
+  leaves codex true null '"error"' '"Timed out while checking Codex app-server provider status."'
+  stops_for_the_provider
+  says "message=Timed out while checking Codex app-server provider status."
+  # One that was found beside one that did not answer is found.
+  leaves codex true '"0.99.0"' '"ready"' '"MADE-UP-words"'
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not get an answer in time"
+}
+
+# A message can quote what a program wrote: only the sentences that are known are shown.
+an_engine_with_words_of_an_account_shows_none() {
+  run setup
+  is 0
+  leaves claudeAgent true '"2.1.355 MADE-UP-version"' '"MADE-UP-status"' \
+    '"Codex app-server provider probe failed: Codex App Server process exited with code 1: \"MADE-UP-person\" at /home/MADE-UP-owner."'
+  stops_for_the_provider
+  says "message=Codex app-server provider probe failed: Codex App Server process exited with code 1 (the rest is cut"
+  says "version=(cut) "
+  says "status=(cut) "
+}
+
+# Only a clear "not installed" lets the start go on.
+an_engine_that_does_not_say_clearly_is_stopped() {
+  local odd
+  run setup
+  is 0
+  for odd in 'MADE-UP-words' '{' '[]' $'{\n  "installed": "false"\n}' $'{\n  "status": "error"\n}' \
+    $'{\n  "auth": {\n    "installed": false\n  }\n}' $'{\n  "installed": false,\n  "installed": null\n}' \
+    $'{\n  "installed": false,'; do
+    printf '%s\n' "$odd" >"$at/orders/leaves-claudeAgent"
+    stops_for_the_provider
+    says "did not say clearly"
+  done
+  # Both at once is found.
+  printf '{\n  "installed": false,\n  "installed": true\n}\n' >"$at/orders/leaves-claudeAgent"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  leaves claudeAgent false null '"warning"' '"Claude provider status has not been checked in this session yet."'
+  stops_for_the_provider
+  says "did not say clearly"
+  rm "$at/orders/leaves-claudeAgent"
+  touch "$at/orders/locks-claudeAgent"
+  stops_for_the_provider
+  says "did not say clearly"
+  says "    claudeAgent: (its file cannot be read)"
+  rm "$at/orders/locks-claudeAgent"
+  run start
+  is 0
+  [ ! -e "$test/update/outside" ] || die "the updater would not start it again"
+  run stop
+  is 0
 }
 
 clean_asks_and_deletes_only_its_own() {
