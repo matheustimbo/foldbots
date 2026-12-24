@@ -622,6 +622,57 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
     assert_eq!(web.ask(post("ch_bento", "Sem ninguém")).await, ACCEPTED);
 }
 
+/// The store that goes back has every space of the owner in it, so none is made, renamed or removed meanwhile.
+#[tokio::test]
+async fn the_spaces_stay_as_they_are_while_the_version_changes() {
+    let (mut world, desk) = world().await;
+    world.stop().await;
+    world.tower = Some(support::computer::Tower::default());
+    world.start().await;
+    let mut web = world.client("web").await;
+    let abilities = web.state().await.abilities.expect("there");
+    assert!(abilities.contains(&Ability::Spaces) && abilities.contains(&Ability::Updates));
+    let make = |name| Command::MakeSpace(MakeSpace { name: text(name) });
+    let Reply::SpaceMade(work) = web.ask(make("Trabalho")).await else {
+        panic!("no space");
+    };
+    let before = web.state().await.spaces.expect("a list");
+    starts(&mut web).await;
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    world.stop().await;
+    let old = Copied::of(&world.path());
+    world.start().await;
+
+    let mut web = world.client("web").await;
+    let space_id = work.space_id;
+    let commands = [
+        make("Casa de praia"),
+        Command::RenameSpace(RenameSpace {
+            space_id: space_id.clone(),
+            name: text("Oficina"),
+        }),
+        Command::RemoveSpace(RemoveSpace { space_id }),
+    ];
+    let commands = commands.map(envelope);
+    for command in &commands {
+        let busy = rejected(CommandRejection::Busy);
+        assert_eq!(web.ask_with(command).await, busy, "{command:?}");
+    }
+    assert_eq!(web.state().await.spaces.as_ref(), Some(&before));
+
+    world.stop().await;
+    old.back(&world.path());
+    desk.goes_back();
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.state().await.spaces, Some(before));
+    let [made, renamed, removed] = &commands;
+    assert!(matches!(web.ask_with(made).await, Reply::SpaceMade(_)));
+    assert_eq!(web.ask_with(renamed).await, ACCEPTED);
+    assert_eq!(web.ask_with(removed).await, ACCEPTED);
+}
+
 /// The same holds for who takes a device out at the terminal: one taken for removed would be in again. It holds
 /// too for an update that was typed there.
 #[tokio::test]

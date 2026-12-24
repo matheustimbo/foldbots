@@ -138,7 +138,8 @@ pub async fn serve<E: Engine>(
 }
 
 /// The parts of contract version 5 that work with this computer. The service does its part of these alone,
-/// and each takes the first.
+/// and each takes the first. Spaces are the service's own, and come with the bots that the owner can put in
+/// them.
 fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let can = computer.abilities();
     if !can.contains(&Ability::MakeBots) {
@@ -150,7 +151,7 @@ fn abilities(computer: &dyn Computer) -> Vec<Ability> {
         Ability::AsksFirst,
     ];
     let works = does.into_iter().filter(|ability| can.contains(ability));
-    works.collect()
+    works.chain([Ability::Spaces]).collect()
 }
 
 /// As [`serve`], with the control socket already had: a program takes it before it opens the store.

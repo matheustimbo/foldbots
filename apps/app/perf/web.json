@@ -1,0 +1,45 @@
+{
+  "what": "The first load of the web build, in bytes after gzip -9, by the two ways a browser may take it. `mise run app-web` fails past a limit. perf/README.md says how each was measured.",
+  "wasm": {
+    "files": [
+      "index.html",
+      "theme.js",
+      "first.css",
+      "flutter_bootstrap.js",
+      "main.dart.mjs",
+      "main.dart.wasm",
+      "canvaskit/skwasm.js",
+      "canvaskit/skwasm.wasm",
+      "assets/FontManifest.json",
+      "assets/assets/fonts/figtree-400.ttf",
+      "assets/assets/fonts/figtree-600.ttf",
+      "assets/assets/fonts/bricolage-grotesque-800.ttf",
+      "assets/assets/fonts/geist-mono-400.ttf"
+    ],
+    "limit": 2575000
+  },
+  "javascript": {
+    "files": [
+      "index.html",
+      "theme.js",
+      "first.css",
+      "flutter_bootstrap.js",
+      "main.dart.js",
+      "canvaskit/chromium/canvaskit.js",
+      "canvaskit/chromium/canvaskit.wasm",
+      "assets/FontManifest.json",
+      "assets/assets/fonts/figtree-400.ttf",
+      "assets/assets/fonts/figtree-600.ttf",
+      "assets/assets/fonts/bricolage-grotesque-800.ttf",
+      "assets/assets/fonts/geist-mono-400.ttf"
+    ],
+    "limit": 3017000
+  },
+  "app": {
+    "files": [
+      "main.dart.mjs",
+      "main.dart.wasm"
+    ],
+    "limit": 897000
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "what": "The list with 500 conversations in headless Chrome, release build with WebAssembly: from the address to the first frame, and the frames of a scroll to the end and back, in milliseconds. `mise run app-perf` fails past a limit. perf/README.md says how each was measured.",
+  "limits": {
+    "firstFrame.sinceLaunchMs": 1000,
+    "scroll.build.p50": 2.8,
+    "scroll.build.p99": 5.8,
+    "scroll.raster.p50": 1.6,
+    "scroll.raster.p99": 3.4
+  }
+}
