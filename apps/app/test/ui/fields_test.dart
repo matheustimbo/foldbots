@@ -2,8 +2,6 @@ import 'dart:ui';
 
 import 'package:app/screens/home/search_field.dart';
 import 'package:app/ui/line_field.dart';
-import 'package:app/words/words.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../app_kit.dart';
