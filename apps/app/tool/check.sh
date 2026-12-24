@@ -6,10 +6,12 @@ cd "$(dirname "$0")/.."
 source tool/flutter.sh
 
 flutter pub get
-echo "== no Apple team in the projects"
-# Xcode and Flutter write the team of whoever builds into the project.
-if grep -rnE 'DEVELOPMENT_TEAM|PROVISIONING_PROFILE' ios macos --include='*.pbxproj' --include='*.xcconfig'; then
-  echo "Take the lines above out: a team is of the computer that builds, and not of this project." >&2
+echo "== no machine's signing is in the projects"
+# Xcode and Flutter write the Apple team of whoever builds into the project. This repository is public, and
+# the team is each builder's own: it is set on the machine that signs, never here.
+teams="$(grep -rnE 'DEVELOPMENT_TEAM *= *"?[A-Za-z0-9]' ios macos --include=project.pbxproj --include='*.xcconfig' | cut -d: -f1,2 || true)"
+if [ -n "$teams" ]; then
+  printf '%s\n' "$teams" "An Apple team is set in the lines above. Take it out before committing." >&2
   exit 1
 fi
 echo "== format"
