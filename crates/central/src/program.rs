@@ -10,6 +10,7 @@ use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
 use crate::{Clock, Limits, UpdateFiles, Web, control, own, running};
+use nix::sys::signal::{SigSet, SigmaskHow, Signal as Blocked};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -49,6 +50,8 @@ impl<M> Prepared<M> {
 /// Runs the service until SIGTERM or SIGINT, over the configuration file that `args` name:
 /// `<program> --config <absolute path>`, the program's own name first, as
 /// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
+/// Call it before any other thread exists: with threads already running, the instant in which a stop is lost is
+/// only narrower. Both signals are heard when the parent did not start the program with them blocked.
 ///
 /// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
 /// `<program> remove <id>` or `--all`, each with the same `--config`, with `--store` and the folder of the
@@ -214,7 +217,20 @@ impl Told {
     /// and then makes its listener. A signal that comes between the two waits for a runtime to announce it,
     /// so one whose threads already run would announce it to no one, and the program would never stop.
     /// The runtime made here runs nothing, and only lets `signal` be called.
+    ///
+    /// The library under `signal` has an instant of its own: the kernel already hands it the signal, and it does
+    /// not know yet whom to tell, so it drops it. The two signals are held back until both have their listeners,
+    /// and one that came meanwhile is then heard. No other thread runs yet that could take it, and the mask is
+    /// again as it was before any thread or program is started that would inherit it.
     fn listen() -> io::Result<Self> {
+        let held = SigSet::from_iter([Blocked::SIGTERM, Blocked::SIGINT]);
+        let before = held.thread_swap_mask(SigmaskHow::SIG_BLOCK)?;
+        let told = Self::register();
+        before.thread_set_mask()?;
+        told
+    }
+
+    fn register() -> io::Result<Self> {
         let idle = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .build()?;

@@ -2364,7 +2364,13 @@ async fn an_update_goes_all_the_way_over_the_two_files() {
     desk.found(Some(offer("28")));
     web.until(|u| u.phase == UpdatePhase::Idle && u.look.is_some())
         .await;
-    starts_and_leaves(&mut web).await;
+    let left = starts(&mut web).await;
+    // An order takes the place of one that was not read yet, and here each of the four is to be read.
+    desk.until_ordered(2).await;
+    assert_eq!(web.ask(leave(&left)).await, ACCEPTED);
+    if web.held.update.as_ref().expect("one").phase != UpdatePhase::Idle {
+        phase(&mut web, UpdatePhase::Idle).await;
+    }
     let run = starts(&mut web).await;
     assert_eq!(
         words(&desk.until_ordered(4).await),
