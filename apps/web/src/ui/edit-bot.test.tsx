@@ -164,7 +164,7 @@ describe("the page that edits a bot", () => {
   it("takes back at one press what was only chosen", async () => {
     const { user } = await open({ at: page(IRIS) });
     await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
-    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await user.click(screen.getByRole("radio", { name: /^Sonnet 5\.6/ }));
     await user.click(button("Descartar"));
     await toast("Voltou ao que era.");
   });
@@ -293,7 +293,7 @@ describe("a bot at work", () => {
   it("does not save what waits: the page shows why", async () => {
     const { user, service } = await open({ at: page(IRIS) });
     await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
-    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await user.click(screen.getByRole("radio", { name: /^Sonnet 5\.6/ }));
     service.emit({ type: "botActivityChanged", botId: IRIS, activity: "working" });
     await sees("Íris está trabalhando.");
     await user.click(button(/^Pasta no computador/));
@@ -310,7 +310,7 @@ describe("a bot that begins to work after its folder and its model were chosen",
     await user.click(await screen.findByRole("button", { name: /^Pasta no computador/ }));
     await moves(user);
     await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
-    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await user.click(screen.getByRole("radio", { name: /^Sonnet 5\.6/ }));
     await rename(user);
     act(() => void service.emit({ type: "botActivityChanged", botId: IRIS, activity: "working" }));
     await sees("O que você escolheu aqui fica de lado até lá. O resto você já pode salvar.");
