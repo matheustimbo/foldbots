@@ -323,10 +323,13 @@ Widget _still(FoldieLook look, double size) =>
 const _cell = BorderRadius.all(Radius.circular(12));
 
 class _FaceCell extends StatelessWidget {
-  const _FaceCell({required this.isChosen, required this.least, required this.child});
+  const _FaceCell({required this.isChosen, required this.least, required this.child, this.ticks = true});
   final bool isChosen;
   final double least;
   final Widget child;
+
+  /// The chosen one has a mark too, where nothing is written in it.
+  final bool ticks;
 
   @override
   Widget build(BuildContext context) {
@@ -341,7 +344,7 @@ class _FaceCell extends StatelessWidget {
         child: Stack(
           children: [
             Center(child: child),
-            if (isChosen)
+            if (isChosen && ticks)
               Positioned(
                 top: 5,
                 right: 5,
@@ -465,6 +468,7 @@ class TemperGrid extends StatelessWidget {
               radius: _cell,
               builder: (context, {required chosen}) => _FaceCell(
                 isChosen: chosen,
+                ticks: false,
                 least: 60,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(9, 6, 8, 6),

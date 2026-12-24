@@ -181,7 +181,7 @@ void main() {
 
     testWidgets('one more, says where it works, when this app made it', (tester) async {
       await open(tester, first: false, folder: 'FoldBots/cartazes');
-      sees(tester, 'Textos Nuno trabalha em FoldBots›cartazes. Peça a primeira coisa.');
+      sees(tester, 'Textos Nuno trabalha em FoldBots › cartazes. Peça a primeira coisa.');
       expect(find.byType(Press), findsNothing);
       await open(tester, first: false);
       seesNot(tester, 'trabalha em');
@@ -205,7 +205,7 @@ void main() {
       await shows(tester, NoFolder(bot: nuno, path: const FolderPath('Projetos/cartazes'), onChoose: () => chosen++));
       sees(
         tester,
-        'Nuno está sem pasta. A pasta Projetos›cartazes foi apagada, movida ou mudou de nome no computador.',
+        'Nuno está sem pasta. A pasta Projetos › cartazes foi apagada, movida ou mudou de nome no computador.',
       );
       await tester.tap(button('Escolher outra pasta'));
       expect(chosen, 1);

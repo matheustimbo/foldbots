@@ -1,6 +1,7 @@
 import 'package:app/routes/history_memory.dart';
 import 'package:app/routes/route.dart';
 import 'package:app/screens/edit_bot/bot_pages.dart';
+import 'package:app/ui/icon.dart';
 import 'package:app/ui/line_field.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/services.dart';
@@ -42,6 +43,7 @@ void main() {
     return (served, history);
   }
 
+  bool isLock(Widget widget) => widget is PicIcon && widget.pic == Pic.lock;
   List<EditBot> asked(Served served) => served.client.commandsOf<EditBot>();
 
   /// "Descartar" was not there a moment ago, and a press on it does nothing at first.
@@ -183,6 +185,7 @@ void main() {
         await tester.write('Nome', 'Íris Maria');
         await tester.pumpAndSettle();
         await tester.does(button('Salvar'));
+        FocusManager.instance.primaryFocus!.unfocus();
         served.refuse<EditBot>(reason);
         await tester.pumpAndSettle();
         sees(tester, says);
@@ -324,6 +327,7 @@ void main() {
       final (served, _) = await open(tester, state: oficina(activity: BotActivityKnown.working));
       sees(tester, 'Íris está trabalhando. O que está com cadeado espera o trabalho terminar. O resto muda na hora.');
       for (final part in locks) {
+        expect(find.descendant(of: button(part), matching: find.byWidgetPredicate(isLock)), findsOneWidget);
         await tester.does(button(part));
         sees(tester, 'Íris está trabalhando. Isto só muda com o trabalho terminado ou em pausa. Pausar agora');
       }
@@ -575,6 +579,32 @@ void main() {
       await tester.pumpAndSettle();
       sees(tester, 'Íris saiu. A conversa ficou para leitura.');
       expect(history.hash, '#/');
+      await tester.hushed();
+    });
+
+    testWidgets('leads home, and not to the conversation that its page was opened from', (tester) async {
+      final (served, history) = await open(tester, at: EditBotRoute(EditPart.all, iris, back: talkWith('Íris')));
+      await tester.does(button(row));
+      await tester.does(button(button1));
+      await tester.armed();
+      await tester.does(button('Confirmar: remover'));
+      served.removes(iris);
+      await tester.pumpAndSettle();
+      expect(history.hash, '#/');
+      await tester.hushed();
+    });
+
+    testWidgets('and was not, says so away from its page', (tester) async {
+      final (served, _) = await open(tester);
+      await tester.does(button(row));
+      await tester.does(button(button1));
+      await tester.armed();
+      await tester.does(button('Confirmar: remover'));
+      await tester.does(button('Voltar'));
+      served.refuse<RemoveBot>(CommandRejectionKnown.computerUnreachable);
+      await tester.pumpAndSettle();
+      sees(tester, 'Íris não saiu.');
+      expect(served.client.state.botRemovals, isEmpty);
       await tester.hushed();
     });
 

@@ -20,8 +20,8 @@ TextSpan trailOf(BuildContext context, FolderPath path) => TextSpan(
       // A line may end after the sign.
       if (i > 0)
         TextSpan(
-          text: '\u203a\u200b',
-          style: TextStyle(color: context.talk.support, letterSpacing: 5),
+          text: '\u00a0\u203a ',
+          style: TextStyle(color: context.talk.support),
         ),
       TextSpan(text: isolate(displayName(name))),
     ],

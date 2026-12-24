@@ -451,7 +451,12 @@ class _FolderRow extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Said(displayName(entry.name.value), style: TextStyles.strong.copyWith(color: context.fold.color.text)),
+          Said(
+            displayName(entry.name.value),
+            style: closed
+                ? TextStyles.body.copyWith(color: context.talk.support)
+                : TextStyles.strong.copyWith(color: context.fold.color.text),
+          ),
           if (note != null) Text(note, style: TextStyles.hint.copyWith(color: context.fold.color.hintStrong)),
         ],
       ),

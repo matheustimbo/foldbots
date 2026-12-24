@@ -61,6 +61,8 @@ void main() {
     );
     final bar = tester.getSemantics(find.bySemanticsLabel('Partes do rosto'));
     expect(bar.role, SemanticsRole.tabBar);
+    bool isPassed(String name) => tester.widget<Press>(button(name)).focusNode!.skipTraversal;
+    expect((isPassed('Forma'), isPassed('Olhos')), (false, true));
     tester.widget<Press>(button('Forma')).focusNode!.requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
@@ -69,7 +71,6 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     expect((isOn('Forma'), isFocused(tester, button('Forma'))), (true, true));
-    expect(tester.widget<Press>(button('Olhos')).focusNode!.skipTraversal, isTrue);
   });
 
   testWidgets('has every part in sight where the window is wide, and no tabs', (tester) async {

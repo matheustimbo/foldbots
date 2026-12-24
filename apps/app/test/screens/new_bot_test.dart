@@ -102,6 +102,27 @@ void main() {
       sees(tester, 'Já existe uma pasta com esse nome.');
     });
 
+    testWidgets('opens the question of a name that another device took since', (tester) async {
+      final (served, _) = await open(tester, state: nobody());
+      served.client.changeDraft(
+        (d, _) => d.copyWith(name: 'Nuno', job: 'Textos', answered: {...MakeStep.values}, at: MakeStep.rest),
+      );
+      served.client.change((s) => s.copyWith(bots: [bot('Nuno')]));
+      await tester.pumpAndSettle();
+      await tester.does(button('Criar Nuno'));
+      sees(tester, 'Já existe um bot chamado Nuno.');
+      expect(served.client.commandsOf<MakeBot>(), isEmpty);
+    });
+
+    testWidgets('gives the focus back to the button that opened the page of the face', (tester) async {
+      final (_, history) = await open(tester, state: nobody());
+      await tester.does(button('Olhos e temperamento'));
+      expect(history.hash, FixedRoute.botFace.hash);
+      await tester.does(button('Pronto'));
+      expect(isFocused(tester, button('Olhos e temperamento')), isTrue);
+      await tester.hushed();
+    });
+
     testWidgets('waits, filled in, for the owner to come back', (tester) async {
       final (served, history) = await open(tester, state: nobody());
       await tester.does(button('Continuar'));
@@ -134,6 +155,22 @@ void main() {
       served.makes();
       await tester.pumpAndSettle();
       expect(history.hash, '#/c/talk-made');
+    });
+
+    testWidgets('gives the focus back to what opened the page of the face, or of the folder', (tester) async {
+      final (served, _) = await open(tester);
+      for (final from in [button('Mudar o rosto'), button(RegExp('^Pasta'))]) {
+        await tester.does(from, served);
+        await tester.does(button('Voltar'));
+        expect(isFocused(tester, from), isTrue);
+      }
+    });
+
+    testWidgets('that takes one of the ideas is for what the idea says', (tester) async {
+      final (served, _) = await open(tester);
+      await fill(tester, 'Nuno', 'textos');
+      await tester.does(button('Criar bot'));
+      expect(served.client.commandsOf<MakeBot>().single.role, 'Escreve, revisa e resume.');
     });
 
     testWidgets('comes in the order the owner approved: its face, its name, what it does, its folder', (tester) async {

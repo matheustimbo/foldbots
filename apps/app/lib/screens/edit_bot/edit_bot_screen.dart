@@ -173,10 +173,6 @@ class _EditingState extends State<_Editing> {
     _ground.requestFocus();
   }
 
-  void _setPaused(Pausing? pausing, {required bool paused}) {
-    if (pausing == null) _client.setPaused(widget.route.botId, paused: paused);
-  }
-
   Stopped? _failed(ClientState state, Saving? saving) => switch (saving?.status) {
     final Failed failed => failedEditText(state, saving!.command, failed),
     _ => null,
@@ -507,7 +503,8 @@ class _EditingState extends State<_Editing> {
         if (shows.pauses || isSet)
           FoldActions(
             children: [
-              if (shows.pauses) FoldButton(words.pauseNow, onPress: () => _setPaused(shows.pausing, paused: true)),
+              if (shows.pauses)
+                FoldButton(words.pauseNow, onPress: () => _client.setPaused(shows.bot.botId, paused: true)),
               if (isSet)
                 FoldButton(
                   part == BotPart.folder ? words.folder.keep : words.keepAsIs,
@@ -558,7 +555,7 @@ class _EditingState extends State<_Editing> {
     final _Shows(:bot, :pausing) = shows;
     final words = t.editBot;
     final paused = bot.paused ?? false;
-    void press() => _setPaused(pausing, paused: !paused);
+    void press() => _client.setPaused(bot.botId, paused: !paused);
     Widget pause(VoidCallback? onPress) => PlateRow(
       icon: paused ? Pic.play : Pic.pause,
       name: paused ? words.resume.name : words.pause.name,
