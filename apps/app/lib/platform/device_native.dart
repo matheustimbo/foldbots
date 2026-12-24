@@ -1,0 +1,63 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:url_launcher/url_launcher_string.dart';
+
+import '../theme/tokens.g.dart';
+import 'device.dart';
+import 'kept_file.dart';
+
+/// Reads what was kept at once, before the first frame: one small file costs less than a plugin's round
+/// trip to the platform, and the first frame has the owner's theme.
+ThisDevice openDevice() {
+  final folder = folderOf(
+    Platform.operatingSystem,
+    env: Platform.environment,
+    container: Directory.systemTemp.parent.path,
+  );
+  return NativeDevice(folder == null ? null : File('$folder${Platform.pathSeparator}kept.json'));
+}
+
+/// The folder that [system] gives this app for its own files. Null when it says none. [container] is what the temporary
+/// folder is in: on a phone, the app's own.
+@visibleForTesting
+String? folderOf(String system, {required Map<String, String> env, required String container}) {
+  String? under(String? base, String path) => base == null || base.isEmpty ? null : '$base/$path';
+  return switch (system) {
+    // The engine points the temporary folder at the app's own `code_cache`, beside its `files`.
+    'android' => '$container/files',
+    // Dart gives an app there no environment, so no `HOME`.
+    'ios' => '$container/Library/Application Support/FoldBots',
+    // The app's own container too, in the sandbox.
+    'macos' => under(env['HOME'], 'Library/Application Support/FoldBots'),
+    'linux' => under(env['XDG_CONFIG_HOME'], 'foldbots') ?? under(env['HOME'], '.config/foldbots'),
+    'windows' => under(env['APPDATA'], 'FoldBots'),
+    _ => null,
+  };
+}
+
+final class NativeDevice implements ThisDevice {
+  NativeDevice(File? file) : _kept = KeptFile(file);
+
+  final KeptFile _kept;
+
+  @override
+  String? read(String key) => _kept.read(key);
+  @override
+  void keep(String key, String value) => _kept.change(key, value);
+  @override
+  void forget(String key) => _kept.change(key, null);
+  @override
+  Future<void> get written => _kept.written;
+  @override
+  void holdLeaving(bool holds) {}
+  @override
+  void onKeptElsewhere(void Function() changed) {}
+  @override
+  void showTheme(FoldTheme theme) {}
+  @override
+  void open(String address) => unawaited(launchUrlString(address, mode: LaunchMode.externalApplication));
+  @override
+  Null get reload => null;
+}

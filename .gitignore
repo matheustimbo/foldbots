@@ -16,3 +16,5 @@ node_modules/
 apps/web/dist/
 apps/web/dist-mock/
 *.tsbuildinfo
+# fvm's link to the pinned Flutter
+.fvm/
