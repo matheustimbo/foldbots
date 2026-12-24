@@ -1,7 +1,7 @@
 // The page that makes a bot: led by the hand for the first one of all, and all in sight from the second on.
 import type { ReactNode } from "react";
 import { fullOf } from "../core/bots.ts";
-import type { ClientState } from "../core/model.ts";
+import { offers, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Card } from "./Card.tsx";
 import { GuidedBot } from "./GuidedBot.tsx";
@@ -28,12 +28,12 @@ export function NewBot(props: NewBotProps) {
   const { draft, making } = state;
   const full = making?.status === "sending" ? null : fullOf(state);
   if (full !== null) {
-    const { says, what, go } = t.newBot.limit[full];
+    const { says, what, remove, go } = t.newBot.limit[full];
     return (
       <Page title={t.newBot.title} back={t.newBot.back} onBack={onBack} notice={notice}>
         <div className="page-column page-cards">
           <Card icon="stop" head={t.newBot.limit.head} says={says}>
-            <p className="fb-text-body">{what}</p>
+            <p className="fb-text-body">{offers(state, "removeBots") ? `${what} ${remove}` : what}</p>
             <button type="button" className="enter fb-text-strong" onClick={onBack}>
               {go}
             </button>

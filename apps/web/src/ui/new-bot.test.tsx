@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { devicesOf } from "../../mock/devices.ts";
 import { PIPA, channelOf, scenario } from "../../mock/scenario.ts";
-import { MockService, THIS_CLIENT, type MockOptions, type MockSeed, type SeedNotice } from "../../mock/service.ts";
+import { BOT_ABILITIES, MockService, THIS_CLIENT, type MockOptions, type MockSeed, type SeedNotice } from "../../mock/service.ts";
 import { ANSWER_GUARD_MS, FoldClient } from "../core/client.ts";
 import { App } from "./App.tsx";
 import { READ_AFTER_MS } from "./BotFolder.tsx";
@@ -291,13 +291,25 @@ describe("the next bot", () => {
     ["loginMayNotPublish", "O bot não foi criado, e o que você preencheu continua aqui."],
     ["invalid", "O bot não foi criado, e o que você preencheu continua aqui."],
   ] as const)("refused with %s keeps what was filled in, and says what to do", async (reason, says) => {
-    const { user, service } = await open({ at: NEW_BOT });
+    const { user, service } = await open({ at: NEW_BOT, service: { abilities: BOT_ABILITIES } });
     await fill(user, "Nuno", "Cartazes");
     service.refuseNext(reason, "makeBot");
     await user.click(button("Criar bot"));
     await sees(says);
     expect(field("Nome")).toHaveProperty("value", "Nuno");
     expect(button("Tentar de novo")).toBeDefined();
+  });
+
+  it.each([
+    ["computerFull", "O computador não aguenta mais um bot agora."],
+    ["tooMany", "Não há lugar para mais um bot."],
+  ] as const)("refused with %s, sends nobody to remove a bot where none can be removed", async (reason, says) => {
+    const { user, service } = await open({ at: NEW_BOT });
+    await fill(user, "Nuno", "Cartazes");
+    service.refuseNext(reason, "makeBot");
+    await user.click(button("Criar bot"));
+    await sees(says);
+    expect(plain(document.body.textContent)).not.toMatch(/[Rr]emova/);
   });
 
   it("starts with how the last bot works, and shows what this service does not offer as locked", async () => {

@@ -1,9 +1,16 @@
 // Where the page is. It lives in the URL hash, so the device's back and a reload both work, and no address ever holds
 // what a link does. A place above another one is its parent: going back leads there.
 import { useSyncExternalStore } from "react";
-import { ChannelId } from "@foldbots/client-contract";
+import { BotId, ChannelId } from "@foldbots/client-contract";
 
-export type Route = { readonly at: "talk" | "editChannel"; readonly channelId: ChannelId } | { readonly at: keyof typeof HASHES };
+export type Route = { readonly at: "talk" | "editChannel"; readonly channelId: ChannelId } | EditRoute | { readonly at: keyof typeof HASHES };
+
+/** The page that edits a bot, and what opens over it. `back`: the conversation it was opened from, or null for the home. */
+export interface EditRoute {
+  readonly at: keyof typeof EDITS;
+  readonly botId: BotId;
+  readonly back: ChannelId | null;
+}
 
 export const HOME: Route = { at: "home" };
 export const SETTINGS: Route = { at: "settings" };
@@ -28,20 +35,37 @@ const HASHES = {
   look: "#/ajustes/aparencia",
   newChannel: "#/novo-canal",
 } as const;
-const PARENTS = { talk: HOME, home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME, look: SETTINGS, newChannel: HOME } as const;
-/** The page that changes a channel is over its conversation. */
-const parentOf = (route: Route): Route => (route.at === "editChannel" ? { at: "talk", channelId: route.channelId } : PARENTS[route.at]);
+const PARENTS = { home: HOME, settings: HOME, devices: SETTINGS, addDevice: DEVICES, newBot: HOME, botFace: NEW_BOT, botFolder: NEW_BOT, notMine: HOME, look: SETTINGS, newChannel: HOME } as const;
+
+/** What each adds to the address of the bot. */
+const EDITS = { editBot: "", editFace: "/rosto", editFolder: "/pasta" } as const;
+
+export const isEditing = (route: Route): route is EditRoute => route.at in EDITS;
+
+export const talkOf = (channelId: ChannelId | null): Route => (channelId === null ? HOME : { at: "talk", channelId });
+
+/** The page that changes a channel is over its conversation, and the one that edits a bot over where it was opened from. */
+function parentOf(route: Route): Route {
+  if (route.at === "talk") return HOME;
+  if (route.at === "editChannel") return talkOf(route.channelId);
+  if (!isEditing(route)) return PARENTS[route.at];
+  return route.at === "editBot" ? talkOf(route.back) : { ...route, at: "editBot" };
+}
 
 const EDIT = "/editar";
 function hashOf(route: Route): string {
-  if (route.at !== "talk" && route.at !== "editChannel") return HASHES[route.at];
-  return `#/c/${encodeURIComponent(route.channelId)}${route.at === "editChannel" ? EDIT : ""}`;
+  if (route.at === "talk" || route.at === "editChannel") return `#/c/${encodeURIComponent(route.channelId)}${route.at === "editChannel" ? EDIT : ""}`;
+  if (!isEditing(route)) return HASHES[route.at];
+  return `#/bot/${encodeURIComponent(route.botId)}${EDITS[route.at]}${route.back === null ? "" : `?c=${encodeURIComponent(route.back)}`}`;
 }
 
 function routeOf(hash: string): Route {
   // An id is written with no slash of its own.
   const [, id, edit] = /^#\/c\/(.+?)(\/editar)?$/.exec(hash) ?? [];
   if (id !== undefined) return { at: edit === undefined ? "talk" : "editChannel", channelId: ChannelId(decodeURIComponent(id)) };
+  const [, botId, over = "", back] = /^#\/bot\/([^/?]+)(\/[a-z]+)?(?:\?c=(.+))?$/.exec(hash) ?? [];
+  const at = (["editBot", "editFace", "editFolder"] as const).find((each) => EDITS[each] === over);
+  if (botId !== undefined && at !== undefined) return { at, botId: BotId(decodeURIComponent(botId)), back: back === undefined ? null : ChannelId(decodeURIComponent(back)) };
   return [SETTINGS, DEVICES, ADD_DEVICE, NEW_BOT, BOT_FACE, BOT_FOLDER, NOT_MINE, LOOK, NEW_CHANNEL].find((route) => hashOf(route) === hash) ?? HOME;
 }
 

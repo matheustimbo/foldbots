@@ -1,0 +1,48 @@
+// What a service does of a command, by its version and by the parts of version 5 that it names. The contract's own
+// cases say the same (`offers` in crates/client-contract/cases.json). Pure.
+import type { Command } from "@foldbots/client-contract";
+import { ABILITIES_SINCE, offers, type ClientState, type KnownAbility } from "./model.ts";
+
+/** What the command takes. Null: a service of version 5 does it whatever it names. */
+function needs(command: Command): readonly KnownAbility[] | null {
+  switch (command.type) {
+    case "makeBot":
+      return ["makeBots", ...ofFolder(command.folder.kind), ...ofWork(command)];
+    case "editBot": {
+      const { name, job, look, acts, publishes, strength, folder } = command;
+      const isEdited = [name, job, look, acts, publishes, strength].some((part) => part !== undefined);
+      return [...(isEdited ? (["editBots"] as const) : []), ...(folder === undefined ? [] : (["changeFolder", ...ofFolder(folder.kind)] as const)), ...ofWork(command)];
+    }
+    case "readFolders":
+    case "readBotSettings":
+      return ["makeBots"];
+    case "pauseBot":
+    case "resumeBot":
+      return ["pauseBots"];
+    case "removeBot":
+    case "readRemovedBots":
+      return ["removeBots"];
+    case "makeChannel":
+    case "editChannel":
+    case "removeChannel":
+      return ["channels"];
+    case "makeSpace":
+    case "renameSpace":
+    case "removeSpace":
+      return ["spaces"];
+    default:
+      return null;
+  }
+}
+const ofFolder = (kind: string): readonly KnownAbility[] => (kind === "use" ? ["existingFolders"] : []);
+const ofWork = ({ acts, publishes }: { readonly acts?: unknown; readonly publishes?: unknown }): readonly KnownAbility[] => [...(acts === "asksFirst" ? (["asksFirst"] as const) : []), ...(publishes === "onItsOwn" ? (["publishOnItsOwn"] as const) : [])];
+
+const since5: ReadonlySet<Command["type"]> = new Set(["noticeBots", "readFolderNotices", "readRemovedBotNotices"]);
+
+/** Whether the service does what the command asks. One of an older version ends the connection over a command that it cannot read. */
+export function takes(state: ClientState, command: Command): boolean {
+  const abilities = needs(command);
+  if (abilities !== null) return abilities.every((ability) => offers(state, ability));
+  const isOf5 = since5.has(command.type) || (command.type === "postMessage" && command.to !== undefined);
+  return !isOf5 || (state.serviceVersion ?? 0) >= ABILITIES_SINCE;
+}

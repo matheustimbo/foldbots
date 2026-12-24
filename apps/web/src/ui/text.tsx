@@ -51,7 +51,9 @@ export function forDisplay(state: ClientState, unnamed: string, unnamedDevice: s
     const does = displayName(job);
     return { ...rest, name: displayName(bot.name) || unnamed, ...(does === "" ? {} : { job: does }) } as T;
   };
-  const cleanBot = (bot: Bot): Bot => ({ ...cleanFace(bot), role: displayName(bot.role) });
+  // One that cannot work until the owner does something shows as stopped, whatever keeps it.
+  const activityOf = ({ activity, trouble }: Bot): Bot["activity"] => (trouble === undefined || activity === "paused" ? activity : "error");
+  const cleanBot = (bot: Bot): Bot => ({ ...cleanFace(bot), role: displayName(bot.role), activity: activityOf(bot) });
   const cleanChannel = (channel: Channel): Channel => ({ ...channel, name: channel.name === null ? null : displayName(channel.name) });
   return {
     ...state,
@@ -62,6 +64,7 @@ export function forDisplay(state: ClientState, unnamed: string, unnamedDevice: s
     removed: state.removed.map(cleanDevice),
     spaces: state.spaces.map((space) => ({ ...space, name: displayName(space.name) })),
     removedBots: state.removedBots && state.removedBots.map(cleanFace),
+    faces: new Map([...state.faces].map(([botId, face]) => [botId, cleanFace(face)])),
     removedNotices: state.removedNotices.map((each) => ({ ...each, bot: cleanFace(each.bot) })),
   };
 }
