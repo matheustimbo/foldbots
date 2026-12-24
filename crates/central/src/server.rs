@@ -434,7 +434,7 @@ impl Door {
         let answer = match called {
             Err(refused) => Err(refused),
             Ok(called) => match http::route(&head, self.web.as_ref()) {
-                Route::File(file) => Ok(http::file(file)),
+                Route::File(file) => Ok(http::file(file, &head.headers).await),
                 Route::Socket => {
                     let mut pass = pass.lock().unwrap_or_else(PoisonError::into_inner);
                     self.upgrade(&Request::from_parts(head.clone(), ()), called, &mut pass)
@@ -446,7 +446,8 @@ impl Door {
             },
         };
         let mut answer = answer.unwrap_or_else(|(status, why)| http::refusal(status, why));
-        http::guard(answer.headers_mut(), called.ok());
+        let needs = self.web.as_ref().map(Web::needs).unwrap_or_default();
+        http::guard(&mut answer, called.ok(), needs);
         answer
     }
 

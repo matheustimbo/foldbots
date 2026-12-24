@@ -323,7 +323,7 @@
 //!
 //! # The order of a start
 //!
-//! 1. The configuration is read and judged, the engine is prepared, and the web app is read. A refusal here
+//! 1. The configuration is read and judged, the engine is prepared, and the web app is read whole. A refusal here
 //!    leaves nothing.
 //! 2. The store's folder is made when it is missing, judged, and locked. A second process over the same
 //!    store stops here. A refusal leaves at most the empty folder.
@@ -499,6 +499,8 @@
 //! | `GET /service` | The WebSocket. 426 when it is no upgrade, and then, in this order: 403 for an origin that may not connect, 401 with the reason (`EntryRefused`) without the credential of a device, 400 without the contract's subprotocol |
 //! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
 //! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
+//! | The same, with an `If-None-Match` that names what the file is now | 304, with no body |
+//! | The same, of a file that is no longer the one the service read at its start, or that cannot be opened now | 503, never cached, and which of the two |
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
 //! | Either, from an origin that may not connect | 403 |
@@ -512,12 +514,27 @@
 //! | Bytes that are no HTTP request | 400 |
 //!
 //! The files are those of the folder that `web` names in the configuration. Without it only the
-//! WebSocket is there. The service reads the whole folder into memory when it starts, and finds a
-//! request among the names it saw then. So no request leads to another file, and one that changes later
-//! is served as it was. It does not start when the folder holds more than 512 files (`web_files`) or
-//! 16 MiB (`web_bytes`), or no `index.html`. Nor does it when the folder, anything in it, or a folder on
+//! WebSocket is there. The service reads the whole folder when it starts, and finds a request among the names
+//! it saw then. So no request leads to another file. It does not start when the folder holds more than 2,048
+//! files (`web_files`) or 128 MiB (`web_bytes`), or no `index.html`. Nor does it when the folder, anything in it, or a folder on
 //! the way to it belongs to someone other than its user and root, can be written by others, or is a
 //! link. Only a folder on the way may be open to others, and only with the sticky bit, as `/tmp` is.
+//!
+//! A build of 16 MiB or less (`web_held`) stays in memory, and one that changes later is served as it was. Of a
+//! larger one only the page stays. The rest is read from the disk each time, 64 KiB at once, through the
+//! folder that was opened at the start and through no link. A file that is not the one read at the start (its
+//! device, inode, size, or the time of its last write or change of state is another) is not served: it gets the 503,
+//! and one that changes on its way is cut before its end, so no client takes it for whole. The standard error
+//! says why at the first file that is not served, once for those that changed and once for those that could not
+//! be opened, as with too many files open. **So put a new build in a folder of its own, or
+//! start the service again after a change.**
+//!
+//! Each file but the page has an `ETag`, the SHA-256 of what is sent. A client that has the file sends it back
+//! and gets the 304.
+//!
+//! The service compresses nothing. A build may bring compressed forms of a file `x` beside it, named
+//! `x.<the first 16 hex digits of the SHA-256 of x>.br` or `.gz`. The service sends one to a client that takes
+//! it, brotli before gzip, with an `ETag` of its own. One made of another `x` is a form of nothing.
 //!
 //! The page says where the service is in a `meta` element, which whoever serves the page fills in. The
 //! service writes `/service` there, when the build left it empty.
@@ -525,7 +542,14 @@
 //! Every answer, an upgrade and a refusal included, carries `Content-Security-Policy`,
 //! `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. The policy lets the page load
 //! scripts, styles, fonts and images from its own origin alone, open a WebSocket to its own host (`ws:` on the
-//! loopback, `wss:` by the outside name), and be in no frame. Nothing inline runs.
+//! loopback, `wss:` by the outside name), and be in no frame. Nothing inline runs. What a build needs beyond
+//! that it gets, by what is in the folder and not by its name:
+//!
+//! | The build has | The policy |
+//! |---|---|
+//! | A `.wasm` file | Has `'wasm-unsafe-eval'`, and no `font-src`: such an engine draws the letters itself |
+//! | A page that names a manifest | Has `manifest-src 'self'` |
+//! | A page with an empty `<meta name="foldbots-nonce">` | On the page alone, lets a style in that carries the nonce, or that is empty. The service makes a new nonce for each answer and writes it there |
 //!
 //! A connection carries one request, and ends with its answer. A client that takes a file has the time
 //! it needs, as long as it goes on taking bytes, with no pause of 30 seconds (`takes_within`), and 60
@@ -775,7 +799,8 @@
 //!
 //! In memory a place holds at most 16 KiB of a request, and 32 KiB of the answer on its way: 12 MiB for all
 //! 256. With 256 requests that were each a byte short of the 16 KiB, the process grew by 11 MB. The files of
-//! the web app are there once, 16 MiB at most, whoever takes them.
+//! the web app are there once, 16 MiB at most, whoever takes them. Of a larger build, a place that takes a file
+//! holds up to 128 KiB of it beside: 32 MiB for all 256.
 //!
 //! What the kernel took is on its way, and no longer waits here. The service sets how much that may
 //! be, because the kernel's own defaults let it grow to megabytes. The send buffer of a connection is
