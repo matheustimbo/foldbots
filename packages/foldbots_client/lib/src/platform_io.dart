@@ -41,7 +41,11 @@ Transport webSocketTransport(Uri address, DeviceCredential credential) =>
     _IoTransport(address, credential);
 
 final class _IoTransport implements Transport {
-  _IoTransport(this._address, this._credential) {
+  _IoTransport(Uri address, this._credential)
+    // Dart takes a WebSocket's address without a port for one of port 0, and says so to the service.
+    : _address = address.hasPort
+          ? address
+          : address.replace(port: address.isScheme('wss') ? 443 : 80) {
     _credential.checkIsFor(_address);
   }
   final Uri _address;

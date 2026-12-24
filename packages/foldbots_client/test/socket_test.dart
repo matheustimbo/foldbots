@@ -6,7 +6,14 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpException;
+import 'dart:io'
+    show
+        HttpClient,
+        HttpClientRequest,
+        HttpException,
+        HttpOverrides,
+        IOOverrides,
+        Socket;
 
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/testing.dart' show aBot, aMessage;
@@ -62,6 +69,19 @@ final class _Counted implements Transport {
         ),
         abort,
       );
+}
+
+/// Hears what is asked of it, and goes nowhere.
+final class _Asked implements HttpClient {
+  final urls = <Uri>[];
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    urls.add(url);
+    throw const HttpException('no network here');
+  }
+
+  @override
+  Object? noSuchMethod(Invocation invocation) => null;
 }
 
 Future<SocketServer> _serve(
@@ -259,6 +279,49 @@ void main() {
       expect(shown, [null, 'Bearer ${token.value}']);
       expect(asked.where((value) => value.contains(token.value)), isEmpty);
     });
+
+    test('opens at an address that names no port, as that of a link', () async {
+      final hosts = <String?>[];
+      final server = await _serve((connection) {
+        hosts.add(connection.headers['host']);
+        return (text: (_) {}, closed: null);
+      });
+      final link = readPairingLink('http://localhost/pair#$fakeCode')!;
+      final address = serviceAddress(['/service'], link.service)!;
+      expect(address.hasPort, isFalse);
+      // Nobody but root listens on port 80, so the test leads there to its own server.
+      final dialled = <(Object?, int)>[];
+      final connection = await IOOverrides.runZoned(
+        () => _to(address).connect(handlers(), Abort()),
+        socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) {
+          dialled.add((host, port));
+          return Zone.root.run(
+            () => Socket.startConnect('127.0.0.1', server.address.port),
+          );
+        },
+      );
+      connection.close();
+      expect(dialled, [('localhost', 80)]);
+      expect(hosts, ['localhost']);
+    });
+
+    test(
+      'asks for port 443 of a service over TLS that names no port',
+      () async {
+        final asked = _Asked();
+        await HttpOverrides.runZoned(
+          () => expectLater(
+            _to(Uri.parse('wss://machine.example-tailnet.ts.net/service'))
+                .connect(handlers(), Abort()),
+            throwsA(isA<HttpException>()),
+          ),
+          createHttpClient: (_) => asked,
+        );
+        final [url] = asked.urls;
+        expect((url.scheme, url.port), ('https', 443));
+        expect(url.origin, 'https://machine.example-tailnet.ts.net');
+      },
+    );
 
     test('fails when nothing listens', () async {
       final server = await SocketServer.serve(
