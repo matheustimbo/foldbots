@@ -50,10 +50,14 @@ worker() { cut -d' ' -f2 "$test/lock"; }
 # Keeps every state that is there while the case goes on.
 watches() {
   : >"$at/orders/states"
-  while [ -d "$test" ] && [ ! -e "$at/orders/seen-enough" ]; do
-    cat "$test/update/state" 2>/dev/null || true
-    sleep 0.05
-  done >>"$at/orders/states" &
+  # With no program for each look, since many cases do this at once.
+  (
+    exec {nap}<> <(:)
+    while [ -d "$test" ] && [ ! -e "$at/orders/seen-enough" ]; do
+      now="$(<"$test/update/state")" && printf '%s\n' "$now"
+      read -r -t 0.05 -u "$nap" || true
+    done
+  ) >>"$at/orders/states" 2>/dev/null &
 }
 # Whether each line that was ever in the state is one the page has, and the phases came in the order $1. One
 # that was very short may have been missed.
@@ -69,6 +73,29 @@ watched() {
   for phase in $(sed -n 's/^phase=//p' "$at/orders/states" | uniq); do
     case "$left" in *"$phase "*) left="${left#*"$phase "}" ;; *) die "the phases were: $(sed -n 's/^phase=//p' "$at/orders/states" | uniq | tr '\n' ' ')" ;; esac
   done
+}
+
+# Whether every state that was ever there is one that the service reads: `run_at` is there from `fetching` to the
+# write that says how the update ended, with its offer, and of each group all is there or nothing. $1 is what the
+# case is about. `changing` with no `run_at` is there only when the case says so with $2.
+told_whole() {
+  local wrong
+  touch "$at/orders/seen-enough"
+  wrong="$(alone="${2-}" awk '
+    function has(key) { return key in said }
+    function look(  key, last, left) {
+      if (!has("phase")) return
+      last = left = 0
+      for (key in said) { if (key ~ /^last_/) last++; if (key ~ /^left_/) left++ }
+      if (has("run_at") && (said["phase"] ~ /^(idle|looking)$/ || !has("offer"))) print "a run that is none: " all
+      if (!has("run_at") && (has("run_order") || said["phase"] ~ /^(fetching|building)$/ || (said["phase"] == "changing" && ENVIRON["alone"] == ""))) print "no run_at: " all
+      if (last && !(has("last_offer") && has("last_result") && has("last_at") && has("last_run_at") && (has("last_problem") == (said["last_result"] == "failed")))) print "a part of last_: " all
+      if (left && !(has("left_at") && has("left_run_at"))) print "a part of left_: " all
+    }
+    /^format=1$/ { look(); delete said; all = "" }
+    { said[substr($0, 1, index($0, "=") - 1)] = substr($0, index($0, "=") + 1); all = all " " $0 }
+    END { look() }' "$at/orders/states" | sort -u | sed -n 1,3p)"
+  [ -z "$wrong" ] || die "$1: the service reads no such state: $wrong"
 }
 
 # --- The cases --------------------------------------------------------------------------------------
@@ -263,6 +290,7 @@ cut_at() {
   local step="$1" result="$2" version=1 next one
   hold="$step"
   talked
+  watches
   # Brings version $1 up to the step, by the orders $2 and $3.
   up_to_it() {
     rm -f "$test/update/held"
@@ -310,6 +338,10 @@ cut_at() {
   must_be "$result" 3
 
   up_to_it 4 5 6
+  # Whoever looks at the time of the file knows in every phase that the updater is there.
+  touch -d '1 hour ago' "$test/update/state"
+  touched() { [ $(($(date +%s) - $(stat -c %Y "$test/update/state"))) -lt 600 ]; }
+  until_true touched
   (as_owner "$script" stop) </dev/null >"$at/stopped" 2>&1 &
   one=$!
   until_true grep -q "Waiting for \`update\` to end" "$at/stopped"
@@ -328,6 +360,7 @@ cut_at() {
   run start
   is 0
   must_be "$result" 4
+  told_whole "$step"
   run stop
   is 0
 }
@@ -1397,6 +1430,70 @@ updater_begins_again_with_no_whole_state() {
   must_tell order 2000001
   asks 2000002 look
   answers 2000002 tooSoon
+  run stop
+  is 0
+}
+
+# What the look found cannot be written, and a moment later there is room again. An update with no offer in the
+# state would be one that the service cannot read, and so would be what is told of its end.
+updater_begins_no_update_with_no_offer() {
+  talked
+  publish 2
+  watches
+  hold=fetched
+  (as_owner "$script" update --yes) </dev/null >"$at/said" 2>&1 &
+  local one=$!
+  until_true test -e "$test/update/held"
+  mkdir "$test/update/state.new"
+  hold=
+  rm "$test/update/held"
+  until [ "$(cat "$test/update/step" 2>/dev/null)" = checked ] || ! runs "$one"; do :; done
+  rmdir "$test/update/state.new"
+  ! wait "$one" || die "an update began that the service cannot read"
+  rests
+  told_whole "after a write that failed"
+  must_tell last_result ""
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  run stop
+  is 0
+}
+
+# What a killed command left has the lock for more than a minute, and meanwhile the service gives the order up.
+updater_begins_nothing_that_was_given_up_meanwhile() {
+  talked
+  publish 2
+  looks 1
+  watches
+  rm -f "$at/release"
+  until_true flock -n "$test/lock" true
+  (
+    exec 9>>"$test/lock"
+    flock 9
+    # Nobody is this process.
+    echo "back 999999999 " >"$test/lock"
+    while [ ! -e "$at/release" ]; do sleep 0.1 9>&-; done
+  ) &
+  local one=$!
+  until_true grep -qx "back 999999999 " "$test/lock"
+  asks 2 start "$(newest)"
+  sleep 5
+  asks 3 leave "$(newest)"
+  sleep 52
+  touch "$at/release"
+  wait "$one"
+  answers 3 taken
+  rests
+  sleep 3
+  told_whole "after a long wait"
+  ! grep -q '^run_at=' "$at/orders/states" || die "an update began that the service had given up"
+  must_tell order 3
+  must_tell last_result ""
+  must_tell left_at ""
   run stop
   is 0
 }

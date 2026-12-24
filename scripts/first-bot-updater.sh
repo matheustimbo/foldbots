@@ -87,9 +87,11 @@ note_running() {
 }
 
 # Says that an update begins, to what is offered. $1 is the number of the order that asked for it, if one did.
-# An update that cannot be written down does not begin: nobody could put right what became of it.
+# An update that cannot be written down does not begin: nobody could put right what became of it. The offer is
+# there since the look, unless that could not be written.
 update_begins() {
   local by=()
+  [ "${state[offer]-}" = "$commit" ] || return 1
   [ -z "${1-}" ] || by=(order="$1" answer=taken)
   note_state phase=fetching run_at="$(stamp)" run_order="${1-}" ${by[@]+"${by[@]}"}
 }
@@ -451,10 +453,14 @@ obey() {
     if [ -n "${state[run_at]-}" ]; then reply updateOpen; else reply busy; fi
     exit 0
   }
+  local since="$SECONDS"
   if [ "$word" = look ]; then as_command look; else as_command update; fi
   trap 'called_off app' USR1
   trap 'called_off interrupted' TERM
   ! has_answer || exit 0
+  # What a killed command left can have the lock for minutes, and meanwhile another order can stand in the place of
+  # this one. It is read again.
+  [ $((SECONDS - since)) -lt 50 ] || exit 0
   # Something was killed while this waited. The updater puts that right first, and then does the order.
   [ "${state[phase]}" = idle ] || exit 0
   if [ "$word" = look ]; then
