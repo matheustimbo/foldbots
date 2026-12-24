@@ -12,6 +12,8 @@
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for any other reason | T3 Code's id of the turn |
 //! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
+//! | The stop of a thread whose bot is paused or was removed | the thread, and the moment: once more does no harm |
+//! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
 //! message says that the bot got the message in a thread it was in before.
@@ -80,6 +82,8 @@ pub(super) enum Does {
     Refuse,
     Answer,
     Stop,
+    Hush,
+    GoOn,
 }
 
 /// The command that does this for the thing `of`, which is one of the ids above or T3 Code's own.
@@ -144,6 +148,8 @@ mod tests {
             Does::Refuse,
             Does::Answer,
             Does::Stop,
+            Does::Hush,
+            Does::GoOn,
         ]
         .map(|does| command(does, of));
         let distinct: std::collections::BTreeSet<_> = ids.iter().collect();

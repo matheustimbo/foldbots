@@ -65,6 +65,8 @@ impl Engine for Lab {
                 Body::Answer { request, answer } => {
                     self.answered(bot, delivery.id, request, answer).await
                 }
+                // It holds nothing back.
+                Body::Resumed => Ok(()),
             }
         };
         match run.await {

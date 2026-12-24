@@ -319,6 +319,9 @@ try {
   await page.goto(conversation);
   await open(page, "Lia");
   await answer(page, "REHEARSAL-6");
+  // The model holds what the bot goes on with until the page shows the bot at work: only then does the service follow it.
+  await page.locator(".conversation-header .situation").getByText(/^(Pensando|Trabalhando)$/).waitFor();
+  writeFileSync(join(lab, "go-on"), "");
   await answer(page, "REHEARSAL-9");
   const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
   assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");

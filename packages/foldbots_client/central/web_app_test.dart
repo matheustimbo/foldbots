@@ -74,7 +74,13 @@ final class _Page {
 
   /// What came over the network for each request: the path, the status and the `Content-Encoding`. A file that
   /// the browser had, and asked for again, is a 304 here and a 200 in [got].
-  final came = <(String, int, String?)>[];
+  List<(String, int, String?)> get came => [
+    for (final (request, status, encoding) in _came)
+      (_paths[request] ?? '', status, encoding),
+  ];
+
+  /// By the request's id: the browser may tell what came before it tells of the request.
+  final _came = <(String, int, String?)>[];
   final _paths = <String, String>{};
 
   /// How often a page was loaded here, by this test or by itself.
@@ -114,8 +120,8 @@ final class _Page {
         final encoding = headers.entries
             .where((header) => header.key.toLowerCase() == 'content-encoding')
             .firstOrNull;
-        came.add((
-          _paths['${params['requestId']}'] ?? '',
+        _came.add((
+          '${params['requestId']}',
           (params['statusCode']! as num).toInt(),
           encoding?.value as String?,
         ));
@@ -372,7 +378,7 @@ void main() {
 
     // The same device after the page loaded again, with no file sent twice over the network.
     final device = other.state.devices!.last.clientId;
-    page.came.clear();
+    page._came.clear();
     await page.load();
     await page.says('You said yes, once.');
     expect(other.state.devices!.last.clientId, device);

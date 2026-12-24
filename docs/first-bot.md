@@ -263,9 +263,18 @@ cat ~/FoldBots/textos/hello.txt
 - Nothing is started again, and the other bot goes on meanwhile.
 - A bot made in the app has your Claude login's token too, and all that [the start of this page](#what-to-know-before-you-start) says of a bot is true of it. Under `Como trabalha` you choose its model, and whether it acts directly or asks first. That choice stays after an `update`.
 - **In a folder of yours it works on the files themselves, not on a copy.** What it changes or deletes does not come back by itself. Have a copy.
-- You cannot pause or remove just one of them yet. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
+- `stop` stops all the bots. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
 
 If the plus button offers no bot, `scripts/first-bot.sh status` says why, below the version.
+
+### Change, pause or remove it
+
+Open the conversation of the bot you made and press the pencil at its top, `Editar Nuno`.
+
+- **Its name, what it does, its face and `Como trabalha`**: change them and press `Salvar`. What has a lock waits until the bot is done or paused.
+- **`Pausar`** stops it at once, in the middle of a task too. What it already did stays in the folder, and what you write meanwhile waits. **`Retomar`** brings it back, and it answers what waited. If you wrote its folder in the list below meanwhile, and typed `stop` and `start`, it does not come back.
+- **`Remover`** takes it out of the app for good, with its memory. It asks you to confirm with a second press. The conversation stays, to be read only. **The folder stays with every file in it**, and from then on it is a folder like any other of yours: another bot can be put in it. To keep bots out of it, write it in the list below.
+- The first bot, which `setup` made, has no pencil. It can be paused, from the menu of its line in the list of conversations, and not changed or removed here.
 
 ### What the app shows, and what a stolen phone means
 
@@ -387,7 +396,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, or did not say clearly that it found none, it does not try again: `status` says so, `logs/found.log` in the test's folder says why, and the next start is yours.
 
 ## 11. Go back
 

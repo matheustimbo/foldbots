@@ -108,10 +108,14 @@ impl Lab {
         self.config(json!({ "engine": section }));
     }
 
-    fn raise_command(&self, id: &str, line: &str) {
+    pub fn raise_command(&self, id: &str, line: &str) {
         let ran = tool(id, "command_execution", json!({ "input": line }));
         let asked = approval(id, "command", line);
         self.raise(Some(ran), record(id, "command"), asked);
+    }
+
+    pub fn raise_question(&self, id: &str) {
+        self.raise(None, record(id, "user_input"), asks(id, json!([color()])));
     }
 
     /// What this program told T3 Code of requests, once it is `n` commands.
@@ -1409,31 +1413,41 @@ async fn a_request_that_ends_in_t3_code_leaves_the_app() {
     clean(server.stop().await);
 }
 
-/// The owner answers, and T3 Code ended the request just before. Nothing comes of the answer, the
-/// terminal says so, and what the owner writes next goes on.
+/// The owner answers, and T3 Code ended the request just before. The terminal says that nothing came of an
+/// approval, the words of a note go to the bot as a message, and what the owner writes next goes on.
 #[tokio::test]
 async fn an_answer_that_comes_too_late_blocks_nothing() {
-    let lab = Lab::new().await;
-    let (server, mut owner) = lab.at_work().await;
-    lab.raise_command("r", "ls");
-    let asked = owner.asked("lia").await;
-    // The program does not hear of the end before the answer.
-    let status = json!("expired");
-    let thread = lab.t3.thread();
-    lab.t3
-        .state()
-        .threads
-        .get_mut(&thread)
-        .expect("it")
-        .requests[0]["status"] = status;
-    owner.approves(&asked).await;
-    server
-        .says("bot lia: your answer came after its request was over in T3 Code")
-        .await;
-    owner.write("lia", "more").await;
-    assert_eq!(lab.t3.until_asked(2).await, ["go", "more"]);
-    assert_eq!(lab.t3.done(RESPOND).len(), 0);
-    clean(server.stop().await);
+    for words in [None, Some("Ask Lola first")] {
+        let lab = Lab::new().await;
+        let (server, mut owner) = lab.at_work().await;
+        lab.raise_command("r", "ls");
+        let asked = owner.asked("lia").await;
+        // The program does not hear of the end before the answer.
+        let status = json!("expired");
+        let thread = lab.t3.thread();
+        lab.t3
+            .state()
+            .threads
+            .get_mut(&thread)
+            .expect("it")
+            .requests[0]["status"] = status;
+        let late = "bot lia: your answer came after its request was over in T3 Code";
+        if let Some(words) = words {
+            owner.answers(&asked, note(words)).await;
+            let sent = lab.t3.until_asked(2).await;
+            assert!(sent[1].contains(words), "{sent:?}");
+            assert!(sent[1].contains("Nothing was allowed"), "{sent:?}");
+        } else {
+            owner.approves(&asked).await;
+            server.says(late).await;
+        }
+        owner.write("lia", "more").await;
+        let n = if words.is_some() { 3 } else { 2 };
+        assert_eq!(lab.t3.until_asked(n).await[n - 1], "more");
+        assert_eq!(lab.t3.done(RESPOND).len(), 0);
+        let said = clean(server.stop().await);
+        assert_eq!(said.contains(late), words.is_none(), "{said}");
+    }
 }
 
 // ---------- either side starts again ----------
