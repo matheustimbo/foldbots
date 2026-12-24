@@ -143,8 +143,31 @@ extension Service on FakeClient {
       d.clientId == id ? _changed(d, addedBy: d.addedBy, lastSeenAt: _at((0, now.hour, now.minute))) : d,
   ]);
 
+  /// It makes the link that was asked last, which lasts five minutes.
+  void makesLink({String id = 'link-1', String? address = 'https://machine.example-tailnet.ts.net'}) => reply(
+    idOf<CommandMakeDeviceLink>(),
+    DeviceLinkMade(
+      linkId: DeviceLinkId(id),
+      code: DeviceLinkCode(codeOf(id)),
+      endsAt: sampleTime(clock() ~/ 1000 + 300),
+      address: address,
+    ),
+  );
+
+  void endsLink(DeviceLinkEnding ending, {String id = 'link-1'}) =>
+      event(DeviceLinkEnded(linkId: DeviceLinkId(id), ending: ending));
+
+  /// A device comes in by the open link.
+  void letsIn(String key, {required String name}) {
+    tells([...devices, aDevice(key, name: name, added: (0, now.hour, now.minute), by: 'cel', noticed: false)]);
+    endsLink(UsedLink(clientId: deviceId(key)));
+  }
+
   void goesOffline() => change((state) => state.copyWith(status: ConnectionStatus.offline));
 }
+
+/// The made-up code of a link: whoever had a real one would get in.
+String codeOf(String linkId) => linkId.padRight(22, 'x');
 
 Device _changed(
   Device d, {
@@ -202,6 +225,13 @@ Future<void> _still(WidgetTester tester, Duration time) async {
 Future<void> press(WidgetTester tester, Finder finder, {PointerDeviceKind kind = PointerDeviceKind.touch}) async {
   await tester.tap(finder, kind: kind);
   await tester.pump();
+  await tester.pump();
+}
+
+/// A page that opens slides in, and its part of the build comes first.
+Future<void> arrived(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 400));
   await tester.pump();
 }
 
