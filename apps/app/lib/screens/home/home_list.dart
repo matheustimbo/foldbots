@@ -124,6 +124,15 @@ class HomeListState extends State<HomeList> {
     });
   }
 
+  /// The row of the conversation beside the list takes the focus. False: it has it, or there is none.
+  bool focusOpenRow() {
+    final open = _openBeside.value;
+    final node = _nodes.entries.where((row) => row.key.channelId == open).firstOrNull?.value;
+    if (node == null || node.hasPrimaryFocus) return false;
+    node.requestFocus();
+    return true;
+  }
+
   void _focusRow(ChannelId channelId) {
     if (!mounted) return;
     for (final MapEntry(key: id, value: node) in _nodes.entries) {

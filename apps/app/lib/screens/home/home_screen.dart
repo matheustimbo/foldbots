@@ -16,7 +16,10 @@ import 'search_field.dart';
 
 /// The list, with the name of the space or the search over it: `Home.tsx`.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({this.list, super.key});
+
+  /// For the shell to reach the list.
+  final GlobalKey<HomeListState>? list;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -66,7 +69,11 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     ),
     // While it searches, the name is not there to take the focus.
-    child: HomeList(query: _query, onLost: () => _focusAfter(_query == null ? _title : _searchButton)),
+    child: HomeList(
+      key: widget.list,
+      query: _query,
+      onLost: () => _focusAfter(_query == null ? _title : _searchButton),
+    ),
   );
 
   Widget _name() => Row(

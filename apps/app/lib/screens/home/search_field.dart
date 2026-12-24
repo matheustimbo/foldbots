@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/selectable.dart';
 
 /// The field of the search, in the bar over the list. It says that it has the focus with a line under it.
 class SearchField extends StatefulWidget {
@@ -51,6 +52,7 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
             backgroundCursorColor: color.place,
             selectionColor: color.place.withValues(alpha: 0.35),
             rendererIgnoresPointer: true,
+            contextMenuBuilder: fieldMenu,
             autocorrect: false,
             textInputAction: TextInputAction.search,
             onChanged: widget.onChanged,

@@ -93,6 +93,7 @@ class TalkRow extends StatefulWidget {
 class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
   late final _node = FocusNode(debugLabel: 'a row of the list')..addListener(updateKeepAlive);
   late HomeListState _list;
+  bool _over = false;
 
   /// A row with the focus keeps it when it is scrolled away.
   @override
@@ -153,6 +154,8 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
     ) = read;
     final ground = selected
         ? context.fold.row(bot == null ? BotPaint.channel : paintOf(bot.look)).selected
+        : _over
+        ? color.hover
         : color.sheet;
     const corner = Radius.circular(Sizes.sheetRadius);
     final radius = BorderRadius.vertical(
@@ -164,7 +167,7 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
     final row = Press(
       focusNode: _node,
       selected: selected ? true : null,
-      hoverColor: selected ? null : color.hover,
+      onGround: (over) => setState(() => _over = over),
       radius: radius,
       onPress: () => _list.open(channel.channelId),
       child: RowFrame(
@@ -208,7 +211,7 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
         endColor: selected ? color.faintSelected : color.faint,
       ),
     );
-    if (selected) {
+    if (selected || _over) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: ground,
