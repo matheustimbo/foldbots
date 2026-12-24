@@ -1,16 +1,14 @@
-import 'dart:math';
-
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart' hide placeOf;
 
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/act_face.dart';
 import '../../ui/aloud.dart';
 import '../../ui/asking.dart';
 import '../../ui/card.dart';
 import '../../ui/press.dart';
-import '../../ui/still.dart';
 import '../../words/words.dart';
 
 /// The removal of a device, which cannot be taken back, so its button asks first ([Asking]). The page asks about one
@@ -147,7 +145,7 @@ class _RemoveButtonState extends State<RemoveButton> {
             enabled: false,
             label: aloud(t.devices.removing),
             excludeSemantics: true,
-            child: _Face(
+            child: ActFace(
               height: widget.height,
               color: widget.color ?? color.removeButton,
               child: Wrap(
@@ -182,8 +180,8 @@ class _RemoveButtonState extends State<RemoveButton> {
                       onAsk: _asked,
                       onConfirm: _confirmed,
                       label: aloud(says),
-                      radius: _Face.radius,
-                      child: _Face(
+                      radius: ActFace.radius,
+                      child: ActFace(
                         height: widget.height,
                         color: asks ? null : widget.color ?? color.removeButton,
                         ring: asks ? color.stoppedTalk : null,
@@ -197,8 +195,8 @@ class _RemoveButtonState extends State<RemoveButton> {
                     if (asks)
                       Press(
                         onPress: _asking.cancel,
-                        radius: _Face.radius,
-                        child: _Face(
+                        radius: ActFace.radius,
+                        child: ActFace(
                           height: widget.height,
                           child: Text(
                             t.devices.cancel,
@@ -217,49 +215,4 @@ class _RemoveButtonState extends State<RemoveButton> {
       },
     );
   }
-}
-
-class _Face extends StatelessWidget {
-  const _Face({required this.height, required this.child, this.color, this.ring});
-  static const radius = BorderRadius.all(Radius.circular(12));
-  final double height;
-  final Color? color;
-  final Color? ring;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: color,
-      borderRadius: radius,
-      border: ring == null ? null : Border.all(color: ring!, width: 2),
-    ),
-    child: ConstrainedBox(
-      constraints: BoxConstraints(minHeight: height),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        child: Center(widthFactor: 1, heightFactor: 1, child: child),
-      ),
-    ),
-  );
-}
-
-/// What is left between what came on screen and the foot and the top of the list.
-const _room = 12.0;
-const _roomOver = 8.0;
-
-/// Scrolls the list until the whole of what is in [context] is in view, or its start when it is taller. At once, so that
-/// nothing moves under a finger.
-void reveal(BuildContext context) {
-  final list = Scrollable.maybeOf(context);
-  final (around, view) = (placeOf(context), placeOf(list?.context));
-  if (list == null || around == null || view == null) return;
-  final by = around.bottom > view.bottom
-      ? min(around.bottom - view.bottom + _room, around.top - view.top - _roomOver)
-      : around.top < view.top
-      ? around.top - view.top - _roomOver
-      : 0.0;
-  if (by == 0) return;
-  final at = list.position;
-  at.jumpTo((at.pixels + by).clamp(at.minScrollExtent, at.maxScrollExtent));
 }
