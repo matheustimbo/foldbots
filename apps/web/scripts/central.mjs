@@ -1019,8 +1019,11 @@ const flows = {
       if (!mayAsk.has(answer)) assert.equal(answer.status(), answer.url().endsWith("/session") ? 204 : 200, answer.url());
       assert.match(policy, /^default-src 'none'; script-src 'self'; style-src 'self';/);
       // The script of the theme has the same name in every build, so the browser asks for it again each time.
+      // So it does for a hash with no capital, which the service takes for a word (`cache` in crates/central/src/web.rs).
       const { pathname } = new URL(answer.url());
-      assert.match(cache, pathname.startsWith("/assets/") ? /immutable/ : pathname === "/theme.js" ? /^no-cache$/ : /^no-store$/, answer.url());
+      const hashed = /^\/assets\/.*-(?=[\w-]*[A-Z])[\w-]{8}\.\w+$/.test(pathname);
+      const kept = hashed ? "public, max-age=31536000, immutable" : pathname.startsWith("/assets/") || pathname === "/theme.js" ? "no-cache" : "no-store";
+      assert.equal(cache, kept, answer.url());
     }
     assert.equal(lets.length, 2, "one for each name of the service");
     for (const [cookie, said] of await Promise.all(lets)) {
