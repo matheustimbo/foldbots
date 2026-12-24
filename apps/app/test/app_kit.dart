@@ -14,7 +14,7 @@ import 'package:foldbots_client/testing.dart';
 export 'kit.dart';
 
 /// A device that keeps things in memory, and notes the themes it was told of.
-final class TestDevice implements ThisDevice {
+base class TestDevice implements ThisDevice {
   TestDevice([Map<String, String>? kept]) : kept = {...?kept};
   final Map<String, String> kept;
   final List<FoldTheme> shown = [];
@@ -31,7 +31,10 @@ final class TestDevice implements ThisDevice {
   @override
   void keep(String key, String value) => kept[key] = value;
   @override
-  void forget(String key) => kept.remove(key);
+  void forget(String key, {String? ifIs}) {
+    if (ifIs == null || kept[key] == ifIs) kept.remove(key);
+  }
+
   @override
   Future<void> written = Future.value();
   @override

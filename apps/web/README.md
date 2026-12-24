@@ -244,6 +244,16 @@ of all is made one question at a time. From the second on one page has every fie
 
 - **The draft and the request asked for are kept** in `localStorage` (`foldbots.newBot`), so a reload loses neither. A request whose
   answer was lost goes again with the same id, and the service makes one bot, not two. While it is on its way the page stays as it was asked for.
+- **A request with no answer goes only to a service that this device is still in.** One address can lead to two computers, one after the
+  other, as the end of a tunnel does. A device that is refused lets go of the bot or the channel it asked for, with a link or
+  without, before it uses the link. The draft is still there when the link lets the device in, because it goes only by a press.
+- **What was asked of one computer is never sent to another at the same address.** Each service has its own id for this browser, which is kept
+  beside the request: the id of the service whose space was on the screen. When the space comes from a service with another id, as in a tab
+  left open while a second one paired, all that has no answer ends before anything goes: a text comes back to the owner as not sent, and the draft stays. A request that an older version of the app
+  kept has no id: it is of the first service that takes it, and gets the id of that one before it goes.
+- **The tabs of one browser share what is kept** (`kept.ts`). A tab erases only what it wrote itself or loaded with, and opening the page
+  writes nothing. A bot or a channel that another tab asked for and has no answer yet is never written over. Of two drafts, the last one
+  typed is kept. So of two requests in two tabs only the first is kept, and while it waits the other tab's draft is in its memory alone.
 - **Nothing is made up about folders.** The list is the service's, a page at a time, and a folder says why it cannot be used. The name of a new
   folder is a guess until the service answers with the one it made.
 - **What the service does not offer** shows as locked, with why. Without the ability to use a folder that exists, only a new one is offered.

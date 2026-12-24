@@ -1,5 +1,5 @@
 // The rules of the page that makes a bot, and of the folder it works in.
-import { FolderPath, SpaceId, type Bot, type FolderEntry } from "@foldbots/client-contract";
+import { ClientId, FolderPath, SpaceId, type Bot, type FolderEntry } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
 import { FIRST_LOOK, canMakeBots, decodeKept, drawnLook, emptyFields, encodeKept, expectedFolderName, freshFolderName, fullOf, goOn, makeCommand, newDraft, pageFor, reopen, sameName, spokenInDraft, stepsLeft, takenBy, wrongWith, type BotDraft } from "./bots.ts";
 import { nameFolder, placeOf, readWritten } from "./folders.ts";
@@ -137,7 +137,8 @@ describe("the folder made for a bot", () => {
 describe("what stays in the browser", () => {
   it("comes back as it was, with the text of a bot that was asked for", () => {
     const draft: BotDraft = { ...goOn(guided), name: "Nuno", folder: { kind: "use", path: FolderPath("Projetos/a"), git: true } };
-    expect(decodeKept(encodeKept({ draft, asked: { text: "{}" } }))).toEqual({ draft, asked: { text: "{}" } });
+    expect(decodeKept(encodeKept({ draft, asked: { text: "{}", clientId: ClientId("me") } }))).toEqual({ draft, asked: { text: "{}", clientId: "me" } });
+    expect(decodeKept(JSON.stringify({ version: 1, draft, asked: { text: "{}" } })), "an older version did not say whom it asked").toEqual({ draft, asked: { text: "{}" } });
     expect(encodeKept({ draft: null, asked: null })).toBeNull();
   });
   it.each([null, "", "nope", "{}", '{"version":2,"draft":{}}', '{"version":1,"draft":{"name":3}}'])("reads nothing in %j", (text) => expect(decodeKept(text)).toEqual({ draft: null, asked: null }));

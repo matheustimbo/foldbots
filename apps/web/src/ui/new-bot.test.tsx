@@ -322,7 +322,7 @@ describe("the next bot", () => {
     await user.click(button(/^Para publicar/));
     expect(screen.getByRole("radio", { name: /^Envia o que é dele/ })).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("radio", { name: /^Pergunta sempre/ }));
-    await sees("Mais forte, age direto, pergunta sempre");
+    await sees("Opus 5.6, age direto, pergunta sempre");
   });
 
   it("offers every way of working when the service does", async () => {

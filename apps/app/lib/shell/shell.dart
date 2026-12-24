@@ -13,6 +13,8 @@ import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
 import '../ui/menu.dart';
+import '../ui/page_frame.dart';
+import '../ui/peek.dart';
 import '../words/words.dart';
 import 'above_keyboard.dart';
 import 'empty_side.dart';
@@ -20,6 +22,7 @@ import 'layout.dart';
 import 'notices.dart';
 import 'over_pages.dart';
 import 'places.dart';
+import 'swipe_back.dart';
 
 enum _Part { list, page, panel }
 
@@ -33,7 +36,7 @@ class Shell extends StatefulWidget {
   State<Shell> createState() => _ShellState();
 }
 
-class _ShellState extends State<Shell> with WidgetsBindingObserver {
+class _ShellState extends State<Shell> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   late final AppRouter _router = RouterScope.of(context);
   final _placeHere = FocusNode(debugLabel: 'the open place');
 
@@ -41,6 +44,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   /// On a phone, the page is in its place and hides the list.
   final _covered = ValueNotifier(false);
+
+  /// Null: no page goes back under a finger here.
+  late final _swipe = SwipeBack.isHere
+      ? SwipeBack(this, mayBegin: _mayDrag, onBegin: _drags, onBack: _dragged, onStays: _stays)
+      : null;
+  late final _scrolled = PagePlaces();
+  final _pages = GlobalKey(debugLabel: 'the page, over the one it goes back to');
+
+  /// While a finger drags a page back, where that leads.
+  final _below = ValueNotifier<AppRoute?>(null);
+  AppRoute? _dragsFrom;
 
   @override
   void initState() {
@@ -59,13 +73,70 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     _router.hasOpen.removeListener(_tellSystem);
     _placeHere.dispose();
     _covered.dispose();
+    _below.dispose();
+    _swipe?.dispose();
     super.dispose();
   }
 
   void _moved() {
     _covered.value = false;
+    if (_swipe != null) _endDrag();
     _tellSystem();
     setState(() {});
+  }
+
+  /// The page goes back by nothing else than its arrow.
+  VoidCallback? get _arrow {
+    Element? page;
+    _pages.currentContext?.visitChildElements((last) => page = last);
+    return page == null ? null : BackArrow.under(page!);
+  }
+
+  AppRoute _allowed(AppRoute route) => allowed(ClientScope.of(context).state, route);
+
+  bool _mayDrag() => !context.shellWidth.beside && _covered.value && !_router.hasOpen.value && _arrow != null;
+
+  bool _drags() {
+    final from = _allowed(_router.value);
+    final to = _allowed(_router.above);
+    if (!_mayDrag() || to == from) return false;
+    _dragsFrom = from;
+    _below.value = to;
+    if (pageOf(to) == null) _covered.value = false;
+    return true;
+  }
+
+  bool _dragged() {
+    final to = _below.value;
+    _arrow?.call();
+    // The router told of it, and the drag ended there.
+    if (_below.value != null) return false;
+    // The page that was below is in its place already.
+    if (_allowed(_router.value) == to && pageOf(to!) != null) _covered.value = true;
+    return true;
+  }
+
+  void _stays() {
+    _below.value = null;
+    _covered.value = true;
+  }
+
+  void _endDrag() {
+    _below.value = null;
+    _swipe!.reset();
+    final kept = <AppRoute>{};
+    for (var route = _router.value; kept.add(route); route = route.parent) {}
+    _scrolled.keepOnly(kept);
+  }
+
+  /// The page that a finger drags is not on screen any more, or the list is beside it now.
+  void _checkDrag(AppRoute route, ShellWidth width) {
+    if (_below.value == null || (route == _dragsFrom && !width.beside)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _below.value == null) return;
+      _swipe!.reset();
+      _stays();
+    });
   }
 
   /// Android asks before it shows the app going away under the finger.
@@ -106,6 +177,36 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     return KeyEventResult.handled;
   }
 
+  Widget _draggable(BuildContext context, Widget child) =>
+      _swipe?.around(reduced: Motion.isReduced(context), child: child) ?? child;
+
+  Widget _layer(Widget child, {required bool isBelow}) => _swipe?.layer(isBelow: isBelow, child: child) ?? child;
+
+  /// [page] in its place. One that is only seen below another takes no focus from it, and does nothing yet.
+  Widget _page(AppRoute route, Widget page, {required bool slides, bool isBelow = false}) => _SlidesIn(
+    key: ValueKey(route),
+    slides: slides,
+    onThere: () {
+      if (!isBelow) _covered.value = true;
+    },
+    child: _layer(
+      isBelow: isBelow,
+      Builder(
+        builder: (context) => ColoredBox(
+          color: context.talk.background,
+          child: AboveKeyboard(
+            child: _swipe == null
+                ? page
+                : ExcludeFocus(
+                    excluding: isBelow,
+                    child: Peek(isPeeked: isBelow, child: _scrolled.at(route, page)),
+                  ),
+          ),
+        ),
+      ),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => OverPages(
     child: Focus(
@@ -121,59 +222,73 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final page = pageOf(route);
     final inSettings = route.isSettings;
     final talk = width == ShellWidth.three && route is TalkRoute ? route : null;
+    if (_swipe != null) _checkDrag(route, width);
     final aloud = !inSettings && (width.beside || page == null || route is TalkRoute);
     return Stack(
       fit: StackFit.expand,
       children: [
         MenuLayer(
           beside: width.beside,
-          child: CustomMultiChildLayout(
-            delegate: _ShellLayout(width, hasPanel: talk != null),
-            children: [
-              LayoutId(
-                id: _Part.list,
-                child: ValueListenableBuilder(
-                  valueListenable: _covered,
-                  child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere, router: _router),
-                  builder: (context, covered, child) {
-                    final hidden = covered && !width.beside && page != null;
-                    // It keeps its place and what is open in it, and costs nothing while it is hidden.
-                    return Offstage(
-                      offstage: hidden,
-                      child: TickerMode(
-                        enabled: !hidden,
-                        child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              if (width.beside || page != null)
+          child: _draggable(
+            context,
+            CustomMultiChildLayout(
+              delegate: _ShellLayout(width, hasPanel: talk != null),
+              children: [
                 LayoutId(
-                  id: _Part.page,
-                  child: FocusTraversalGroup(
-                    child: page == null
-                        ? inSettings
-                              ? SideGround(
-                                  child: Text(
-                                    t.settings.choose,
-                                    style: TextStyles.emptySide.copyWith(color: context.fold.color.hint),
-                                  ),
-                                )
-                              : const EmptySide()
-                        : _SlidesIn(
-                            key: ValueKey(route),
-                            slides: !width.beside,
-                            onThere: () => _covered.value = true,
-                            child: ColoredBox(
-                              color: context.talk.background,
-                              child: AboveKeyboard(child: page),
-                            ),
+                  id: _Part.list,
+                  child: _layer(
+                    isBelow: true,
+                    ValueListenableBuilder(
+                      valueListenable: _covered,
+                      child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere, router: _router),
+                      builder: (context, covered, child) {
+                        final hidden = covered && !width.beside && page != null;
+                        // It keeps its place and what is open in it, and costs nothing while it is hidden.
+                        return Offstage(
+                          offstage: hidden,
+                          child: TickerMode(
+                            enabled: !hidden,
+                            child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
                           ),
+                        );
+                      },
+                    ),
                   ),
                 ),
-              if (talk != null) LayoutId(id: _Part.panel, child: panelOf(talk.channelId)),
-            ],
+                if (width.beside || page != null)
+                  LayoutId(
+                    id: _Part.page,
+                    child: FocusTraversalGroup(
+                      child: page == null
+                          ? inSettings
+                                ? SideGround(
+                                    child: Text(
+                                      t.settings.choose,
+                                      style: TextStyles.emptySide.copyWith(color: context.fold.color.hint),
+                                    ),
+                                  )
+                                : const EmptySide()
+                          : _swipe == null
+                          ? _page(route, page, slides: !width.beside)
+                          : ValueListenableBuilder(
+                              valueListenable: _below,
+                              child: _page(route, page, slides: !width.beside),
+                              builder: (_, below, child) => Stack(
+                                key: _pages,
+                                fit: StackFit.expand,
+                                children: [
+                                  if (below != null && below != route)
+                                    if (pageOf(below) case final page?)
+                                      _page(below, page, slides: false, isBelow: true),
+                                  child!,
+                                ],
+                              ),
+                            ),
+                    ),
+                  ),
+                if (talk != null) LayoutId(id: _Part.panel, child: panelOf(talk.channelId)),
+              ],
+            ),
           ),
         ),
         Positioned(left: 0, top: 0, child: NoticesAloud(shown: aloud)),

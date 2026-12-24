@@ -65,7 +65,7 @@ void main() {
 
   Future<void> faster(WidgetTester tester) async {
     await tester.does(button(modelRow));
-    await tester.does(button(RegExp('^Mais rápido')));
+    await tester.does(button(RegExp(r'^Sonnet 5\.6')));
   }
 
   group('the page that edits a bot', () {
@@ -332,7 +332,7 @@ void main() {
     testWidgets('keeps the focus in the row whose choices the work of the bot took away', (tester) async {
       final (served, _) = await open(tester);
       await faster(tester);
-      final choice = button(RegExp('^Mais rápido'));
+      final choice = button(RegExp(r'^Sonnet 5\.6'));
       Focus.of(tester.element(find.descendant(of: choice, matching: find.byType(Text)).first)).requestFocus();
       await tester.pumpAndSettle();
       expect(isFocused(tester, choice), isTrue);
