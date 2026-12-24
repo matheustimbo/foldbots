@@ -1,8 +1,10 @@
 import 'package:app/app.dart';
 import 'package:app/platform/device.dart';
 import 'package:app/routes/history_memory.dart';
+import 'package:app/shell/shell.dart';
 import 'package:app/theme/theme.dart';
 import 'package:app/ui/card.dart';
+import 'package:app/ui/toast.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -248,6 +250,21 @@ void main() {
         expect(find.text('Nenhum aparelho por perto?'), findsOneWidget);
         expect(commandIsOpen(), isTrue, reason: '$why');
       }
+    });
+
+    testWidgets('nothing of the space from the very frame that a device is out', (tester) async {
+      final client = FakeClient(space([bot('Bento')]));
+      final history = await showApp(tester, client: client, at: '#/c/talk-Bento');
+      Toaster.of(tester.element(find.byType(Shell))).say('Bento foi pausado.');
+      await tester.pump();
+      expect(find.text('Bento foi pausado.'), findsOneWidget);
+      client.put(_at(_barred(EntryRefusalKnown.deviceRemoved)));
+      expect(history.hash, '#/');
+      await tester.pump();
+      expect(find.textContaining('Bento'), findsNothing);
+      // One that begins there has no address of the space either.
+      await tester.pumpWidget(const SizedBox());
+      expect((await showApp(tester, client: client, at: '#/c/talk-Bento')).hash, '#/');
     });
 
     testWidgets('only the command to the last device, which nobody can let in', (tester) async {

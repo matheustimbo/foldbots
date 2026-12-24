@@ -29,11 +29,24 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
   late final _router = AppRouter(widget.history);
   late final _themes = ThemeStore(widget.device);
   final _toaster = Toaster();
+  late final Cancel _stopListening;
+  bool _isOut = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _stopListening = widget.client.listen(_leaveWhenOut);
+    _leaveWhenOut();
+  }
+
+  /// A device that is out shows nothing of the space from that frame on: not in passing, nor in the address.
+  void _leaveWhenOut() {
+    final wasOut = _isOut;
+    _isOut = widget.client.state.entry is EntryBarred;
+    if (!_isOut || wasOut) return;
+    _toaster.hush();
+    _router.leaveAll();
   }
 
   /// A page gives the focus to its first sentence. In a browser that brings the focus into the app, and Flutter answers
@@ -48,6 +61,7 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _stopListening();
     _router.dispose();
     _themes.dispose();
     _toaster.dispose();

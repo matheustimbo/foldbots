@@ -2,7 +2,6 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../platform/device.dart';
-import '../../routes/router.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
@@ -25,11 +24,9 @@ class EntryScreen extends StatefulWidget {
 class _EntryScreenState extends State<EntryScreen> {
   late final _shown = ClientScope.of(context);
   late final _toaster = Toaster.of(context);
-  late final _router = RouterScope.of(context);
 
   /// What this device is called, from when it got in until the space is there to say so over.
   String? _called;
-  bool _isOut = false;
 
   @override
   void initState() {
@@ -55,13 +52,6 @@ class _EntryScreenState extends State<EntryScreen> {
       _called = null;
       _toaster.say(t.entry.paired(isolate(displayName(called))));
     }
-    final isOut = entry is EntryBarred;
-    if (isOut && !_isOut) {
-      // A device that is out shows nothing of the space: not in passing, nor in the address.
-      _toaster.hush();
-      _router.leaveAll();
-    }
-    _isOut = isOut;
   }
 
   @override
