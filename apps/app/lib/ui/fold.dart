@@ -16,6 +16,7 @@ class Fold extends StatefulWidget {
     this.says,
     this.locked = false,
     this.quiet = false,
+    this.dim = false,
     this.focusNode,
     this.child,
     super.key,
@@ -32,6 +33,9 @@ class Fold extends StatefulWidget {
 
   /// What it is about is done, or cannot be done: its name is faint.
   final bool quiet;
+
+  /// It says why it does nothing: its name is faint, and it has no ground under the pointer.
+  final bool dim;
   final bool open;
   final VoidCallback onToggle;
   final FocusNode? focusNode;
@@ -116,6 +120,8 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
           onPress: widget.onToggle,
           expanded: widget.open,
           focusNode: _row,
+          dim: widget.dim,
+          lights: !widget.dim,
           faceWidth: inCard ? 50 : 57,
           padding: inCard ? const EdgeInsets.fromLTRB(18, 7, 14, 7) : const EdgeInsets.fromLTRB(10, 7, 12, 7),
           lineStart: inCard ? 68 : Sizes.rowTextStart,
@@ -133,7 +139,7 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
                   )
                 : arrow,
           ),
-          child: RowWords(name: widget.name, says: widget.says, quiet: widget.quiet),
+          child: RowWords(name: widget.name, says: widget.says, quiet: widget.quiet || widget.dim),
         ),
         if (widget.child case final child? when widget.open)
           Padding(

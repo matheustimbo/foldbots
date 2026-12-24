@@ -480,6 +480,20 @@ class QuestionFields extends StatelessWidget {
       if (options.isNotEmpty) multiple ? t.request.many : t.request.one,
       if (!required_) t.request.optional,
     ];
+    final rows = [
+      for (final (at, QuestionOption(:label, :description)) in options.indexed)
+        _Option(
+          key: ValueKey(label),
+          value: label,
+          description: inFull(description),
+          isRecommended: label == recommended,
+          isOn: filled.chosen.contains(label),
+          isOneOfMany: multiple,
+          lock: lock,
+          focusNode: at == 0 ? first : null,
+          onToggle: () => _toggle(label),
+        ),
+    ];
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -504,17 +518,17 @@ class QuestionFields extends StatelessWidget {
               ),
             ),
             if (hints.isNotEmpty) ExcludeSemantics(child: Text(hints.join('. '), style: small)),
-            for (final (at, QuestionOption(:label, :description)) in options.indexed)
-              _Option(
-                key: ValueKey(label),
-                label: inFull(label),
-                description: inFull(description),
-                isRecommended: label == recommended,
-                isOn: filled.chosen.contains(label),
-                isOneOfMany: multiple,
-                lock: lock,
-                focusNode: at == 0 ? first : null,
-                onPress: () => _toggle(label),
+            if (multiple)
+              ...rows
+            else if (rows.isNotEmpty)
+              // The question's own name is around it.
+              Radios<String>(
+                label: '',
+                value: filled.chosen.firstOrNull,
+                onPick: (label) {
+                  if (lock.takes()) _toggle(label);
+                },
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: rows),
               ),
             if (!multiple && !required_ && filled.chosen.isNotEmpty)
               Align(
@@ -555,91 +569,100 @@ class QuestionFields extends StatelessWidget {
   }
 }
 
-/// An option of a question, with its box or its circle.
+/// An option of a question, with its box, or with its circle in the [Radios] of its question.
 class _Option extends StatelessWidget {
   const _Option({
-    required this.label,
+    required this.value,
     required this.description,
     required this.isRecommended,
     required this.isOn,
     required this.isOneOfMany,
     required this.lock,
-    required this.onPress,
+    required this.onToggle,
     this.focusNode,
     super.key,
   });
-  final String label;
+
+  /// Its label as the bot wrote it, by which it is chosen.
+  final String value;
   final String description;
   final bool isRecommended;
   final bool isOn;
   final bool isOneOfMany;
   final LetterLock lock;
-  final VoidCallback onPress;
-  final FocusNode? focusNode;
 
-  void _press() {
-    // A press on the circle that is on leaves it on.
-    if (isOneOfMany || !isOn) onPress();
-  }
+  /// Of a box. A circle is chosen by its [Radios].
+  final VoidCallback onToggle;
+  final FocusNode? focusNode;
 
   @override
   Widget build(BuildContext context) {
+    final spoken = [
+      inFull(value),
+      if (isRecommended) t.request.recommended,
+      if (description.isNotEmpty) description,
+    ].join(', ');
+    return LockGate(
+      lock: lock,
+      child: isOneOfMany
+          ? CheckPress(
+              checked: isOn,
+              label: spoken,
+              onBegan: lock.began,
+              focusNode: focusNode,
+              radius: AnswerFace.radius,
+              onToggle: (_) {
+                if (lock.takes()) onToggle();
+              },
+              child: _face(context),
+            )
+          : RadioPress<String>(
+              value: value,
+              label: spoken,
+              onBegan: lock.began,
+              focusNode: focusNode,
+              radius: AnswerFace.radius,
+              builder: (context, {required chosen}) => _face(context),
+            ),
+    );
+  }
+
+  Widget _face(BuildContext context) {
     final talk = context.talk;
     final quiet = TextStyles.note.copyWith(color: isOn ? talk.answerText : talk.support);
-    return Semantics(
-      container: true,
-      excludeSemantics: true,
-      checked: isOn,
-      inMutuallyExclusiveGroup: !isOneOfMany,
-      label: [label, if (isRecommended) t.request.recommended, if (description.isNotEmpty) description].join(', '),
-      onTap: () {
-        if (lock.isLocked) return lock.onRefused();
-        _press();
-      },
-      child: LockGate(
-        lock: lock,
-        child: LetterPress(
-          lock: lock,
-          onPress: _press,
-          kind: isOneOfMany ? PressKind.button : PressKind.radio,
-          focusNode: focusNode,
-          radius: AnswerFace.radius,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: isOn ? talk.answer : talk.background,
-              borderRadius: AnswerFace.radius,
-              border: Border.all(color: isOn ? talk.strong : talk.border, width: isOn ? 2 : Sizes.border),
-            ),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: Sizes.answer),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                child: Row(
-                  spacing: 12,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isOn ? talk.answer : talk.background,
+        borderRadius: AnswerFace.radius,
+        border: Border.all(color: isOn ? talk.strong : talk.border, width: isOn ? 2 : Sizes.border),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Sizes.answer),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          child: Row(
+            spacing: 12,
+            children: [
+              CustomPaint(
+                size: const Size.square(20),
+                painter: _MarkPainter(
+                  isOn: isOn,
+                  isBox: isOneOfMany,
+                  color: isOn ? talk.strong : talk.support,
+                  ink: talk.strongText,
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    CustomPaint(
-                      size: const Size.square(20),
-                      painter: _MarkPainter(
-                        isOn: isOn,
-                        isBox: isOneOfMany,
-                        color: isOn ? talk.strong : talk.support,
-                        ink: talk.strongText,
-                      ),
-                    ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Said(label, style: TextStyles.body.copyWith(color: isOn ? talk.answerText : null)),
-                          if (isRecommended) Text(t.request.recommended, style: quiet),
-                          if (description.isNotEmpty) Said(description, style: quiet),
-                        ],
-                      ),
-                    ),
+                    Said(inFull(value), style: TextStyles.body.copyWith(color: isOn ? talk.answerText : null)),
+                    if (isRecommended) Text(t.request.recommended, style: quiet),
+                    if (description.isNotEmpty) Said(description, style: quiet),
                   ],
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ),

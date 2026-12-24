@@ -45,6 +45,59 @@ void main() {
     expect(find.text(t.newBot.counted(5, 5)), findsOneWidget);
   });
 
+  testWidgets('a full field refuses what is written into it, and keeps what was there', (tester) async {
+    await showWidget(
+      tester,
+      _Page((value, onChanged) => LineField(label: 'Nome', value: value, max: 5, onChanged: onChanged, onEnter: () {})),
+    );
+    await tester.enterText(find.byType(EditableText), 'aabcd');
+    await tester.pump();
+    Future<TextEditingValue> write(String text, int cursor) async {
+      tester.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: cursor),
+        ),
+      );
+      await tester.pump();
+      return tester.widget<EditableText>(find.byType(EditableText)).controller.value;
+    }
+
+    expect(
+      await write('xaabcd', 1),
+      const TextEditingValue(text: 'aabcd', selection: TextSelection.collapsed(offset: 0)),
+    );
+    // The same letter as its neighbour.
+    expect(
+      await write('aaabcd', 1),
+      const TextEditingValue(text: 'aabcd', selection: TextSelection.collapsed(offset: 0)),
+    );
+    // Over "bc" there is room for two of what is pasted.
+    expect(
+      await write('aaxyzd', 5),
+      const TextEditingValue(text: 'aaxyd', selection: TextSelection.collapsed(offset: 4)),
+    );
+    // What is taken away goes.
+    expect(await write('aad', 2), const TextEditingValue(text: 'aad', selection: TextSelection.collapsed(offset: 2)));
+  });
+
+  testWidgets('a screen reader hears the hint of a field', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await showWidget(
+      tester,
+      LineField(
+        aloud: 'Função',
+        hint: 'Uma palavra',
+        placeholder: 'jardim',
+        value: '',
+        onChanged: (_) {},
+        onEnter: () {},
+      ),
+    );
+    expect(tester.getSemantics(find.byType(EditableText)).hint, 'Uma palavra');
+    semantics.dispose();
+  });
+
   testWidgets('a screen reader hears its name, what is wrong, and what is written', (tester) async {
     final semantics = tester.ensureSemantics();
     await showWidget(
@@ -152,5 +205,54 @@ void main() {
     await showWidget(tester, LineField(label: 'Nome', value: '', focusNode: focus, onChanged: (_) {}, onEnter: () {}));
     final rebuilt = await rebuiltBy(tester, focus.requestFocus);
     expect(rebuilt.map((element) => element.widget.runtimeType), isNot(contains(LineField)));
+  });
+
+  testWidgets('what the page wrote of a field is said with it, until something is wrong', (tester) async {
+    final semantics = tester.ensureSemantics();
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    final wrongs = ValueNotifier<String?>(null);
+    addTearDown(wrongs.dispose);
+    await showWidget(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: wrongs,
+        builder: (context, wrong, _) => LineField(
+          aloud: 'Nome',
+          described: 'Como ele aparece',
+          wrong: wrong,
+          focusNode: focus,
+          value: '',
+          onChanged: (_) {},
+          onEnter: () {},
+        ),
+      ),
+    );
+    Future<String> hint(String? wrong) async {
+      wrongs.value = wrong;
+      focus.requestFocus();
+      await tester.pump();
+      return tester.getSemantics(find.byType(EditableText)).hint;
+    }
+
+    expect(await hint(null), 'Como ele aparece');
+    expect(find.text('Como ele aparece'), findsNothing);
+    final field = tester.state(find.byType(EditableText));
+    expect(await hint('Falta o nome'), 'Falta o nome');
+    expect(await hint(null), 'Como ele aparece');
+    expect(tester.state(find.byType(EditableText)), same(field));
+    semantics.dispose();
+  });
+
+  testWidgets('a path is not corrected, and other words are', (tester) async {
+    for (final corrects in [true, false]) {
+      await showWidget(
+        tester,
+        LineField(aloud: 'Pasta', corrects: corrects, value: '', onChanged: (_) {}, onEnter: () {}),
+      );
+      final input = tester.widget<EditableText>(find.byType(EditableText));
+      expect(input.autocorrect, corrects);
+      expect(input.enableSuggestions, corrects);
+    }
   });
 }

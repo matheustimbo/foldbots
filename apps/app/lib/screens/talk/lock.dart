@@ -24,6 +24,13 @@ final class LetterLock extends ChangeNotifier {
   /// The client's clock, to say to it when a press was made.
   int Function()? clock;
 
+  static final _arrows = {
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+  };
+
   /// Of the letters all together: its key is on no control.
   final _still = Stillness();
   Map<String, Rect> _letters = const {};
@@ -71,6 +78,8 @@ final class LetterLock extends ChangeNotifier {
   KeyEventResult _keyDown(KeyEvent event) {
     if (event is KeyDownEvent) {
       _pressed = event.timeStamp;
+      // An arrow chooses one of several with no press on it.
+      if (_arrows.contains(event.logicalKey)) _still.began(event.timeStamp);
       _forgetSoon();
     }
     return KeyEventResult.ignored;
@@ -165,7 +174,6 @@ class LetterPress extends StatelessWidget {
     this.label,
     this.expanded,
     this.focusNode,
-    this.kind = PressKind.button,
     this.radius = BorderRadius.zero,
     super.key,
   });
@@ -175,12 +183,10 @@ class LetterPress extends StatelessWidget {
   final String? label;
   final bool? expanded;
   final FocusNode? focusNode;
-  final PressKind kind;
   final BorderRadius radius;
 
   @override
   Widget build(BuildContext context) => Press(
-    kind: kind,
     label: label,
     expanded: expanded,
     focusNode: focusNode,

@@ -39,6 +39,21 @@ void main() {
     semantics.dispose();
   });
 
+  testWidgets('one that does not fade keeps its colour while it is at work', (tester) async {
+    Future<Color?> letters({required bool busy, bool fades = true}) async {
+      await showWidget(tester, MainButton('Criar', busy: busy, fades: fades, onPress: () {}));
+      final color = DefaultTextStyle.of(tester.element(find.text('Criar'))).style
+          .merge(tester.widget<Text>(find.text('Criar')).style)
+          .color;
+      await tester.pumpWidget(const SizedBox());
+      return color;
+    }
+
+    final strong = await letters(busy: false);
+    expect(await letters(busy: true, fades: false), strong);
+    expect(await letters(busy: true), isNot(strong));
+  });
+
   testWidgets('both have room for a finger, and their letters, twice as large, fit', (tester) async {
     await showWidget(
       tester,

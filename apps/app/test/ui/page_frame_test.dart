@@ -15,16 +15,17 @@ void main() {
 
   final client = FakeClient(space([bot('Nina')]).copyWith(status: ConnectionStatus.live));
 
-  Widget page({bool stays = false, FocusNode? scrollFocus, Widget? aside, Widget? child}) => PageFrame(
-    title: 'Novo bot',
-    back: 'Voltar',
-    onBack: () {},
-    aside: aside,
-    scrollFocus: scrollFocus,
-    top: const SizedBox(key: ValueKey('top'), height: 120, child: Text('o bot')),
-    topStays: stays,
-    child: child ?? const SizedBox(key: ValueKey('child'), height: 2000),
-  );
+  Widget page({double topHeight = 120, bool stays = false, FocusNode? scrollFocus, Widget? aside, Widget? child}) =>
+      PageFrame(
+        title: 'Novo bot',
+        back: 'Voltar',
+        onBack: () {},
+        aside: aside,
+        scrollFocus: scrollFocus,
+        top: SizedBox(key: const ValueKey('top'), height: topHeight, child: const Text('o bot')),
+        topStays: stays,
+        child: child ?? const SizedBox(key: ValueKey('child'), height: 2000),
+      );
 
   Rect at(WidgetTester tester, String key) => tester.getRect(find.byKey(ValueKey(key)));
 
@@ -55,7 +56,7 @@ void main() {
   });
 
   testWidgets('what was written stays as the page goes from one column to two', (tester) async {
-    final written = _Written();
+    const written = _Written();
     await showWidget(tester, page(child: written), client: client);
     await tester.enterText(find.byType(EditableText), 'Íris');
     resize(tester, const Size(1000, 700));
@@ -96,9 +97,59 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.getSize(find.byType(MainButton)).width, lessThanOrEqualTo(phone.width * 0.6));
   });
+
+  testWidgets('beside the rest, the end of what is taller than the page comes into view', (tester) async {
+    for (final rest in [100.0, 2000.0]) {
+      final child = SizedBox(key: const ValueKey('child'), height: rest);
+      await showWidget(
+        tester,
+        page(topHeight: 600, child: child),
+        size: const Size(900, 390),
+        client: client,
+      );
+      await tester.pump();
+      tester.state<ScrollableState>(find.byType(Scrollable)).position.jumpTo(100);
+      await tester.pump();
+      final pinned = at(tester, 'top').top;
+      final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
+      position.jumpTo(position.maxScrollExtent);
+      await tester.pump();
+      expect(at(tester, 'top').bottom, lessThanOrEqualTo(390), reason: 'beside $rest');
+      expect(at(tester, 'top').top, lessThan(pinned));
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('what was written stays as the page gets what it is about, and loses it', (tester) async {
+    final top = ValueNotifier(false);
+    addTearDown(top.dispose);
+    await showWidget(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: top,
+        builder: (context, has, _) => PageFrame(
+          title: 'Novo bot',
+          back: 'Voltar',
+          onBack: () {},
+          top: has ? const Text('o bot') : null,
+          child: const _Written(),
+        ),
+      ),
+      client: client,
+    );
+    await tester.enterText(find.byType(EditableText), 'Íris');
+    for (final has in [true, false]) {
+      top.value = has;
+      await tester.pump();
+      expect(find.text('o bot'), has ? findsOneWidget : findsNothing);
+      expect(find.text('Íris'), findsOneWidget, reason: 'has: $has');
+    }
+  });
 }
 
 class _Written extends StatefulWidget {
+  const _Written();
+
   @override
   State<_Written> createState() => _WrittenState();
 }

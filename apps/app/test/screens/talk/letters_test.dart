@@ -115,6 +115,23 @@ void main() {
       expect(isChecked(tester, 'bug'), isTrue);
     });
 
+    testWidgets('take one choice of several with the arrows, once they stand still', (tester) async {
+      await showApp(
+        tester,
+        client: bento(requests: [labels()]),
+        at: '#/c/c1',
+        size: const Size(1000, 1400),
+      );
+      await focusOn(tester, 'Sim');
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      expect(isChecked(tester, 'Não'), isFalse);
+      await steady(tester);
+      await focusOn(tester, 'Sim');
+      await key(tester, LogicalKeyboardKey.arrowDown);
+      expect(isChecked(tester, 'Não'), isTrue);
+      expect(isChecked(tester, 'Sim'), isFalse);
+    });
+
     testWidgets('include what takes a choice back', (tester) async {
       await showApp(
         tester,
