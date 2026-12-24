@@ -1306,25 +1306,18 @@ fn known_of_updates(sequence: &str) -> Known {
             ("state-2/reply/computer", Value::Null),
         ]);
     }
-    if sequence == "update_goes_back" {
-        // The contract says of `look` that it is one since the service started. This one started again.
-        differs.push(("state-2/reply/update/look", Value::Null));
-    }
-    let (lost, holds): (&[&str], _) = match sequence {
+    let lost: &[&str] = match sequence {
         // How the tablet came to the offer it starts, and that it leaves it before it left.
-        "update_goes_back" => (
-            &["updateChanged"; 3],
-            vec![(16, "/update/look", Value::Null)],
-        ),
+        "update_goes_back" => &["updateChanged"; 3],
         // Each device leaves its update before it left.
-        "update_two_devices" => (&["updateChanged"; 2], vec![]),
-        _ => (&[], vec![]),
+        "update_two_devices" => &["updateChanged"; 2],
+        _ => &[],
     };
     Known {
         differs,
         lost,
         ends: vec![],
-        holds,
+        holds: vec![],
     }
 }
 
