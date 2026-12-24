@@ -7,7 +7,7 @@
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -38,12 +38,8 @@ const session = () =>
     }
   });
 
-/** The two files of docs/update-files.md. No service writes the first one yet, so the owner's part does. */
+/** What the updater says, as docs/update-files.md has it. */
 const state = () => Object.fromEntries(readFileSync(join(test, "update/state"), "utf8").trim().split("\n").map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-const ask = (number, word, offer) => {
-  writeFileSync(join(test, "update/asked.new"), `format=1\nnumber=${number}\nword=${word}\n${offer ? `offer=${offer}\n` : ""}`, { mode: 0o600 });
-  renameSync(join(test, "update/asked.new"), join(test, "update/asked"));
-};
 
 const until = async (what, read, limit = WITHIN) => {
   const deadline = Date.now() + limit;
@@ -100,7 +96,10 @@ const device = async (viewport) => {
   context.setDefaultTimeout(WITHIN);
   await context.addInitScript(() => {
     window.states = [];
+    window.steps = [];
     new MutationObserver(() => {
+      const step = [...document.querySelectorAll(".card")].map((card) => card.textContent.match(/Passo \d de 3/)?.[0]).find(Boolean);
+      if (step && step !== window.steps.at(-1)) window.steps.push(step);
       const now = document.querySelector(".conversation-header .situation")?.textContent;
       if (now && now !== window.last) window.states.push((window.last = now));
     }).observe(document, { subtree: true, childList: true, characterData: true });
@@ -231,29 +230,58 @@ try {
   const answers = async (at, word) => (await messages(at)).filter(({ text, cut }) => cut === null && text.includes(word));
   const isNew = async (at) => (await at.locator('meta[name="rehearsal"]').count()) === 1;
   assert.ok(!(await isNew(page)), "the page is the new one before the update");
-  // First as the app will ask for it: by the file, with the bot in the middle of an answer.
+  // First by the button, on one device, with the bot in the middle of an answer to the other.
   const BUILD = 1_800_000;
-  ask(1, "look");
-  const { offer, change1, more_changes: more } = await until("the offer", () => state().order === "1" && state().phase === "idle" && state());
+  const conversation = page.url();
+  const card = (head) => page.locator(".card").filter({ hasText: new RegExp(`^${head}`) });
+  await page.goto(`${new URL(conversation).origin}/#/ajustes/atualizacao`);
+  await card("Versão nova").getByText("A sentence of the rehearsal.").waitFor();
+  const { offer, change1, more_changes: more } = state();
   assert.deepEqual([change1, more], ["A sentence of the rehearsal.", "0"], "what the offer says that changed");
+  tell(`     the page offers the new version: "${inLine(await card("Versão nova").innerText())}"`);
+  await page.screenshot({ path: join(lab, "offer.png") });
   const updating = Date.now();
-  ask(2, "start", offer);
-  await until("the build", () => state().phase === "building", BUILD);
-  await say(page, "Tell me a story with no end.");
-  await until("the endless story begins", async () => (await messages(page)).some(({ text }) => text.includes("Part 4 of 5000")));
-  await until("the change", () => state().phase === "changing", BUILD);
+  const yes = page.getByRole("button", { name: "Atualizar", exact: true });
+  const sure = page.getByRole("button", { name: "Confirmar: atualizar", exact: true });
+  await yes.click();
+  await sure.waitFor();
+  // The second press counts once the question stood still on screen for long enough, and a loaded machine takes its
+  // time to see that. As `when` in central.mjs: press until the page has begun, and ask again if the question went.
+  await until("the second press on the button", async () => {
+    await wait(1100);
+    if ((await card("Atualizando").count()) > 0) return true;
+    for (const button of [sure, yes]) {
+      if (!(await button.isVisible())) continue;
+      await button.click({ timeout: WITHIN / 2 }).catch(() => {});
+      break;
+    }
+    return false;
+  }, 2 * WITHIN);
+  // An update that failed says so at once: the wait for a step that never comes would be half an hour.
+  const step = async (nth) => {
+    const failed = card("Não atualizou");
+    await card("Atualizando").filter({ hasText: `Passo ${nth} de 3` }).or(failed).first().waitFor({ timeout: BUILD });
+    assert.ok(!(await failed.isVisible()), `the update failed before its step ${nth}`);
+  };
+  await step(2);
+  await say(phone, "Tell me a story with no end.");
+  await until("the endless story begins", async () => (await messages(phone)).some(({ text }) => text.includes("Part 4 of 5000")));
+  await step(3);
   const away = Date.now();
+  assert.deepEqual(await page.evaluate(() => window.steps), ["Passo 1 de 3", "Passo 2 de 3", "Passo 3 de 3"]);
+  // Nobody loads a page: each does it itself.
+  for (const at of [page, phone]) await at.locator('meta[name="rehearsal"]').waitFor({ state: "attached", timeout: BUILD });
+  await card("Atualizado").getByText(/^O FoldBots está na versão de /).waitFor();
   const how = await until("the end of the update", () => state().phase === "idle" && state(), BUILD);
   assert.deepEqual([how.last_result, how.last_offer, how.last_run_order, how.running], ["updated", offer, "2", "2"]);
   assert.ok(!Object.values(how).some((value) => value.includes("/")), "the state holds a path");
-  tell(`10   updated by the file, in ${Math.round((Date.now() - updating) / 1000)} s, of which everything was stopped for ${Math.round((Date.now() - away) / 1000)} s`);
-  const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
-  assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
-  await page.reload();
-  assert.ok(await isNew(page), "the page is not the new version's");
+  tell(`10   updated by the button, in ${Math.round((Date.now() - updating) / 1000)} s, of which everything was stopped for ${Math.round((Date.now() - away) / 1000)} s: "${inLine(await card("Atualizado").innerText())}"`);
+  await page.goto(conversation);
   if (!(await page.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await page.locator(".row").first().click();
   await answer(page, "REHEARSAL-6");
   await answer(page, "REHEARSAL-9");
+  const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
+  assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
   await rests(page);
   tell("     the bot was cut in the middle of an answer, and went on with it by itself in the new version");
   await say(page, "Are you still there, after the update?");
@@ -278,8 +306,7 @@ try {
 
   const again3 = Date.now();
   await command("update", "--yes");
-  await again2.reload();
-  assert.ok(await isNew(again2), "the page is not the new version's after the update that was typed");
+  await again2.locator('meta[name="rehearsal"]').waitFor({ state: "attached" });
   if (!(await again2.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await again2.locator(".row").first().click();
   await answer(again2, "REHEARSAL-7");
   tell(`     the same version once more, typed, in ${Math.round((Date.now() - again3) / 1000)} s, with no new link`);
