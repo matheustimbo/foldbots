@@ -185,14 +185,33 @@ void main() {
     }
   });
 
-  test('has a folder on every platform, on a phone with no environment', () {
-    String? of(String system, [Map<String, String> env = const {}]) => folderOf(system, env: env, container: '/app');
-    expect(of('ios'), '/app/Library/Application Support/FoldBots');
-    expect(of('android'), '/app/files');
-    expect(of('macos', {'HOME': '/home'}), '/home/Library/Application Support/FoldBots');
-    expect(of('linux', {'HOME': '/home'}), '/home/.config/foldbots');
-    expect(of('linux', {'HOME': '/home', 'XDG_CONFIG_HOME': '/kept'}), '/kept/foldbots');
-    expect(of('windows', {'APPDATA': '/data'}), '/data/FoldBots');
-    expect(of('linux'), isNull);
+  group('the folder', () {
+    const home = {'HOME': '/home', 'APPDATA': '/data'};
+    String? of(String system, {Map<String, String> env = home, bool trial = false}) =>
+        folderOf(system, env: env, container: '/app', trial: trial);
+
+    test('of a release is on every platform, on a phone with no environment', () {
+      expect(of('ios', env: {}), '/app/Library/Application Support/FoldBots');
+      expect(of('android', env: {}), '/app/files');
+      expect(of('macos'), '/home/Library/Application Support/FoldBots');
+      expect(of('linux'), '/home/.config/foldbots');
+      expect(of('linux', env: {'HOME': '/home', 'XDG_CONFIG_HOME': '/kept'}), '/kept/foldbots');
+      expect(of('windows'), '/data/FoldBots');
+      expect(of('linux', env: {}), isNull);
+    });
+
+    test('of any other build is another one, which is not in it either', () {
+      for (final system in ['ios', 'android', 'macos', 'linux', 'windows']) {
+        final (real, trial) = (of(system)!, of(system, trial: true)!);
+        expect(File('$trial/kept.json').path, isNot(File('$real/kept.json').path), reason: system);
+        expect(trial, contains('trial'), reason: system);
+      }
+      expect(of('linux', env: {'XDG_CONFIG_HOME': '/kept'}, trial: true), '/kept/foldbots-trial');
+      expect(of('linux', env: {}, trial: true), isNull);
+    });
+
+    test('of this build, which is no release, is the one for trials', () {
+      expect(thisFolder(), contains('trial'));
+    });
   });
 }
