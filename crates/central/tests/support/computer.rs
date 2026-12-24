@@ -345,8 +345,6 @@ impl Tower {
         }
         let folder = has.bots[&id].folder.clone();
         Ok(Made {
-            project: Self::real(&folder),
-            program: Self::real(&format!(".foldbots/bots/{id}")),
             folder: FolderPath(has.says_folder.clone().unwrap_or(folder)),
         })
     }

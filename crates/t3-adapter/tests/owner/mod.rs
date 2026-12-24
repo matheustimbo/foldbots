@@ -24,6 +24,7 @@ pub mod device;
 pub mod held;
 #[path = "../../../central/tests/support/http.rs"]
 pub mod http;
+pub mod making;
 pub mod requests;
 
 use client::{ACCEPTED, Client, envelope, post};
@@ -67,7 +68,12 @@ pub struct Server {
 impl Server {
     /// Starts it over the central service's file, and waits until it listens or ends.
     pub async fn start(config: &Path) -> Self {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_foldbots-server"))
+        Self::start_as(Path::new(env!("CARGO_BIN_EXE_foldbots-server")), config).await
+    }
+
+    /// The same, with the program at another place.
+    pub async fn start_as(program: &Path, config: &Path) -> Self {
+        let mut child = tokio::process::Command::new(program)
             .arg("--config")
             .arg(config)
             .env_clear()

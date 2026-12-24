@@ -11,7 +11,9 @@ pub mod process;
 pub mod proxy;
 pub mod updater;
 
-use central::engine::{Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report};
+use central::engine::{
+    AppBot, Ask, Asked, Body, Delivery, Engine, EngineError, Key, RawText, Report,
+};
 use central::{
     Address, Bots, Central, Clock, Limits, Options, Reports, Seed, SeedChannel, Step, Store,
     Timing, Web, serve,
@@ -76,10 +78,17 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    told: Mutex<Vec<(AppBot, usize)>>,
     changed: Notify,
 }
 
 impl Engine for Hand {
+    fn runs(&self, bot: AppBot) {
+        let tries = self.tries().len();
+        let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
+        told.push((bot, tries));
+    }
+
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
         self.0
             .tries
@@ -104,6 +113,12 @@ impl Engine for Hand {
 }
 
 impl Hand {
+    /// The bots of the app it was told of, each with how many deliveries it had been handed before.
+    pub fn told(&self) -> Vec<(AppBot, usize)> {
+        let told = self.0.told.lock();
+        told.unwrap_or_else(|e| panic!("{e}")).clone()
+    }
+
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
     }

@@ -55,8 +55,7 @@ impl Reports {
 
     /// The bots the engine hears of now, each with every channel it is in. A bot that is not here gets no
     /// delivery, and nothing it reports is taken. None leaves for as long as the service runs. One that the
-    /// owner makes meanwhile joins them, and its deliveries come like any other's: nothing else tells the
-    /// engine of it yet.
+    /// owner makes meanwhile joins them, and [`Engine::runs`] tells the engine of it.
     ///
     /// Nothing tells the engine of a bot that left the configuration, here or in
     /// [`Setup`](crate::Setup). What the engine still runs for one is for it to find and to stop, and a
