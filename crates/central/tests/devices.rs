@@ -31,6 +31,9 @@ async fn world(change: impl FnOnce(&mut Limits)) -> World {
     change(&mut limits);
     let timing = Timing {
         tick: Duration::from_millis(5),
+        // On a busy machine a test goes on for minutes without a look at each client, and one that answers
+        // no ping meanwhile is taken for gone.
+        ping_after: HOUR,
         ..Timing::default()
     };
     World::alone(seed(), limits, timing).await
