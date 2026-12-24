@@ -1169,6 +1169,7 @@ export class FoldClient {
       }
       return "open";
     }
+    this.#dropAsked();
     // Let in, and not in: another tab's older credential came last, and this one asks again, by the same link. Or the
     // browser keeps none, or the device was removed at once.
     if (link.let > 0 && (session.why !== "notPaired" || link.let === PAIR_TRIES)) {
@@ -1196,6 +1197,18 @@ export class FoldClient {
       return this.#knock(entry, current);
     }
     return this.#notNow();
+  }
+
+  /**
+   * This device is not in, so what was asked for before the page loaded is of another time, or of another service at the
+   * same address: the end of a tunnel can lead to one computer after the other. None of it goes to the service that the
+   * link lets this device into. What the owner filled in stays, because it goes only when they press.
+   */
+  #dropAsked(): void {
+    const { pending } = this.#state;
+    if (pending.size === 0) return;
+    this.#set({ ...this.#state, pending: new Map(), making: null, channelActs: new Map() });
+    for (const commandId of pending.keys()) this.#forget(commandId);
   }
 
   /** The service said nothing of this device: the page no longer says that it is being authorised, until it asks again. */

@@ -244,6 +244,9 @@ of all is made one question at a time. From the second on one page has every fie
 
 - **The draft and the request asked for are kept** in `localStorage` (`foldbots.newBot`), so a reload loses neither. A request whose
   answer was lost goes again with the same id, and the service makes one bot, not two. While it is on its way the page stays as it was asked for.
+- **A request with no answer goes only to a service that this device is still in.** One address can lead to two computers, one after the
+  other, as the end of a tunnel does. A device that is refused lets go of the bot or the channel it asked for, with a link or
+  without, before it uses the link. The draft is still there when the link lets the device in, because it goes only by a press.
 - **Nothing is made up about folders.** The list is the service's, a page at a time, and a folder says why it cannot be used. The name of a new
   folder is a guess until the service answers with the one it made.
 - **What the service does not offer** shows as locked, with why. Without the ability to use a folder that exists, only a new one is offered.
