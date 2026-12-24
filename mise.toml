@@ -92,7 +92,7 @@ run = [
 ]
 
 [tasks.first-bot-check]
-description = "scripts/first-bot.sh by itself, with stand-ins for the engine and the services: what it refuses, keeps, prints and leaves. Takes half a minute"
+description = "scripts/first-bot.sh by itself, with stand-ins for the engine and the services: what it refuses, keeps, prints and leaves. Takes one to two minutes"
 tools = { node = "26.13.1" }
 run = "scripts/first-bot-check.sh"
 
