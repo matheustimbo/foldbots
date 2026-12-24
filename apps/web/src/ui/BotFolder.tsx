@@ -1,10 +1,11 @@
-// The folder of the bot that is being made: written, or found by going through the owner's folders. The computer
+// The folder of a bot that is made or moved: written, or found by going through the owner's folders. The computer
 // says what serves; what it did not say yet is not offered.
-import type { FolderEntry, FolderPath } from "@foldbots/client-contract";
+import type { BotId, FolderEntry, FolderPath } from "@foldbots/client-contract";
 import { useEffect, useId, useRef, useState, type ReactNode, type SubmitEvent } from "react";
-import type { BotDraft } from "../core/bots.ts";
+import type { FolderPick } from "../core/bots.ts";
+import type { NewPlace } from "../core/edit-bot.ts";
 import { HOME_FOLDER, above, inside, lastName, nameFolder, namesIn, placeOf, readWritten, type FolderTrouble, type Place, type Written } from "../core/folders.ts";
-import type { ClientState, FolderKey } from "../core/model.ts";
+import { offers, type ClientState, type FolderKey } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { useFolders } from "./BotFields.tsx";
 import { Card, Dots, Wrong } from "./Card.tsx";
@@ -24,16 +25,29 @@ export const READ_AFTER_MS = 450;
 
 const botCalled = (state: ClientState, botId: string | null | undefined): string | null => state.bots.find((bot) => bot.botId === botId)?.name ?? null;
 
-export function BotFolder({ state, draft, side, onBack, notice }: { state: ClientState; draft: BotDraft; side: boolean; onBack: () => void; notice: ReactNode }) {
+export interface BotFolderProps {
+  state: ClientState;
+  /** The folder that was chosen here before. */
+  pick: FolderPick | null;
+  /** The bot that leaves its folder for another, and that folder, once it is known. */
+  moves?: { readonly botId: BotId; readonly from: FolderPath | null };
+  side: boolean;
+  onPick: (pick: NewPlace) => void;
+  onBack: () => void;
+  notice: ReactNode;
+}
+
+export function BotFolder({ state, pick, moves, side, onPick, onBack, notice }: BotFolderProps) {
   const client = useClient();
   const say = useToast();
-  const chosen = draft.folder === null || draft.folder.kind === "fresh" ? HOME_FOLDER : draft.folder.path;
-  const [text, setText] = useState<string>(chosen);
+  const chosen = pick === null || pick.kind === "fresh" ? null : pick.path;
+  const [text, setText] = useState<string>(chosen ?? HOME_FOLDER);
   /** The path is as the owner wrote it, and not as a tap in the list did. */
   const [byHand, setByHand] = useState(false);
-  const [written, setWritten] = useState<Written>({ is: "path", path: chosen });
+  // A bot that moves starts from beside where it is.
+  const [written, setWritten] = useState<Written>({ is: "path", path: chosen ?? above(moves?.from ?? HOME_FOLDER) });
   /** The folders the owner named here. They are made with the bot. */
-  const [named, setNamed] = useState<readonly FolderPath[]>(draft.folder?.kind === "make" ? [draft.folder.path] : []);
+  const [named, setNamed] = useState<readonly FolderPath[]>(pick?.kind === "make" ? [pick.path] : []);
   const [naming, setNaming] = useState(false);
   useTyped("folder path", byHand ? text : "");
   useTyped("folders named", named.filter((path) => path !== chosen).join("\n"));
@@ -45,7 +59,7 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
 
   const write = (next: string) => {
     setText(next);
-    setByHand(next !== chosen);
+    setByHand(next !== (chosen ?? HOME_FOLDER));
     clearTimeout(reading.current);
     reading.current = setTimeout(() => {
       setWritten(readWritten(next));
@@ -67,11 +81,8 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
   };
   const { open, trouble, noContact } = place;
   const isNew = place.state === "new";
-  const usable = trouble === null && open !== HOME_FOLDER && (isNew || place.state === "free");
-  const use = () => {
-    client.changeDraft((d) => ({ ...d, folder: isNew ? { kind: "make", path: open as FolderPath } : { kind: "use", path: open as FolderPath, git: place.git } }));
-    onBack();
-  };
+  const usable = trouble === null && open !== HOME_FOLDER && (isNew || (place.state === "free" && offers(state, "existingFolders")));
+  const use = () => onPick(isNew ? { kind: "make", path: open as FolderPath } : { kind: "use", path: open as FolderPath, git: place.git });
 
   const button = usable && (
     <button type="button" className="main-button fb-text-strong" onClick={use}>
@@ -150,10 +161,10 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
             <ul className="rows">
               {place.list.folders.map((entry) => (
                 <li key={entry.name}>
-                  <FolderRow entry={entry} first={open === HOME_FOLDER} bot={botCalled(state, entry.botId)} onOpen={() => go(inside(open, entry.name) ?? open)} />
+                  <FolderRow entry={entry} first={open === HOME_FOLDER} bot={botCalled(state, entry.botId)} own={moves !== undefined && entry.botId === moves.botId} onOpen={() => go(inside(open, entry.name) ?? open)} />
                 </li>
               ))}
-              {place.list.folders.length === 0 && open !== HOME_FOLDER && <li className="folder-none fb-text-hint">{isNew ? words.isNew : words.noneInside}</li>}
+              {place.list.folders.length === 0 && open !== HOME_FOLDER && <li className="folder-none fb-text-hint">{isNew ? (moves === undefined ? words.isNew : t.editBot.folder.isNew) : words.noneInside}</li>}
               {open !== HOME_FOLDER && !isNew && (
                 <li>
                   {naming ? (
@@ -183,13 +194,15 @@ export function BotFolder({ state, draft, side, onBack, notice }: { state: Clien
   );
 }
 
-function FolderRow({ entry: { name, state }, first, bot, onOpen }: { entry: FolderEntry; /** It is right in the owner's home, where no folder serves. */ first: boolean; bot: string | null; onOpen: () => void }) {
+function FolderRow({ entry: { name, state }, first, bot, own, onOpen }: { entry: FolderEntry; /** It is right in the owner's home, where no folder serves. */ first: boolean; bot: string | null; /** The bot that moves works in it. */ own: boolean; onOpen: () => void }) {
   const say = useToast();
   const words = t.folders;
   const taken = state === "takenByBot";
   /** A state that this version does not know opens nothing. */
   const closed = taken || typeof state !== "string";
-  const note = taken
+  const note = own
+    ? t.editBot.folder.now
+    : taken
     ? bot === null
       ? words.aBotWorksHere
       : words.worksHere(isolate(bot))
@@ -207,6 +220,7 @@ function FolderRow({ entry: { name, state }, first, bot, onOpen }: { entry: Fold
       aria-disabled={closed || undefined}
       onClick={() => {
         if (!closed) onOpen();
+        else if (own) say(t.editBot.folder.now);
         else if (taken) say(bot === null ? words.aBotWorksHereAlready : words.worksHereAlready(isolate(bot)));
       }}
     >

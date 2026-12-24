@@ -2,7 +2,7 @@
 // one press: the second counts only `ARM_MS` after the question was on screen (still.ts). When the button moves, the
 // question is taken back, for another may be under the finger. Nothing here runs out while the owner reads.
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
-import { ARM_MS } from "./removing.ts";
+import { ARM_MS } from "./second-press.ts";
 import { useStill, type Still } from "./still.ts";
 
 export interface Arming {

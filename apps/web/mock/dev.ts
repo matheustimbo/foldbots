@@ -9,20 +9,23 @@
 // `?placed=<1 to 3>` has as many bots that another device put in folders of the owner's, and `&moved=<1 or 2>` the first
 // one in as many more. `?filled=<bots|conversations>` has
 // as many as there can be, and `?long` calls bots by the longest names. `?version=<n>` is the contract version of the
-// service, and `?abilities=<one>,<another>` what it does of version 5 and on.
+// service, and `?abilities=<one>,<another>` what it does of version 5 and on: without it, all that has a page about bots.
+// Each of the next takes bots by the names of their ids, as `?paused=nilo,vega`: `?paused`, `?removed`, `?folderGone`,
+// `?inFile` for those written in a file, `?idle`, and `?waiting` for those with as many messages waiting as there can be.
+// `?computerAway` has the computer off, and `?asked=<minutes>` a bot that did not answer the owner since then.
 // `?update=<name>` is what a service of version 6 says of updates, one of `updateNames` in update.ts, and `&pace=<ms>` how long
 // each part of one takes: without it `mock.service.updater` moves it on. The version that came runs after the page loads again.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
-import { decodeAbility, decodeCommandRejection } from "@foldbots/client-contract";
+import { BotId, decodeAbility, decodeCommandRejection } from "@foldbots/client-contract";
 import type { Door } from "../src/core/entry.ts";
 import type { BrowserKey } from "../src/core/key.ts";
 import type { Transport } from "../src/core/transport.ts";
 import { devicesOf, isDeviceSet } from "./devices.ts";
-import { filled, longNames, withPlaced } from "./making.ts";
+import { asked, filled, having, longNames, withPlaced } from "./making.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "./door.ts";
 import { request, scenario, scenarioNames } from "./scenario.ts";
-import { MockService, type MockOptions } from "./service.ts";
+import { BOT_ABILITIES, MockService, THIS_CLIENT, type MockOptions } from "./service.ts";
 import { ELSEWHERE, PHONE, isUpdateName, updateOf, type UpdateSeed } from "./update.ts";
 
 /** How each one readies the door, and the browser when it is not one that is in. */
@@ -116,9 +119,12 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const named = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const full = params.get("filled");
   const more = full === "bots" || full === "conversations" ? filled(named, full) : params.has("long") ? longNames(named) : named;
-  const seed = params.has("placed") ? withPlaced(more, Number(params.get("placed")), Number(params.get("moved"))) : more;
+  const placed = params.has("placed") ? withPlaced(more, Number(params.get("placed")), Number(params.get("moved")), params.get("this") === "blue" ? THIS_CLIENT : undefined) : more;
+  const those = (name: string) => (params.get(name)?.split(",") ?? []).map((bot) => BotId(`bot-${bot}`));
+  const stood = having(having(placed, those("idle"), { activity: "idle" }), those("inFile"), { madeInFile: true });
+  const seed = params.has("asked") ? asked(stood, Number(params.get("asked"))) : stood;
   const version = [2, 3, 4, 5, 6].find((v) => String(v) === params.get("version")) as MockOptions["version"];
-  const abilities = params.get("abilities")?.split(",").map((ability) => decodeAbility(ability));
+  const abilities = params.get("abilities")?.split(",").map((ability) => decodeAbility(ability)) ?? BOT_ABILITIES;
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const set = params.get("devices");
   const me = params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note");
@@ -129,12 +135,17 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const updateName = params.get("update");
   const update = updateSeed(updateName, me);
   const pace = params.has("pace") ? Number(params.get("pace")) : null;
-  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), ...(abilities === undefined ? {} : { abilities }), ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }), ...(update && { update }), ...(pace !== null && { updatePace: { looking: pace, fetching: pace, building: pace, leaving: pace, changing: pace } }) });
+  const service = new MockService({ ...seed, away, devices }, { address, onRemoved: () => door.leave("deviceRemoved"), ...(version === undefined ? {} : { version }), abilities, ...(lasts === null ? {} : { linkLastsMs: Number(lasts) * 1000 }), ...(update && { update }), ...(pace !== null && { updatePace: { looking: pace, fetching: pace, building: pace, leaving: pace, changing: pace } }) });
   if (update !== null) keepVersion(service, update);
   const refuse = params.get("refuse");
   // A busy service stays busy past the client's own tries.
   if (refuse !== null) for (let i = 0; i < (refuse === "busy" ? 5 : 1); i++) service.refuseNext(decodeCommandRejection(refuse));
   if (params.has("full")) service.fill(true);
+  for (const botId of those("paused")) service.setPaused(botId, true);
+  for (const botId of those("removed")) service.removeBot(botId);
+  for (const botId of those("folderGone")) service.loseFolder(botId);
+  for (const botId of those("waiting")) service.fillQueue(botId);
+  if (params.has("computerAway")) service.loseComputer(true);
   if (params.has("offline") || updateName === "changingAway" || updateName === "lateAway") {
     setTimeout(() => {
       service.refuseConnections(true);

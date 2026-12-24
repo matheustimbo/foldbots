@@ -12,7 +12,7 @@ import { Card, CopyBox, Dots, Wrong } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { namesOf } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
-import { ARM_MS } from "./removing.ts";
+import { ARM_MS } from "./second-press.ts";
 import { useStill } from "./still.ts";
 import { Said, displayName, inFull, isolate } from "./text.tsx";
 import { beganAt, useNow, versionDate } from "./time.ts";

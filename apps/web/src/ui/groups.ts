@@ -3,7 +3,7 @@
 import type { Bot, Channel, RequestSummary } from "@foldbots/client-contract";
 import { botById, channelById, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
-import { directBot } from "./channels.ts";
+import { channelOfRemoved, directBot } from "./channels.ts";
 import { faceOf } from "./face.ts";
 
 /** A bot that asks in a channel, or one that stopped, in its own conversation. */
@@ -23,6 +23,8 @@ export interface TalkRow {
   /** Undefined for a channel with a name of its own. */
   readonly bot: Bot | undefined;
   readonly channel: Channel;
+  /** The bot was removed, and its conversation stays to be read. */
+  readonly removed?: boolean;
 }
 
 export interface Groups {
@@ -64,7 +66,21 @@ export function groupsOf(state: ClientState): Groups {
     else if (bot !== undefined && atWork.has(faceOf(bot.activity))) working.push({ bot, channel });
     else (bot?.pinned === true ? pinned : others).push({ bot, channel });
   }
-  return { waiting, working, talks: [...pinned, ...others] };
+  return { waiting, working, talks: [...pinned, ...withRemoved(state, others)] };
+}
+
+const lastAt = ({ lastMessage }: Channel): number => (lastMessage === null ? -Infinity : Date.parse(lastMessage.sentAt));
+
+/** The conversations of removed bots among the others, each where its last message puts it: right before the first that is older. */
+function withRemoved(state: ClientState, talks: readonly TalkRow[]): readonly TalkRow[] {
+  const all = [...talks];
+  for (const bot of state.removedBots ?? []) {
+    const channel = channelOfRemoved(bot);
+    const at = Date.parse(bot.lastMessage?.sentAt ?? bot.removedAt);
+    const next = all.findIndex((row) => lastAt(row.channel) < at);
+    all.splice(next < 0 ? all.length : next, 0, { bot: directBot(state, channel), channel, removed: true });
+  }
+  return all;
 }
 
 /** "Convites", "Convites e Site", "Convites e mais 2". */

@@ -556,13 +556,14 @@ export const ptBR = {
       kept: { first: "O bot não foi criado, e suas respostas continuam aqui.", quick: "O bot não foi criado. O que você preencheu continua aqui." },
       keptToo: "O bot não foi criado, e o que você preencheu continua aqui.",
       isItOn: { first: "Veja se o computador está ligado.", quick: "Veja se o computador está ligado e tente de novo." },
+      /** It and the next only where a bot can be removed. */
       full: "Feche programas no computador ou remova um bot que você não usa. Depois, tente de novo.",
       noRoomDo: "Remova um que você não usa mais para dar lugar a outro.",
     },
     limit: {
       head: "Sem lugar",
-      bots: { says: "Já são 50 bots, o máximo.", what: "Contam os de todos os espaços. Remova um que você não usa mais para dar lugar a outro. A conversa fica, só para leitura.", go: "Ver os bots" },
-      conversations: { says: "Bots e canais já somam 100, o máximo.", what: "Contam os de todos os espaços. Remova um bot ou apague um canal que você não usa mais.", go: "Ver o início" },
+      bots: { says: "Já são 50 bots, o máximo.", what: "Contam os de todos os espaços.", remove: "Remova um que você não usa mais para dar lugar a outro. A conversa fica, só para leitura.", go: "Ver os bots" },
+      conversations: { says: "Bots e canais já somam 100, o máximo.", what: "Contam os de todos os espaços.", remove: "Remova um bot ou apague um canal que você não usa mais.", go: "Ver o início" },
     },
     /** Its conversation, with nothing in it yet. */
     arrived: {
@@ -998,6 +999,130 @@ export const ptBR = {
     request: "Este pedido",
     answers: "O que cada resposta faz",
     channels: "Nos canais",
+  },
+  /** The page that edits a bot. A `name` arrives isolated. */
+  editBot: {
+    title: (bot: string) => `Editar ${bot}`,
+    /** The pencil of a conversation. */
+    open: (bot: string) => `Editar ${bot}`,
+    isWorking: (name: string) => `${name} está trabalhando.`,
+    whatWaits: "O que está com cadeado espera o trabalho terminar. O resto muda na hora.",
+    /** In a row with a lock, of what the owner chose there before. */
+    setAside: "O que você escolheu aqui fica de lado até lá. O resto você já pode salvar.",
+    keepAsIs: "Manter como está",
+    locked: (name: string) => `${name} está trabalhando. Isto só muda com o trabalho terminado ou em pausa.`,
+    pauseNow: "Pausar agora",
+    works: "Trabalho",
+    thisBot: "Este bot",
+    folder: {
+      name: "Pasta no computador",
+      forgets: (name: string) => `Se você trocar a pasta, ${name} esquece o que vocês conversaram. Os arquivos ficam onde estão.`,
+      ownNotice: "Seus outros aparelhos mostram um aviso sobre esta pasta. Só um deles pode dispensá-lo.",
+      change: "Trocar a pasta",
+      willForget: (name: string) => `${name} vai esquecer o que vocês conversaram.`,
+      noWayBack: "Voltar para a pasta antiga não traz a memória de volta.",
+      stays: "As conversas continuam no app, para você ler. Os arquivos da pasta antiga ficam onde estão, e nada é copiado para a nova.",
+      another: "Escolher outra",
+      keep: "Manter a pasta de antes",
+      confirm: "Confirmar: trocar a pasta",
+      now: "A pasta de agora",
+      isNew: "Esta pasta ainda não existe. Ela será criada quando você salvar.",
+    },
+    save: "Salvar",
+    saving: "Salvando",
+    discard: "Descartar",
+    confirmDiscard: "Confirmar: descartar",
+    saved: "Salvo.",
+    savedRest: "Salvo. O que está com cadeado continua de lado.",
+    startsOver: (name: string) => `Salvo. ${name} começa do zero na pasta nova.`,
+    discarded: "Voltou ao que era.",
+    notSaved: "As mudanças não foram salvas.",
+    failed: "Nada mudou. O que você preencheu continua aqui.",
+    isItOn: "Veja se o computador está ligado e tente de novo.",
+    /** The answer was lost with the connection, and the computer may still be at it. */
+    notKnownYet: "A conexão caiu antes da resposta. Ainda não dá para saber se mudou.",
+    neverKnown: "A conexão caiu antes da resposta, e não deu para saber se mudou.",
+    checkFirst: "O que você preencheu continua aqui. Confira o bot antes de salvar de novo.",
+    /** Of a bot whose page is not on screen. */
+    away: {
+      notSaved: (name: string, why: string) => `As mudanças de ${name} não foram salvas. ${why}`,
+      neverKnown: (name: string) => `Não deu para saber se ${name} mudou. Confira antes de tentar de novo.`,
+      notRemoved: (name: string, why: string) => `${name} não saiu. ${why}`,
+      /** Another device removed it with changes on the page. */
+      left: (name: string) => `${name} saiu do app. As mudanças que você fazia não foram salvas.`,
+    },
+    pause: { name: "Pausar", says: "Não começa nada até você retomar.", atWork: "Para agora. O que já foi feito fica na pasta." },
+    resume: { name: "Retomar", says: "Volta a trabalhar e lê o que você escreveu." },
+    paused: (name: string) => `${name} está em pausa.`,
+    resumed: (name: string) => `${name} voltou.`,
+    nothingChanged: (why: string) => `Nada mudou. ${why}`,
+    remove: {
+      name: "Remover",
+      says: "Sai do app. A pasta fica.",
+      goes: "Sai",
+      stays: "Fica",
+      theBot: "O bot, a memória dele e as rotinas que você deu a ele.",
+      /** `channels`: "#a e #b". */
+      leavesChannels: (channels: string, n: number) => `Também sai ${plural(n, "do canal", "dos canais")} ${channels}.`,
+      endsWork: "O trabalho de agora para.",
+      theFolder: "A pasta, com todos os arquivos.",
+      theTalk: "A conversa, só para leitura.",
+      ask: (name: string) => `Remover ${name}`,
+      done: (name: string) => `${name} saiu. A conversa ficou para leitura.`,
+      notKnownYet: "A conexão caiu antes da resposta. Ainda não dá para saber se o bot saiu.",
+    },
+  },
+  /** The menu of a bot's row. */
+  rowMenu: { open: "Abrir a conversa", edit: "Editar" },
+  /** Over the field of a bot that takes no message now. */
+  held: {
+    paused: "Em pausa. O que você escrever espera.",
+    full: "Já são 256 mensagens esperando, o máximo. Retome para enviar mais.",
+    fullAndAway: "Já são 256 mensagens esperando, o máximo. O computador não responde. Quando ele voltar, elas seguem.",
+    /** Neither the pause nor the computer lets them go by itself. */
+    fullPausedAndAway: "Já são 256 mensagens esperando, o máximo. O computador não responde. Elas seguem quando ele voltar e você retomar.",
+    fullNoFolder: "Já são 256 mensagens esperando, o máximo. Elas seguem quando a pasta voltar ou você escolher outra.",
+    notSent: "A mensagem não foi enviada. O texto continua aqui.",
+    /** The app does not know what they wait for. */
+    tooMany: "Já há mensagens demais esperando este bot. O texto continua aqui.",
+  },
+  /** `day`: "hoje", "em 5 nov". */
+  removedBot: {
+    sign: "Removido",
+    on: (day: string) => `Removido ${day}`,
+    left: (name: string, day: string) => `${name} saiu do app ${day}. A conversa ficou só para leitura.`,
+    unsent: "Você escreveu isto e não enviou:",
+  },
+  /** The folder of a bot was deleted, moved, or given another name. */
+  noFolder: {
+    hint: "Sem pasta no computador",
+    situation: "Sem pasta",
+    head: "Pasta",
+    says: (name: string) => `${name} está sem pasta.`,
+    /** Its path comes between the two. */
+    was: "A pasta",
+    gone: "foi apagada, movida ou mudou de nome no computador.",
+    then: (name: string) => `Se você a colocar de volta no mesmo lugar, o trabalho continua. Em outra pasta, ${name} esquece o que vocês conversaram.`,
+    choose: "Escolher outra pasta",
+    /** Said when the owner writes to it. */
+    waits: "Sua mensagem espera a pasta.",
+  },
+  /** A bot that gave no sign since the owner wrote. */
+  silent: {
+    hint: "Ainda sem resposta",
+    head: "Sem resposta",
+    says: (name: string) => `${name} ainda não respondeu.`,
+    why: "Pode ser só demora. Mas o Claude do computador também pode ter saído da sua conta.",
+    steps: (name: string) => ["No computador, abra o Claude Code e mande uma mensagem.", "Se ele pedir, entre na sua conta.", `Volte aqui e escreva de novo para ${name}.`],
+  },
+  /** On the page about a folder of the owner's. */
+  pauseThem: {
+    one: (name: string) => `Pausar ${name}`,
+    all: (n: number) => `Pausar os ${n} bots`,
+    says: "O que já começou para agora.",
+    onePaused: (name: string) => `${name} está em pausa`,
+    allPaused: "Os bots estão em pausa",
+    then: "Nada começa até você retomar.",
   },
   /** The page of a channel. A channel's name arrives with its mark, isolated; the names of bots arrive isolated. */
   channelPage: {

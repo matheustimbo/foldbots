@@ -80,6 +80,18 @@ export class MockComputer {
     return { folders: page.map((name) => this.#entry([...names, name])), more: all.length > start + FOLDERS_PAGE };
   }
 
+  /** The folder of a bot is gone from its place: moved, or deleted. */
+  loseFolder(botId: BotId): void {
+    const names = this.#bots.get(botId)?.split("/") ?? [];
+    this.#at(names.slice(0, -1))?.folders.delete(names.at(-1) ?? "");
+  }
+
+  /** It is there again, at the same place. */
+  returnFolder(botId: BotId): void {
+    const path = this.#bots.get(botId);
+    if (path !== undefined) this.#make(path);
+  }
+
   /** Puts a bot where its owner chose, or says why not. */
   place(choice: FolderChoice): { readonly path: FolderPath; readonly settle: (botId: BotId) => void } | Refusal {
     switch (choice.kind) {

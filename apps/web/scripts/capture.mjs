@@ -6,9 +6,9 @@
 // letters that move under a click (moving.mjs), the approval lock (approval-lock.mjs), two taps at one point
 // (wrong-taps.mjs), hostile text with formatting (formatted.mjs), and taps that land on another device than
 // the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come from
-// designed.mjs, those of making a bot from making.mjs, and those of a channel's pages from channels.mjs, by
-// the design's own names. Those of updates, and whole updates, come from updating.mjs. Nothing here compares a
-// picture with the design's prototype.
+// designed.mjs, those of making a bot from making.mjs, those of editing one from editing.mjs, and those of a
+// channel's pages from channels.mjs, by the design's own names. Those of updates, and whole updates, come from
+// updating.mjs. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -23,6 +23,7 @@ import { addDevice, designed, onTheDay, pressSeen, remove } from "./designed.mjs
 import { formatted } from "./formatted.mjs";
 import { making } from "./making.mjs";
 import { channels } from "./channels.mjs";
+import { editings } from "./editing.mjs";
 import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { strayTaps } from "./stray-taps.mjs";
 import { FULLEST, UPDATE_DAY, updating, wholeUpdates } from "./updating.mjs";
@@ -116,7 +117,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .band, .at-work, .steps";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .held, .removed-end, .band, .at-work, .steps";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -138,8 +139,20 @@ const cuts = () => {
     if (!shown(el) || el.closest(".ellipsis, .standing-name, svg") || el.querySelector(".ellipsis")) continue;
     if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0 && getComputedStyle(el).overflowX !== "visible") bad.push(`${name(el)} hides ${el.scrollWidth - el.clientWidth} px`);
   }
+  // What closes an open menu lies under it, and is what a finger presses everywhere around it.
+  const veil = document.querySelector(".menu-veil");
+  if (veil !== null) {
+    const [v, m] = [veil.getBoundingClientRect(), veil.parentElement.querySelector(".menu").getBoundingClientRect()];
+    const [midX, midY] = [(m.left + m.right) / 2, (m.top + m.bottom) / 2];
+    const around = [[m.top - v.top, midX, (v.top + m.top) / 2], [m.left - v.left, (v.left + m.left) / 2, midY], [v.right - m.right, (m.right + v.right) / 2, midY], [v.bottom - m.bottom, midX, (m.bottom + v.bottom) / 2]].filter(([room]) => room > 4);
+    if (around.length === 0) bad.push(`${name(veil)} has no room around the menu`);
+    for (const [, x, y] of around) {
+      const at = document.elementFromPoint(x, y);
+      if (at !== veil) bad.push(`${name(veil)} is under ${at === null ? "nothing" : name(at)}`);
+    }
+  }
   // Each control in view is what a finger there would press, but for those out of reach behind an open menu.
-  for (const el of document.querySelectorAll(":is(button, input):not([inert] *)")) {
+  for (const el of document.querySelectorAll(":is(button, input):not([inert] *, .menu-veil)")) {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
     const within = [...function* up(p) { for (; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") yield p.getBoundingClientRect(); }(el.parentElement)];
@@ -363,7 +376,7 @@ const states = [
   { name: "link-here-only", query: "devices=four&address=http://localhost:4000", hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   // Seen on the day of the design's example.
-  ...[...designed, ...making, ...channels].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
+  ...[...designed, ...making, ...editings, ...channels].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
   ...updating.map((state) => ({ ...state, name: `update-${state.name}`, day: UPDATE_DAY })),
 ];
 const stateOf = (name) => states.find((state) => state.name === name);
@@ -398,8 +411,8 @@ async function pictures() {
   for (const theme of THEMES) console.log(`     the least contrast of text in ${theme}: ${least[theme].toFixed(2)}`);
 }
 
-/** The pages of making a bot, each with what fills it most. */
-const MAKING = ["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-varios", "design-av-nao", "design-mais"];
+/** The pages of making and editing a bot, each with what fills it most. */
+const MAKING = ["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-varios", "design-av-nao", "design-mais", "design-editar-pasta-confirma", "design-editar-trabalhando", "design-remover-confirma", "design-pausado-conversa", "design-fila-cheia", "design-removido-conversa", "design-sem-pasta-conversa"];
 /** Those of a channel. */
 const CHANNEL = ["design-canal-nome", "design-canal-comprido", "design-canal-apagar-confirma", "design-canal-mudou", "design-canal-recusado", "design-canal-criado"];
 
@@ -478,6 +491,9 @@ const walks = [
   { name: "design-canal-nome", reaches: ["Voltar", "text-line", "Acessibilidade, Oto", "Triagem, Coral", "Criar canal"] },
   { name: "design-canal-mudou", reaches: ["Voltar", "Descartar", "Salvar", "text-line", "Triagem, Coral", "Apagar o canal"] },
   { name: "design-av-nao", reaches: ["Voltar", "Remover o aparelho", "Ler o que foi pedido", "Já resolvi, tirar o aviso"] },
+  { name: "design-editar-pasta", reaches: ["Voltar", "Mudar o rosto", "Pasta no computador", "Escolher outra", "Manter a pasta de antes", "Descartar", "Salvar"] },
+  { name: "design-remover-confirma", reaches: ["Voltar", "Confirmar: remover", "Cancelar"] },
+  { name: "design-pausado-conversa", reaches: ["Editar", "Retomar"] },
   { name: "update-oferta-confirma", reaches: ["Atualização", "Confirmar: atualizar", "Cancelar"] },
   { name: "update-pronto-texto", reaches: ["Copiar o texto", "Recarregar", "Enviar mensagem"] },
 ];
@@ -753,7 +769,7 @@ async function enlarged() {
     { name: "question", query: "scenario=busy", hash: channel("bot-jade") },
     { name: "channel", query: "scenario=busy", hash: channel("release") },
     { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko") },
-    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao", ...FULLEST].map(stateOf),
+    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao", "design-editar-pasta-confirma", "design-editar-longo", "design-remover-confirma", "design-atalho", "design-fila-cheia", "design-sem-pasta-conversa", ...FULLEST].map(stateOf),
   ];
   await all(places, async (state) => {
     const { name, day } = state;

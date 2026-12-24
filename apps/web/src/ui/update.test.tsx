@@ -14,7 +14,7 @@ import { App } from "./App.tsx";
 import { ClientContext } from "./client-context.ts";
 import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { reloadPage } from "./reload.ts";
-import { ARM_MS } from "./removing.ts";
+import { ARM_MS } from "./second-press.ts";
 
 vi.mock("./reload.ts", () => ({ reloadPage: vi.fn() }));
 const reloaded = vi.mocked(reloadPage);
