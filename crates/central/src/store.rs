@@ -26,7 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/005.sql"),
     include_str!("schema/006.sql"),
     include_str!("schema/007.sql"),
-    include_str!("schema/008.sql"),
+    include_str!("schema/009.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -907,6 +907,13 @@ mod tests {
     const KILL_AT: &str = "FOLDBOTS_TEST_KILL_AT";
     const STORE: &str = "FOLDBOTS_TEST_STORE";
 
+    /// The version that has the owner's spaces, whichever steps come before it.
+    fn with_spaces() -> i64 {
+        let mut steps = MIGRATIONS.iter();
+        let step = steps.position(|step| step.contains("CREATE TABLE spaces"));
+        step.expect("the step of the spaces") as i64 + 1
+    }
+
     /// Runs itself again as a process that opens the store and kills itself at one step of the
     /// migration, for every step there is.
     #[test]
@@ -936,14 +943,12 @@ mod tests {
             at(&from_two, 4) >= 4 && at(&from_two, 5) >= 7,
             "{from_two:?}"
         );
-        assert!(
-            at(&from_two, 6) >= 4 && at(&from_two, 7) >= 9,
-            "{from_two:?}"
-        );
-        assert_eq!(at(&from_two, 8), 1, "{from_two:?}");
+        assert!(at(&from_two, 6) >= 4, "{from_two:?}");
         let from_seven = killed_at_each_step(schema_seven, holds_what_schema_seven_had);
-        assert!(at(&from_seven, 7) >= 9, "{from_seven:?}");
-        assert_eq!(at(&from_seven, 8), 1, "{from_seven:?}");
+        for versions in [from_two, from_seven] {
+            assert!(at(&versions, with_spaces() - 1) >= 9, "{versions:?}");
+            assert_eq!(at(&versions, MIGRATIONS.len() as i64), 1, "{versions:?}");
+        }
     }
 
     /// Opens the store that `before` makes, once for each step, in a process that kills itself there. What
@@ -978,7 +983,7 @@ mod tests {
                 (4, "SELECT name FROM devices"),
                 (6, "SELECT folder FROM app_bots"),
                 (7, "SELECT author_removed FROM devices"),
-                (8, "SELECT space_id, removed_at FROM bots"),
+                (with_spaces(), "SELECT space_id, removed_at FROM bots"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
