@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use client_contract::{
-    Author, BotActivity, BotId, ChannelId, Event, FailureReason, List, Message, MessageState,
-    ServiceFrame, Text,
+    Author, BotActivity, BotId, CONTRACT_VERSION, ChannelId, Command, Event, FailureReason, Hello,
+    List, Message, MessageState, Reply, ServiceFrame, Text,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 #[path = "../../../central/tests/support/client.rs"]
 pub mod client;
@@ -26,10 +26,12 @@ pub mod held;
 pub mod http;
 pub mod requests;
 
-use client::{ACCEPTED, Client, post};
+use client::{ACCEPTED, Client, envelope, post};
 
-/// How long anything may take before a test calls it lost. Machines that run these are busy.
-pub const HANG: Duration = Duration::from_secs(60);
+/// How long anything may take before a test calls it lost. The wait ends when the thing happens, so
+/// no test that passes takes longer for it. Machines that run these are busy, and some of what is
+/// waited for comes only after several of the program's own waits, of 10 s each.
+pub const HANG: Duration = Duration::from_secs(300);
 
 pub async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
     let ended = tokio::time::timeout(HANG, what).await;
@@ -65,7 +67,7 @@ pub struct Server {
 impl Server {
     /// Starts it over the central service's file, and waits until it listens or ends.
     pub async fn start(config: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_foldbots-server"))
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_foldbots-server"))
             .arg("--config")
             .arg(config)
             .env_clear()
@@ -208,10 +210,33 @@ pub struct Owner {
 
 impl Owner {
     pub async fn open(addr: SocketAddr) -> Self {
-        let mut client = Client::connect(addr, "owner").await;
-        client.hello().await;
+        let mut client = soon(async {
+            loop {
+                if let Some(client) = Self::greeted(addr).await {
+                    return client;
+                }
+            }
+        })
+        .await;
         client.state().await;
         Self { client }
+    }
+
+    /// A connection that was welcomed. `None` when its `hello` took the service's 10 s to arrive, as
+    /// on a busy machine: a client connects again then.
+    async fn greeted(addr: SocketAddr) -> Option<Client> {
+        let mut client = Client::connect(addr, "owner").await;
+        let hello = envelope(Command::Hello(Hello {
+            contract_version: CONTRACT_VERSION,
+        }));
+        let hello = serde_json::to_string(&hello).expect("json");
+        // The service may have closed it already, and says why below.
+        client.try_send(hello).await.ok();
+        match client.next().await {
+            Ok(ServiceFrame::Reply(r)) if matches!(r.reply, Reply::Welcome(_)) => Some(client),
+            Err(Some((1008, why))) if why == "helloTimeout" => None,
+            other => panic!("not welcomed: {other:?}"),
+        }
     }
 
     pub async fn channel(&mut self, bot: &str) -> String {
