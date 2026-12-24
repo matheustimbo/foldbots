@@ -351,6 +351,8 @@ impl Desk {
                 return;
             }
             match order.word {
+                // One that is under way already goes on.
+                Word::Look if state.phase == UpdatePhase::Looking => {}
                 Word::Look => (state.phase, state.since) = (UpdatePhase::Looking, now),
                 Word::Start(_) => {
                     let order = Some(order.number);

@@ -1367,6 +1367,66 @@ fn going_away() -> Closed {
 }
 
 /// No event says that an ability came or went, so whoever is connected reads the state again.
+/// A look that never ends is one that got no answer, whoever asked for it. If it ends after all, that is told.
+#[tokio::test]
+async fn a_look_that_the_updater_never_ends_fails_after_five_minutes() {
+    for asks in [true, false] {
+        let (world, desk) = world().await;
+        let mut web = world.client("web").await;
+        web.state().await;
+        if asks {
+            assert_eq!(web.ask(Command::LookForUpdate).await, ACCEPTED);
+        } else {
+            desk.goes(UpdatePhase::Looking);
+        }
+        desk.until_heard(3).await;
+        world.pass(5 * MINUTE - Duration::from_secs(1));
+        desk.until_heard(3).await;
+        assert_eq!(web.update().await.phase, UpdatePhase::Looking);
+        world.pass(Duration::from_secs(1));
+        let update = phase(&mut web, UpdatePhase::Idle).await;
+        let ended = (desk.now(), true);
+        let look = update.look.map(|look| (look.at, look.failed));
+        assert_eq!(look, asks.then_some(ended), "{asks}");
+        // It is not told as looking again, and another look begins none.
+        world.pass(2 * MINUTE);
+        assert_eq!(web.ask(Command::LookForUpdate).await, ACCEPTED);
+        let update = phase(&mut web, UpdatePhase::Idle).await;
+        assert!(update.look.expect("one").failed);
+        world.pass(MINUTE);
+        desk.found(Some(offer("29")));
+        let update = web
+            .until(|update| update.look.as_ref().is_some_and(|look| !look.failed))
+            .await;
+        assert_eq!(update.look.expect("one").at, desk.now());
+    }
+}
+
+/// Only two answers say that a look was done, or need not be. After any other nobody looked, and an older look
+/// that the file still tells of is not this one.
+#[tokio::test]
+async fn a_look_that_was_refused_or_cut_off_is_told_as_failed() {
+    for (answer, failed) in [
+        (OrderAnswer::UpdateOpen, true),
+        (OrderAnswer::Busy, true),
+        (OrderAnswer::OfferGone, true),
+        (OrderAnswer::NeedsComputer, true),
+        (OrderAnswer::Taken, true),
+        (OrderAnswer::TooSoon, false),
+    ] {
+        let (world, desk) = world().await;
+        desk.found(Some(offer("28")));
+        world.pass(5 * MINUTE);
+        let mut web = world.client("web").await;
+        web.state().await;
+        desk.is_quick(false);
+        assert_eq!(web.ask(Command::LookForUpdate).await, ACCEPTED);
+        desk.answers(answer);
+        let update = web.until(|update| update.look.is_some()).await;
+        assert_eq!(update.look.expect("one").failed, failed, "{answer:?}");
+    }
+}
+
 #[tokio::test]
 async fn every_client_connects_again_when_the_updater_goes_and_when_it_comes_back() {
     let (world, desk) = world().await;

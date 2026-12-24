@@ -246,6 +246,9 @@ pub struct Timing {
     pub updater_answers: Duration,
     /// A look that ended less than this ago stands for the next one.
     pub look_every: Duration,
+    /// How long the updater may look before the look counts as one that got no answer. It asks a remote place, so
+    /// it takes its time over a bad network, and whoever asked is still there to read this.
+    pub look_ends_within: Duration,
     /// How long the service waits before it gives an order again that the updater was too busy for.
     pub update_again: Duration,
     /// How long it goes on with that before the update counts as failed.
@@ -278,6 +281,7 @@ impl Default for Timing {
             updater_silent: Duration::from_secs(60),
             updater_answers: Duration::from_secs(60),
             look_every: Duration::from_secs(60),
+            look_ends_within: Duration::from_secs(300),
             update_again: Duration::from_secs(5),
             update_begins_within: Duration::from_secs(120),
             update_taken_within: Duration::from_secs(600),

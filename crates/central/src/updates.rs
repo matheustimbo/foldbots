@@ -37,6 +37,8 @@ pub(crate) struct Watch {
     /// The space's age when what it says could first not be read.
     garbled: Option<i64>,
     look: Option<Look>,
+    /// Since when the updater looks, by its own word and by the space's age, and whether it still has time to.
+    looks: Option<(Timestamp, i64, bool)>,
     /// How the last look ended that a device asked for since the service started.
     looked: Option<UpdateLook>,
     /// No phase that has no update is told to begin before this.
@@ -56,6 +58,8 @@ pub(crate) struct Watch {
 struct Look {
     /// Of the order that asked for it. 0 for one from the computer, which a device joined.
     number: u64,
+    /// When it was asked for. The time that is told can be a little later.
+    asked: Timestamp,
     since: Timestamp,
     /// The space's age then.
     age: i64,
@@ -99,6 +103,11 @@ impl Watch {
         }
     }
 
+    /// Whether the updater looks, and not for longer than it may.
+    fn is_looking(&self) -> bool {
+        self.there && self.looks.as_ref().is_some_and(|(.., in_time)| *in_time)
+    }
+
     /// Whether this says anything that was not heard before, or something waits for its time.
     pub fn is_news(&self, heard: &Heard, asked: Option<u64>) -> bool {
         let same = match heard {
@@ -110,6 +119,7 @@ impl Watch {
         !same
             || self.asked != asked
             || self.unread
+            || self.is_looking()
             || self.garbled.is_some()
             || self.look.is_some()
             || self.again.is_some()
@@ -538,10 +548,11 @@ pub(crate) fn update(tx: &Tx<'_>) -> Sql<Option<Update>> {
                 watch.not_before.as_ref(),
             ];
             let since = later(ends.into_iter().flatten(), &state.since);
-            let phase = match state.phase {
-                UpdatePhase::Looking if watch.there => UpdatePhase::Looking,
-                // One under way has its row, from the moment it is heard.
-                _ => UpdatePhase::Idle,
+            // One under way has its row, from the moment it is heard.
+            let phase = if watch.is_looking() {
+                UpdatePhase::Looking
+            } else {
+                UpdatePhase::Idle
             };
             let offer = offer(tx, state)?.map(|(_, offer)| offer);
             (phase, since, None, offer)
@@ -618,29 +629,41 @@ pub(crate) fn settle(tx: &mut Tx<'_>, timing: &Timing) -> Sql<bool> {
     Ok(more)
 }
 
-/// A look ends once the updater answered, once it had its time to, or when it goes.
+/// A look ends once the updater answered and looks no more, once it had its time to, or when it goes.
 fn end_look(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<()> {
     let (at, age) = (now(tx), tx.age);
     let Some(watch) = tx.watch_mut() else {
         return Ok(());
     };
+    watch.looks = (state.phase == UpdatePhase::Looking).then(|| {
+        let same = watch.looks.take().filter(|(at, ..)| *at == state.since);
+        let since = same.map_or(age, |(_, since, _)| since);
+        let in_time = age.saturating_sub(since) < millis(timing.look_ends_within);
+        (state.since.clone(), since, in_time)
+    });
+    if watch.is_looking() {
+        return Ok(());
+    }
     let Some(look) = &watch.look else {
         return Ok(());
     };
-    if state.phase == UpdatePhase::Looking && watch.there {
-        return Ok(());
-    }
     let is_over = !watch.there || age.saturating_sub(look.age) >= millis(timing.updater_silent);
     if state.order < look.number && !is_over {
         return Ok(());
     }
-    let refused = state.order == look.number
-        && matches!(
-            state.answer,
-            Some(OrderAnswer::Busy | OrderAnswer::OfferGone | OrderAnswer::NeedsComputer)
-        );
+    let answer = state.answer.filter(|_| state.order == look.number);
+    let is_done = match answer {
+        // The one before serves.
+        Some(OrderAnswer::TooSoon) => true,
+        // One that was cut off changes nothing of what the updater says of the last.
+        None | Some(OrderAnswer::Taken) => {
+            let ended = state.looked.as_ref();
+            ended.is_some_and(|(at, _)| at.0 >= look.asked.0)
+        }
+        Some(_) => false,
+    };
     let (at, failed) = match &state.looked {
-        Some(looked) if !refused && state.order >= look.number => looked.clone(),
+        Some(looked) if is_done && state.order >= look.number => looked.clone(),
         _ => (at, true),
     };
     watch.looked = Some(UpdateLook {
@@ -1094,9 +1117,7 @@ pub(crate) fn look(tx: &mut Tx<'_>, timing: &Timing) -> Sql<Reply> {
     }
     let (state, there) = heard(tx);
     let is_looking = tx.watch().is_some_and(|w| w.look.is_some());
-    let looks = state
-        .as_ref()
-        .is_some_and(|state| state.phase == UpdatePhase::Looking);
+    let looks = tx.watch().is_some_and(Watch::is_looking);
     let asked = tx.watch().and_then(|w| w.looked.clone());
     let ended = state.and_then(|state| state.looked);
     let is_recent =
@@ -1108,9 +1129,15 @@ pub(crate) fn look(tx: &mut Tx<'_>, timing: &Timing) -> Sql<Reply> {
     if looks {
         let since = told_since(tx)?;
         let age = tx.age;
-        if let Some(watch) = tx.watch_mut() {
-            let number = 0;
-            watch.look = Some(Look { number, since, age });
+        if let Some(watch) = tx.watch_mut()
+            && let Some((asked, ..)) = watch.looks.clone()
+        {
+            watch.look = Some(Look {
+                number: 0,
+                asked,
+                since,
+                age,
+            });
         }
         return Ok(accepted(true));
     }
@@ -1129,6 +1156,7 @@ pub(crate) fn look(tx: &mut Tx<'_>, timing: &Timing) -> Sql<Reply> {
     };
     let look = Look {
         number,
+        asked: now(tx),
         since: after(&now(tx), &told_since(tx)?)?,
         age: tx.age,
     };
