@@ -104,8 +104,7 @@ async fn a_service_without_an_updater_says_nothing_of_updates_and_knows_none_of_
     let state = client.state().await;
     assert_eq!(state.update, None);
     assert_eq!(state.abilities.expect("there").to_vec(), []);
-    let commands = commands_added_by(6);
-    assert_eq!(commands.len(), 4);
+    let commands = commands_added_by(6, 4);
     for command in commands {
         let unknown = rejected(CommandRejection::UnknownCommand);
         assert_eq!(client.ask(command).await, unknown);

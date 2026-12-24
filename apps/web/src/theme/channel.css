@@ -1,0 +1,207 @@
+/* The page of a channel, and a channel where nothing was said yet. */
+
+.channel-column {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+/* Opened, it leaves room under it for the button that takes the question back: nothing moves when that one comes. */
+.channel-page .page-scroll {
+  padding-bottom: 72px;
+}
+
+.removal > li {
+  scroll-margin-bottom: 72px;
+}
+
+/* Brought into view, it stands as far from the header as at the top of the page. */
+.channel-column > .not-made {
+  scroll-margin-top: 12px;
+}
+
+.preview .row {
+  cursor: default;
+}
+
+.preview .unnamed {
+  color: var(--fb-talk-dates);
+  font-weight: 400;
+}
+
+.no-face {
+  stroke: var(--fb-color-line);
+}
+
+/* ---- The name, after its mark */
+
+.prefixed {
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+  background: var(--fb-color-sheet);
+  box-shadow: inset 0 0 0 1px var(--fb-color-line);
+}
+
+.prefixed > span {
+  padding-left: 16px;
+  color: var(--fb-talk-support);
+  font-weight: 600;
+}
+
+.prefixed > .text-line,
+.prefixed > .text-line:focus,
+.prefixed > .text-line[aria-invalid] {
+  padding-left: 3px;
+  background: none;
+  box-shadow: none;
+}
+
+.prefixed:focus-within {
+  box-shadow: inset 0 0 0 2px var(--fb-talk-strong);
+}
+
+.prefixed:has([aria-invalid]) {
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+}
+
+/* ---- Who is in it */
+
+.page-part {
+  margin-top: 22px;
+}
+
+.page-part > .rows {
+  margin-bottom: 0;
+}
+
+.part-name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 22px 9px;
+}
+
+.part-says {
+  padding: 0 22px 9px;
+  color: var(--fb-talk-support);
+}
+
+.member {
+  grid-template-columns: 57px minmax(0, 1fr) 30px;
+  min-height: 58px;
+  padding: 6px 12px 6px 10px;
+  cursor: pointer;
+}
+
+.member input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.member-box {
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 2px var(--fb-color-line);
+  color: var(--fb-talk-strong-text);
+}
+
+.member-box .icon {
+  display: none;
+}
+
+.member :checked + .member-box {
+  background: var(--fb-talk-strong);
+  box-shadow: none;
+}
+
+.member :checked + .member-box .icon {
+  display: block;
+}
+
+.member:has(:disabled) {
+  cursor: default;
+}
+
+.member:has(:disabled) .member-name {
+  color: var(--fb-talk-support);
+  font-weight: 400;
+}
+
+.member :disabled + .member-box {
+  opacity: 0.45;
+}
+
+.member:has(:focus-visible) {
+  outline: 2.5px solid var(--fb-talk-strong);
+  outline-offset: -2.5px;
+}
+
+/* ---- Removing it */
+
+.goes-stays {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 7px 14px;
+}
+
+.goes-stays + .wrong {
+  margin-top: 11px;
+}
+
+.channel-actions {
+  display: grid;
+  gap: 4px;
+  margin-top: 13px;
+}
+
+.channel-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: var(--fb-color-remove-button);
+  color: var(--fb-talk-answer-text);
+  text-align: center;
+}
+
+.channel-actions [data-asks] {
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+  color: var(--fb-color-stopped-talk);
+}
+
+.channel-actions .take-back {
+  background: none;
+}
+
+.channel-page .page-foot > .quiet-button {
+  margin-top: 0;
+}
+
+.page-header > .quiet-button {
+  flex: none;
+  width: auto;
+  margin-top: 0;
+  padding: 0 10px;
+}
+
+/* ---- One card in place of the form */
+
+.one-card {
+  padding-top: 14px;
+}

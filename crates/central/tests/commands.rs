@@ -1106,18 +1106,25 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     assert_eq!(state.computer, None);
     assert_eq!(state.had_bots, Some(true));
     let before = client.state().await.position;
-    let commands = commands_added_by(5);
-    assert_eq!(commands.len(), 17);
+    let commands = commands_added_by(5, 17);
     for command in commands {
         let shown = format!("{command:?}");
-        let why = match command {
+        let said = match command {
+            // No bot of this service was ever removed: the newest page is there, and empty.
+            Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }) => {
+                Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
+                    position: before,
+                    notices: List::default(),
+                    has_older: false,
+                })
+            }
             // These take no ability, and name what this space does not have.
             Command::NoticeBots(_)
             | Command::ReadFolderNotices(_)
-            | Command::ReadRemovedBotNotices(_) => Why::NotFound,
-            _ => Why::NotOffered,
+            | Command::ReadRemovedBotNotices(_) => rejected(Why::NotFound),
+            _ => rejected(Why::NotOffered),
         };
-        assert_eq!(client.ask(command).await, rejected(why), "{shown}");
+        assert_eq!(client.ask(command).await, said, "{shown}");
     }
     assert_eq!(client.state().await.position, before);
 }
@@ -1136,8 +1143,7 @@ async fn a_client_of_version_six_hears_that_nothing_of_it_works() {
     assert_eq!(state.update, None);
     let abilities = state.abilities.expect("abilities");
     assert!(!abilities.contains(&Ability::Updates));
-    let commands = commands_added_by(6);
-    assert_eq!(commands.len(), 4);
+    let commands = commands_added_by(6, 4);
     for command in commands {
         let shown = format!("{command:?}");
         let refused = client.ask(command).await;

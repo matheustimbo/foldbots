@@ -719,6 +719,13 @@ impl Lab {
         }
     }
 
+    /// The server goes on after [`Lab::freeze`], and reads what came meanwhile.
+    pub fn thaw(&self) {
+        if let Some(group) = self.server_group() {
+            signal_group(group, "CONT");
+        }
+    }
+
     /// Starts the server again after [`Lab::kill`], where it was. What else runs in the lab goes on:
     /// [`Lab::restart`] ends all of it.
     pub async fn serve_again(&mut self, endpoint: &Endpoint) {

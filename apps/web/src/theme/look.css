@@ -1,0 +1,120 @@
+/* The page "Aparência". */
+
+.follow {
+  margin: 0 10px 10px;
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+}
+
+.follow .pick:has(:checked) {
+  background: none;
+  box-shadow: none;
+}
+
+.night {
+  padding: 4px 10px 10px 45px;
+}
+
+.night p {
+  margin-bottom: 7px;
+  color: var(--fb-talk-support);
+}
+
+.night-darks {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--fb-talk-background);
+}
+
+.night-dark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: var(--fb-size-touch);
+  border-radius: 11px;
+  color: var(--fb-talk-support);
+  cursor: pointer;
+}
+
+.night-dark:has(:checked) {
+  background: var(--fb-talk-answer);
+  box-shadow: inset 0 0 0 1.5px var(--fb-color-line);
+  color: var(--fb-talk-answer-text);
+}
+
+.themes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding: 0 10px;
+}
+
+.app:is([data-width="side"], [data-width="three"]) .themes {
+  gap: 14px;
+}
+
+.theme-card {
+  position: relative;
+  display: block;
+  padding: 8px 8px 10px;
+  border-radius: 14px;
+  background: var(--fb-color-sheet);
+  text-align: center;
+  cursor: pointer;
+}
+
+.theme-card:has(:checked) {
+  box-shadow: inset 0 0 0 2px var(--fb-color-text);
+}
+
+.theme-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-bottom: 8px;
+  border-radius: 9px;
+  box-shadow: 0 0 0 1px var(--fb-talk-border);
+}
+
+.theme-tick {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  display: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--fb-talk-strong);
+  box-shadow: 0 0 0 2px var(--fb-color-sheet);
+  color: var(--fb-talk-strong-text);
+}
+
+:checked ~ .theme-tick {
+  display: grid;
+}
+
+:is(.night-dark, .theme-card) input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+:is(.night-dark, .theme-card):has(:focus-visible) {
+  outline: 2.5px solid var(--fb-talk-strong);
+  outline-offset: -2.5px;
+}
+
+.only-here {
+  padding: 12px 22px 0;
+  color: var(--fb-talk-support);
+}

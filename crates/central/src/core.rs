@@ -106,7 +106,10 @@ pub(crate) enum Job {
     /// Where a message of the bot stands, with the question's place among its reports. No answer when
     /// the store cannot be read.
     Written(BotId, Key, OwnedSemaphorePermit, oneshot::Sender<Written>),
-    /// The bot's oldest delivery. No answer when the store cannot be read.
+    /// The bot's open requests, with the question's place among its reports. No answer when the store
+    /// cannot be read.
+    OpenRequests(BotId, OwnedSemaphorePermit, oneshot::Sender<Vec<Key>>),
+    /// The bot's next delivery. No answer when the store cannot be read.
     NextDelivery(BotId, oneshot::Sender<Option<Delivery>>),
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
@@ -412,6 +415,12 @@ impl Core {
                 match reports::written(&self.store.sql, &bot, &key) {
                     // An engine that stopped waiting for the answer needs none.
                     Ok(written) => drop(answer.send(written)),
+                    Err(e) => log(&e),
+                }
+            }
+            Job::OpenRequests(bot, _place, answer) => {
+                match reports::open_requests(&self.store.sql, &bot) {
+                    Ok(open) => drop(answer.send(open)),
                     Err(e) => log(&e),
                 }
             }
@@ -948,12 +957,19 @@ fn unit<T>(
     ran.inspect_err(log)
 }
 
+/// How the store writes a [`Body::Answer`].
+const ANSWER: &str = r#"{"Answer":"#;
+
+/// The bot's oldest answer, and with none its oldest message: see [`Engine::deliver`].
+///
+/// [`Engine::deliver`]: crate::engine::Engine::deliver
 fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
     store
         .sql
         .query_row(
-            "SELECT id, body FROM deliveries WHERE bot_id = ?1 ORDER BY id LIMIT 1",
-            [&bot.0],
+            "SELECT id, body FROM deliveries WHERE bot_id = ?1
+             ORDER BY substr(body, 1, length(?2)) != ?2, id LIMIT 1",
+            [&bot.0, ANSWER],
             |r| {
                 let body: Body = parse(&r.get::<_, String>(1)?)?;
                 Ok(Delivery {

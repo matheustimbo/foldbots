@@ -45,10 +45,13 @@ command_line() {
   { tr '\0\n' '  ' <"/proc/$1/cmdline" | cut -c1-160; } 2>/dev/null || true
 }
 
-# What an earlier run left whose lab's path holds $1.
+# What an earlier run left whose lab's path holds $1 and the six characters mktemp gives it. $1 alone
+# is in the path of a source file too, as src/bin/foldbots-node.rs, which any checkout may be
+# compiling. The expression goes on standard input, as in `naming`.
 earlier() {
   local pid
-  for pid in $(naming "$1"); do
+  for pid in $({ LC_ALL=C grep -laE -f - /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null \
+    <<<"${1//./[.]}[A-Za-z0-9]{6}" || true; } | cut -d/ -f3 | sort -un); do
     echo "process ${pid}: $(command_line "$pid")"
   done
 }
