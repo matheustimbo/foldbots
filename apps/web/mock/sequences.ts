@@ -1,11 +1,12 @@
 // The contract's recorded sequences, and what they record of a client's state. For tests.
-import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeRequestKind, type ChannelId, type RequestSummary } from "@foldbots/client-contract";
+import { encodeBotActivity, encodeDevice, encodeFailureReason, encodeMessageState, encodeNeedsComputer, encodeRequestKind, encodeUpdatePhase, encodeUpdateProblem, encodeUpdateResult, type ChannelId, type ClientId, type RequestSummary, type UpdateDevice, type UpdateRun } from "@foldbots/client-contract";
 import type { ClientState } from "../src/core/model.ts";
 import { folderNotices } from "../src/core/notices.ts";
+import { hasNewPage, shownNotice } from "../src/core/update.ts";
 
 export interface Sequence {
-  readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number }[];
-  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly notices: unknown; readonly made: unknown } & Record<string, unknown>;
+  readonly steps: readonly { readonly step: string; readonly envelope?: unknown; readonly ms?: number; readonly state?: Record<string, unknown> }[];
+  readonly expected: { readonly commands: Record<string, string>; readonly liveness: unknown; readonly devices: unknown; readonly links: unknown; readonly removedBots: unknown; readonly notices: unknown; readonly made: unknown; readonly update: unknown } & Record<string, unknown>;
 }
 const all = import.meta.glob<Sequence>("../../../crates/client-contract/sequences/*.json", { eager: true, import: "default" });
 
@@ -42,6 +43,29 @@ export function recorded(state: ClientState) {
     notices: Object.fromEntries(
       folderNotices(state).map(({ bot, notice, behind }) => [bot.botId, { noticeId: notice.noticeId, folder: notice.folderName, waiting: notice.waiting, behind: behind?.map((n) => n.folderName) ?? null }]),
     ),
+    update: updateOf(state),
+  };
+}
+
+const deviceOf = (by: UpdateDevice | undefined, me: ClientId | null) => (by === undefined ? null : { name: by.deviceName, own: by.clientId === me });
+
+function updateOf({ update, clientId }: ClientState) {
+  const { now } = update;
+  if (now === null) return null;
+  const { running, phase, since, run, look, offer, last, left } = now;
+  const runOf = ({ runId, by, at }: UpdateRun) => ({ runId, by: deviceOf(by, clientId), at });
+  const shown = shownNotice(update, clientId);
+  return {
+    version: running.versionId,
+    newPage: hasNewPage(update),
+    phase: encodeUpdatePhase(phase),
+    since,
+    run: run === undefined ? null : runOf(run),
+    look: look === undefined ? null : look.failed ? "failed" : "answered",
+    offer: offer === undefined ? null : { offerId: offer.offerId, needsComputer: offer.needsComputer === undefined ? null : encodeNeedsComputer(offer.needsComputer) },
+    last: last === undefined ? null : { run: runOf(last.run), ended: [encodeUpdateResult(last.result), ...(last.problem === undefined ? [] : [encodeUpdateProblem(last.problem)])].join(" ") },
+    left: left === undefined ? null : { run: runOf(left.run), by: deviceOf(left.by, clientId) },
+    notice: shown && { noticeId: shown.noticeId, device: shown.deviceName, waiting: shown.waiting },
   };
 }
 

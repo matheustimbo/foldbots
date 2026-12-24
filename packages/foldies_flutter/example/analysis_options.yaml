@@ -1,0 +1,9 @@
+include: ../analysis_options.yaml
+
+# `flutter create`, which makes the android and ios folders, also writes a test of its own template.
+analyzer:
+  exclude:
+    - test/**
+    - android/**
+    - ios/**
+    - web/**

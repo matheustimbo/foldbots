@@ -4,7 +4,7 @@
 mod support;
 
 use central::computer::{NotMade, State};
-use central::engine::{Report, Written};
+use central::engine::{AppBot, Report, Written};
 use central::{Limits, Step, Timing};
 use client_contract::CommandRejection as Why;
 use client_contract::*;
@@ -173,6 +173,43 @@ async fn the_owner_makes_a_bot_and_talks_to_it() {
     );
 }
 
+/// The engine reads of a bot of the file by itself, and of one of the app nowhere but here: how it is to
+/// run comes before the first word for it, when it is made and at each start.
+#[tokio::test]
+async fn the_engine_is_told_of_each_bot_of_the_app_before_its_first_message() {
+    let can = [Ability::MakeBots, Ability::AsksFirst];
+    let tower = Tower::with(&can);
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let mut asked = asks_for(&mut client, "Pipa", fresh("convites")).await;
+    asked.acts = Acts::AsksFirst;
+    let pipa = made(client.ask(Command::MakeBot(asked)).await);
+    client.ask(post(&pipa.channel_id.0, "oi")).await;
+    world.hand.wait(1).await;
+    let of_pipa = AppBot {
+        bot: pipa.bot_id,
+        name: "Pipa".into(),
+        channels: vec![pipa.channel_id.clone()],
+        folder: FolderPath("FoldBots/convites".into()),
+        generation: 1,
+        strength: Strength::Fastest,
+        acts: Acts::AsksFirst,
+        paused: false,
+    };
+    assert_eq!(world.hand.told(), [(of_pipa.clone(), 0)]);
+
+    // What is written while no engine takes it comes after the engine heard of the bot too.
+    world.hand.down(true);
+    client.ask(post(&pipa.channel_id.0, "de novo")).await;
+    world.stop().await;
+    world.hand.down(false);
+    let before = world.hand.tries().len();
+    world.start().await;
+    world.hand.wait(2).await;
+    let told = world.hand.told();
+    assert_eq!(told[1..], [(of_pipa, before)]);
+}
+
 #[tokio::test]
 async fn the_owners_words_are_the_role_and_without_them_the_job_is() {
     let world = world(&Tower::default()).await;
@@ -324,8 +361,9 @@ async fn the_service_lists_only_what_works_whole() {
         (&[Ability::ExistingFolders][..], vec![]),
         (
             &[Ability::RemoveBots, Ability::AsksFirst, Ability::MakeBots],
-            vec![Ability::MakeBots, Ability::Spaces],
+            vec![Ability::MakeBots, Ability::AsksFirst, Ability::Spaces],
         ),
+        (&[Ability::AsksFirst, Ability::ExistingFolders], vec![]),
     ] {
         let world = world(&Tower::with(can)).await;
         let mut client = world.client("web").await;

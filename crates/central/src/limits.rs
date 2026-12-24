@@ -117,6 +117,16 @@ pub struct Limits {
     /// refused with an HTTP status that says nothing of the device. While its body arrives, a request is
     /// one of the `handshakes`.
     pub entries: usize,
+    /// Updates one device may begin within [`update_starts_within`](Self::update_starts_within). One more is
+    /// `busy`. To leave one needs no bound of its own, because each is left once.
+    pub update_starts_per_device: usize,
+    /// Updates that all devices together may begin in that time.
+    pub update_starts: usize,
+    /// Counted while the service runs, across the change of version too.
+    pub update_starts_within: Duration,
+    /// How long the notice that a device began an update waits for somebody to dismiss it, counted while the
+    /// service runs.
+    pub update_notice_life: Duration,
     /// Callers of the control socket at once. One more is closed.
     pub control_callers: usize,
     /// Bytes in the line such a caller sends.
@@ -176,6 +186,10 @@ impl Default for Limits {
             cookie_life: 400 * DAY,
             entry_body: 1 << 10,
             entries: 16,
+            update_starts_per_device: 5,
+            update_starts: 20,
+            update_starts_within: HOUR,
+            update_notice_life: 30 * DAY,
             control_callers: 4,
             control_line: 4 << 10,
             control_within: Duration::from_secs(5),
@@ -222,6 +236,27 @@ pub struct Timing {
     /// How long the service waits after an engine or the computer failed, twice as long each time, up to 64
     /// times this.
     pub retry: Duration,
+    /// How often the service hears its updater while something is under way there.
+    pub updater_heard: Duration,
+    /// How long the updater may say what cannot be read before it is taken to be gone, and how long an order to
+    /// look may have no answer.
+    pub updater_silent: Duration,
+    /// How long a client that asked to leave an update waits for the updater to say whether it can. The order
+    /// holds after that too, and nobody takes the updater to be gone for it.
+    pub updater_answers: Duration,
+    /// A look that ended less than this ago stands for the next one.
+    pub look_every: Duration,
+    /// How long the updater may look before the look counts as one that got no answer. It asks a remote place, so
+    /// it takes its time over a bad network, and whoever asked is still there to read this.
+    pub look_ends_within: Duration,
+    /// How long the service waits before it gives an order again that the updater was too busy for.
+    pub update_again: Duration,
+    /// How long it goes on with that before the update counts as failed.
+    pub update_begins_within: Duration,
+    /// How long the updater has to take the order to begin an update. Then the update counts as failed, and
+    /// another order takes the place of that one. The updater needs seconds, and minutes when the update before
+    /// was killed. Whoever said yes is no longer there to see everything stop hours later.
+    pub update_taken_within: Duration,
 }
 
 impl Default for Timing {
@@ -242,6 +277,14 @@ impl Default for Timing {
             delivery: Duration::from_secs(30),
             computer: Duration::from_secs(20),
             retry: Duration::from_millis(500),
+            updater_heard: Duration::from_secs(1),
+            updater_silent: Duration::from_secs(60),
+            updater_answers: Duration::from_secs(60),
+            look_every: Duration::from_secs(60),
+            look_ends_within: Duration::from_secs(300),
+            update_again: Duration::from_secs(5),
+            update_begins_within: Duration::from_secs(120),
+            update_taken_within: Duration::from_secs(600),
         }
     }
 }

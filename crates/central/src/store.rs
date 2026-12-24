@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/005.sql"),
     include_str!("schema/006.sql"),
     include_str!("schema/007.sql"),
+    include_str!("schema/008.sql"),
     include_str!("schema/009.sql"),
 ];
 
@@ -756,6 +757,42 @@ mod tests {
         store.sql.execute(both, []).expect("removed");
     }
 
+    /// The version that brings the spaces can come by the update button. It then opens the store with that very
+    /// update under way, and has to say how it ended.
+    #[test]
+    fn an_update_under_way_is_there_after_the_step_of_the_spaces() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let before = with_spaces() as usize - 1;
+        let mut sql = Connection::open(lab.path()).expect("the recorded store");
+        migrate(&mut sql, &MIGRATIONS[..before], &|| ()).expect("the version before");
+        sql.execute_batch(
+            "UPDATE updates SET number = 4, running = 'r', last = 'l';
+             INSERT INTO update_run
+               (run_id, client_id, device_name, at, wall, age, offer_commit, offer, phase, since, asked, taken)
+             VALUES ('run', 'c', 'phone', 'at', 1, 2, 'commit', '{}', 'changing', 'since', 4, 1);
+             INSERT INTO update_notices (notice_id, client_id, device_name, offer_commit, at, age)
+             VALUES ('n', 'c', 'phone', 'commit', 'at', 2);
+             INSERT INTO update_failures VALUES ('older', 2);
+             INSERT INTO update_starts VALUES ('c', 2);",
+        )
+        .expect("an update under way");
+        let held = |sql: &Connection| {
+            let all = "SELECT (SELECT number || running || last FROM updates),
+                              (SELECT run_id || client_id || phase || asked || taken FROM update_run),
+                              (SELECT notice_id || device_name FROM update_notices),
+                              (SELECT offer_commit || count FROM update_failures),
+                              (SELECT client_id || age FROM update_starts)";
+            let row = |r: &rusqlite::Row<'_>| (0..5).map(|n| r.get(n)).collect();
+            sql.query_row(all, [], row).map(|held: Vec<String>| held)
+        };
+        let was = held(&sql).expect("all of it");
+        drop(sql);
+        let mut store = lab.open().expect("this version");
+        assert_eq!(held(&store.sql).expect("all of it"), was);
+        holds_what_schema_seven_had(&mut store);
+    }
+
     #[test]
     fn a_store_the_second_version_wrote_opens_with_all_it_held() {
         let lab = Lab::new();
@@ -983,6 +1020,7 @@ mod tests {
                 (4, "SELECT name FROM devices"),
                 (6, "SELECT folder FROM app_bots"),
                 (7, "SELECT author_removed FROM devices"),
+                (8, "SELECT id FROM updates"),
                 (with_spaces(), "SELECT space_id, removed_at FROM bots"),
             ] {
                 let made = sql.prepare(made).is_ok();

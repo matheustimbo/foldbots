@@ -1,0 +1,73 @@
+{
+  "seq": "1",
+  "at": "2026-12-28T14:20:00Z",
+  "event": {
+    "type": "updateChanged",
+    "update": {
+      "running": {
+        "versionId": "version_23",
+        "madeAt": "2026-12-23T18:00:00Z"
+      },
+      "since": "2026-12-28T14:20:00Z",
+      "run": {
+        "runId": "update_run_3",
+        "by": {
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android"
+        },
+        "at": "2026-12-28T14:20:00Z"
+      },
+      "look": {
+        "at": "2026-12-28T14:20:00Z",
+        "failed": false
+      },
+      "offer": {
+        "offerId": "offer_28",
+        "madeAt": "2026-12-28T12:00:00Z",
+        "changes": [
+          "Os bots aceitam fotos grandes."
+        ],
+        "moreChanges": 0,
+        "needsComputer": "historyChanged"
+      },
+      "last": {
+        "run": {
+          "runId": "update_run_1",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
+        "offerId": "offer_28",
+        "result": "failed",
+        "problem": "cannotBuild",
+        "at": "2026-12-28T14:20:00Z"
+      },
+      "left": {
+        "run": {
+          "runId": "update_run_2",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
+        "by": {
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android"
+        },
+        "at": "2026-12-28T14:20:00Z"
+      },
+      "notices": [
+        {
+          "noticeId": "update_notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android",
+          "at": "2026-12-28T14:20:00Z",
+          "waiting": 0
+        }
+      ]
+    }
+  }
+}

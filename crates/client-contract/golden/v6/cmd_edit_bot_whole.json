@@ -1,0 +1,24 @@
+{
+  "commandId": "cmd_edit_bot_whole-0f3a9c2e7b5d",
+  "command": {
+    "type": "editBot",
+    "botId": "bot_pipa",
+    "name": "Pipa da Festa",
+    "job": "Party",
+    "look": {
+      "shape": "sprout",
+      "color": "iris",
+      "eyes": "sparkle",
+      "mouth": "smile",
+      "cheek": "dashes",
+      "temperament": "calm"
+    },
+    "folder": {
+      "kind": "use",
+      "path": "Projetos/festa"
+    },
+    "acts": "directly",
+    "publishes": "asksAlways",
+    "strength": "fastest"
+  }
+}

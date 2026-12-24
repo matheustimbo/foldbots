@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_must-reject-0f3a9c2e7b5d",
+  "command": {
+    "type": "dismissUpdateNotice",
+    "noticeId": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+  }
+}

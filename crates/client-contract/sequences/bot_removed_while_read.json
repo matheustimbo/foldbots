@@ -1,5 +1,5 @@
 {
-  "contractVersion": 5,
+  "contractVersion": 6,
   "about": "Another device removes a bot while this one reads its conversation. The bot leaves the lists, the older page asked before still lands in the conversation, which takes no message, and a second removal finds the bot removed. A bot removed earlier comes with an older page, and a dismissed notice changes nothing else.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 5
+          "contractVersion": 6
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 5,
+          "contractVersion": 6,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -628,6 +628,7 @@
       }
     ],
     "notices": {},
+    "update": null,
     "made": {},
     "commands": {
       "hello-1-7c1e44b09a2d4f63": "answered",

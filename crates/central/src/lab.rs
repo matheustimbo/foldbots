@@ -345,7 +345,7 @@ pub fn run(path: &Path, Trial { kill_at, link_life }: Trial) -> ExitCode {
         });
         let pace = Duration::from_millis(if kill_at.is_some() { 0 } else { 40 });
         let lab = |reports| Lab::new(reports, pace);
-        let change = |options: &mut Options| {
+        let change = |options: &mut Options, _: &Path| {
             options.on_step = on_step;
             if let Some(life) = link_life {
                 options.limits.link_life = life;

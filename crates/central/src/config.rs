@@ -48,9 +48,23 @@ pub struct Config {
     /// they are.
     #[serde(default, deserialize_with = "written")]
     pub bots: Option<Bots>,
+    /// The updater that brings a newer version of FoldBots when a device asks for it. Without this section
+    /// nobody can ask from the app, and the service is what it is without one.
+    #[serde(default, deserialize_with = "written")]
+    pub update: Option<UpdateSection>,
     /// What the engine is to know. The service passes it on and does not read it.
     #[serde(default)]
     pub engine: EngineSection,
+}
+
+/// Where the service meets the updater. It names no version, no address and no branch: those are the
+/// updater's own business, and no client and no file of the service has a say in them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct UpdateSection {
+    /// The folder of the two files, `asked` and `state`: an absolute path, of mode 0700. While it is not there
+    /// the service runs, and says that there is nobody to ask.
+    pub folder: PathBuf,
 }
 
 /// Reads a field that is there, so that `null` is a mistake in it and not the same as none.
@@ -130,6 +144,9 @@ impl Config {
         }
         if let Some(web) = config.web.as_ref().filter(|web| !web.is_absolute()) {
             return Err(ConfigError::NotAbsolute(web.clone()));
+        }
+        if let Some(update) = config.update.as_ref().filter(|u| !u.folder.is_absolute()) {
+            return Err(ConfigError::NotAbsolute(update.folder.clone()));
         }
         if !config.listen.ip().is_loopback() {
             return Err(ConfigError::NotLoopback(config.listen));
@@ -398,8 +415,36 @@ mod tests {
     }
 
     #[test]
+    fn the_section_of_the_updater_names_a_folder_and_nothing_else() {
+        assert_eq!(read(GOOD, 0o600).expect("a good file").update, None);
+        let config = read_with(r#""update":{"folder":"/srv/update"}"#).expect("a good file");
+        let folder = PathBuf::from("/srv/update");
+        assert_eq!(config.update, Some(UpdateSection { folder }));
+        for wrong in [
+            "null",
+            "{}",
+            "\"/srv/update\"",
+            r#"{"folder":"update"}"#,
+            r#"{"folder":null}"#,
+        ] {
+            assert!(
+                read_with(&format!("\"update\":{wrong}")).is_err(),
+                "{wrong}"
+            );
+        }
+        for other in [
+            "version", "commit", "branch", "address", "url", "remote", "command",
+        ] {
+            let more = format!(r#""update":{{"folder":"/srv/update","{other}":"SECRET"}}"#);
+            let said = read_with(&more).expect_err(other).to_string();
+            assert!(said.contains("unknown field"), "{said}");
+            assert!(!said.contains("SECRET"), "{said}");
+        }
+    }
+
+    #[test]
     fn a_file_that_names_no_field_is_refused() {
-        let by_place = r#"["/srv/central.db","127.0.0.1:0",null,null,"Lume","torre",[],null]"#;
+        let by_place = r#"["/srv/central.db","127.0.0.1:0",null,null,"Lume","torre",[],null,null]"#;
         let said = read(by_place, 0o600).expect_err("a list").to_string();
         assert!(said.contains("expected an object"), "{said}");
     }

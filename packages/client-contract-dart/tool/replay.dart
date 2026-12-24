@@ -162,6 +162,75 @@ final class _Removed {
   };
 }
 
+/// What the client holds of an update. A lost connection leaves it as it is.
+final class _HeldUpdate {
+  /// The version that ran when the page read its first state.
+  RunningVersionId? first;
+  Update? now;
+
+  void told(Update? update) {
+    first ??= update?.running.versionId;
+    now = update;
+  }
+
+  Map<String, Object?>? line(String? me) {
+    final now = this.now;
+    if (now == null) return null;
+    // Null is somebody at the computer.
+    Map<String, Object?>? deviceOf(UpdateDevice? by) => switch (by) {
+      null => null,
+      _ => {'name': by.deviceName, 'own': by.clientId.value == me},
+    };
+    Map<String, Object?>? runOf(UpdateRun? run) => switch (run) {
+      null => null,
+      _ => {
+        'runId': run.runId.value,
+        'by': deviceOf(run.by),
+        'at': run.at.value,
+      },
+    };
+    return {
+      'version': now.running.versionId.value,
+      'newPage': now.running.versionId != first,
+      'phase': now.phase.toJson(),
+      'since': now.since.value,
+      'run': runOf(now.run),
+      'look': switch (now.look) {
+        null => null,
+        final look => look.failed ? 'failed' : 'answered',
+      },
+      'offer': switch (now.offer) {
+        null => null,
+        final o => {
+          'offerId': o.offerId.value,
+          'needsComputer': o.needsComputer?.toJson(),
+        },
+      },
+      'last': switch (now.last) {
+        null => null,
+        final last => {
+          'run': runOf(last.run),
+          'ended': [last.result.toJson(), ?last.problem?.toJson()].join(' '),
+        },
+      },
+      'left': switch (now.left) {
+        null => null,
+        final left => {'run': runOf(left.run), 'by': deviceOf(left.by)},
+      },
+      'notice': switch (now.notices
+          .where((n) => n.clientId.value != me)
+          .firstOrNull) {
+        null => null,
+        final n => {
+          'noticeId': n.noticeId.value,
+          'device': n.deviceName,
+          'waiting': n.waiting,
+        },
+      },
+    };
+  }
+}
+
 /// Notices by the id of their bot.
 typedef _Notices = Map<String, FolderNotice>;
 
@@ -200,6 +269,7 @@ Map<String, Object?> replay(List<Object?> steps) {
   // with the pages asked since the last state.
   BotId? noticesBefore;
   final noticePages = <String>{};
+  final update = _HeldUpdate();
   // The ids of what a command made, by the command's.
   final made = <String, String>{};
   final commands = <String, String>{};
@@ -321,6 +391,7 @@ Map<String, Object?> replay(List<Object?> steps) {
                 : null;
             noticePages.clear();
             spaceFull = reply.spaceFull;
+            update.told(reply.update);
             devices = reply.devices?.map((d) => d.toJson()).toList();
             // One held as open that the state does not name ended while the client was away.
             links.updateAll((_, how) => how == 'open' ? 'over' : how);
@@ -530,6 +601,8 @@ Map<String, Object?> replay(List<Object?> steps) {
             } // or it was removed before those the client holds, and comes with their page
           case SpaceFullChanged(:final full):
             spaceFull = full;
+          case UpdateChanged(update: final changed):
+            update.told(changed);
           case DevicesChanged(devices: final changed):
             devices = changed.map((d) => d.toJson()).toList();
           case DeviceLinkEnded(:final linkId, :final ending):
@@ -580,6 +653,7 @@ Map<String, Object?> replay(List<Object?> steps) {
             },
           },
     },
+    'update': update.line(clientId),
     'made': made,
     'commands': commands,
   };

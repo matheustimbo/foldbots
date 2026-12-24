@@ -5,6 +5,7 @@ import { isBlank, type Bot, type BotRequestId, type Question, type RequestSummar
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useContext, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { Choice } from "../core/client.ts";
 import { codePoints, offeredAnswers, type Answer, type Approving, type ClientState, type EndedHere, type Refusing, type RequestDetailRead } from "../core/model.ts";
+import { isChanging } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { useClient } from "./client-context.ts";
 import { Confirm } from "./Confirm.tsx";
@@ -19,6 +20,7 @@ import { RequestDetailView } from "./RequestDetail.tsx";
 import { useSeenWhole } from "./seen.ts";
 import { BotName, Said, calledBy, displayName, inFull, isolate, spokenName } from "./text.tsx";
 import { agoTime, now as timeNow } from "./time.ts";
+import { useToast } from "./toast.ts";
 import { endedText, questionOf, refusalText, replyText } from "./words.ts";
 
 /** The request as last read: also while it is read again. */
@@ -276,6 +278,7 @@ const noQuestions: readonly Question[] = [];
 
 /** What an approval still waits for. */
 function waitingFor(state: ClientState, requestId: BotRequestId, asks: boolean): string {
+  if (isChanging(state)) return t.update.cannotAnswer;
   if (state.status !== "live") return asks ? t.request.offlineReply : t.request.offline;
   if (state.details.has(requestId)) return asks ? t.request.answerToEnd : t.request.readToEnd;
   const refusal = state.requestRefusals.get(requestId);
@@ -325,8 +328,13 @@ function Ask({
   const question = useMemo(() => (only === undefined ? questionOf(request) : inFull(only.prompt)), [only, request]);
   const questions = read?.request.detail.kind === "questions" ? read.request.detail.questions : noQuestions;
   const waiting = waitingFor(state, requestId, questions.length > 0);
+  const say = useToast();
   const send = useCallback(
     (choice: Choice): boolean => {
+      if (isChanging(client.getState())) {
+        say(t.update.cannotAnswer);
+        return false;
+      }
       const taken = client.answer(requestId, choice, pressedAt());
       if (!taken) {
         onNotTaken();
@@ -336,7 +344,7 @@ function Ask({
       given.set(requestId, { question, words: reply === undefined ? null : replyText(reply), at: timeNow() });
       return true;
     },
-    [client, requestId, given, question, onNotTaken],
+    [client, requestId, given, question, onNotTaken, say],
   );
 
   const fill = useCallback((index: number, draft: Draft) => onFill((was) => ({ ...was, drafts: questions.map((_, i) => (i === index ? draft : (was.drafts[i] ?? emptyDraft))) })), [questions, onFill]);
@@ -348,11 +356,12 @@ function Ask({
   useEffect(
     () =>
       takes(requestId, (text) => {
+        if (isChanging(client.getState())) return t.update.cannotSend;
         if (!seenWhole) return waiting;
         if (codePoints(text) > NOTE_MAX) return t.conversation.tooLongAnswer(NOTE_MAX.toLocaleString(t.locale));
         return send({ answer: "reply", replies: [{ chosen: [], ownWords: text }] }) ? null : t.conversation.answerAgain;
       }),
-    [takes, requestId, seenWhole, waiting, send],
+    [client, takes, requestId, seenWhole, waiting, send],
   );
 
   const choose = (choice: Exclude<Approving | Refusing, "denyWithNote">) => {

@@ -86,7 +86,7 @@ pub const REMOVED_BOT_NOTICES_PAGE_MAX: usize = 20;
 /// with a full page of history at its worst, 9 of them. This leaves room for a small field that a later
 /// version adds to each message.
 pub const PAGE_REMOVED_BOTS_MAX: usize = 4;
-/// Parts of the contract a service says it does. There are 10 now, and a reader refuses a longer
+/// Parts of the contract a service says it does. There are 11 now, and a reader refuses a longer
 /// list, so this leaves room for those of later versions.
 pub const ABILITIES_MAX: usize = 32;
 /// A folder's path, from the owner's home on.
@@ -144,6 +144,16 @@ pub const DEVICE_NAME_MAX: usize = 40;
 /// The service's outside address: `https://`, a host name of 253 characters, the most DNS takes,
 /// and a port.
 pub const SERVICE_ADDRESS_MAX: usize = 267;
+
+/// Sentences that say what a newer version changes. The offer counts the others.
+pub const UPDATE_CHANGES_MAX: usize = 5;
+/// One of those sentences.
+pub const UPDATE_CHANGE_MAX: usize = 200;
+/// All that a state says of updating, in bytes at its worst, counted as [`FRAME_BYTES_MAX`] is. What a
+/// later version adds to an [`Update`](crate::Update) keeps it under this.
+pub const UPDATE_BYTES_MAX: usize = 16_000;
+/// Notices of updates in a state: with the oldest of two devices, each device finds the one it is shown.
+pub const UPDATE_NOTICES_MAX: usize = 2;
 
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;

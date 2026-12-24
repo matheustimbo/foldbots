@@ -24,6 +24,7 @@ hmac = "0.13"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+node-protocol = { path = "../node-protocol" }
 private-socket = { path = "../private-socket" }
 qrcodegen = "1.8"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
@@ -32,7 +33,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11"
 thiserror = "2.0.21"
-time = { version = "0.3", default-features = false, features = ["formatting", "std"] }
+time = { version = "0.3", default-features = false, features = ["formatting", "parsing", "std"] }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "io-util", "macros", "net", "sync", "time", "signal"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 uuid = { version = "1.29.3", features = ["v4"] }

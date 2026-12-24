@@ -55,8 +55,7 @@ impl Reports {
 
     /// The bots the engine hears of now, each with every channel it is in. A bot that is not here gets no
     /// delivery, and nothing it reports is taken. None leaves for as long as the service runs. One that the
-    /// owner makes meanwhile joins them, and its deliveries come like any other's: nothing else tells the
-    /// engine of it yet.
+    /// owner makes meanwhile joins them, and [`Engine::runs`] tells the engine of it.
     ///
     /// Nothing tells the engine of a bot that left the configuration, here or in
     /// [`Setup`](crate::Setup). What the engine still runs for one is for it to find and to stop, and a
@@ -195,7 +194,7 @@ pub(crate) mod tests {
     use client_contract::MessageId;
     use std::collections::BTreeMap;
     use std::sync::RwLock;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use tokio::sync::mpsc;
 
     fn bot() -> BotId {
@@ -216,6 +215,7 @@ pub(crate) mod tests {
             welcomed: AtomicUsize::new(0),
             address: None,
             roll: Arc::default(),
+            updating: AtomicBool::new(false),
             served: RwLock::new(BTreeMap::from([(
                 bot(),
                 Served::new(vec![], &Limits::default()),

@@ -26,26 +26,26 @@ fn path(path: &str) -> FolderPath {
     FolderPath(path.into())
 }
 
-fn at(time: &str) -> Timestamp {
+pub(super) fn at(time: &str) -> Timestamp {
     Timestamp(format!("2026-12-23T{time}Z"))
 }
 
 /// An id at its bound, and the `n`th of its kind.
-fn longest_id(kind: &str, n: usize) -> String {
+pub(super) fn longest_id(kind: &str, n: usize) -> String {
     fill(&format!("{kind}_{n:02}_"), ID_MAX)
 }
 
 /// As many characters as a text takes, each of two UTF-16 units and four bytes.
-fn longest<const MAX: usize>() -> Text<MAX> {
+pub(super) fn longest<const MAX: usize>() -> Text<MAX> {
     text(&"😀".repeat(MAX))
 }
 
 /// As long as the shape lets one be.
-fn longest_time() -> Timestamp {
+pub(super) fn longest_time() -> Timestamp {
     at("10:00:00.123456789")
 }
 
-fn longest_value() -> Text<UNKNOWN_VALUE_MAX> {
+pub(super) fn longest_value() -> Text<UNKNOWN_VALUE_MAX> {
     text(&fill("x-unknown-", UNKNOWN_VALUE_MAX))
 }
 
@@ -331,6 +331,7 @@ fn abilities() -> Vec<Ability> {
         Ability::Spaces,
         Ability::AsksFirst,
         Ability::PublishOnItsOwn,
+        Ability::Updates,
     ]
 }
 
@@ -344,7 +345,7 @@ fn team() -> Channel {
 }
 
 /// A state with nothing of version 5 yet, for a fixture to fill in.
-fn empty_state() -> StateRead {
+pub(super) fn empty_state() -> StateRead {
     StateRead {
         position: Uint64(150),
         space: SpaceProfile { name: text("Lume") },
@@ -364,6 +365,7 @@ fn empty_state() -> StateRead {
         had_bots: Some(false),
         computer: Some(ComputerState::Reachable),
         abilities: Some(list(vec![])),
+        update: None,
     }
 }
 
@@ -407,7 +409,7 @@ fn page(messages: Vec<Message>, removed: Vec<BotFace>) -> Reply {
     })
 }
 
-fn rejected(name: &'static str, to: &str, reason: CommandRejection) -> Fixture {
+pub(super) fn rejected(name: &'static str, to: &str, reason: CommandRejection) -> Fixture {
     reply(
         name,
         &[Case::Absent, Case::Enum],

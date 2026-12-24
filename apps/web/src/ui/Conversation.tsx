@@ -9,6 +9,7 @@ import { retryable } from "../core/client.ts";
 import { SILENT_MS, hasEditPage, isWithoutFolder, mayMove, mayPause, removedIn, silentSince } from "../core/edit-bot.ts";
 import { spokenWords } from "./marks.ts";
 import { botById, endedLines, outgoingTexts, shownHistory, type ClientState, type OutgoingText } from "../core/model.ts";
+import { isChanging } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar, sameFace } from "./Avatar.tsx";
 import { MessageText, shownText } from "./BotText.tsx";
@@ -79,8 +80,8 @@ export interface ConversationProps {
 
 export function Conversation({ state, channelId, wide, onBack, notice, strip, onEdit, edited = false }: ConversationProps) {
   const client = useClient();
-  const now = useNow();
   const say = useToast();
+  const now = useNow();
   const channel = talkIn(state, channelId);
   const titleRef = useRef<HTMLElement>(null);
   const pencil = useRef<HTMLButtonElement>(null);
@@ -176,6 +177,10 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
   /** Why the text cannot answer what it was written for. */
   const gone = pointed === null ? null : waits(pointed.requestId) ? (changed(state, requests, pointed) ? t.conversation.questionChanged : null) : whyGone(state, ended, pointed.requestId);
   const post = (text: string): Sent => {
+    if (isChanging(client.getState())) {
+      say(t.update.cannotSend);
+      return { held: "" };
+    }
     if (held?.full === true) {
       say(t.held.notSent);
       return { held: "" };

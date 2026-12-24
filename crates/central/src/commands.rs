@@ -2,12 +2,13 @@
 
 use crate::devices::{self, NoLink, Removal};
 use crate::engine::{self, Body, Key};
-use crate::limits::Limits;
+use crate::limits::{Limits, Timing};
 use crate::making;
 use crate::notices;
 use crate::roll::Authorised;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
 use crate::spaces;
+use crate::updates::{self, Heeded};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
 
@@ -15,8 +16,10 @@ type Sql<T> = rusqlite::Result<T>;
 
 /// The oldest contract version the service serves.
 pub const OLDEST_VERSION: u32 = 2;
-/// The contract version the service speaks, which `welcome` tells.
+/// The contract version a service without an updater speaks, which `welcome` tells.
 pub const SERVED_VERSION: u32 = 5;
+/// The one a service with an updater speaks, whether or not the updater is there now.
+pub const UPDATES_VERSION: u32 = 6;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -42,6 +45,9 @@ pub(crate) enum Answer {
     WithBot(BotId),
     /// Once the computer answered this read.
     WithFolders(ReadFolders),
+    /// Once the updater said whether this update can still be left. What the client then hears is
+    /// remembered by [`keep`].
+    WithRun(UpdateRunId),
 }
 
 pub(crate) fn rejected(reason: CommandRejection) -> Reply {
@@ -68,7 +74,7 @@ pub(crate) fn accepted(already_applied: bool) -> Reply {
 pub(crate) fn answer(
     tx: &mut Tx<'_>,
     sender: &Sender,
-    limits: &Limits,
+    (limits, timing): (&Limits, &Timing),
     envelope: &CommandEnvelope,
 ) -> Sql<Answered> {
     let CommandEnvelope {
@@ -128,6 +134,10 @@ pub(crate) fn answer(
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
     );
+    let of_the_update = matches!(
+        command,
+        Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_)
+    );
     let reply = match (before, command) {
         _ if early => rejected(CommandRejection::HelloFirst),
         (Some((digest, ..)), _) if digest != content => rejected(CommandRejection::IdReused),
@@ -140,6 +150,11 @@ pub(crate) fn answer(
             }
         }
         (Some((_, reason, _)), _) => rejected(named(&reason)?),
+        // If the new version goes back, its store goes, and with it everything it took. The client sends it again
+        // once the version stays or the one before runs. What is asked of the update itself has its own answer.
+        (None, _) if !read && !of_the_update && updates::is_changing(tx) => {
+            rejected(CommandRejection::Busy)
+        }
         (None, Command::ReadFolders(read)) if tx.facts.abilities.contains(&Ability::MakeBots) => {
             return later(Answer::WithFolders(read.clone()));
         }
@@ -154,7 +169,13 @@ pub(crate) fn answer(
                 return later(Answer::WithBot(bot));
             }
         },
-        (None, _) => apply(tx, &sender.device, limits, command_id, command)?,
+        (None, Command::LeaveUpdate(leave)) if tx.facts.updater.is_some() => {
+            match updates::leave(tx, &sender.device, leave)? {
+                Heeded::Now(reply) => *reply,
+                Heeded::WithRun(run) => return later(Answer::WithRun(run)),
+            }
+        }
+        (None, _) => apply(tx, &sender.device, (limits, timing), command_id, command)?,
     };
     if read || known || reply == rejected(CommandRejection::Busy) {
         return done(reply);
@@ -172,6 +193,7 @@ pub(crate) fn answer(
             | Command::MakeDeviceLink
             | Command::MakeSpace(_)
             | Command::RenameSpace(_)
+            | Command::StartUpdate(_)
     );
     let applied =
         reply == accepted(false) || matches!(reply, Reply::DeviceLinkMade(_) | Reply::SpaceMade(_));
@@ -180,6 +202,28 @@ pub(crate) fn answer(
     } else {
         rejected(CommandRejection::Busy)
     })
+}
+
+/// Remembers the answer to a command that waited, for a resend. A client whose memory is full, or that sent
+/// the same twice while it waited, loses nothing: to leave an update twice does no more than once.
+pub(crate) fn keep(
+    tx: &Tx<'_>,
+    client: &ClientId,
+    limits: &Limits,
+    envelope: &CommandEnvelope,
+    reply: &Reply,
+) -> Sql<()> {
+    let id = &envelope.command_id;
+    let known: bool = tx.sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM commands WHERE client_id = ?1 AND command_id = ?2)",
+        [&client.0, &id.0],
+        |r| r.get(0),
+    )?;
+    if !known {
+        let content = content(&envelope.command)?;
+        remember(tx, limits, client, id, &content, &outcome(reply)?)?;
+    }
+    Ok(())
 }
 
 /// What tells a command from another under the same id: the SHA-256 of the command written as
@@ -283,7 +327,7 @@ pub(crate) fn forget(tx: &Tx<'_>, limit: i64) -> Sql<()> {
 fn apply(
     tx: &mut Tx<'_>,
     device: &Authorised,
-    limits: &Limits,
+    (limits, timing): (&Limits, &Timing),
     id: &CommandId,
     command: &Command,
 ) -> Sql<Reply> {
@@ -294,7 +338,10 @@ fn apply(
             rejected(CommandRejection::UnsupportedVersion)
         } else {
             Reply::Welcome(Welcome {
-                contract_version: SERVED_VERSION,
+                contract_version: match tx.facts.updater {
+                    None => SERVED_VERSION,
+                    Some(_) => UPDATES_VERSION,
+                },
                 oldest_contract_version: OLDEST_VERSION,
                 client_id: client.clone(),
             })
@@ -382,7 +429,19 @@ fn apply(
         | Command::MakeSpace(_)
         | Command::RenameSpace(_)
         | Command::RemoveSpace(_) => Ok(rejected(CommandRejection::NotOffered)),
-        Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
+        Command::LookForUpdate if tx.facts.updater.is_some() => updates::look(tx, timing),
+        Command::StartUpdate(start) if tx.facts.updater.is_some() => {
+            updates::start(tx, device, limits, start)
+        }
+        Command::DismissUpdateNotice(seen) if tx.facts.updater.is_some() => {
+            updates::dismiss(tx, client, seen)
+        }
+        // Version 6, which only a service with an updater serves. `answer` has its `leaveUpdate`.
+        Command::LookForUpdate
+        | Command::StartUpdate(_)
+        | Command::LeaveUpdate(_)
+        | Command::DismissUpdateNotice(_)
+        | Command::Unknown(_) => Ok(rejected(CommandRejection::UnknownCommand)),
     }
 }
 
@@ -824,7 +883,13 @@ mod tests {
                 command_id: CommandId("x".repeat(22)),
                 command,
             };
-            answer(&mut tx, &sender, &Limits::default(), &envelope).expect("answered");
+            answer(
+                &mut tx,
+                &sender,
+                (&Limits::default(), &Timing::default()),
+                &envelope,
+            )
+            .expect("answered");
             tx.sql.total_changes() - before
         };
         assert_eq!(asks(10_000, Command::Ping), 0);

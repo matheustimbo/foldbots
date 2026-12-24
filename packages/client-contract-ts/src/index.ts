@@ -2,7 +2,7 @@
 // Do not edit. Run `mise run client-contract-gen`.
 
 /** The version of the contract this code was generated from. */
-export const CONTRACT_VERSION = 5;
+export const CONTRACT_VERSION = 6;
 /** The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it. */
 export const FRAME_BYTES_MAX = 2097152;
 /** The most levels of objects and arrays one frame nests, the envelope included. */
@@ -290,9 +290,9 @@ const tagOf = (o: Readonly<Record<string, unknown>>, key: string, at: string): s
  *   commands meanwhile. The same id sent again while the first is under way gets the same answer,
  *   once there is one. When the computer does not answer, the client hears `computerUnreachable`, and
  *   then nothing changed.
- * - A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a
- *   field one of them brought, only to a service whose `welcome` says version 5 or later and whose
- *   state lists the [`Ability`](crate::Ability) it takes.
+ * - A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or
+ *   a field one of them brought, only to a service whose `welcome` says that version or a later one and
+ *   whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.
  * - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
  *   never answers by a command id it read from a frame it refused. It closes the connection,
  *   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
@@ -339,7 +339,7 @@ export function encodeCommandEnvelope(v: CommandEnvelope): Record<string, unknow
 export type CommandId = string & { readonly __brand: "CommandId" };
 export const CommandId = (value: string): CommandId => value as CommandId;
 
-export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandUnknown;
+export type Command = PostMessage | AnswerAuthorization | RenameBot | ReadMessages | MarkRead | AnswerBotRequest | Hello | CommandReadState | ReadRequest | DismissAway | CommandPing | ReadEndedRequests | RemoveDevice | NoticeDevice | CommandMakeDeviceLink | EndDeviceLink | ReadFolders | MakeBot | ReadBotSettings | EditBot | NoticeBots | ReadFolderNotices | PauseBot | ResumeBot | RemoveBot | ReadRemovedBots | ReadRemovedBotNotices | MakeChannel | EditChannel | RemoveChannel | MakeSpace | RenameSpace | RemoveSpace | CommandLookForUpdate | StartUpdate | LeaveUpdate | DismissUpdateNotice | CommandUnknown;
 /** A kind this build does not know, sent by a newer client. Keeps every field that arrived. */
 export interface CommandUnknown {
   readonly type: "$unknown";
@@ -414,6 +414,14 @@ export function decodeCommand(j: unknown, at = "$"): Command {
       return decodeRenameSpace(o, at);
     case "removeSpace":
       return decodeRemoveSpace(o, at);
+    case "lookForUpdate":
+      return decodeCommandLookForUpdate(o, at);
+    case "startUpdate":
+      return decodeStartUpdate(o, at);
+    case "leaveUpdate":
+      return decodeLeaveUpdate(o, at);
+    case "dismissUpdateNotice":
+      return decodeDismissUpdateNotice(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -486,6 +494,14 @@ export function encodeCommand(v: Command): Record<string, unknown> {
       return encodeRenameSpace(v);
     case "removeSpace":
       return encodeRemoveSpace(v);
+    case "lookForUpdate":
+      return encodeCommandLookForUpdate(v);
+    case "startUpdate":
+      return encodeStartUpdate(v);
+    case "leaveUpdate":
+      return encodeLeaveUpdate(v);
+    case "dismissUpdateNotice":
+      return encodeDismissUpdateNotice(v);
     case "$unknown":
       return v.raw;
   }
@@ -1479,6 +1495,116 @@ export function encodeRemoveSpace(v: RemoveSpace): Record<string, unknown> {
     spaceId: v.spaceId,
   };
 }
+/**
+ * Look for a newer version. The owner opened the page of updates, or asked there: a client never
+ * sends it by itself. The service answers `commandAccepted` once the look began, and `updateChanged`
+ * brings its end.
+ *
+ * While a look is under way, or when the last one ended less than a minute ago, the answer is
+ * `commandAccepted` with `alreadyApplied`, and the state has what it found. While an update is under
+ * way it is `updateOpen`. When the updater does not answer it is `computerUnreachable`.
+ */
+export interface CommandLookForUpdate {
+  readonly type: "lookForUpdate";
+}
+export function decodeCommandLookForUpdate(j: unknown, at = "$"): CommandLookForUpdate {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "lookForUpdate") fail(`${at}.type`, "expected lookForUpdate");
+  return {
+    type: "lookForUpdate",
+  };
+}
+export function encodeCommandLookForUpdate(_v: CommandLookForUpdate): Record<string, unknown> {
+  return {
+    type: "lookForUpdate",
+  };
+}
+/**
+ * Bring the newer version the owner saw, all the way: the computer fetches it, builds it, and changes to
+ * it as soon as it is whole, whatever the bots are doing. No other command says when to change, because
+ * nothing waits for one. The owner said yes to all of it, and until `changing` they can leave it with
+ * [`LeaveUpdate`].
+ *
+ * It names an offer, not a version: see [`UpdateOfferId`]. Any device may send it. The service writes
+ * the [notice](crate::UpdateNotice) for the others, sends `updateChanged`, and answers
+ * `commandAccepted`. Otherwise it answers with the first of these that holds: `updateOpen`,
+ * `offerGone`, `needsComputer`, `computerUnreachable`.
+ *
+ * Sent again after the service came back, by a client that lost the answer, it gets `alreadyApplied` as
+ * every command does, and starts nothing.
+ */
+export interface StartUpdate {
+  readonly type: "startUpdate";
+  readonly offerId: UpdateOfferId;
+}
+export function decodeStartUpdate(j: unknown, at = "$"): StartUpdate {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "startUpdate") fail(`${at}.type`, "expected startUpdate");
+  return {
+    type: "startUpdate",
+    offerId: (text(need(o, "offerId", at), `${at}.offerId`, 64) as UpdateOfferId),
+  };
+}
+export function encodeStartUpdate(v: StartUpdate): Record<string, unknown> {
+  return {
+    type: "startUpdate",
+    offerId: v.offerId,
+  };
+}
+/**
+ * Leave an update that is being fetched or built. Nothing changed, and the offer stays. Any device may.
+ * The service answers `commandAccepted` once the phase is `leaving`, and the `idle` that follows says in
+ * `left` which device did.
+ *
+ * It names the [run](crate::UpdateRun), so one that arrives late never leaves a later try of the same
+ * offer. Once the phase is `changing` it gets `updateChanging`. A run that is being left, or that `left`
+ * names, gets `commandAccepted` with `alreadyApplied`, and every other run `notFound`.
+ */
+export interface LeaveUpdate {
+  readonly type: "leaveUpdate";
+  readonly runId: UpdateRunId;
+}
+export function decodeLeaveUpdate(j: unknown, at = "$"): LeaveUpdate {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "leaveUpdate") fail(`${at}.type`, "expected leaveUpdate");
+  return {
+    type: "leaveUpdate",
+    runId: (text(need(o, "runId", at), `${at}.runId`, 64) as UpdateRunId),
+  };
+}
+export function encodeLeaveUpdate(v: LeaveUpdate): Record<string, unknown> {
+  return {
+    type: "leaveUpdate",
+    runId: v.runId,
+  };
+}
+/**
+ * The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every
+ * client, and `updateChanged` brings the next that waits, or none.
+ *
+ * The service dismisses it only while it is the one this device is shown: the oldest that another device
+ * left. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what
+ * the owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so
+ * never sends it.
+ */
+export interface DismissUpdateNotice {
+  readonly type: "dismissUpdateNotice";
+  readonly noticeId: UpdateNoticeId;
+}
+export function decodeDismissUpdateNotice(j: unknown, at = "$"): DismissUpdateNotice {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "dismissUpdateNotice") fail(`${at}.type`, "expected dismissUpdateNotice");
+  return {
+    type: "dismissUpdateNotice",
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as UpdateNoticeId),
+  };
+}
+export function encodeDismissUpdateNotice(v: DismissUpdateNotice): Record<string, unknown> {
+  return {
+    type: "dismissUpdateNotice",
+    noticeId: v.noticeId,
+  };
+}
 
 /** A [Channel](crate#glossary). */
 export type ChannelId = string & { readonly __brand: "ChannelId" };
@@ -2215,6 +2341,27 @@ export type FolderNoticeId = string & { readonly __brand: "FolderNoticeId" };
 export const FolderNoticeId = (value: string): FolderNoticeId => value as FolderNoticeId;
 
 /**
+ * One [newer version](crate::UpdateOffer) as it was shown to the owner. It says which offer they
+ * answer, and chooses no version: the service refuses every one but the offer it shows now.
+ */
+export type UpdateOfferId = string & { readonly __brand: "UpdateOfferId" };
+export const UpdateOfferId = (value: string): UpdateOfferId => value as UpdateOfferId;
+
+/**
+ * One [update](crate::UpdateRun), from the yes to its end. The service gives each its own, and never the
+ * same twice.
+ */
+export type UpdateRunId = string & { readonly __brand: "UpdateRunId" };
+export const UpdateRunId = (value: string): UpdateRunId => value as UpdateRunId;
+
+/**
+ * One [notice of an update](crate::UpdateNotice). The service gives each its own, and never the
+ * same twice.
+ */
+export type UpdateNoticeId = string & { readonly __brand: "UpdateNoticeId" };
+export const UpdateNoticeId = (value: string): UpdateNoticeId => value as UpdateNoticeId;
+
+/**
  * One frame from the service: an event of the space's history, which has a `seq`, or the reply
  * to a command, which has a `commandId`. A frame with both or neither is refused.
  */
@@ -2286,7 +2433,7 @@ export function encodeEventEnvelope(v: EventEnvelope): Record<string, unknown> {
   };
 }
 
-export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | EventUnknown;
+export type Event = MessageAdded | MessageDelta | TaskStateChanged | AuthorizationPending | MessageCreated | MessageAppended | MessageFinished | MessageFailed | ChannelPreviewChanged | UnreadChanged | BotChanged | BotActivityChanged | BotRequestOpened | BotRequestResolved | AwayDismissed | SpaceFullChanged | DevicesChanged | DeviceLinkEnded | ChannelChanged | ChannelRemoved | BotRemoved | SpacesChanged | ComputerChanged | UpdateChanged | EventUnknown;
 /**
  * A kind this build does not know, sent by a newer service. Keeps every field that arrived.
  * The client ignores it.
@@ -2344,6 +2491,8 @@ export function decodeEvent(j: unknown, at = "$"): Event {
       return decodeSpacesChanged(o, at);
     case "computerChanged":
       return decodeComputerChanged(o, at);
+    case "updateChanged":
+      return decodeUpdateChanged(o, at);
     default:
       return { type: "$unknown", raw: unknownMember(o, at, 16, 40000) };
   }
@@ -2396,6 +2545,8 @@ export function encodeEvent(v: Event): Record<string, unknown> {
       return encodeSpacesChanged(v);
     case "computerChanged":
       return encodeComputerChanged(v);
+    case "updateChanged":
+      return encodeUpdateChanged(v);
     case "$unknown":
       return v.raw;
   }
@@ -3036,6 +3187,28 @@ export function encodeComputerChanged(v: ComputerChanged): Record<string, unknow
   return {
     type: "computerChanged",
     computer: encodeComputerState(v.computer),
+  };
+}
+/**
+ * Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update
+ * moved on, was left, or ended, or a notice came or went. Replaces what the client held, whole.
+ */
+export interface UpdateChanged {
+  readonly type: "updateChanged";
+  readonly update: Update;
+}
+export function decodeUpdateChanged(j: unknown, at = "$"): UpdateChanged {
+  const o = obj(j, at);
+  if (tagOf(o, "type", at) !== "updateChanged") fail(`${at}.type`, "expected updateChanged");
+  return {
+    type: "updateChanged",
+    update: decodeUpdate(need(o, "update", at), `${at}.update`),
+  };
+}
+export function encodeUpdateChanged(v: UpdateChanged): Record<string, unknown> {
+  return {
+    type: "updateChanged",
+    update: encodeUpdate(v.update),
   };
 }
 
@@ -4246,6 +4419,437 @@ export function encodeComputerState(v: ComputerState): string {
 }
 
 /**
+ * What a client knows of the version that runs and of a newer one. The state has it, and
+ * [`UpdateChanged`](crate::UpdateChanged) replaces it whole.
+ *
+ * It fits [`UPDATE_BYTES_MAX`](crate::bounds::UPDATE_BYTES_MAX) at its worst.
+ */
+export interface Update {
+  readonly running: RunningVersion;
+  readonly phase: UpdatePhase;
+  /**
+   * When this phase began, and not the update: that is the `at` of `run`. A client that finds `changing`
+   * old, against the `at` of the frame that brought it, says that it takes longer than it should.
+   */
+  readonly since: Timestamp;
+  /** The update that is under way. Absent when none is. */
+  readonly run?: UpdateRun;
+  /**
+   * How the last look for a newer version ended. Absent when nobody looked since the service
+   * started. One that got an answer and left no `offer` means that nothing is newer.
+   */
+  readonly look?: UpdateLook;
+  /**
+   * The newer version there is. While an update is under way it is the one being brought, and it does
+   * not change. Absent when none is known, and once it runs.
+   */
+  readonly offer?: UpdateOffer;
+  /**
+   * How the last update that was not left ended. Absent when there was none. It stays while another is
+   * under way, and when that one is left, so nobody erases what the owner did not read yet by starting
+   * an update and leaving it.
+   */
+  readonly last?: EndedUpdate;
+  /** The last update, when it was left. It is newer than `last`. Absent once an update ends another way. */
+  readonly left?: LeftUpdate;
+  /**
+   * The oldest notice that waits, and behind it the oldest that another device than that one's left. Empty
+   * when none waits.
+   *
+   * A client shows the first here that it did not leave itself. The same two serve every device, so the
+   * event is the same for all.
+   */
+  readonly notices: readonly UpdateNotice[];
+}
+export function decodeUpdate(j: unknown, at = "$"): Update {
+  const o = obj(j, at);
+  const $run = own(o, "run");
+  const $look = own(o, "look");
+  const $offer = own(o, "offer");
+  const $last = own(o, "last");
+  const $left = own(o, "left");
+  return {
+    running: decodeRunningVersion(need(o, "running", at), `${at}.running`),
+    phase: decodeUpdatePhase(need(o, "phase", at), `${at}.phase`),
+    since: (shaped(need(o, "since", at), `${at}.since`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    ...($run === undefined || $run === null ? {} : { run: decodeUpdateRun($run, `${at}.run`) }),
+    ...($look === undefined || $look === null ? {} : { look: decodeUpdateLook($look, `${at}.look`) }),
+    ...($offer === undefined || $offer === null ? {} : { offer: decodeUpdateOffer($offer, `${at}.offer`) }),
+    ...($last === undefined || $last === null ? {} : { last: decodeEndedUpdate($last, `${at}.last`) }),
+    ...($left === undefined || $left === null ? {} : { left: decodeLeftUpdate($left, `${at}.left`) }),
+    notices: arr(need(o, "notices", at), `${at}.notices`, 2).map((x0, i0) => decodeUpdateNotice(x0, `${at}.notices[${i0}]`)),
+  };
+}
+export function encodeUpdate(v: Update): Record<string, unknown> {
+  return {
+    running: encodeRunningVersion(v.running),
+    phase: encodeUpdatePhase(v.phase),
+    since: v.since,
+    ...(v.run === undefined ? {} : { run: encodeUpdateRun(v.run) }),
+    ...(v.look === undefined ? {} : { look: encodeUpdateLook(v.look) }),
+    ...(v.offer === undefined ? {} : { offer: encodeUpdateOffer(v.offer) }),
+    ...(v.last === undefined ? {} : { last: encodeEndedUpdate(v.last) }),
+    ...(v.left === undefined ? {} : { left: encodeLeftUpdate(v.left) }),
+    notices: v.notices.map((x0) => encodeUpdateNotice(x0)),
+  };
+}
+
+/** The version of FoldBots that runs now. */
+export interface RunningVersion {
+  /**
+   * Another one after an update means that the page a client shows came with the version before. It
+   * loads itself again, at once when nothing the owner wrote would be lost, and else when they say.
+   */
+  readonly versionId: RunningVersionId;
+  /** When the version was made, not when it was brought. The owner knows a version by this date. */
+  readonly madeAt: Timestamp;
+}
+export function decodeRunningVersion(j: unknown, at = "$"): RunningVersion {
+  const o = obj(j, at);
+  return {
+    versionId: (text(need(o, "versionId", at), `${at}.versionId`, 64) as RunningVersionId),
+    madeAt: (shaped(need(o, "madeAt", at), `${at}.madeAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+  };
+}
+export function encodeRunningVersion(v: RunningVersion): Record<string, unknown> {
+  return {
+    versionId: v.versionId,
+    madeAt: v.madeAt,
+  };
+}
+
+/**
+ * The version of FoldBots that runs. It tells one from another, and nothing else: it is no commit,
+ * and no command takes it.
+ */
+export type RunningVersionId = string & { readonly __brand: "RunningVersionId" };
+export const RunningVersionId = (value: string): RunningVersionId => value as RunningVersionId;
+
+/**
+ * What is being done about a newer version. An update is under way in every phase but `idle` and
+ * `looking`, and `run` says which.
+ *
+ * A client offers to look for a version only while this is `idle`, and to start the update then
+ * too, when there is an offer that does not need the computer. It offers to leave the update only
+ * while this is `fetching` or `building`. It takes a phase it does not know as one more of an update
+ * under way, and offers nothing.
+ */
+export type UpdatePhase = "idle" | "looking" | "fetching" | "building" | "leaving" | "changing" | UpdatePhaseUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface UpdatePhaseUnknown {
+  readonly raw: string;
+}
+export function decodeUpdatePhase(j: unknown, at = "$"): UpdatePhase {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "idle":
+    case "looking":
+    case "fetching":
+    case "building":
+    case "leaving":
+    case "changing":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeUpdatePhase(v: UpdatePhase): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** One update, from the yes to its end. */
+export interface UpdateRun {
+  /** What `leaveUpdate` names it by. To try the same offer again is another run. */
+  readonly runId: UpdateRunId;
+  /** The device that began it. Absent when it was begun at the computer. */
+  readonly by?: UpdateDevice;
+  /** When it began. It never changes. */
+  readonly at: Timestamp;
+}
+export function decodeUpdateRun(j: unknown, at = "$"): UpdateRun {
+  const o = obj(j, at);
+  const $by = own(o, "by");
+  return {
+    runId: (text(need(o, "runId", at), `${at}.runId`, 64) as UpdateRunId),
+    ...($by === undefined || $by === null ? {} : { by: decodeUpdateDevice($by, `${at}.by`) }),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+  };
+}
+export function encodeUpdateRun(v: UpdateRun): Record<string, unknown> {
+  return {
+    runId: v.runId,
+    ...(v.by === undefined ? {} : { by: encodeUpdateDevice(v.by) }),
+    at: v.at,
+  };
+}
+
+/** The device that did something to an update. */
+export interface UpdateDevice {
+  readonly clientId: ClientId;
+  /**
+   * What it called itself then. It may have left the list of devices since. A claim, as in
+   * [`Device`](crate::Device).
+   */
+  readonly deviceName: string;
+}
+export function decodeUpdateDevice(j: unknown, at = "$"): UpdateDevice {
+  const o = obj(j, at);
+  return {
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    deviceName: text(need(o, "deviceName", at), `${at}.deviceName`, 40),
+  };
+}
+export function encodeUpdateDevice(v: UpdateDevice): Record<string, unknown> {
+  return {
+    clientId: v.clientId,
+    deviceName: v.deviceName,
+  };
+}
+
+/** A look for a newer version that ended. */
+export interface UpdateLook {
+  readonly at: Timestamp;
+  /** The computer got no answer from where the versions come. An `offer` from before stays. */
+  readonly failed: boolean;
+}
+export function decodeUpdateLook(j: unknown, at = "$"): UpdateLook {
+  const o = obj(j, at);
+  return {
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    failed: bool(need(o, "failed", at), `${at}.failed`),
+  };
+}
+export function encodeUpdateLook(v: UpdateLook): Record<string, unknown> {
+  return {
+    at: v.at,
+    failed: v.failed,
+  };
+}
+
+/**
+ * A newer version, as the owner is told of it before they say yes.
+ *
+ * The update that [`StartUpdate`](crate::StartUpdate) begins stops for no bot. So before the second tap
+ * a client says that a bot at work then stops in the middle, and how many are at work now. It counts
+ * them in the bots it holds. One is at work when its activity is `thinking`, `working`, `writing`, or
+ * one the client does not know. One that waits for the owner, `awaitingApproval` or `asking`, stops too,
+ * and is counted apart. The numbers are of now, and no promise about the moment of the change.
+ */
+export interface UpdateOffer {
+  readonly offerId: UpdateOfferId;
+  /** When the version was made. */
+  readonly madeAt: Timestamp;
+  /**
+   * What the owner will notice, a sentence each, in the language of the owner. Shown as plain text:
+   * no markup, and no link. Empty when nothing of it shows.
+   */
+  readonly changes: readonly string[];
+  /** How many more there are than `changes` holds. */
+  readonly moreChanges: number;
+  /**
+   * Why this one is brought at the computer, and not from a client: `startUpdate` gets `needsComputer`.
+   * Absent when a client can start it.
+   */
+  readonly needsComputer?: NeedsComputer;
+}
+export function decodeUpdateOffer(j: unknown, at = "$"): UpdateOffer {
+  const o = obj(j, at);
+  const $needsComputer = own(o, "needsComputer");
+  return {
+    offerId: (text(need(o, "offerId", at), `${at}.offerId`, 64) as UpdateOfferId),
+    madeAt: (shaped(need(o, "madeAt", at), `${at}.madeAt`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    changes: arr(need(o, "changes", at), `${at}.changes`, 5).map((x0, i0) => text(x0, `${at}.changes[${i0}]`, 200)),
+    moreChanges: int(need(o, "moreChanges", at), `${at}.moreChanges`, 0, 4294967295),
+    ...($needsComputer === undefined || $needsComputer === null ? {} : { needsComputer: decodeNeedsComputer($needsComputer, `${at}.needsComputer`) }),
+  };
+}
+export function encodeUpdateOffer(v: UpdateOffer): Record<string, unknown> {
+  return {
+    offerId: v.offerId,
+    madeAt: v.madeAt,
+    changes: v.changes.map((x0) => x0),
+    moreChanges: v.moreChanges,
+    ...(v.needsComputer === undefined ? {} : { needsComputer: encodeNeedsComputer(v.needsComputer) }),
+  };
+}
+
+/**
+ * Why a newer version is brought at the computer. The computer can know it from the look on. Of one it
+ * does not know, a client says only that this version is brought at the computer.
+ */
+export type NeedsComputer = "failedThreeTimes" | "needsAnswer" | "historyChanged" | NeedsComputerUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface NeedsComputerUnknown {
+  readonly raw: string;
+}
+export function decodeNeedsComputer(j: unknown, at = "$"): NeedsComputer {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "failedThreeTimes":
+    case "needsAnswer":
+    case "historyChanged":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeNeedsComputer(v: NeedsComputer): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** How an update ended that was not left. */
+export interface EndedUpdate {
+  /** Which it was, and who began it. A client tells by it that the update was its own. */
+  readonly run: UpdateRun;
+  /** The offer it was of. One that failed can be the offer still, and a newer one can have come. */
+  readonly offerId: UpdateOfferId;
+  readonly result: UpdateResult;
+  /** Why it failed. There when the result is `failed`, and absent otherwise. */
+  readonly problem?: UpdateProblem;
+  readonly at: Timestamp;
+}
+export function decodeEndedUpdate(j: unknown, at = "$"): EndedUpdate {
+  const o = obj(j, at);
+  const $problem = own(o, "problem");
+  return {
+    run: decodeUpdateRun(need(o, "run", at), `${at}.run`),
+    offerId: (text(need(o, "offerId", at), `${at}.offerId`, 64) as UpdateOfferId),
+    result: decodeUpdateResult(need(o, "result", at), `${at}.result`),
+    ...($problem === undefined || $problem === null ? {} : { problem: decodeUpdateProblem($problem, `${at}.problem`) }),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+  };
+}
+export function encodeEndedUpdate(v: EndedUpdate): Record<string, unknown> {
+  return {
+    run: encodeUpdateRun(v.run),
+    offerId: v.offerId,
+    result: encodeUpdateResult(v.result),
+    ...(v.problem === undefined ? {} : { problem: encodeUpdateProblem(v.problem) }),
+    at: v.at,
+  };
+}
+
+/**
+ * How an update ended. `running` is the version that runs since. Of one it does not know, a client
+ * says only that the update ended, and which version runs.
+ */
+export type UpdateResult = "updated" | "failed" | "wentBack" | UpdateResultUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface UpdateResultUnknown {
+  readonly raw: string;
+}
+export function decodeUpdateResult(j: unknown, at = "$"): UpdateResult {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "updated":
+    case "failed":
+    case "wentBack":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeUpdateResult(v: UpdateResult): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** Why an update failed. Of one it does not know, a client says only that it failed. */
+export type UpdateProblem = "noRoom" | "networkLost" | "cannotBuild" | "interrupted" | "historyChanged" | "needsComputer" | UpdateProblemUnknown;
+/** A value this build does not know, sent by a newer one. Keeps the value. */
+export interface UpdateProblemUnknown {
+  readonly raw: string;
+}
+export function decodeUpdateProblem(j: unknown, at = "$"): UpdateProblem {
+  const s = text(j, at, 64);
+  switch (s) {
+    case "noRoom":
+    case "networkLost":
+    case "cannotBuild":
+    case "interrupted":
+    case "historyChanged":
+    case "needsComputer":
+      return s;
+    default:
+      return { raw: s };
+  }
+}
+export function encodeUpdateProblem(v: UpdateProblem): string {
+  return typeof v === "string" ? v : v.raw;
+}
+
+/** An update that was left before the change. Nothing stopped, and nothing changed. */
+export interface LeftUpdate {
+  readonly run: UpdateRun;
+  /** The device that left it. Absent when it was left at the computer. */
+  readonly by?: UpdateDevice;
+  /** When it ended. */
+  readonly at: Timestamp;
+}
+export function decodeLeftUpdate(j: unknown, at = "$"): LeftUpdate {
+  const o = obj(j, at);
+  const $by = own(o, "by");
+  return {
+    run: decodeUpdateRun(need(o, "run", at), `${at}.run`),
+    ...($by === undefined || $by === null ? {} : { by: decodeUpdateDevice($by, `${at}.by`) }),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+  };
+}
+export function encodeLeftUpdate(v: LeftUpdate): Record<string, unknown> {
+  return {
+    run: encodeUpdateRun(v.run),
+    ...(v.by === undefined ? {} : { by: encodeUpdateDevice(v.by) }),
+    at: v.at,
+  };
+}
+
+/**
+ * A device began an update. The service writes it before anything else happens, so it is there however
+ * the update ends, and also when it was left. The other devices show it, until one of them dismisses it
+ * with [`DismissUpdateNotice`](crate::DismissUpdateNotice) or 30 days pass.
+ *
+ * No notice takes the place of another. The device that left one is never shown it, cannot dismiss it, and
+ * is not held by it: it is shown the oldest that another device left. A device that begins the same offer
+ * again while its notice of it waits leaves no second one. An update begun at the computer leaves none.
+ */
+export interface UpdateNotice {
+  /** What `dismissUpdateNotice` names it by. */
+  readonly noticeId: UpdateNoticeId;
+  /** The device that began the update. */
+  readonly clientId: ClientId;
+  /**
+   * What that device called itself then. It may have left the list of devices since. A claim, as
+   * in [`Device`](crate::Device).
+   */
+  readonly deviceName: string;
+  /** When it began the update, and the first one when it began the same offer again. */
+  readonly at: Timestamp;
+  /**
+   * How many wait behind this one, whichever device left them. It is the same number for every device, so
+   * it can count some that the reader left and is not shown.
+   */
+  readonly waiting: number;
+}
+export function decodeUpdateNotice(j: unknown, at = "$"): UpdateNotice {
+  const o = obj(j, at);
+  return {
+    noticeId: (text(need(o, "noticeId", at), `${at}.noticeId`, 64) as UpdateNoticeId),
+    clientId: (text(need(o, "clientId", at), `${at}.clientId`, 64) as ClientId),
+    deviceName: text(need(o, "deviceName", at), `${at}.deviceName`, 40),
+    at: (shaped(need(o, "at", at), `${at}.at`, 0, 40, /^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]{1,9})?Z$/) as Timestamp),
+    waiting: int(need(o, "waiting", at), `${at}.waiting`, 0, 4294967295),
+  };
+}
+export function encodeUpdateNotice(v: UpdateNotice): Record<string, unknown> {
+  return {
+    noticeId: v.noticeId,
+    clientId: v.clientId,
+    deviceName: v.deviceName,
+    at: v.at,
+    waiting: v.waiting,
+  };
+}
+
+/**
  * The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
  * not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
  * that reads the state or a page sits among the events.
@@ -4500,11 +5104,17 @@ export interface StateRead {
    */
   readonly computer?: ComputerState;
   /**
-   * The parts of version 5 that the service does, each once. Absent from an older service, which
+   * The parts of the contract from version 5 on that the service does, each once. Absent from an older service, which
    * does none: a client offers what takes an [`Ability`] only when it is here. No event changes
    * it: a service that comes to do more starts again, and the client reads the state again.
    */
   readonly abilities?: readonly Ability[];
+  /**
+   * The version that runs, and a newer one. A client offers to update only when `abilities` has
+   * `updates` too. Without it, this still tells a page that it is of another version, and still
+   * brings a notice. Absent from a service older than version 6, and from one that does not tell.
+   */
+  readonly update?: Update;
 }
 export function decodeStateRead(j: unknown, at = "$"): StateRead {
   const o = obj(j, at);
@@ -4521,6 +5131,7 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
   const $hadBots = own(o, "hadBots");
   const $computer = own(o, "computer");
   const $abilities = own(o, "abilities");
+  const $update = own(o, "update");
   return {
     type: "stateRead",
     position: u64(need(o, "position", at), `${at}.position`),
@@ -4541,6 +5152,7 @@ export function decodeStateRead(j: unknown, at = "$"): StateRead {
     ...($hadBots === undefined || $hadBots === null ? {} : { hadBots: bool($hadBots, `${at}.hadBots`) }),
     ...($computer === undefined || $computer === null ? {} : { computer: decodeComputerState($computer, `${at}.computer`) }),
     ...($abilities === undefined || $abilities === null ? {} : { abilities: arr($abilities, `${at}.abilities`, 32).map((x0, i0) => decodeAbility(x0, `${at}.abilities[${i0}]`)) }),
+    ...($update === undefined || $update === null ? {} : { update: decodeUpdate($update, `${at}.update`) }),
   };
 }
 export function encodeStateRead(v: StateRead): Record<string, unknown> {
@@ -4564,6 +5176,7 @@ export function encodeStateRead(v: StateRead): Record<string, unknown> {
     ...(v.hadBots === undefined ? {} : { hadBots: v.hadBots }),
     ...(v.computer === undefined ? {} : { computer: encodeComputerState(v.computer) }),
     ...(v.abilities === undefined ? {} : { abilities: v.abilities.map((x0) => encodeAbility(x0)) }),
+    ...(v.update === undefined ? {} : { update: encodeUpdate(v.update) }),
   };
 }
 /**
@@ -5188,14 +5801,14 @@ export function encodeBotFace(v: BotFace): Record<string, unknown> {
  * client shows closed what it takes and the service does not list. The service answers
  * `notOffered` to a command, or to a value in one, whose ability it does not list.
  *
- * Every command of version 5 takes one, but three that work where a state shows a notice:
- * `noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
- * and works where a channel has more than one bot.
+ * Every command from version 5 on takes one, but those that work where a state shows a notice:
+ * `noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, and `dismissUpdateNotice`.
+ * The field `to` of `postMessage` takes none either, and works where a channel has more than one bot.
  *
  * A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
  * the pages that use them begin with `readFolders` and `readBotSettings`.
  */
-export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | AbilityUnknown;
+export type Ability = "makeBots" | "existingFolders" | "editBots" | "changeFolder" | "pauseBots" | "removeBots" | "channels" | "spaces" | "asksFirst" | "publishOnItsOwn" | "updates" | AbilityUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface AbilityUnknown {
   readonly raw: string;
@@ -5213,6 +5826,7 @@ export function decodeAbility(j: unknown, at = "$"): Ability {
     case "spaces":
     case "asksFirst":
     case "publishOnItsOwn":
+    case "updates":
       return s;
     default:
       return { raw: s };
@@ -5703,7 +6317,7 @@ export function encodeRecommendation(v: Recommendation): Record<string, unknown>
  * Why the service did not apply a command. A client treats a reason it does not know as a
  * refusal it must not retry.
  */
-export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "busy" | CommandRejectionUnknown;
+export type CommandRejection = "unknownCommand" | "unsupportedVersion" | "helloFirst" | "notFound" | "notOffered" | "requestEnded" | "notShown" | "idReused" | "invalid" | "spaceFull" | "tooManyDevices" | "nameTaken" | "folderRefused" | "computerUnreachable" | "computerFull" | "botWorking" | "loginMayNotPublish" | "madeInFile" | "tooMany" | "waitingFull" | "noticesFull" | "spaceNotEmpty" | "offerGone" | "updateOpen" | "updateChanging" | "needsComputer" | "busy" | CommandRejectionUnknown;
 /** A value this build does not know, sent by a newer one. Keeps the value. */
 export interface CommandRejectionUnknown {
   readonly raw: string;
@@ -5733,6 +6347,10 @@ export function decodeCommandRejection(j: unknown, at = "$"): CommandRejection {
     case "waitingFull":
     case "noticesFull":
     case "spaceNotEmpty":
+    case "offerGone":
+    case "updateOpen":
+    case "updateChanging":
+    case "needsComputer":
     case "busy":
       return s;
     default:

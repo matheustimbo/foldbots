@@ -1114,7 +1114,8 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     assert_eq!(state.computer, None);
     assert_eq!(state.had_bots, Some(true));
     let before = client.state().await.position;
-    for command in commands_of_version_five() {
+    let commands = commands_added_by(5, 17);
+    for command in commands {
         let shown = format!("{command:?}");
         let said = match command {
             // No bot of this service was ever removed: the newest page is there, and empty.
@@ -1134,6 +1135,30 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
         assert_eq!(client.ask(command).await, said, "{shown}");
     }
     assert_eq!(client.state().await.position, before);
+}
+
+/// A service without an updater speaks version 5. A device whose client is built from 6 hears so, reads a state
+/// with no update and no ability to make one, and has an answer to every command of it, on a connection that
+/// stays.
+#[tokio::test]
+async fn a_client_of_version_six_hears_that_nothing_of_it_works() {
+    let world = World::new().await;
+    let mut client = world.stranger("new").await;
+    let Reply::Welcome(w) = client.ask(hello(6)).await else {
+        panic!("not welcomed");
+    };
+    assert_eq!(w.contract_version, 5);
+    let state = client.state().await;
+    assert_eq!(state.update, None);
+    let abilities = state.abilities.expect("abilities");
+    assert!(!abilities.contains(&Ability::Updates));
+    let commands = commands_added_by(6, 4);
+    for command in commands {
+        let shown = format!("{command:?}");
+        let refused = client.ask(command).await;
+        assert_eq!(refused, rejected(Why::UnknownCommand), "{shown}");
+    }
+    assert_eq!(client.state().await.position, state.position);
 }
 
 fn post_to(channel: &str, to: Vec<BotId>) -> Command {
