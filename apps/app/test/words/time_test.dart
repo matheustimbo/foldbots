@@ -74,6 +74,36 @@ void main() {
     );
   });
 
+  test('dates a version by its day, and by its hour too beside another of the same day', () {
+    expect(
+      [
+        versionDate(local(12, 23, 9), now, null),
+        versionDate(local(12, 23, 9), now, local(12, 28, 9)),
+        versionDate(local(12, 23, 9, 5), now, local(12, 23, 11)),
+        versionDate(local(3, 1, 9, 0, 2025), now, null),
+        versionDate(const Timestamp('no date'), now, null),
+      ],
+      [
+        '23\u00a0de\u00a0dezembro',
+        '23\u00a0de\u00a0dezembro',
+        '23\u00a0de\u00a0dezembro,\u00a009:05',
+        '1\u00a0de\u00a0março\u00a0de\u00a02025',
+        '',
+      ],
+    );
+  });
+
+  test('says when an update began, and when a notice of it came', () {
+    expect(
+      [beganAt(local(12, 22, 14, 20), now), beganAt(local(12, 20, 23, 50), now)],
+      ['às 14:20', 'em\u00a020\u00a0dez, 23:50'],
+    );
+    expect(
+      [noticedAt(local(12, 22, 14, 20), now), noticedAt(local(12, 20, 23, 50), now)],
+      ['Hoje, 14:20', '20\u00a0dez, 23:50'],
+    );
+  });
+
   test('counts what is left in minutes and seconds', () {
     expect([292, 60, 42, 5, 0].map(minutesLeft), ['4:52', '1:00', '0:42', '0:05', '0:00']);
   });

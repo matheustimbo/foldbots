@@ -3,7 +3,7 @@
 //!
 //! What it refuses in each state is what the node refuses, written again here by hand from
 //! `crates/service/src/app.rs`, because the service does not depend on the node's crate: `Node::make`,
-//! `Node::stop`, `Node::keep` and `Node::take_back`, each a `match` on the state of the bot's record, and
+//! `Node::stop`, `Node::keep`, `Node::take_back`, `Node::change` and `Node::forget`, each a `match` on the state of the bot's record, and
 //! `Node::record`, which refuses another generation and a bot that is not there. `Node::undo` writes that the
 //! bot is being undone before `Node::away` removes it, so one that `StillRuns` or `Stays` is `Undoing` from
 //! then on. A change there is a change here.
@@ -11,7 +11,7 @@
 use super::client::SECRET;
 use super::soon;
 use central::computer::{
-    Asked, Away, BotAt, Cannot, Computer, Made, Make, NotMade, Standing, State,
+    Asked, Away, BotAt, Cannot, Computer, Made, Make, NotChanged, NotMade, Standing, State,
 };
 use client_contract::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -29,6 +29,8 @@ pub enum Question {
     Keep(BotId),
     TakeBack(BotId),
     Stop(BotId),
+    Change(BotId),
+    Forget(BotId),
 }
 
 /// How it answers `make`.
@@ -66,6 +68,16 @@ impl<'a> Open<'a> {
     }
 }
 
+/// How it answers `forget`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Forgets {
+    Says,
+    /// It lets go of the bot, and never says so.
+    Mute,
+    /// It does nothing, and never answers.
+    Deaf,
+}
+
 impl Drop for Open<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
@@ -75,8 +87,14 @@ impl Drop for Open<'_> {
 struct Has {
     asked: Vec<Question>,
     makes: Makes,
-    /// `keep`, `take back`, and `stop` are not done, and not answered.
+    /// `keep`, `take back`, `stop`, `change`, and `forget` are not done, and not answered.
     settles: bool,
+    /// The steps that are done, and never answered.
+    mute: bool,
+    late: bool,
+    forgets: Forgets,
+    /// It refuses the next change so.
+    refuses_change: Option<NotChanged>,
     refuses: VecDeque<NotMade>,
     /// What it undoes does not go: a session of the bot still runs, or a file of it stays.
     sticks: bool,
@@ -102,6 +120,10 @@ pub struct Resident {
     pub forgetting: bool,
     /// It is `Changing` from what it may no longer do (`No::CannotGoBack`).
     pub no_way_back: bool,
+    /// What it publishes by itself, once a change is kept or before.
+    pub publishes: Option<Publishes>,
+    /// What it goes back to when a change is taken back.
+    pub before: Option<Publishes>,
     /// What it was made with. None compares with one the test put there by hand.
     pub with: Option<(FolderChoice, Publishes)>,
 }
@@ -116,6 +138,8 @@ impl Resident {
             runs: true,
             forgetting: false,
             no_way_back: false,
+            publishes: Some(make.publishes.clone()),
+            before: None,
             with: Some((make.folder.clone(), make.publishes.clone())),
         }
     }
@@ -128,6 +152,18 @@ impl Default for Tower {
 }
 
 impl Tower {
+    /// One that can do all that the service does with a bot.
+    pub fn whole() -> Self {
+        Self::with(&[
+            Ability::MakeBots,
+            Ability::ExistingFolders,
+            Ability::EditBots,
+            Ability::PauseBots,
+            Ability::RemoveBots,
+            Ability::AsksFirst,
+        ])
+    }
+
     pub fn with(abilities: &[Ability]) -> Self {
         let folders = ["Projetos", "Projetos/cartazes", "Projetos/notas"];
         Self(Arc::new(Inner {
@@ -137,6 +173,10 @@ impl Tower {
                 asked: vec![],
                 makes: Makes::Says,
                 settles: true,
+                mute: false,
+                late: false,
+                forgets: Forgets::Says,
+                refuses_change: None,
                 refuses: VecDeque::new(),
                 sticks: false,
                 folders: folders.map(str::to_owned).into(),
@@ -172,6 +212,25 @@ impl Tower {
 
     pub fn settles(&self, settles: bool) {
         self.has().settles = settles;
+    }
+
+    /// Whether it does each step and says so once it is no longer late.
+    pub fn late(&self, late: bool) {
+        self.has().late = late;
+        self.0.asked.notify_waiters();
+    }
+
+    /// Whether it does each step and never says so.
+    pub fn mute(&self, mute: bool) {
+        self.has().mute = mute;
+    }
+
+    pub fn forgets(&self, forgets: Forgets) {
+        self.has().forgets = forgets;
+    }
+
+    pub fn refuses_change(&self, why: NotChanged) {
+        self.has().refuses_change = Some(why);
     }
 
     /// Whether what it undoes stays, `Undoing`, and the answer is a refusal.
@@ -212,6 +271,8 @@ impl Tower {
             runs: true,
             forgetting: false,
             no_way_back: false,
+            publishes: None,
+            before: None,
             with: None,
         };
         self.has().bots.insert(bot.to_owned(), new);
@@ -349,11 +410,11 @@ impl Tower {
         })
     }
 
-    fn settle(
+    fn settle<E: Send + 'static>(
         &self,
         question: Question,
-        does: impl FnOnce(&mut Has) -> Result<(), Cannot> + Send + 'static,
-    ) -> Asked<'_, Result<(), Cannot>> {
+        does: impl FnOnce(&mut Has) -> Result<(), E> + Send + 'static,
+    ) -> Asked<'_, Result<(), E>> {
         Box::pin(async move {
             if !self.is_near() {
                 return Err(Away);
@@ -362,12 +423,24 @@ impl Tower {
             // What it does comes before the word that it was asked, so a test that waited for one sees both.
             let done = {
                 let mut has = self.has();
-                has.settles.then(|| does(&mut has))
+                let forgets = match question {
+                    Question::Forget(_) => has.forgets,
+                    _ => Forgets::Says,
+                };
+                let settles = has.settles && forgets != Forgets::Deaf;
+                let done = settles.then(|| does(&mut has));
+                done.filter(|_| !has.mute && forgets == Forgets::Says)
             };
             self.note(question);
-            match done {
-                Some(done) => Ok(done),
-                None => std::future::pending().await,
+            let Some(done) = done else {
+                return std::future::pending().await;
+            };
+            loop {
+                let changed = self.0.asked.notified();
+                if !self.has().late {
+                    return Ok(done);
+                }
+                changed.await;
             }
         })
     }
@@ -499,8 +572,12 @@ impl Computer for Tower {
                 }
                 State::Leaving if bot.forgetting => return Err(Cannot),
                 State::Changing if bot.no_way_back => return Err(Cannot),
+                State::Changing => {
+                    bot.state = State::Kept;
+                    bot.publishes = bot.before.take();
+                }
                 // One that is kept stays, and the answer is the same as when it goes.
-                State::Kept | State::Leaving | State::Changing => bot.state = State::Kept,
+                State::Kept | State::Leaving => bot.state = State::Kept,
             }
             Ok(())
         })
@@ -513,6 +590,37 @@ impl Computer for Tower {
                 State::Kept | State::Leaving => bot.state = State::Leaving,
                 State::Held | State::Changing | State::Undoing => return Err(Cannot),
             }
+            Ok(())
+        })
+    }
+
+    fn change(&self, at: BotAt, publishes: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+        self.settle(Question::Change(at.bot.clone()), move |has| {
+            if let Some(why) = has.refuses_change.take() {
+                return Err(why);
+            }
+            let bot = has.record(&at).map_err(|Cannot| NotChanged::Cannot)?;
+            match bot.state {
+                State::Kept => {
+                    bot.before = bot.publishes.replace(publishes);
+                    bot.state = State::Changing;
+                }
+                State::Changing if bot.publishes == Some(publishes) => {}
+                _ => return Err(NotChanged::Cannot),
+            }
+            Ok(())
+        })
+    }
+
+    fn forget(&self, at: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        self.settle(Question::Forget(at.bot.clone()), move |has| {
+            if !has.bots.contains_key(&at.bot.0) {
+                return Ok(());
+            }
+            if has.record(&at)?.state != State::Leaving {
+                return Err(Cannot);
+            }
+            has.bots.remove(&at.bot.0);
             Ok(())
         })
     }

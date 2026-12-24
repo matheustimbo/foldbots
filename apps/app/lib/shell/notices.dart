@@ -27,34 +27,6 @@ String _named(String deviceName) => isolate(switch (displayName(deviceName)) {
 
 String _folder(FolderNotice notice) => isolate(displayName(notice.folderName.value));
 
-/// "Hoje, 14:20", "27 dez, 23:50".
-String _noticedAt(Timestamp at, DateTime now) =>
-    dayAdded(at, now) == t.time.todayWord ? '${t.time.today}, ${clockTime(at)}' : addedAt(at, now);
-
-const _months = [
-  'janeiro',
-  'fevereiro',
-  'março',
-  'abril',
-  'maio',
-  'junho',
-  'julho',
-  'agosto',
-  'setembro',
-  'outubro',
-  'novembro',
-  'dezembro',
-];
-
-/// "23 de dezembro", never broken over two lines, with the year when it is not this one. Two versions of one day have
-/// the hour too, or nothing would tell them apart: [other] is the one it is said beside.
-String _versionDate(Timestamp at, DateTime now, Timestamp? other) {
-  final date = DateTime.tryParse(at.value)?.toLocal();
-  if (date == null) return '';
-  final day = t.time.dayOfMonth(date.day, _months[date.month - 1], date.year == now.toLocal().year ? null : date.year);
-  return (other != null && sameDay(at, other) ? '$day, ${clockTime(at)}' : day).replaceAll(' ', '\u00A0');
-}
-
 /// The first of what waits to be told, what the strip needs beside it, and how many there are. [runs] and [offered]:
 /// when the version that runs and the newer one were made, for an update that ended.
 typedef _Told = ({Notice notice, KnownAuthor? author, bool canDeny, int count, Timestamp? runs, Timestamp? offered});
@@ -135,7 +107,7 @@ _Words _wordsOf(_Told told, DateTime now) {
         label: t.update.notice.label,
         about: notice.noticeId.value,
         says: t.update.notice.began(_named(notice.deviceName)),
-        under: '$count${_noticedAt(notice.at, now)}',
+        under: '$count${noticedAt(notice.at, now)}',
       );
     case UpdateEndedNotice(:final how):
       final words = t.update.notice;
@@ -145,7 +117,7 @@ _Words _wordsOf(_Told told, DateTime now) {
           says: words.wentBack.says,
           hint: words.wentBack.hint(switch (told.runs) {
             null => '',
-            final runs => _versionDate(runs, now, told.offered),
+            final runs => versionDate(runs, now, told.offered),
           }),
         ),
       };
@@ -218,12 +190,18 @@ class NoticesStrip extends StatelessWidget {
               about: words.about,
               says: words.says,
               under: words.under,
+              long: notice is UpdateBegunNotice || notice is UpdateEndedNotice,
               face: notice is FolderNotices ? Avatar(_asBot(notice.held.first), size: 36) : null,
               answers: [
+                // The page of updates says why, and takes it away.
+                if (notice is UpdateEndedNotice)
+                  (
+                    says: t.update.notice.why,
+                    onPress: () => RouterScope.of(context).go(FixedRoute.update, beside: context.shellWidth.beside),
+                  ),
                 if (switch (notice) {
                       DeviceNotice() => t.newcomer.mine,
                       UpdateBegunNotice() => t.update.notice.mine,
-                      // The page of updates says why, and takes it away: `t.update.notice.why` leads there once it is here.
                       UpdateEndedNotice() => null,
                       FolderNotices(:final own) => own ? null : t.newcomer.mine,
                     }

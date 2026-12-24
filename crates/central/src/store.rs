@@ -28,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/007.sql"),
     include_str!("schema/008.sql"),
     include_str!("schema/009.sql"),
+    include_str!("schema/010.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -962,6 +963,10 @@ mod tests {
                 if left.get() == 0 {
                     let own = rustix::process::getpid();
                     rustix::process::kill_process(own, rustix::process::Signal::KILL).ok();
+                    // On macOS this thread runs on for a moment, and would take the next step.
+                    loop {
+                        std::thread::park();
+                    }
                 }
             };
             let store = Place::take(Path::new(&path))
@@ -1022,6 +1027,10 @@ mod tests {
                 (7, "SELECT author_removed FROM devices"),
                 (8, "SELECT id FROM updates"),
                 (with_spaces(), "SELECT space_id, removed_at FROM bots"),
+                (
+                    10,
+                    "SELECT paused FROM bots JOIN live_channels JOIN changes",
+                ),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -1040,6 +1049,34 @@ mod tests {
         println!("killed at {} steps", versions.len());
         assert!(versions.is_sorted(), "{versions:?}");
         versions
+    }
+
+    /// The number in a step's name is the version it brings a store to. One that is left out, or in another place,
+    /// would leave a store that shipped at a version it does not have.
+    #[test]
+    fn each_step_of_the_schema_is_at_its_number() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/schema");
+        let files = std::fs::read_dir(&folder).expect("the folder");
+        let files = files.map(|entry| entry.expect("an entry").file_name());
+        let mut steps: Vec<_> = files
+            .map(|name| name.into_string().expect("text"))
+            .collect();
+        steps.retain(|name| name.ends_with(".sql"));
+        steps.sort();
+        let numbered = (1..=MIGRATIONS.len()).map(|n| format!("{n:03}.sql"));
+        assert_eq!(steps, numbered.collect::<Vec<_>>());
+        for (step, name) in MIGRATIONS.iter().zip(&steps) {
+            let file = std::fs::read_to_string(folder.join(name)).expect("a step");
+            assert!(*step == file, "{name} is not at its number");
+        }
+        // Each of these shipped, or ships, at this number.
+        for (number, makes) in [
+            (8, "CREATE TABLE updates"),
+            (9, "CREATE TABLE spaces"),
+            (10, "CREATE VIEW removed_bots"),
+        ] {
+            assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
+        }
     }
 
     #[test]

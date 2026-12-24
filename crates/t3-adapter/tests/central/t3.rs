@@ -2,7 +2,8 @@
 //! command, never answer one, change a text, or name an instance wrongly. It answers the calls
 //! the connector makes, in the shapes the contract suite pins against the real one. How it ends
 //! turns, holds messages, moves a thread and knows a command again is pinned there by
-//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits` and
+//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`,
+//! `what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed` and
 //! `a_command_id_is_of_the_thread_it_was_used_in`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,6 +26,9 @@ struct Shared {
     state: Mutex<State>,
     news: broadcast::Sender<News>,
 }
+
+/// Stands for the thread in the news that what was held is answered.
+const HELD: &str = "what was held";
 
 /// An event of a thread, and its place among all.
 #[derive(Clone)]
@@ -213,6 +217,13 @@ impl T3 {
             applied,
             after,
         });
+    }
+
+    /// Answers what was held and took effect, late.
+    pub fn answers_held(&self) {
+        let (thread, item) = (HELD.to_owned(), Value::Null);
+        let at = self.state().at;
+        self.shared.news.send(News { at, thread, item }).ok();
     }
 
     /// The commands of `kind` that took effect.
@@ -694,6 +705,14 @@ impl Shared {
                     self.tell(state, &thread, "run.updated", run);
                 }
             }
+            "queue.resume" => {
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
+                self.begin_next(state, &thread);
+            }
             "run.interrupt" => {
                 self.end_turn(state, &thread, Some(&command["runId"]));
                 self.begin_next(state, &thread);
@@ -823,6 +842,7 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
     let mut news = shared.news.subscribe();
     // The request that follows each thread, and the last event it knows.
     let mut follows: Vec<(String, String, u64)> = Vec::new();
+    let mut held = Vec::new();
     loop {
         tokio::select! {
             frame = receive(&mut ws) => {
@@ -851,11 +871,19 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                     Some(Err(error)) => json!({ "_tag": "Exit", "requestId": id, "exit": {
                         "_tag": "Failure", "cause": [{ "_tag": "Fail", "error": error }]
                     }}),
-                    None => continue,
+                    None => {
+                        held.push(id);
+                        continue;
+                    }
                 };
                 send(&mut ws, frame).await;
             }
             Ok(news) = news.recv() => {
+                if news.thread == HELD {
+                    for id in held.drain(..) {
+                        send(&mut ws, success(&id, json!({ "sequence": 1 }))).await;
+                    }
+                }
                 for (id, thread, known) in &follows {
                     if *thread == news.thread && news.at > *known {
                         send(&mut ws, chunk(id, json!([news.item]))).await;

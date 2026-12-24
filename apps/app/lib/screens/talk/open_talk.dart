@@ -143,6 +143,10 @@ final class OpenTalk {
   }
 
   Sent post(String text) {
+    if (isChanging(state)) {
+      toaster.say(t.update.cannotSend);
+      return const Held('');
+    }
     final bot = botOf(state, channelId);
     if (heldBack(state, bot, channelId)?.isFull ?? false) {
       toaster.say(t.held.notSent);
