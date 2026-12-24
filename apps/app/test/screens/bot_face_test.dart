@@ -14,7 +14,7 @@ import 'bots_kit.dart';
 
 /// The face of a bot, part by part: `face` of `new-bot.test.tsx`, and of `edit-bot.test.tsx`.
 void main() {
-  setUpAll(loadPages);
+  setUpAll(loadFonts);
 
   Future<(Served, MemoryHistory)> open(
     WidgetTester tester, {

@@ -25,7 +25,6 @@ import '../../words/words.dart';
 import '../edit_bot/bot_pages.dart';
 import '../new_bot/bot_fields.dart';
 import '../new_bot/controls.dart';
-import '../new_bot/make_frame.dart';
 import '../new_bot/making_words.dart';
 import 'folder_trail.dart';
 
@@ -192,24 +191,22 @@ class _FolderState extends State<_Folder> {
     final button = usable
         ? MainButton(words.use(named(lastName(place.open))), inHeader: side, onPress: () => _use(place))
         : null;
-    return AboveKeyboard(
-      child: PageFrame(
-        title: words.title,
-        under: words.where,
-        back: t.newBot.back,
-        onBack: RouterScope.of(context).up,
-        scrollFocus: _ground,
-        aside: side && !place.noContact ? button : null,
-        foot: side || place.noContact
-            ? null
-            : button ??
-                  Text(
-                    _then(place),
-                    style: TextStyles.hint.copyWith(color: context.talk.support),
-                    textAlign: TextAlign.center,
-                  ),
-        child: place.noContact ? _noContact() : _folders(context, shows, place),
-      ),
+    return PageFrame(
+      title: words.title,
+      under: words.where,
+      back: t.newBot.back,
+      onBack: RouterScope.of(context).up,
+      scrollFocus: _ground,
+      aside: side && !place.noContact ? button : null,
+      foot: side || place.noContact
+          ? null
+          : button ??
+                Text(
+                  _then(place),
+                  style: TextStyles.hint.copyWith(color: context.talk.support),
+                  textAlign: TextAlign.center,
+                ),
+      child: place.noContact ? _noContact() : _folders(context, shows, place),
     );
   }
 

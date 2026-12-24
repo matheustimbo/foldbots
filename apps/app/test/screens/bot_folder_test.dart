@@ -10,7 +10,7 @@ import 'bots_kit.dart';
 
 /// The folder of a bot, chosen among the owner's: `folder` of `new-bot.test.tsx`.
 void main() {
-  setUpAll(loadPages);
+  setUpAll(loadFonts);
   const written = 'Escreva o caminho ou escolha abaixo';
   final moves = EditBotRoute(EditPart.folder, botNamed('Íris'));
 

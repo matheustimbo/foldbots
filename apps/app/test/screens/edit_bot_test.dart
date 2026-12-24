@@ -15,7 +15,7 @@ import 'bots_kit.dart';
 
 /// A bot as its owner changes it, pauses it and removes it: `edit-bot.test.tsx` and `edit-bot-rules.test.tsx`.
 void main() {
-  setUpAll(loadPages);
+  setUpAll(loadFonts);
   final iris = botNamed('Íris');
   final page = EditBotRoute(EditPart.all, iris);
   final folderRow = RegExp('^Pasta no computador');
@@ -336,7 +336,7 @@ void main() {
     testWidgets('opens on the row that it was opened for, and shows it', (tester) async {
       await open(tester, at: FixedRoute.home, size: const Size(390, 500));
       openBotEdit(tester.element(find.byType(Press).first), iris, fold: EditFold.remove);
-      await tester.arrive();
+      await tester.pumpAndSettle();
       expect(isOpen(tester, RegExp('^Remover Sai')), isTrue);
       expect(tester.getBottomLeft(button(RegExp('^Remover Íris'))).dy, lessThan(500));
     });

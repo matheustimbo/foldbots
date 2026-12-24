@@ -1,7 +1,6 @@
 import 'package:app/routes/route.dart';
 import 'package:app/routes/router.dart';
 // ignore: unused_import, for its loadLibrary
-import 'package:app/screens/new_bot/new_bot_screen.dart' deferred as pages;
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/semantics.dart';
@@ -228,13 +227,9 @@ final class Served {
   );
 }
 
-/// For `setUpAll`: the fonts, and the part of the build with the pages that load late. The first test that asked for one
-/// would else hold the answer in its own clock, which stops with it, and no page would come in the tests after it.
-Future<void> loadPages() => [loadFonts(), pages.loadLibrary()].wait;
-
 /// Lets what was asked be read, until nothing more is.
 Future<void> settle(WidgetTester tester, Served served) async {
-  await tester.arrive();
+  await tester.pumpAndSettle();
   while (served.answer()) {
     await tester.pumpAndSettle();
   }
@@ -305,17 +300,10 @@ bool isFocused(WidgetTester tester, Finder control) {
 extension Does on WidgetTester {
   AppRouter get router => widget<RouterScope>(find.byType(RouterScope)).router;
 
-  /// Until the page is there. One that loads late comes with the real clock: [loadPages].
-  Future<void> arrive() async {
-    await pumpAndSettle();
-    await runAsync(() => Future<void>.delayed(Duration.zero));
-    await pumpAndSettle();
-  }
-
   /// An address that is opened, as from a link.
   Future<void> go(AppRoute to) async {
     router.go(to, beside: false);
-    await arrive();
+    await pumpAndSettle();
   }
 
   Future<void> does(Finder finder, [Served? served]) async {
@@ -325,7 +313,7 @@ extension Does on WidgetTester {
       await pump();
     }
     await tap(finder);
-    served == null ? await arrive() : await settle(this, served);
+    served == null ? await pumpAndSettle() : await settle(this, served);
   }
 
   Future<void> write(Pattern name, String text) async {

@@ -85,11 +85,7 @@ class _RemovalState extends State<Removal> {
   }
 
   void _bringUp() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final acts = mounted ? _acts.currentContext?.findRenderObject() : null;
-    acts?.showOnScreen();
-    // STAND-IN: a question is withdrawn when its button moves after this frame, also when it is this that moves it. So
-    // it is where it will be before the question looks.
-    acts?.owner?.flushLayout();
+    if (mounted) _acts.currentContext?.findRenderObject()?.showOnScreen();
   });
 
   Widget _inside(BuildContext context, _Shows shows) {

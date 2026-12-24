@@ -1,6 +1,5 @@
 import 'package:flutter/widgets.dart';
 
-import '../../theme/theme.dart';
 import '../../ui/page_frame.dart';
 
 /// The room that the bot has over the fields, or beside them.
@@ -58,57 +57,37 @@ class MakeFrame extends StatelessWidget {
   final bool focused;
 
   @override
-  Widget build(BuildContext context) => AboveKeyboard(
-    child: PageFrame(
-      title: title,
-      under: under,
-      back: back,
-      onBack: onBack,
-      aside: aside,
-      foot: foot,
-      scroll: scroll,
-      scrollFocus: ground,
-      focused: focused,
-      notice: first == null
-          ? null
-          : Center(
-              child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680), child: first),
-            ),
-      topStays: stays,
-      top: Builder(
-        builder: (context) {
-          final two = PageFrame.hasTwoColumns(context);
-          final low = stays && MediaQuery.heightOf(context) <= 700;
-          return bot(
-            context,
-            two
-                ? _beside
-                : low
-                ? _low
-                : stage,
-            two: two,
-          );
-        },
-      ),
-      child: Builder(builder: (context) => fields(context, two: PageFrame.hasTwoColumns(context))),
+  Widget build(BuildContext context) => PageFrame(
+    title: title,
+    under: under,
+    back: back,
+    onBack: onBack,
+    aside: aside,
+    foot: foot,
+    scroll: scroll,
+    scrollFocus: ground,
+    focused: focused,
+    notice: first == null
+        ? null
+        : Center(
+            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680), child: first),
+          ),
+    topStays: stays,
+    top: Builder(
+      builder: (context) {
+        final two = PageFrame.hasTwoColumns(context);
+        final low = stays && MediaQuery.heightOf(context) <= 700;
+        return bot(
+          context,
+          two
+              ? _beside
+              : low
+              ? _low
+              : stage,
+          two: two,
+        );
+      },
     ),
-  );
-}
-
-/// Keeps a page, with the button at its foot, over the keyboard of a phone.
-///
-/// STAND-IN: neither the shell nor `PageFrame` makes room for a keyboard.
-class AboveKeyboard extends StatelessWidget {
-  const AboveKeyboard({required this.child, super.key});
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => ColoredBox(
-    // The keyboard of iOS has round corners, and what is behind them is seen.
-    color: context.talk.background,
-    child: Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: child,
-    ),
+    child: Builder(builder: (context) => fields(context, two: PageFrame.hasTwoColumns(context))),
   );
 }
