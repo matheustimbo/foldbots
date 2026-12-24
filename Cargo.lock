@@ -185,6 +185,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "icu_normalizer",
+ "nix",
  "node-protocol",
  "private-socket",
  "qrcodegen",
