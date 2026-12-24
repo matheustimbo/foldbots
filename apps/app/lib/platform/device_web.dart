@@ -3,9 +3,9 @@ import 'dart:js_interop';
 import '../theme/tokens.g.dart';
 import 'device.dart';
 
-Device openDevice() => _BrowserDevice();
+ThisDevice openDevice() => _BrowserDevice();
 
-final class _BrowserDevice implements Device {
+final class _BrowserDevice implements ThisDevice {
   /// What the owner chose and the browser would not keep: it lasts for this visit.
   final _unkept = <String, String>{};
 
@@ -31,6 +31,16 @@ final class _BrowserDevice implements Device {
   }
 
   @override
+  void forget(String key) {
+    _unkept.remove(key);
+    try {
+      _storage.removeItem(key);
+    } on Object {
+      // It kept nothing.
+    }
+  }
+
+  @override
   void onKeptElsewhere(void Function() changed) => _window.addEventListener('storage', ((JSAny _) => changed()).toJS);
 
   /// `web/theme.js` says the same before the first frame.
@@ -44,6 +54,9 @@ final class _BrowserDevice implements Device {
 
   void _say(String name, String content) =>
       _document.querySelector('meta[name="$name"]')?.setAttribute('content', content);
+
+  @override
+  void open(String address) => _window.open(address, '_blank', 'noopener,noreferrer');
 
   @override
   void Function()? get reload =>
@@ -60,11 +73,13 @@ external _Document get _document;
 extension type _Storage(JSObject _) implements JSObject {
   external String? getItem(String key);
   external void setItem(String key, String value);
+  external void removeItem(String key);
 }
 
 extension type _Window(JSObject _) implements JSObject {
   external void addEventListener(String type, JSFunction heard);
   external _Location get location;
+  external JSAny? open(String address, String target, String features);
 }
 
 extension type _Location(JSObject _) implements JSObject {

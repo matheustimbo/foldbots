@@ -42,8 +42,9 @@ class Press extends StatefulWidget {
   /// It says why it does nothing, and a screen reader says that it is off.
   final bool dim;
 
-  /// A finger, a button or a key went down on it. The press itself comes when it is let go.
-  final VoidCallback? onBegan;
+  /// A finger, a button or a key went down on it, at a time of the engine's clock: zero, of a screen reader, is now. The
+  /// press itself comes when it is let go.
+  final void Function(Duration at)? onBegan;
 
   /// Held, or pressed with the other button of a mouse: what opens its menu.
   final VoidCallback? onHold;
@@ -60,6 +61,9 @@ class Press extends StatefulWidget {
   @override
   State<Press> createState() => _PressState();
 }
+
+/// Whether the focus is in a field: on a phone, a keyboard that closes moves everything.
+bool isWriting() => FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null;
 
 class _PressState extends State<Press> {
   FocusNode? _own;
@@ -82,23 +86,31 @@ class _PressState extends State<Press> {
     }
     // A key that is held is one press.
     if (event is KeyDownEvent) {
-      widget.onBegan?.call();
+      widget.onBegan?.call(event.timeStamp);
       widget.onPress();
     }
     return KeyEventResult.handled;
   }
 
+  /// The fingers that are down on it. The press is the first one's: a second must not lend it its time.
+  final _fingers = <int>{};
+
+  void _fingerDown(PointerDownEvent event) {
+    if (_fingers.isEmpty) widget.onBegan?.call(event.timeStamp);
+    _fingers.add(event.pointer);
+  }
+
   void _pressed(bool down) => setState(() => _down = down);
 
   void _tap() {
-    // As a browser does. A finger leaves the focus, and the keyboard on screen, where they were.
-    if (_byMouse) _node.requestFocus();
+    // As a browser does. A finger leaves the focus where it was, and nothing takes it from what is being written.
+    if (_byMouse && !isWriting()) _node.requestFocus();
     widget.onPress();
   }
 
   /// A screen reader's press begins and ends at once.
   void _tapAloud() {
-    widget.onBegan?.call();
+    widget.onBegan?.call(Duration.zero);
     widget.onPress();
   }
 
@@ -125,34 +137,38 @@ class _PressState extends State<Press> {
           cursor: SystemMouseCursors.click,
           onEnter: (_) => setState(() => _over = true),
           onExit: (_) => setState(() => _over = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            excludeFromSemantics: true,
-            onTapDown: (details) {
-              _byMouse = details.kind == PointerDeviceKind.mouse;
-              widget.onBegan?.call();
-              _pressed(true);
-            },
-            onTapUp: (_) => _pressed(false),
-            onTapCancel: () => _pressed(false),
-            onTap: _tap,
-            onLongPress: hold,
-            onSecondaryTap: hold,
-            child: DecoratedBox(
-              decoration: BoxDecoration(color: ground, borderRadius: widget.radius),
+          child: Listener(
+            onPointerDown: _fingerDown,
+            onPointerUp: (event) => _fingers.remove(event.pointer),
+            onPointerCancel: (event) => _fingers.remove(event.pointer),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTapDown: (details) {
+                _byMouse = details.kind == PointerDeviceKind.mouse;
+                _pressed(true);
+              },
+              onTapUp: (_) => _pressed(false),
+              onTapCancel: () => _pressed(false),
+              onTap: _tap,
+              onLongPress: hold,
+              onSecondaryTap: hold,
               child: DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  borderRadius: widget.radius,
-                  border: _ring
-                      ? Border.all(
-                          color: widget.focusColor ?? context.fold.color.focus,
-                          width: _ringWidth,
-                          strokeAlign: widget.focusOutside ? _around : BorderSide.strokeAlignInside,
-                        )
-                      : null,
+                decoration: BoxDecoration(color: ground, borderRadius: widget.radius),
+                child: DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(
+                    borderRadius: widget.radius,
+                    border: _ring
+                        ? Border.all(
+                            color: widget.focusColor ?? context.fold.color.focus,
+                            width: _ringWidth,
+                            strokeAlign: widget.focusOutside ? _around : BorderSide.strokeAlignInside,
+                          )
+                        : null,
+                  ),
+                  child: widget.child,
                 ),
-                child: widget.child,
               ),
             ),
           ),

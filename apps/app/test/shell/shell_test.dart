@@ -5,20 +5,20 @@ import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/empty_side.dart';
 import 'package:app/shell/places.dart';
-import 'package:app/store/stand_in.dart';
 import 'package:app/ui/page_frame.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 import '../app_kit.dart';
 
 void main() {
   setUpAll(loadFonts);
 
-  StandInClient client() => StandInClient(space([bot('Bento'), bot('Pipa'), bot('Coral')]));
+  FakeClient client() => FakeClient(space([bot('Bento'), bot('Pipa'), bot('Coral')]));
   Rect at(WidgetTester tester, Type type) => tester.getRect(find.byType(type));
   Future<void> press(WidgetTester tester, String label) async {
     await tester.tap(find.bySemanticsLabel(label));
@@ -132,12 +132,12 @@ void main() {
 
   testWidgets('every route opens, at every width and with the largest text, with nothing cut', (tester) async {
     const routes = [
-      ...Place.values,
+      ...FixedRoute.values,
       TalkRoute(ChannelId('talk-Pipa')),
       EditChannelRoute(ChannelId('talk-Pipa')),
-      EditBotRoute(BotPart.all, BotId('bot-Pipa')),
-      EditBotRoute(BotPart.face, BotId('bot-Pipa')),
-      EditBotRoute(BotPart.folder, BotId('bot-Pipa')),
+      EditBotRoute(EditPart.all, BotId('bot-Pipa')),
+      EditBotRoute(EditPart.face, BotId('bot-Pipa')),
+      EditBotRoute(EditPart.folder, BotId('bot-Pipa')),
     ];
     for (final size in [const Size(320, 568), phone, halves, side, three]) {
       for (final route in routes) {

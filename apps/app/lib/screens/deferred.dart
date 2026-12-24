@@ -43,7 +43,7 @@ class _DeferredState extends State<Deferred> {
   @override
   Widget build(BuildContext context) {
     if (_loaded.contains(widget.load)) return widget.screen();
-    final talk = context.fold.talk(BotPaint.channel);
+    final talk = context.talk;
     return ColoredBox(
       color: talk.background,
       child: !_failed

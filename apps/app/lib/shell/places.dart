@@ -335,14 +335,14 @@ String _wheel(double turn) {
 /// Where a press on a place goes, with the app at [route].
 extension GoToPlace on AppRouter {
   void toBots({required bool beside}) {
-    if (value == Place.settings) {
+    if (value == FixedRoute.settings) {
       up();
     } else if (value.isSettings) {
-      go(Place.home, beside: beside);
+      go(FixedRoute.home, beside: beside);
     }
   }
 
   void toSettings({required bool beside}) {
-    if (value != Place.settings) go(Place.settings, beside: beside);
+    if (value != FixedRoute.settings) go(FixedRoute.settings, beside: beside);
   }
 }

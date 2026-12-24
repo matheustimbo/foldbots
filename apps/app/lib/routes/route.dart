@@ -1,4 +1,4 @@
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 /// Where the app is. On the web it lives in the hash of the address, so the device's back and a reload
 /// both work, and no address ever holds what a link does. A place above another one is its parent:
@@ -20,21 +20,21 @@ sealed class AppRoute {
     }
     if (_bot.firstMatch(hash) case final match?) {
       final back = match[3];
-      for (final part in BotPart.values) {
+      for (final part in EditPart.values) {
         if (part.path == (match[2] ?? '')) {
           return EditBotRoute(part, BotId(_decoded(match[1]!)), back: back == null ? null : ChannelId(_decoded(back)));
         }
       }
     }
-    return Place.values.firstWhere((place) => place.hash == hash, orElse: () => Place.home);
+    return FixedRoute.values.firstWhere((place) => place.hash == hash, orElse: () => FixedRoute.home);
   }
 
   /// The conversation [channelId], or the home without one.
-  static AppRoute talkOf(ChannelId? channelId) => channelId == null ? Place.home : TalkRoute(channelId);
+  static AppRoute talkOf(ChannelId? channelId) => channelId == null ? FixedRoute.home : TalkRoute(channelId);
 }
 
 /// The places with nothing of their own to name.
-enum Place implements AppRoute {
+enum FixedRoute implements AppRoute {
   home('#/'),
   settings('#/ajustes'),
   devices('#/ajustes/aparelhos'),
@@ -46,7 +46,7 @@ enum Place implements AppRoute {
   newChannel('#/novo-canal'),
   notMine('#/pasta-sua');
 
-  const Place(this.hash);
+  const FixedRoute(this.hash);
 
   @override
   final String hash;
@@ -68,7 +68,7 @@ final class TalkRoute extends AppRoute {
   @override
   String get hash => '#/c/${Uri.encodeComponent(channelId.value)}';
   @override
-  AppRoute get parent => Place.home;
+  AppRoute get parent => FixedRoute.home;
   @override
   bool operator ==(Object other) => other is TalkRoute && other.channelId == channelId;
   @override
@@ -91,24 +91,24 @@ final class EditChannelRoute extends AppRoute {
 }
 
 /// The page that edits a bot, and what opens over it, with what each adds to the address.
-enum BotPart {
+enum EditPart {
   all(''),
   face('/rosto'),
   folder('/pasta');
 
-  const BotPart(this.path);
+  const EditPart(this.path);
   final String path;
 }
 
 final class EditBotRoute extends AppRoute {
   const EditBotRoute(this.part, this.botId, {this.back});
-  final BotPart part;
+  final EditPart part;
   final BotId botId;
 
   /// The conversation it was opened from. Null: from the home.
   final ChannelId? back;
 
-  EditBotRoute at(BotPart part) => EditBotRoute(part, botId, back: back);
+  EditBotRoute at(EditPart part) => EditBotRoute(part, botId, back: back);
 
   @override
   String get hash {
@@ -118,7 +118,7 @@ final class EditBotRoute extends AppRoute {
   }
 
   @override
-  AppRoute get parent => part == BotPart.all ? AppRoute.talkOf(back) : at(BotPart.all);
+  AppRoute get parent => part == EditPart.all ? AppRoute.talkOf(back) : at(EditPart.all);
   @override
   bool operator ==(Object other) =>
       other is EditBotRoute && other.part == part && other.botId == botId && other.back == back;
@@ -128,18 +128,18 @@ final class EditBotRoute extends AppRoute {
 
 extension KindOfPlace on AppRoute {
   bool get isSettings => switch (this) {
-    Place.settings || Place.devices || Place.addDevice || Place.look => true,
+    FixedRoute.settings || FixedRoute.devices || FixedRoute.addDevice || FixedRoute.look => true,
     _ => false,
   };
 
   /// The page that makes a bot, and what opens over it.
   bool get isMaking => switch (this) {
-    Place.newBot || Place.botFace || Place.botFolder => true,
+    FixedRoute.newBot || FixedRoute.botFace || FixedRoute.botFolder => true,
     _ => false,
   };
 
   /// The page of a channel: of a new one, or of one that is there.
-  bool get isChannelPage => this == Place.newChannel || this is EditChannelRoute;
+  bool get isChannelPage => this == FixedRoute.newChannel || this is EditChannelRoute;
 }
 
 // An id is written with no slash of its own.

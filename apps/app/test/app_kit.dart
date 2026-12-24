@@ -1,19 +1,22 @@
 import 'package:app/app.dart';
 import 'package:app/platform/device.dart';
 import 'package:app/routes/history_memory.dart';
-import 'package:app/store/stand_in.dart';
+import 'package:app/store/select.dart';
 import 'package:app/theme/theme.dart';
+import 'package:app/ui/toast.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:foldbots_client/testing.dart';
 
 export 'kit.dart';
 
 /// A device that keeps things in memory, and notes the themes it was told of.
-final class TestDevice implements Device {
+final class TestDevice implements ThisDevice {
   TestDevice([Map<String, String>? kept]) : kept = {...?kept};
   final Map<String, String> kept;
   final List<FoldTheme> shown = [];
+  final List<String> opened = [];
   void Function()? keptElsewhere;
 
   @override
@@ -21,9 +24,13 @@ final class TestDevice implements Device {
   @override
   void keep(String key, String value) => kept[key] = value;
   @override
+  void forget(String key) => kept.remove(key);
+  @override
   void onKeptElsewhere(void Function() changed) => keptElsewhere = changed;
   @override
   void showTheme(FoldTheme theme) => shown.add(theme);
+  @override
+  void open(String address) => opened.add(address);
   @override
   void Function()? get reload => null;
 }
@@ -37,7 +44,7 @@ const three = Size(1300, 900);
 /// The whole app in a window of [size], on [client].
 Future<MemoryHistory> showApp(
   WidgetTester tester, {
-  required StandInClient client,
+  required FakeClient client,
   Size size = phone,
   String at = '#/',
   TestDevice? device,
@@ -106,4 +113,84 @@ bool _isUnder(Element element, Set<Element> above) {
   var found = false;
   element.visitAncestorElements((each) => !(found = above.contains(each)));
   return found;
+}
+
+/// One control on an empty screen, with what the app gives to all of them. For what a control does by itself.
+Future<TestDevice> showWidget(
+  WidgetTester tester,
+  Widget child, {
+  Size size = phone,
+  FakeClient? client,
+  double textScale = 1,
+}) async {
+  final device = TestDevice();
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  addTearDown(tester.platformDispatcher.clearAllTestValues);
+  resize(tester, size);
+  final themes = ThemeStore(device);
+  addTearDown(themes.dispose);
+  final toaster = Toaster();
+  addTearDown(toaster.dispose);
+  await tester.pumpWidget(
+    WidgetsApp(
+      color: const Color(0xFF000000),
+      builder: (context, _) => Themed(
+        store: themes,
+        child: ClientScope(
+          client: client ?? FakeClient(),
+          child: DeviceScope(
+            device: device,
+            child: ToastLayer(
+              toaster: toaster,
+              child: Overlay.wrap(child: Center(child: child)),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  return device;
+}
+
+/// Puts the focus on the first control in [finder], as Tab would.
+void focusIn(WidgetTester tester, Finder finder) {
+  final focus = find.descendant(
+    of: finder,
+    matching: find.byWidgetPredicate((widget) => widget is Focus && widget.focusNode != null),
+  );
+  tester.widget<Focus>(focus.first).focusNode!.requestFocus();
+}
+
+/// Whether [text] is on screen to be seen, and not only there for its room.
+bool visible(WidgetTester tester, String text) => find.text(text).evaluate().any((element) {
+  final around = element.findAncestorWidgetOfExactType<Visibility>();
+  return around == null || around.visible;
+});
+
+/// A field to write in, with nothing of the app's around it.
+class TextFieldForTest extends StatefulWidget {
+  const TextFieldForTest(this.focus, {super.key});
+  final FocusNode focus;
+
+  @override
+  State<TextFieldForTest> createState() => _TextFieldForTestState();
+}
+
+class _TextFieldForTestState extends State<TextFieldForTest> {
+  final _text = TextEditingController();
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => EditableText(
+    controller: _text,
+    focusNode: widget.focus,
+    style: const TextStyle(),
+    cursorColor: const Color(0xFF000000),
+    backgroundCursorColor: const Color(0xFF000000),
+  );
 }

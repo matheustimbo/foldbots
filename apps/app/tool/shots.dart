@@ -2,6 +2,8 @@
 //
 //   flutter build web --release --wasm --no-web-resources-cdn -t test/demo/main.dart --output <build>
 //   dart run tool/shots.dart <build> <folder for the pictures> [hash ...]
+//
+// TEXT=200% makes the text twice as large, and HEIGHT=<pixels> the window taller.
 import 'dart:io';
 
 import 'chrome.dart';
@@ -9,6 +11,8 @@ import 'chrome.dart';
 const _sizes = {'phone': (390, 844), 'halves': (720, 844), 'side': (1024, 768), 'three': (1440, 900)};
 
 Future<void> main(List<String> args) async {
+  final text = Platform.environment['TEXT'] ?? '100%';
+  final tall = int.tryParse(Platform.environment['HEIGHT'] ?? '');
   final [build, out, ...hashes] = args;
   final site = await Site.serve(build);
   final chrome = await Chrome.open();
@@ -20,10 +24,13 @@ Future<void> main(List<String> args) async {
         () async {
           for (final hash in hashes.isEmpty ? ['#/'] : hashes) {
             for (final theme in ['dark', 'blue', 'light']) {
-              final tab = await chrome.tab(width: width, height: height, scale: 2);
+              final tab = await chrome.tab(width: width, height: tall ?? height, scale: 2);
               await tab.watchFirstFrame();
               await tab.send('Page.addScriptToEvaluateOnNewDocument', {
-                'source': "localStorage.setItem('foldbots.theme', '$theme')",
+                'source':
+                    "localStorage.setItem('foldbots.theme', '$theme');"
+                    // Flutter takes the size of the text from the page.
+                    "addEventListener('DOMContentLoaded', () => document.documentElement.style.fontSize = '$text')",
               });
               await tab.go('${site.address}/$hash');
               await tab.drawn();

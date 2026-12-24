@@ -35,7 +35,7 @@ final class ThemeStore extends ChangeNotifier with WidgetsBindingObserver {
   static const _themeKey = 'foldbots.theme';
   static const _darkKey = 'foldbots.dark';
 
-  final Device _device;
+  final ThisDevice _device;
   bool _light;
 
   static bool _lightNow() => WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.light;
@@ -123,4 +123,16 @@ extension ThemeOfContext on BuildContext {
 
   /// For the page that chooses the theme.
   ThemeStore get themes => dependOnInheritedWidgetOfExactType<_FoldThemeScope>()!.store;
+
+  /// The colours of the conversation this is in: those of a bot under a [TalkGround], and of a page elsewhere.
+  TalkColors get talk => fold.talk(dependOnInheritedWidgetOfExactType<TalkGround>()?.paint ?? BotPaint.channel);
+}
+
+/// What is under it has the colours of a conversation in [paint].
+class TalkGround extends InheritedWidget {
+  const TalkGround({required this.paint, required super.child, super.key});
+  final BotPaint paint;
+
+  @override
+  bool updateShouldNotify(TalkGround old) => old.paint != paint;
 }

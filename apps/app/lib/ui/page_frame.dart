@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../shell/layout.dart';
 import '../theme/theme.dart';
 import 'icon.dart';
+import 'notice.dart';
 import 'press.dart';
 
 /// A page over the list, or beside it: its header, what scrolls, and what stays at its foot.
@@ -36,7 +37,7 @@ class PageFrame extends StatefulWidget {
   final Widget? aside;
   final Widget? foot;
 
-  /// What the app says above everything, such as a lost connection.
+  /// What the app says above everything else, under what it says of the connection.
   final Widget? notice;
   final ScrollController? scroll;
 
@@ -71,7 +72,7 @@ class _PageFrameState extends State<PageFrame> {
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    final talk = context.fold.talk(BotPaint.channel);
+    final talk = context.talk;
     final beside = context.shellWidth.beside;
     final safe = MediaQuery.paddingOf(context);
     final line = BorderSide(color: color.border, width: Sizes.border);
@@ -140,6 +141,8 @@ class _PageFrameState extends State<PageFrame> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    // Beside the list, the list says it.
+                    if (!beside) const ConnectionBanner(),
                     ?widget.notice,
                     Center(
                       child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680), child: widget.child),

@@ -20,6 +20,10 @@ Sizes by `tool/web_budget.dart` (gzip -9), Flutter 3.50.1.
 | of which the app (`main.dart.wasm`, `main.dart.mjs`) | 575,323 |
 | First load, JavaScript fallback | 2,742,198 |
 
+With the real client in (`packages/foldbots_client`, in the place of a stand-in) and the shared controls, the same
+day: 2,346,425 with WebAssembly, of which the app 670,706, and 2,812,881 with the JavaScript fallback. The limit of
+the app was raised for it.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.

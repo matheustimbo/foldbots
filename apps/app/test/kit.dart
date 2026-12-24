@@ -1,5 +1,5 @@
-import 'package:app/store/stand_in.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 /// Made-up bots and conversations for the tests, and for the app before it has a service.
 
@@ -91,6 +91,9 @@ ClientState space(
 }) {
   final all = [...talks ?? bots.map((bot) => talk(bot.name)), ...channels];
   return ClientState(
+    status: ConnectionStatus.live,
+    serviceVersion: contractVersion,
+    abilities: AbilityKnown.values.toSet(),
     space: const SpaceProfile(name: 'Oficina'),
     owner: owner,
     bots: bots,
@@ -127,3 +130,8 @@ ClientState hears(ClientState state, ChannelId channelId, MessagePreview last, {
             ),
   ],
 );
+
+extension Changes on FakeClient {
+  /// The state becomes what [to] makes of it.
+  void change(ClientState Function(ClientState state) to) => put(to(state));
+}

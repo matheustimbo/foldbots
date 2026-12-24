@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import '../routes/router.dart';
@@ -9,7 +10,6 @@ import '../screens/home/home_screen.dart';
 import '../screens/panel/panel_screen.dart';
 import '../screens/settings/settings_screen.dart';
 import '../screens/table.dart';
-import '../store/channels.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
 import '../words/words.dart';
@@ -60,13 +60,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   /// Android asks before it shows the app going away under the finger.
-  void _tellSystem() => unawaited(SystemNavigator.setFrameworkHandlesBack(_router.value != Place.home));
+  void _tellSystem() => unawaited(SystemNavigator.setFrameworkHandlesBack(_router.value != FixedRoute.home));
 
   /// The device's back. False: the app has nowhere to go back to, and the system takes it away.
   @override
   Future<bool> didPopRoute() async {
     if (_router.closeTop()) return true;
-    if (_router.value == Place.home) return false;
+    if (_router.value == FixedRoute.home) return false;
     _router.up();
     return true;
   }
@@ -78,12 +78,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (_router.closeTop()) return KeyEventResult.handled;
     final beside = context.shellWidth.beside;
     switch (_router.value) {
-      case Place.home:
+      case FixedRoute.home:
         return KeyEventResult.ignored;
-      case Place.devices || Place.look when beside:
+      case FixedRoute.devices || FixedRoute.look when beside:
         _placeHere.requestFocus();
-        _router.go(Place.home, beside: true);
-      case Place.settings:
+        _router.go(FixedRoute.home, beside: true);
+      case FixedRoute.settings:
         // The place stays on screen when the settings go, and what has the focus in them does not.
         _placeHere.requestFocus();
         _router.up();

@@ -1,14 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
-import '../../store/channels.dart';
-import '../../store/client.dart';
 import '../../store/groups.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
@@ -54,7 +52,7 @@ List<ChannelId> _channels(ClientState state) {
   final groups = groupsOf(state);
   return [
     for (final group in RowGroup.values)
-      for (final row in groups.of(group)) row.channel.channelId,
+      for (final row in groups.of(group)) row.channelId,
   ];
 }
 

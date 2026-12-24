@@ -33,7 +33,7 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
 
   /// To the place above, or to the list that the page of a channel was opened from.
   void up() {
-    if (_now is EditChannelRoute && _history.cameFrom == Place.home.hash) {
+    if (_now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash) {
       _history.back();
     } else {
       upToParent();
@@ -53,8 +53,8 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
 
   /// The address names nothing of the space any more.
   void leaveAll() {
-    if (_now == Place.home) return;
-    _history.replace(Place.home.hash, cameFrom: null);
+    if (_now == FixedRoute.home) return;
+    _history.replace(FixedRoute.home.hash, cameFrom: null);
     _moved();
   }
 

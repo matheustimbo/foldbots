@@ -36,8 +36,10 @@ refuse any other. Run the last three commands in `apps/app`.
 There is no Material and no Cupertino: controls are built on `package:flutter/widgets.dart`. There is no
 navigator either: the router says where the app is, and the shell puts the page there.
 
-`store/stand_in.dart` holds the place of `packages/foldbots_client` until that package is in. Only
-`store/client.dart` and the tests import it.
+The client is `packages/foldbots_client`; its README says what it knows and does. `platform/service_web.dart` and
+`platform/service_native.dart` open it. The web takes the service's address from the page that the service gave.
+The other platforms have no pairing page yet: for a try, `--dart-define=FOLDBOTS_SERVICE=<address>` names the
+service.
 
 ## State
 
@@ -55,7 +57,10 @@ Select(
   function that keeps its last answer, as `groupsOf` does.
 - Pick the smallest part that the widget shows. Two values are the same when they are equal. For a list made
   anew each time, pass `same: listEquals<T>`.
-- Outside a build, use `ClientScope.of(context)`.
+- The functions of the client that read a state (`talkIn`, `directBot`, `homeRows`, `shownHistory`, `offers`) take
+  the state that `Select` gives. The client's own `slices` hold names as the service sent them: do not show those.
+- To do something, call the client: `ClientScope.of(context).client.markRead(...)`.
+- What a screen holds and did not send yet, it says with `ClientScope.of(context).holdsUnsent(...)`.
 - Names in the state are already safe to show (`store/display.dart`). Inside a sentence, wrap one in `isolate`.
   Show one alone with `Said`.
 
@@ -73,7 +78,7 @@ width with `context.shellWidth`, and `.beside` for "the list is next to this".
 
 ## Routes
 
-`routes/route.dart` has every place, with the hash the React app gives it. To go somewhere:
+`routes/route.dart` has every place (`FixedRoute`, `TalkRoute` and the others), with the hash the React app gives it. To go somewhere:
 
 ```dart
 RouterScope.of(context).go(TalkRoute(channelId), beside: context.shellWidth.beside);
@@ -97,7 +102,9 @@ Every route already has its folder and a line in `screens/table.dart`. The scree
 4. Take every colour, text style and measure from the theme: `context.fold.color`, `context.fold.talk(paint)`,
    `TextStyles`, `Sizes`, `Motion`.
 5. Put its tests in `test/screens/<name>_test.dart`. `test/app_kit.dart` has `showApp`, which shows the whole app
-   at a width, a route and a text size, and `rebuiltBy`, which says what an event rebuilt.
+   at a width, a route and a text size, and `rebuiltBy`, which says what an event rebuilt. The service is a
+   `FakeClient` (`package:foldbots_client/testing.dart`): `put` gives it a state, and `commandsOf<PostMessage>()` has
+   what was asked of it. `test/kit.dart` makes up bots and conversations.
 6. Look at it with `test/demo/main.dart` on a phone, an emulator and a browser, beside the React app's picture.
 
 The test must show that:
@@ -114,13 +121,55 @@ The test must show that:
 | `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics |
 | `IconButtonOf` | A button that is only a picture |
 | `PageFrame` | A page over the list, or beside it |
+| `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already |
+| `NoticeSheet` | Anything else the app says above a list or a page |
+| `Strip` | What another device did, over the list, with its answers |
+| `PaperCard` | A letter of the app's own, with its head, its sentence and what is under it |
+| `AnswerButton` in `Answers` | What a card, a letter or a page's foot offers. They share the width, and go to a next line |
+| `Trouble` | What went wrong, inside a card or a page |
+| `CopyBox` | A text to take elsewhere |
+| `Dots` | Something goes on |
+| `MessageText` | The text of a message. A bot's is read as Markdown |
+| `SelectableWords` | Around a conversation: its text can be selected and copied |
+| `ScrollBox` | What may be wider than its place |
 | `PicIcon` | The icons of `Icon.tsx` |
 | `Avatar` | A bot's face. The seam of `packages/foldies_flutter` |
 | `Said` | A name or a text that somebody else chose |
+| `Now` | A time that moves on, with the functions of `words/time.dart` |
+| `Aloud` | What a screen reader says and nobody sees |
 | `Toaster.of(context).say(...)` | What was just done, in passing |
 
-What does not come back when pressed must ask twice, with the rule of `confirming.ts`. Its control is not in yet:
-do not make one of your own.
+`--dart-define=scene=controls` shows them on one page.
+
+### What cannot be taken back
+
+What does not come back when pressed asks twice, or is a press on a button that was still. Never make one of your
+own: `test/ui/confirm_test.dart` and `test/ui/still_test.dart` hold the rule.
+
+| Use | For |
+|---|---|
+| `Confirm` | One button that asks, and does it on the second press. `of` is all of what it is about: the bot and what is asked, not only a name. `loses` says whether something would be lost now; when not, one press does it |
+| `Confirm.link` | The same inside a sentence |
+| `Confirm.custom` | The same with a look of its own |
+| `Asking` with `AskPress` | A question that the page shows in its own place |
+| `StillPress` | One press, which counts only when the button was in its place for a second |
+
+A press counts by when it began, on the clock of the frames, so a busy app that hears of it late does not take it for
+an answer. What moves the button, or changes what it is about, starts again.
+
+### Text that a bot wrote
+
+`text/marks.dart` reads it and `ui/bot_text.dart` draws it. A bot is a confined program, and this text is where it
+could reach out:
+
+- Nothing of it is loaded. A picture is a link.
+- A link shows its whole address, as `webAddress` gives it, and opens only when it is pressed. One that leads into
+  the app itself is no link.
+- Each piece keeps its direction to itself, so that no letter reorders the app's words.
+
+The reader follows `apps/web/src/ui/marks.ts`. After a change there, run `node test/text/marks.mjs` and make the tests
+pass. `node test/text/addresses.mjs` does the same for addresses. While a message is being written, only its last two blocks
+are read and built again.
 
 ### In a list, never
 

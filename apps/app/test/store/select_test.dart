@@ -1,21 +1,20 @@
-import 'package:app/store/channels.dart';
 import 'package:app/store/groups.dart';
 import 'package:app/store/select.dart';
-import 'package:app/store/stand_in.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 import '../kit.dart';
 
 void main() {
-  late StandInClient client;
+  late FakeClient client;
   late Map<String, int> builds;
   int count(String what) => builds[what] = (builds[what] ?? 0) + 1;
 
   setUp(() {
-    client = StandInClient(space([bot('Bento'), bot('Pipa')]));
+    client = FakeClient(space([bot('Bento'), bot('Pipa')]));
     builds = {};
   });
 
@@ -69,14 +68,14 @@ void main() {
   });
 
   testWidgets('shows no name as the service sent it', (tester) async {
-    client = StandInClient(space([bot('\u202EBento', job: '\u200B'), bot('\u200B')]));
+    client = FakeClient(space([bot('\u202EBento', job: '\u200B'), bot('\u200B')]));
     late ClientState state;
     await show(tester, Select((now) => state = now, builder: (context, _, _) => const SizedBox()));
     expect([for (final bot in state.bots) (bot.name, bot.job)], [('Bento', null), (t.bot.unnamed, null)]);
   });
 
   testWidgets('a bot that cannot work until the owner acts shows as stopped', (tester) async {
-    client = StandInClient(space([bot('Bento', trouble: BotTroubleKnown.folderGone)]));
+    client = FakeClient(space([bot('Bento', trouble: BotTroubleKnown.folderGone)]));
     late ClientState state;
     await show(tester, Select((now) => state = now, builder: (context, _, _) => const SizedBox()));
     expect(state.bots.single.activity, BotActivityKnown.error);

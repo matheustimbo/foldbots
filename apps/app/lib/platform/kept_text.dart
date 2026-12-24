@@ -1,0 +1,10 @@
+import 'package:foldbots_client/foldbots_client.dart';
+
+import 'device.dart';
+
+/// What the client keeps on the device between two runs of the app, under the names of the React app.
+KeptText keptText(ThisDevice device, String key) => KeptText(
+  read: () => device.read(key),
+  write: (text) => text == null ? device.forget(key) : device.keep(key, text),
+  watch: device.onKeptElsewhere,
+);

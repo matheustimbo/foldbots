@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../words/words.dart';
 import '../not_ported.dart';

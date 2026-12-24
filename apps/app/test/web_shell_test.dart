@@ -42,7 +42,7 @@ void main() {
   });
 
   test('every route is a hash, so that one page serves them all', () {
-    for (final place in Place.values) {
+    for (final place in FixedRoute.values) {
       expect(place.hash, startsWith('#/'));
     }
   });

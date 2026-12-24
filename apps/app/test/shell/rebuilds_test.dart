@@ -1,16 +1,16 @@
 import 'package:app/routes/route.dart';
-import 'package:app/store/stand_in.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 import '../app_kit.dart';
 
 /// What an event of the service makes the app build again. The rule of the architecture: only what
 /// shows the change.
 void main() {
-  late StandInClient client;
-  setUp(() => client = StandInClient(space([bot('Bento'), bot('Pipa'), bot('Coral')])));
+  late FakeClient client;
+  setUp(() => client = FakeClient(space([bot('Bento'), bot('Pipa'), bot('Coral')])));
 
   Finder row(String name) => find.byKey(ValueKey(talkWith(name)));
 
@@ -36,7 +36,7 @@ void main() {
 
   testWidgets('an event that nothing on screen shows rebuilds nothing', (tester) async {
     await showApp(tester, client: client, size: side);
-    final rebuilt = await rebuiltBy(tester, () => client.change((state) => state.copyWith(spaceFull: false)));
+    final rebuilt = await rebuiltBy(tester, () => client.change((state) => state.copyWith(spaceFull: (false,))));
     expect(rebuilt, isEmpty);
   });
 

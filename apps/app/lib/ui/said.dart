@@ -1,5 +1,5 @@
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../theme/theme.dart';
 
@@ -35,7 +35,7 @@ class Said extends StatelessWidget {
       style: style,
       maxLines: lines,
       overflow: lines == null ? null : TextOverflow.ellipsis,
-      textDirection: _directionOf(text) ?? Directionality.of(context),
+      textDirection: directionOf(text) ?? Directionality.of(context),
     );
   }
 }
@@ -47,7 +47,7 @@ final _rightToLeft = RegExp(
 );
 
 /// The direction of the first letter that has one, or null when none has.
-TextDirection? _directionOf(String text) {
+TextDirection? directionOf(String text) {
   final first = _strong.firstMatch(text)?[0];
   if (first == null) return null;
   return _rightToLeft.hasMatch(first) ? TextDirection.rtl : TextDirection.ltr;

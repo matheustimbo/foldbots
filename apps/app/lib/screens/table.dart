@@ -19,23 +19,23 @@ import 'talk/talk_screen.dart';
 /// The list and a conversation are in the first load. Every other screen is a part of its own, which the
 /// web fetches when it is first opened.
 Widget? pageOf(AppRoute route) => switch (route) {
-  Place.home || Place.settings => null,
+  FixedRoute.home || FixedRoute.settings => null,
   TalkRoute(:final channelId) => TalkScreen(channelId),
-  Place.devices => Deferred(devices.loadLibrary, () => devices.DevicesScreen()),
-  Place.addDevice => Deferred(add_device.loadLibrary, () => add_device.AddDeviceScreen()),
-  Place.look => Deferred(look.loadLibrary, () => look.LookScreen()),
-  Place.newBot => Deferred(new_bot.loadLibrary, () => new_bot.NewBotScreen()),
-  Place.botFace => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen()),
-  Place.botFolder => Deferred(bot_folder.loadLibrary, () => bot_folder.BotFolderScreen()),
-  Place.notMine => Deferred(not_mine.loadLibrary, () => not_mine.NotMineScreen()),
-  Place.newChannel => Deferred(channel.loadLibrary, () => channel.ChannelScreen()),
+  FixedRoute.devices => Deferred(devices.loadLibrary, () => devices.DevicesScreen()),
+  FixedRoute.addDevice => Deferred(add_device.loadLibrary, () => add_device.AddDeviceScreen()),
+  FixedRoute.look => Deferred(look.loadLibrary, () => look.LookScreen()),
+  FixedRoute.newBot => Deferred(new_bot.loadLibrary, () => new_bot.NewBotScreen()),
+  FixedRoute.botFace => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen()),
+  FixedRoute.botFolder => Deferred(bot_folder.loadLibrary, () => bot_folder.BotFolderScreen()),
+  FixedRoute.notMine => Deferred(not_mine.loadLibrary, () => not_mine.NotMineScreen()),
+  FixedRoute.newChannel => Deferred(channel.loadLibrary, () => channel.ChannelScreen()),
   EditChannelRoute(:final channelId) => Deferred(
     channel.loadLibrary,
     () => channel.ChannelScreen(channelId: channelId),
   ),
-  EditBotRoute(part: BotPart.all) => Deferred(edit_bot.loadLibrary, () => edit_bot.EditBotScreen(route)),
-  EditBotRoute(part: BotPart.face) => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen(editing: route)),
-  EditBotRoute(part: BotPart.folder) => Deferred(
+  EditBotRoute(part: EditPart.all) => Deferred(edit_bot.loadLibrary, () => edit_bot.EditBotScreen(route)),
+  EditBotRoute(part: EditPart.face) => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen(editing: route)),
+  EditBotRoute(part: EditPart.folder) => Deferred(
     bot_folder.loadLibrary,
     () => bot_folder.BotFolderScreen(editing: route),
   ),

@@ -1,4 +1,4 @@
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 String _plural(int n, String one, String other) => n == 1 ? one : other;
 String _count(int n, String one, String other) => '$n ${_plural(n, one, other)}';

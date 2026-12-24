@@ -1,11 +1,11 @@
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
-import 'client.dart';
 import 'display.dart';
 
 /// Gives the client to what is under it, with the names in its state made safe to show.
 class ClientScope extends InheritedWidget {
-  ClientScope({required Client client, required super.child, super.key}) : shown = Shown(client);
+  ClientScope({required FoldClient client, required super.child, super.key}) : shown = Shown(client);
   final Shown shown;
 
   /// For a command, or for what happens outside a build. It does not subscribe: a build reads with

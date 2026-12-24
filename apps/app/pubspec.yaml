@@ -9,8 +9,9 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  foldbots_client_contract:
-    path: ../../packages/client-contract-dart
+  foldbots_client:
+    path: ../../packages/foldbots_client
+  url_launcher: ^6.3.3
 dev_dependencies:
   flutter_test:
     sdk: flutter

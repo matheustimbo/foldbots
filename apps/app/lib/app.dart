@@ -1,11 +1,11 @@
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import 'platform/device.dart';
 import 'routes/history.dart';
 import 'routes/router.dart';
 import 'screens/entry/entry_screen.dart';
 import 'shell/shell.dart';
-import 'store/client.dart';
 import 'store/select.dart';
 import 'theme/theme.dart';
 import 'ui/toast.dart';
@@ -15,9 +15,9 @@ import 'words/words.dart';
 /// device. A test gives it its own.
 class FoldBotsApp extends StatefulWidget {
   const FoldBotsApp({required this.client, required this.history, required this.device, super.key});
-  final Client client;
+  final FoldClient client;
   final PageHistory history;
-  final Device device;
+  final ThisDevice device;
 
   @override
   State<FoldBotsApp> createState() => _FoldBotsAppState();
@@ -49,16 +49,19 @@ class _FoldBotsAppState extends State<FoldBotsApp> {
       store: _themes,
       child: ClientScope(
         client: widget.client,
-        child: RouterScope(
-          router: _router,
-          child: ToastLayer(
-            toaster: _toaster,
-            child: ScrollConfiguration(
-              behavior: const _Scrolls(),
-              child: Overlay.wrap(
-                child: Select(
-                  (state) => state.space != null,
-                  builder: (context, hasSpace, _) => hasSpace ? const Shell() : const EntryScreen(),
+        child: DeviceScope(
+          device: widget.device,
+          child: RouterScope(
+            router: _router,
+            child: ToastLayer(
+              toaster: _toaster,
+              child: ScrollConfiguration(
+                behavior: const AppScrolls(),
+                child: Overlay.wrap(
+                  child: Select(
+                    (state) => state.space != null,
+                    builder: (context, hasSpace, _) => hasSpace ? const Shell() : const EntryScreen(),
+                  ),
                 ),
               ),
             ),
@@ -69,9 +72,37 @@ class _FoldBotsAppState extends State<FoldBotsApp> {
   );
 }
 
+/// One sentence, while there is no client to show anything of.
+class Splash extends StatefulWidget {
+  const Splash(this.text, {required this.device, super.key});
+  final String text;
+  final ThisDevice device;
+
+  @override
+  State<Splash> createState() => _SplashState();
+}
+
+class _SplashState extends State<Splash> {
+  late final _themes = ThemeStore(widget.device);
+
+  @override
+  void dispose() {
+    _themes.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => WidgetsApp(
+    title: t.entry.app,
+    color: _themes.now.color.top,
+    debugShowCheckedModeBanner: false,
+    builder: (context, _) => Themed(store: _themes, child: SplashText(widget.text)),
+  );
+}
+
 /// As the React app: no bar beside what scrolls, and nothing drawn past its end.
-class _Scrolls extends ScrollBehavior {
-  const _Scrolls();
+class AppScrolls extends ScrollBehavior {
+  const AppScrolls();
 
   @override
   Widget buildScrollbar(BuildContext context, Widget child, ScrollableDetails details) => child;

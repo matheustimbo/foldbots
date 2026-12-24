@@ -1,4 +1,4 @@
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 /// Text a bot or the service chooses, made safe to place among the app's own words.
 ///

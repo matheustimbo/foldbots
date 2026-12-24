@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:url_launcher/url_launcher_string.dart';
 
 import '../theme/tokens.g.dart';
 import 'device.dart';
 
 /// Reads what was kept at once, before the first frame: one small file costs less than a plugin's round
 /// trip to the platform, and the first frame has the owner's theme.
-Device openDevice() {
+ThisDevice openDevice() {
   final folder = _folder();
   return NativeDevice(folder == null ? null : File('$folder${Platform.pathSeparator}kept.json'));
 }
@@ -26,7 +29,7 @@ String? _folder() {
   };
 }
 
-final class NativeDevice implements Device {
+final class NativeDevice implements ThisDevice {
   NativeDevice(this._file) : _kept = _read(_file);
 
   final File? _file;
@@ -50,6 +53,15 @@ final class NativeDevice implements Device {
   @override
   void keep(String key, String value) {
     _kept[key] = value;
+    _write();
+  }
+
+  @override
+  void forget(String key) {
+    if (_kept.remove(key) != null) _write();
+  }
+
+  void _write() {
     final file = _file;
     if (file == null) return;
     try {
@@ -67,6 +79,8 @@ final class NativeDevice implements Device {
   void onKeptElsewhere(void Function() changed) {}
   @override
   void showTheme(FoldTheme theme) {}
+  @override
+  void open(String address) => unawaited(launchUrlString(address, mode: LaunchMode.externalApplication));
   @override
   Null get reload => null;
 }

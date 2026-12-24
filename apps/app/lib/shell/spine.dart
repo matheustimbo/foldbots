@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import '../ui/notice.dart';
 import 'layout.dart';
 
 /// The frame of what stands where the list does: the list itself and the settings. The bar at the top,
@@ -11,7 +12,7 @@ class Spine extends StatelessWidget {
   /// What is in the bar, from one end to the other.
   final Widget top;
 
-  /// Between the bar and [child].
+  /// Between the bar and [child], under what the app says of the connection.
   final Widget? strip;
   final Widget child;
 
@@ -48,14 +49,13 @@ class Spine extends StatelessWidget {
                 padding: aside
                     ? EdgeInsets.only(left: Sizes.menuSide + safe.left)
                     : EdgeInsets.only(left: safe.left, bottom: placesFootHeight(context, box.maxWidth)),
-                child: strip == null
-                    ? child
-                    : Column(
-                        children: [
-                          strip!,
-                          Expanded(child: child),
-                        ],
-                      ),
+                child: Column(
+                  children: [
+                    const ConnectionBanner(),
+                    ?strip,
+                    Expanded(child: child),
+                  ],
+                ),
               ),
             ),
           ],

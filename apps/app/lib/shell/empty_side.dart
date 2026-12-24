@@ -1,11 +1,11 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client_contract/foldbots_client_contract.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import '../routes/router.dart';
-import '../store/client.dart';
+import '../store/channels.dart';
 import '../store/groups.dart';
 import '../store/select.dart';
 import '../text/names.dart';
@@ -92,13 +92,19 @@ typedef _Side = ({List<(Bot, ChannelId)> rows, bool waits, List<Bot> working});
 _Side _standing(ClientState state) {
   final groups = groupsOf(state);
   final waits = groups.waiting.isNotEmpty;
-  final rows = waits ? groups.waiting : groups.talks.where((row) => row.bot != null && !row.removed).take(_free);
   // A bot that asks in two channels stands once, for the first.
   final once = <BotId, (Bot, ChannelId)>{};
-  for (final row in rows) {
-    once.putIfAbsent(row.bot!.botId, () => (row.bot!, row.channel.channelId));
+  for (final (:channelId, :botId) in waits ? groups.waiting : groups.talks) {
+    // One that was removed waits for nobody, and does not stand here.
+    final bot = botId == null ? null : botById(state, botId);
+    if (bot != null) once.putIfAbsent(bot.botId, () => (bot, channelId));
+    if (!waits && once.length == _free) break;
   }
-  return (rows: once.values.toList(), waits: waits, working: [for (final row in groups.working) row.bot!]);
+  return (
+    rows: once.values.toList(),
+    waits: waits,
+    working: [for (final row in groups.working) ?botById(state, row.botId!)],
+  );
 }
 
 bool _same(_Side a, _Side b) => a.waits == b.waits && listEquals(a.rows, b.rows) && listEquals(a.working, b.working);
