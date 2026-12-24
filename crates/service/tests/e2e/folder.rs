@@ -487,9 +487,10 @@ pub fn a_mount_is_in_no_list_and_is_no_bots() {
         }
     }
 
-    // A mount that comes and goes while the node looks: what is in it is never told.
+    // A mount that comes and goes while the node looks: what is in it is never told. While the node holds
+    // the folder open the mount is busy, so it is taken away as soon as the node lets go.
     let begun = Instant::now();
-    let script = "mkdir -p elsewhere/behind\n(while mount --bind elsewhere home/work/m; do umount home/work/m; done) &\ntrap 'kill $!' EXIT";
+    let script = "mkdir -p elsewhere/behind\n(while mount --bind elsewhere home/work/m; do until umount home/work/m 2>/dev/null; do :; done; done) &\ntrap 'kill $!' EXIT";
     let answers = lab.ask(script, 400, &[nothing, folders(Some("work/m"))]);
     let (mut real, mut closed) = (0, 0);
     for answer in answers.iter().skip(1).step_by(2) {
