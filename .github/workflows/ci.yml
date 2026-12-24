@@ -460,24 +460,10 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
 
-  foldies-flutter:
-    name: Foldies avatars in Flutter
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The task installs the Flutter, Node and pnpm pinned in its template.
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
-        with:
-          cache_key_prefix: mise-flutter
-      - run: mise run foldies-flutter
-
   app:
-    name: Flutter app checks and web build
+    name: Flutter app and avatars, checks and web build
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     # The app's checks need no Rust: leave the [tools] toolchain out. Flutter comes below, by the
     # SHA-256 that its own list of releases gives: .fvmrc says which version, and tool/flutter.sh
     # refuses any other.
@@ -513,6 +499,13 @@ jobs:
           fi
       - run: mise run app-check
       - run: mise run app-web
+      # Here and not in a job of its own: Flutter is 1.5 GB to download and unpack, and too big to keep in
+      # the cache. The task's own Flutter is left out, for the one above. A failure before it hides nothing.
+      - name: Foldies avatars in Flutter
+        if: ${{ !cancelled() && env.FOLDBOTS_FLUTTER != '' }}
+        env:
+          MISE_DISABLE_TOOLS: rust,flutter
+        run: PATH="$FOLDBOTS_FLUTTER/bin:$PATH" mise run foldies-flutter
 
   client-dart:
     name: Client in Dart, alone and against the central service
