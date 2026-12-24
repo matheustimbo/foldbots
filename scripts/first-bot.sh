@@ -426,30 +426,51 @@ within() {
   done
 }
 
-gone() { ! is_marked "$1"; }
+# Whether process $1 ends at this moment. It loses its environment first, and has its ports and its files until
+# the last of its threads is over: on a busy computer that was seen to take a quarter of a second.
+ending() {
+  local state
+  [ -O "/proc/$1" ] && ! grep -qz '' "/proc/$1/environ" 2>/dev/null || return 1
+  # Its state and its threads. What is dead and waits for its parent has nothing any more.
+  state="$(sed -nE 's/^(State|Threads):[[:space:]]*([^[:space:]]+).*/\2/p' "/proc/$1/status" 2>/dev/null | tr '\n' ' ')" || true
+  case "$state" in "" | [ZX]" 0 " | [ZX]" 1 ") return 1 ;; esac
+}
+
+gone() { ! is_marked "$1" && ! ending "$1"; }
 none_marked() { [ -z "$(marked)" ]; }
 
 stop_piece() {
   local pid
-  if pid="$(piece_pid "$1")"; then
-    kill -TERM "$pid" 2>/dev/null || true
-    within 15 gone "$pid" || kill -KILL "$pid" 2>/dev/null || true
+  pid="$(cat "$folder/pids/$1" 2>/dev/null || true)"
+  if [ -n "$pid" ]; then
+    ! is_marked "$pid" || kill -TERM "$pid" 2>/dev/null || true
+    within 15 gone "$pid" || ! is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true
     within 5 gone "$pid" || true
   fi
   rm -f -- "$folder/pids/$1"
 }
 
+# Whether nothing of the test runs, and nothing that did still ends. $seen is what ran, as `stop_all` has it.
+all_over() {
+  local pid now
+  now="$(marked)"
+  seen+=" $now"
+  [ -z "$now" ] || return 1
+  for pid in $seen; do ! ending "$pid" || return 1; done
+}
+
 # Stops everything, looks, and says what is left. It fails if anything is.
 stop_all() {
-  local piece pid mount left=0
+  local piece pid mount left=0 seen
+  seen="$(marked)"
   for piece in server engine node; do stop_piece "$piece"; done
   # A bot's session ends with T3 Code, a moment later.
-  if ! within 10 none_marked; then
+  if ! within 10 all_over; then
     # shellcheck disable=SC2046 # PIDs, one per word.
     kill -TERM $(marked) 2>/dev/null || true
     # shellcheck disable=SC2046
-    within 10 none_marked || kill -KILL $(marked) 2>/dev/null || true
-    within 5 none_marked || true
+    within 10 all_over || kill -KILL $(marked) 2>/dev/null || true
+    within 5 all_over || true
   fi
   while IFS= read -r mount; do
     fusermount3 -uz -- "$(plain "$mount")" </dev/null 2>/dev/null || true
@@ -457,6 +478,9 @@ stop_all() {
   for pid in $(marked); do
     say "Still running: process $pid ($(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/comm" | shown || true))"
     left=1
+  done
+  for pid in $(tr -s ' ' '\n' <<<"$seen" | sort -u); do
+    ! ending "$pid" || { say "Still ending: process $pid"; left=1; }
   done
   while IFS= read -r mount; do
     say "Still mounted: $(plain "$mount" | shown)"
@@ -1243,7 +1267,12 @@ print_link() {
 
 # What is looked at before anything starts.
 may_start() {
-  local own="$folder/engine-home/.local/bin"
+  local own="$folder/engine-home/.local/bin" piece pid
+  # A piece that ended by itself a moment ago may still have its port.
+  for piece in $PIECES; do
+    pid="$(cat "$folder/pids/$piece" 2>/dev/null || true)"
+    [ -z "$pid" ] || within 15 gone "$pid" || true
+  done
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
     fail "There are programs in $own, and T3 Code would run them outside the bot's walls. Nothing was started. This script puts none there. Look at what they are, and delete that folder."
