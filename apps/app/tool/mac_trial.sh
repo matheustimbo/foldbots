@@ -6,8 +6,6 @@
 # It is a profile build with no team, signed for this computer alone ("Sign to Run Locally"): a trial, which keeps its login
 # apart from the one of a release (docs/flutter-app.md). The app that is there stays until the new one is built and checked.
 # One that is running is never replaced nor ended, and the keychain is never touched.
-#
-# FOLDBOTS_MAC_BUILD is for tool/mac_trial_check.sh: where its stand-in for Flutter puts the bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 stop() { printf 'FAIL %s\n' "$@" >&2; exit 1; }
@@ -15,7 +13,8 @@ stop() { printf 'FAIL %s\n' "$@" >&2; exit 1; }
 
 folder="$HOME/Applications"
 app="$folder/FoldBots.app"
-built="${FOLDBOTS_MAC_BUILD:-$PWD/build/macos/Build/Products/Profile/FoldBots.app}"
+products="$PWD/build/macos/Build/Products/Profile"
+built="$products/FoldBots.app"
 
 # Whether a bundle and each framework in it are signed ad hoc, by no team and with no provisioning profile.
 has_no_team() {
@@ -43,10 +42,17 @@ if [ -e "$app" ] || [ -L "$app" ]; then
   fi
 fi
 refuse_running
+if grep -rqE 'CODE_SIGN_IDENTITY[^=]*= *"?[^"[:space:]-]' macos --include=project.pbxproj --include='*.xcconfig'; then
+  stop "the project in macos/ names a certificate to sign with (CODE_SIGN_IDENTITY). Take it out and run this again."
+fi
 
 source tool/flutter.sh
-# These win over the project and over the environment: no certificate of this Mac is asked for.
-FLUTTER_XCODE_CODE_SIGN_IDENTITY=- FLUTTER_XCODE_DEVELOPMENT_TEAM='' nice -n 10 flutter build macos --profile
+# Flutter hands these to Xcode as settings. None of the environment gets there, and the team is none whatever the project
+# says. The identity is left to the project, where it is "-": as a setting for all it signs parts that Xcode leaves alone.
+unset "${!FLUTTER_XCODE_@}"
+# Xcode does not always seal the app again when only a part inside it changed, so nothing of an earlier build stays.
+rm -rf "$products"
+FLUTTER_XCODE_DEVELOPMENT_TEAM='' nice -n 10 flutter build macos --profile
 
 has_no_team "$built" || stop "the build carries a team or a provisioning profile, and was not installed: $built"
 codesign --verify --deep --strict "$built" || stop "the signature of the build is not whole: $built"
