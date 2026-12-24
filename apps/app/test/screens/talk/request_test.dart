@@ -1,3 +1,4 @@
+import 'package:app/screens/talk/boxes.dart';
 import 'package:app/screens/talk/composer.dart';
 import 'package:app/screens/talk/letter.dart';
 import 'package:app/screens/talk/request_detail.dart';
@@ -123,7 +124,8 @@ void main() {
 
       await press(tester, 'Aprovar');
       expect(answersIn(client), isEmpty);
-      final region = find.byType(RequestDetailView);
+      // What shows it, and not the detail itself, whose middle may be out of sight.
+      final region = find.ancestor(of: find.byType(RequestDetailView), matching: find.byType(KeyScroll)).first;
       for (var i = 0; i < 30; i++) {
         await tester.drag(region, const Offset(0, -120), warnIfMissed: false);
         await tester.pumpAndSettle();
