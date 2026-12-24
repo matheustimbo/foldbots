@@ -205,6 +205,20 @@ final composerField = find.descendant(of: find.byType(Composer), matching: find.
 String inField(WidgetTester tester) => tester.widget<EditableText>(composerField).controller.text;
 bool isInField(WidgetTester tester) => tester.widget<EditableText>(composerField).focusNode.hasFocus;
 
+TextSelection selectedInField(WidgetTester tester) => tester.widget<EditableText>(composerField).controller.selection;
+
+/// A key of the keyboard as the platform says it to a field: the letter takes the place of what is selected.
+Future<void> types(WidgetTester tester, String letter) async {
+  final TextEditingValue(:text, :selection) = tester.widget<EditableText>(composerField).controller.value;
+  tester.testTextInput.updateEditingValue(
+    TextEditingValue(
+      text: text.replaceRange(selection.start, selection.end, letter),
+      selection: TextSelection.collapsed(offset: selection.start + letter.length),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 /// The field of a letter: a note, or the owner's words for one of several questions.
 final letterField = find
     .descendant(of: find.byType(EditableText), matching: find.byType(EditableText), matchRoot: true)

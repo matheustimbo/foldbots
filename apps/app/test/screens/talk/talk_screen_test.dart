@@ -156,12 +156,12 @@ void main() {
       focusIn(tester, find.descendant(of: find.byType(TalkHeader), matching: find.byType(Press)).first);
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.keyX, character: 'x');
-      await tester.sendKeyEvent(LogicalKeyboardKey.keyY, character: 'y');
       await tester.pumpAndSettle();
       expect(isInField(tester), isTrue);
-      expect(inField(tester), startsWith('ax'));
-      expect(inField(tester), endsWith('d'));
-    });
+      expect([inField(tester), selectedInField(tester)], ['axd', const TextSelection.collapsed(offset: 2)]);
+      await types(tester, 'y');
+      expect(inField(tester), 'axyd');
+    }, variant: TargetPlatformVariant.desktop());
 
     testWidgets('Enter on a computer sends, and the owner goes on writing', (tester) async {
       final client = bento();

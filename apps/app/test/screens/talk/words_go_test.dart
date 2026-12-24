@@ -227,6 +227,60 @@ void main() {
     expect(line(tester), contains(often));
   });
 
+  group('a text in the field is whole when a button gives the field the focus back:', () {
+    /// The next letter goes at the end of [draft], and takes the place of nothing.
+    Future<void> goesOn(WidgetTester tester, String draft) async {
+      expect(isInField(tester), isTrue);
+      expect([inField(tester), selectedInField(tester)], [draft, TextSelection.collapsed(offset: draft.length)]);
+      await types(tester, '!');
+      expect(inField(tester), '$draft!');
+    }
+
+    testWidgets('the one that writes a message', (tester) async {
+      final client = bento(requests: [asksFor(often)]);
+      await openTalk(tester, client);
+      await write(tester, 'Três vezes');
+      ends(client, RequestAnswerKnown.dismiss, by: const ClientId('client-phone'));
+      await steady(tester);
+      await press(tester, toWrite);
+      await goesOn(tester, 'Três vezes');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('the one that answers in words', (tester) async {
+      final client = bento(
+        requests: [
+          asksFor(often),
+          asksFor(erase, id: 'second'),
+        ],
+      );
+      await openTalk(tester, client, size: const Size(1000, 1200));
+      await write(tester, 'Três vezes');
+      await steady(tester);
+      await press(tester, inWords);
+      expect(line(tester), contains(often));
+      await goesOn(tester, 'Três vezes');
+    }, variant: TargetPlatformVariant.desktop());
+
+    testWidgets('the one that sends it as a message, when the bot takes no more', (tester) async {
+      final client = bento(requests: [asksFor(often)]);
+      await openTalk(tester, client);
+      await write(tester, 'Três vezes');
+      resolves(client, const ResolutionWithdrawn());
+      await tester.pumpAndSettle();
+      await send(tester);
+      client.change(
+        (state) => state.copyWith(
+          bots: [for (final bot in state.bots) Bot.fromJson(bot.toJson()..['paused'] = true)],
+          waitingFull: {const ChannelId('c1')},
+        ),
+      );
+      await steady(tester);
+      await press(tester, t.conversation.sendAsMessage);
+      expect(postedIn(client), isEmpty);
+      await goesOn(tester, 'Três vezes');
+    }, variant: TargetPlatformVariant.desktop());
+  });
+
   testWidgets('with two questions open it answers neither until the owner chooses one, the older too', (tester) async {
     final client = bento(
       requests: [

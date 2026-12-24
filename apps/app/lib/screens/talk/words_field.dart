@@ -109,6 +109,8 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
       key: editableTextKey,
       controller: _words,
       focusNode: widget.focusNode,
+      // A button may give it the focus, and the next key would take the place of the whole draft.
+      selectAllOnFocus: false,
       style: style,
       cursorColor: color,
       backgroundCursorColor: focus,
