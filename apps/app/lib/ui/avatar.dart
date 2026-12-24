@@ -60,16 +60,17 @@ FoldieState faceOf(BotActivity activity) => switch (activity) {
 
 /// A bot's face. It always sits beside the bot's visible name, so a screen reader skips it.
 class Avatar extends StatefulWidget {
-  const Avatar(this.bot, {required this.size, super.key}) : still = false, outline = null;
+  const Avatar(this.bot, {required this.size, super.key}) : still = false, outline = null, state = null;
 
   /// Drawn with no mouth, no motion and no reactions: a face among many, as in a channel. [outline] is the colour of
-  /// the ground, which shows between it and the face that it lies over.
-  const Avatar.still(this.bot, {required this.size, this.outline, super.key}) : still = true;
+  /// the ground, which shows between it and the face that it lies over. [state]: that of what the bot does when null.
+  const Avatar.still(this.bot, {required this.size, this.outline, this.state, super.key}) : still = true;
 
   final Bot bot;
   final double size;
   final bool still;
   final Color? outline;
+  final FoldieState? state;
 
   @override
   State<Avatar> createState() => _AvatarState();
@@ -107,10 +108,11 @@ class _AvatarState extends State<Avatar> implements BotFaceListener {
   @override
   Widget build(BuildContext context) {
     final Avatar(:bot, :size, :outline) = widget;
+    final state = widget.state ?? faceOf(bot.activity);
     if (!widget.still) {
       return Foldie(
         look: lookOf(bot.look),
-        state: faceOf(bot.activity),
+        state: state,
         name: bot.name,
         size: size,
         controller: _face,
@@ -120,17 +122,11 @@ class _AvatarState extends State<Avatar> implements BotFaceListener {
       );
     }
     if (outline == null) {
-      return FoldieStill(
-        look: smallLookOf(bot.look),
-        state: faceOf(bot.activity),
-        name: bot.name,
-        size: size,
-        decorative: true,
-      );
+      return FoldieStill(look: smallLookOf(bot.look), state: state, name: bot.name, size: size, decorative: true);
     }
     return Foldie(
       look: smallLookOf(bot.look),
-      state: faceOf(bot.activity),
+      state: state,
       name: bot.name,
       size: size,
       decorative: true,
