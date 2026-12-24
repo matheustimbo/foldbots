@@ -7,6 +7,7 @@
 //! everything after is above.
 
 use crate::bots::Bots;
+use crate::changing;
 use crate::clock::millis;
 use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
@@ -18,6 +19,7 @@ use crate::making::{self, Came};
 use crate::origin::Address;
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
+use crate::removed;
 use crate::reports;
 use crate::roll::{Authorised, Roll};
 use crate::server::Seat;
@@ -131,6 +133,12 @@ pub(crate) enum Job {
     Made(BotId, Came, oneshot::Sender<bool>),
     /// The computer took back what it did for a bot.
     TakenBack(BotId),
+    /// What the computer said of a bot it was asked to change or to stop. The answer is as that of `Made`.
+    Changed(BotId, changing::Came, oneshot::Sender<bool>),
+    /// The computer went back to how it was before the change of this number.
+    Undone(i64),
+    /// The computer has nothing of a removed bot any more.
+    LetGo(BotId),
     /// What the computer said to a read of folders, by its number. `None` when it said nothing in time.
     Folders(u64, Option<Result<FoldersRead, FolderProblem>>),
     /// A device asks to be let in with a code the door took for a right one. No answer when the store
@@ -139,6 +147,19 @@ pub(crate) enum Job {
     /// The service heard from a device over HTTP. By the answer the roll knows of all that came before.
     Seen(Authorised, oneshot::Sender<()>),
     Control(Control),
+}
+
+/// What the engine hears of a bot, in the order the space came to it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum News {
+    /// A new one of the app: its deliveries begin.
+    Joins(AppBot),
+    /// How one of the app is to run now.
+    Runs(AppBot),
+    /// One of the file was paused, or resumed.
+    Pauses(BotId, bool),
+    /// One was removed. Its deliveries are over.
+    Leaves(AppBot),
 }
 
 /// What the tasks around the core share with it.
@@ -154,8 +175,8 @@ pub(crate) struct Shared {
     pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
-    /// The bots the engine hears of. One the owner makes joins them. None leaves, and the channels of each
-    /// stay the same, while the store is open.
+    /// The bots the engine hears of. One the owner makes joins them, and one the owner removes leaves. The
+    /// channels of each stay the same while the store is open.
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
     /// Something is under way at the updater, which is to be heard again soon.
     pub updating: AtomicBool,
@@ -200,8 +221,8 @@ impl Served {
 /// Where the core sends what the tasks around it do.
 pub(crate) struct Around {
     pub errands: mpsc::UnboundedSender<Errand>,
-    /// The bots of the app for the engine to hear of: those there are at the start, and each new one.
-    pub joined: mpsc::UnboundedSender<AppBot>,
+    /// What the engine is to hear: of the bots there are at the start, and then of each change.
+    pub news: mpsc::UnboundedSender<News>,
 }
 
 /// A command answered once the computer has.
@@ -291,12 +312,10 @@ impl Core {
                 reports::fail_silent(tx, None)?;
                 let mut served = BTreeMap::new();
                 for bot in tx.bot_ids()? {
-                    let at_work = tx.bot(&bot)?.is_some_and(|b| {
-                        matches!(
-                            b.activity,
-                            BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
-                        )
-                    });
+                    let at_work = matches!(
+                        reports::activity(tx, &bot)?,
+                        BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
+                    );
                     if at_work {
                         reports::set_activity(tx, &bot, &BotActivity::Paused)?;
                     }
@@ -304,12 +323,24 @@ impl Core {
                     if app.is_some()
                         || bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot))
                     {
-                        tx.joined.extend(app);
+                        match app {
+                            Some(app) => tx.news.push(News::Runs(app)),
+                            None if changing::is_paused(tx, &bot)? => {
+                                tx.news.push(News::Pauses(bot.clone(), true));
+                            }
+                            None => {}
+                        }
                         let channels = tx.channels_of(&bot)?;
                         served.insert(bot, Served::new(channels, limits));
                     }
                 }
+                for gone in removed::held(tx)? {
+                    let app = making::app_bot(tx, &gone.bot)?;
+                    tx.news.extend(app.map(News::Leaves));
+                }
                 making::go_on(tx)?;
+                changing::end_those_of_the_gone(tx)?;
+                changing::go_on(tx)?;
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
                 tx.credentials = Some(devices::credentials(tx)?);
                 Ok((Ok((served, left)), true))
@@ -323,8 +354,8 @@ impl Core {
             .roll
             .publish(done.links, done.credentials, now, &limits);
         around.send(done.errands);
-        for bot in done.joined {
-            around.joined.send(bot).ok();
+        for news in done.news {
+            around.news.send(news).ok();
         }
         if left > 0 {
             eprintln!(
@@ -469,7 +500,26 @@ impl Core {
                     .ok();
                 self.step(Step::Told);
             }
-            Job::Made(bot, came, answer) => self.made(bot, came, answer),
+            Job::Made(bot, came, answer) => {
+                let written = self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true)));
+                self.came(bot, written, answer);
+            }
+            Job::Changed(bot, came, answer) => {
+                let written = self.run_tx(|tx, _| Ok((changing::finish(tx, &bot, came)?, true)));
+                self.came(bot, written, answer);
+            }
+            Job::Undone(change) => {
+                // A failure is logged, and the next meeting asks for it again.
+                self.run_tx(|tx, _| Ok(((), changing::undone(tx, change)?)))
+                    .ok();
+                self.step(Step::Told);
+            }
+            Job::LetGo(bot) => {
+                // The same.
+                self.run_tx(|tx, _| Ok((removed::let_go(tx, &bot)?, true)))
+                    .ok();
+                self.step(Step::Told);
+            }
             Job::TakenBack(bot) => {
                 // A failure is logged, and the next meeting asks for it again.
                 self.run_tx(|tx, _| Ok(((), making::forget(tx, &bot)?)))
@@ -577,9 +627,14 @@ impl Core {
         self.step(Step::Told);
     }
 
-    fn made(&mut self, bot: BotId, came: Came, answer: oneshot::Sender<bool>) {
-        let written = self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true)));
-        // When it is not, the wish stands and its errand goes on, so whoever waits may send it again.
+    /// What the computer said of a bot is written, or could not be.
+    fn came(
+        &mut self,
+        bot: BotId,
+        written: rusqlite::Result<Option<Reply>>,
+        answer: oneshot::Sender<bool>,
+    ) {
+        // When it is not, what was asked for stands and its errand goes on, so whoever waits may send it again.
         answer.send(written.is_ok()).ok();
         if let Some(reply) = written.unwrap_or_else(|_| Some(busy())) {
             self.answer_waiting(&On::Bot(bot), &reply);
@@ -920,14 +975,24 @@ impl Core {
     }
 
     fn tell(&self, done: Done) {
-        for bot in done.joined {
-            let served = Served::new(bot.channels.clone(), &self.shared.limits);
-            let all = &self.shared.served;
-            all.write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(bot.bot.clone(), served);
+        for news in done.news {
+            let all = self.shared.served.write();
+            let mut all = all.unwrap_or_else(PoisonError::into_inner);
+            match &news {
+                News::Joins(bot) => {
+                    let served = Served::new(bot.channels.clone(), &self.shared.limits);
+                    all.insert(bot.bot.clone(), served);
+                }
+                News::Leaves(bot) => {
+                    if let Some(served) = all.remove(&bot.bot) {
+                        // Whoever carries its deliveries sees that it left.
+                        served.waiting.notify_one();
+                    }
+                }
+                News::Runs(_) | News::Pauses(..) => {}
+            }
             // Refused only when the service is stopping.
-            self.around.joined.send(bot).ok();
+            self.around.news.send(news).ok();
         }
         self.around.send(done.errands);
         for event in done.events {
@@ -981,19 +1046,20 @@ fn unit<T>(
     ran.inspect_err(log)
 }
 
-/// How the store writes a [`Body::Answer`].
-const ANSWER: &str = r#"{"Answer":"#;
-
-/// The bot's oldest answer, and with none its oldest message: see [`Engine::deliver`].
+/// The word that the bot was resumed, with none its oldest answer, and with none its oldest message. Nothing
+/// while it is paused. See [`Engine::deliver`].
 ///
 /// [`Engine::deliver`]: crate::engine::Engine::deliver
 fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
     store
         .sql
         .query_row(
-            "SELECT id, body FROM deliveries WHERE bot_id = ?1
-             ORDER BY substr(body, 1, length(?2)) != ?2, id LIMIT 1",
-            [&bot.0, ANSWER],
+            &format!(
+                "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
+                 WHERE bot_id = ?1 AND NOT paused ORDER BY {}, id LIMIT 1",
+                changing::ORDER
+            ),
+            [&bot.0],
             |r| {
                 let body: Body = parse(&r.get::<_, String>(1)?)?;
                 Ok(Delivery {

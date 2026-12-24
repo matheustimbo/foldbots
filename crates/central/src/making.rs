@@ -1,12 +1,15 @@
 //! Making a bot from the app: the wish, what the computer's answer comes to, and what each has when the two
 //! meet again. The crate's docs say the four steps.
 
+use crate::changing;
 use crate::commands::{refused, rejected, settle};
 use crate::computer::{BotAt, Made, Make, NotMade, Standing, State};
+use crate::core::News;
 use crate::engine::AppBot;
-use crate::errands::Errand;
+use crate::errands::{Errand, Step};
 use crate::names;
 use crate::notices;
+use crate::removed;
 use crate::roll::Authorised;
 use crate::space::{Tx, fits, is_one_line, json, named, new_id, parse, random, signed, word};
 use crate::spaces;
@@ -105,7 +108,7 @@ pub(crate) fn has_name(tx: &Tx<'_>, name: &str, but: Option<&BotId>) -> Sql<Opti
     let key = names::key(name);
     let bots = tx
         .sql
-        .prepare("SELECT bot_id, name FROM bots ORDER BY ord")?
+        .prepare("SELECT bot_id, name FROM live_bots ORDER BY ord")?
         .query_map([], |r| Ok((BotId(r.get(0)?), r.get::<_, String>(1)?)))?
         .collect::<Sql<Vec<_>>>()?;
     let on_the_way = open(tx)?;
@@ -126,10 +129,11 @@ fn is_full(tx: &Tx<'_>, on_the_way: usize) -> Sql<bool> {
         let count: i64 = tx.sql.query_row(&count, [], |r| r.get(0))?;
         Ok(count.unsigned_abs() as usize)
     };
-    Ok(count("bots")? + on_the_way >= BOTS_MAX || count("channels")? + on_the_way >= CHANNELS_MAX)
+    Ok(count("live_bots")? + on_the_way >= BOTS_MAX
+        || count("live_channels")? + on_the_way >= CHANNELS_MAX)
 }
 
-fn is_known(look: &Look) -> bool {
+pub(crate) fn is_known(look: &Look) -> bool {
     !(matches!(look.shape, Shape::Unknown(_))
         || matches!(look.color, BotColor::Unknown(_))
         || matches!(look.eyes, Eyes::Unknown(_))
@@ -138,7 +142,7 @@ fn is_known(look: &Look) -> bool {
         || matches!(look.temperament, Temperament::Unknown(_)))
 }
 
-fn name_taken(by: BotId) -> Reply {
+pub(crate) fn name_taken(by: BotId) -> Reply {
     refused(CommandRejection::NameTaken, None, Some(by))
 }
 
@@ -332,7 +336,7 @@ pub(crate) fn nameable(tx: &Tx<'_>, bot: Option<BotId>) -> Sql<Option<BotId>> {
     let Some(bot) = bot else {
         return Ok(None);
     };
-    let known = "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id = ?1)
+    let known = "SELECT EXISTS (SELECT 1 FROM live_bots WHERE bot_id = ?1)
                  OR EXISTS (SELECT 1 FROM wishes WHERE bot_id = ?1 AND NOT off)";
     let known: bool = tx.sql.query_row(known, [&bot.0], |r| r.get(0))?;
     Ok(known.then_some(bot))
@@ -404,7 +408,7 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
     let shown = tx.channel(&channel)?;
     tx.emit(Event::ChannelChanged(ChannelChanged { channel: shown }))?;
     let joined = app_bot(tx, &at.bot)?;
-    tx.joined.extend(joined);
+    tx.news.extend(joined.map(News::Joins));
     // The fourth step, once this is on the disk.
     tx.errands.push(Errand::Keep(at.clone()));
     Ok(Ok(Reply::BotMade(BotMade {
@@ -466,7 +470,7 @@ pub(crate) fn is_app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
 
 /// The bot, as the engine is to run it, when it was made from the app.
 pub(crate) fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<AppBot>> {
-    let app = "SELECT name, folder, generation, strength, acts
+    let app = "SELECT name, folder, generation, strength, acts, paused
                  FROM app_bots JOIN bots USING (bot_id) WHERE bot_id = ?1";
     let read = |r: &Row<'_>| {
         Ok(AppBot {
@@ -477,7 +481,7 @@ pub(crate) fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<AppBot>> {
             generation: r.get::<_, i64>("generation")?.unsigned_abs(),
             strength: named(&r.get::<_, String>("strength")?)?,
             acts: named(&r.get::<_, String>("acts")?)?,
-            paused: false,
+            paused: r.get("paused")?,
         })
     };
     let Some(app) = tx.sql.query_row(app, [&bot.0], read).optional()? else {
@@ -487,10 +491,11 @@ pub(crate) fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<AppBot>> {
     Ok(Some(AppBot { channels, ..app }))
 }
 
-fn kept(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
+/// A bot of the space that was made from the app, as the computer knows it.
+pub(crate) fn kept(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
     tx.sql
         .query_row(
-            "SELECT bot_id, generation FROM app_bots WHERE bot_id = ?1",
+            "SELECT bot_id, generation FROM app_bots JOIN live_bots USING (bot_id) WHERE bot_id = ?1",
             [&bot.0],
             read_at,
         )
@@ -548,7 +553,15 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
     }
     for Standing { at, state } in standing {
         if let Some(own) = kept(tx, &at.bot)? {
+            if changing::goes_on(tx, &own.bot)? {
+                continue;
+            }
+            let paused = changing::is_paused(tx, &own.bot)?;
             tx.errands.extend(match state {
+                State::Leaving if paused => None,
+                State::Held | State::Kept | State::Changing if paused => {
+                    Some(Errand::Step(own, Step::Rest))
+                }
                 State::Kept => None,
                 State::Held | State::Changing => Some(Errand::Keep(own)),
                 State::Leaving => Some(Errand::BringBack(own)),
@@ -557,6 +570,10 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
                     Some(Errand::Say(own.bot, what))
                 }
             });
+            continue;
+        }
+        if removed::is_removed(tx, &at.bot)? {
+            tx.errands.push(Errand::Step(at.clone(), Step::Forget));
             continue;
         }
         let wish = "SELECT EXISTS (SELECT 1 FROM wishes WHERE bot_id = ?1)";
@@ -568,11 +585,18 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
     }
     let app: Vec<BotId> = tx
         .sql
-        .prepare("SELECT bot_id FROM app_bots")?
+        .prepare("SELECT bot_id FROM app_bots JOIN live_bots USING (bot_id)")?
         .query_map([], |r| Ok(BotId(r.get(0)?)))?
         .collect::<Sql<_>>()?;
+    let is_there = |bot: &BotId| standing.iter().any(|has| has.at.bot == *bot);
+    for at in removed::held(tx)? {
+        // The word that it is gone was lost.
+        if !is_there(&at.bot) {
+            tx.errands.push(Errand::Step(at, Step::Forget));
+        }
+    }
     for bot in app {
-        if known.contains(&bot) && standing.iter().all(|has| has.at.bot != bot) {
+        if known.contains(&bot) && !is_there(&bot) && !changing::goes_on(tx, &bot)? {
             let what = "the computer does not have it, so it cannot work";
             tx.errands.push(Errand::Say(bot, what));
         }
@@ -620,8 +644,10 @@ mod tests {
             space: &spaces::first(tx).expect("a space"),
         };
         let row = match what {
-            "bot" => {
-                "INSERT INTO app_bots VALUES (?1, 1, 'a', 'directly', 'asksToSend', 'fastest')"
+            "bot" | "paused" | "open" | "undone" | "removed" | "let go" => {
+                "INSERT INTO app_bots
+                   (bot_id, generation, folder, acts, publishes, strength)
+                 VALUES (?1, 1, 'a', 'directly', 'asksToSend', 'fastest')"
             }
             "wish" | "off" => {
                 "INSERT INTO wishes (bot_id, generation, client_id, device_name, command_id, command)
@@ -629,18 +655,31 @@ mod tests {
             }
             _ => "SELECT ?1",
         };
-        if matches!(what, "bot" | "file") {
+        if !matches!(what, "wish" | "off" | "nothing") {
             tx.add_bot(&bot).expect("added");
         }
         let mut row = tx.sql.prepare(row).expect("a row");
         row.query([id])
             .and_then(|mut rows| rows.next().map(drop))
             .expect("there");
-        if what == "off" {
-            tx.sql
-                .execute("UPDATE wishes SET off = TRUE", [])
-                .expect("off");
-        }
+        let change = |off: bool| {
+            format!(
+                "INSERT INTO changes (ord, bot_id, client_id, command_id, command, off)
+                 VALUES (7, '{id}', 'client', 'command', '{{}}', {off})"
+            )
+        };
+        let removed =
+            format!("UPDATE bots SET removed_seq = 1, removed_at = 'then' WHERE bot_id = '{id}'");
+        let more = match what {
+            "off" => "UPDATE wishes SET off = TRUE".to_owned(),
+            "paused" => "UPDATE bots SET paused = TRUE".to_owned(),
+            "open" => change(false),
+            "undone" => change(true),
+            "removed" => removed,
+            "let go" => format!("{removed}; UPDATE app_bots SET let_go = TRUE"),
+            _ => return,
+        };
+        tx.sql.execute_batch(&more).expect("so");
     }
 
     /// The table of the crate's docs, each of its cells.
@@ -667,6 +706,13 @@ mod tests {
             Some(State::Undoing),
         ];
         let (first, second) = (Some(&stop(false)), Some(&stop(true)));
+        let step = |step| Errand::Step(at(), step);
+        let (rest, forget) = (step(Step::Rest), step(Step::Forget));
+        let back = step(Step::Undo {
+            change: 7,
+            paused: false,
+        });
+        let (rest, forget, back) = (Some(&rest), Some(&forget), Some(&back));
         for (what, row) in [
             (
                 "bot",
@@ -679,6 +725,16 @@ mod tests {
                     Some(&undoing),
                 ],
             ),
+            (
+                "paused",
+                [Some(&lost), rest, rest, rest, None, Some(&undoing)],
+            ),
+            // The errand of what a client waits for goes on by itself.
+            ("open", [None; 6]),
+            ("undone", [back; 6]),
+            ("removed", [forget; 6]),
+            // An old answer of the computer, or an old copy of what it holds.
+            ("let go", [None, forget, forget, forget, forget, forget]),
             ("wish", [None; 6]),
             (
                 "off",
@@ -709,6 +765,35 @@ mod tests {
                 let stays = what == "wish" || (what == "off" && !kept);
                 assert_eq!(wishes, i64::from(stays), "{what} {state:?}");
             }
+        }
+    }
+
+    /// The engine said it before it heard that the bot was removed, and its turn came after.
+    #[test]
+    fn nothing_is_taken_that_a_removed_bot_still_had_to_say() {
+        use crate::engine::{Key, Refused, Report};
+        let (_lab, mut store, facts) = a_space();
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        has(&tx, "b", "bot");
+        has(&tx, "gone", "removed");
+        for (bot, comes_to) in [("b", Ok(())), ("gone", Err(Refused::Unknown))] {
+            let bot = BotId(bot.into());
+            let channel = tx.channels_of(&bot).expect("read")[0].clone();
+            let wrote = Report::Wrote {
+                channel: channel.clone(),
+                message: Key::parse(&bot.0).expect("a key"),
+                offset: 0,
+                text: "late".into(),
+            };
+            let limits = crate::limits::Limits::default();
+            let took = crate::reports::take(&mut tx, &limits, &bot, &wrote);
+            assert_eq!(took.expect("no failure"), comes_to);
+            let written = "SELECT count(*) FROM messages WHERE channel_id = ?1";
+            let written: i64 = tx
+                .sql
+                .query_row(written, [&channel.0], |r| r.get(0))
+                .expect("a count");
+            assert_eq!(written, i64::from(comes_to.is_ok()));
         }
     }
 

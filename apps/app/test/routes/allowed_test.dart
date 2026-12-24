@@ -2,6 +2,7 @@ import 'package:app/routes/allowed.dart';
 import 'package:app/routes/route.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 import '../kit.dart';
 
@@ -18,6 +19,7 @@ void main() {
       ).copyWith(
         spaces: [const Space(spaceId: SpaceId('s'), name: 'Oficina')],
         devices: (const [],),
+        update: HeldUpdate(now: anUpdate()),
       );
   ClientState without(AbilityKnown ability) => full.copyWith(abilities: AbilityKnown.values.toSet()..remove(ability));
 
@@ -36,6 +38,16 @@ void main() {
     final older = full.copyWith(devices: (null,));
     expect(allowed(older, FixedRoute.devices), FixedRoute.settings);
     expect(allowed(older, FixedRoute.addDevice), FixedRoute.settings);
+  });
+
+  test('has no page of updates with a service that does not update from the app', () {
+    for (final older in [
+      without(AbilityKnown.updates),
+      full.copyWith(serviceVersion: (updatesSince - 1,)),
+      full.copyWith(update: const HeldUpdate()),
+    ]) {
+      expect(allowed(older, FixedRoute.update), FixedRoute.settings);
+    }
   });
 
   test('makes no bot when the service makes none, and leaves alone one that it is making', () {

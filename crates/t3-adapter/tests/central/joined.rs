@@ -157,26 +157,26 @@ async fn hand_on(
 // ---------- the two services ----------
 
 /// A running `foldbots-node`, and what it said.
-struct NodeRuns {
+pub struct NodeRuns {
     child: tokio::process::Child,
     said: Arc<Mutex<String>>,
 }
 
 impl NodeRuns {
-    async fn kill(mut self) -> String {
+    pub async fn kill(mut self) -> String {
         self.child.kill().await.expect("killed");
         self.said.lock().expect("not poisoned").clone()
     }
 }
 
 /// The two services' files, for the bots of [`Lab`] and any made from the app, in a made-up home.
-struct Two {
-    lab: Lab,
+pub struct Two {
+    pub lab: Lab,
     between: Between,
 }
 
 impl Two {
-    async fn new() -> Self {
+    pub async fn new() -> Self {
         let lab = Lab::new().await;
         // The node registers its bots by itself.
         lab.t3.state().instances.clear();
@@ -236,7 +236,7 @@ impl Two {
     }
 
     /// Starts the node service, and waits until it answers.
-    async fn node(&self) -> NodeRuns {
+    pub async fn node(&self) -> NodeRuns {
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_foldbots-node"))
             .arg(self.lab.at("node.json"))
             .env_clear()
@@ -307,7 +307,7 @@ impl Two {
             .collect()
     }
 
-    async fn until_has(&self, bots: &[(&str, &str)]) {
+    pub async fn until_has(&self, bots: &[(&str, &str)]) {
         let within = tokio::time::Instant::now() + owner::HANG;
         loop {
             let has = self.has().await;
@@ -342,7 +342,7 @@ impl Two {
     }
 
     /// The owner writes to `bot`, and it answers through T3 Code.
-    async fn talks(&self, owner: &mut Owner, bot: &str, words: &str) {
+    pub async fn talks(&self, owner: &mut Owner, bot: &str, words: &str) {
         owner.write(bot, words).await;
         let text = format!("to {words}");
         self.lab.t3.answers(&instance(bot), words, &text).await;
@@ -370,6 +370,9 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
     let all = vec![
         Ability::MakeBots,
         Ability::ExistingFolders,
+        Ability::EditBots,
+        Ability::PauseBots,
+        Ability::RemoveBots,
         Ability::AsksFirst,
         Ability::Spaces,
     ];

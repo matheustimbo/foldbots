@@ -24,8 +24,8 @@ pub struct Held {
     /// The links this client made, and how each ended.
     pub links: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
-    /// The bots that were removed, when a service told of them.
-    removed: Option<Vec<RemovedBot>>,
+    /// The bots that were removed, the one removed first first, when a service tells of them.
+    pub removed: Option<Vec<HeldRemoved>>,
     /// The notice shown of each bot.
     pub notices: BTreeMap<String, FolderNotice>,
     /// Every notice of a bot, as it was last read.
@@ -57,6 +57,22 @@ pub struct HeldChannel {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct HeldRemoved {
+    pub bot: RemovedBot,
+    /// What the client holds of its conversation.
+    pub page: Option<Vec<HeldMessage>>,
+}
+
+impl From<&RemovedBot> for HeldRemoved {
+    fn from(bot: &RemovedBot) -> Self {
+        Self {
+            bot: bot.clone(),
+            page: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct HeldMessage {
     pub id: String,
     pub text: String,
@@ -82,6 +98,7 @@ impl Held {
         let before = match &envelope.command {
             Command::ReadMessages(read) => read.before.as_ref().map(|m| m.0.clone()),
             Command::ReadEndedRequests(read) => read.before.as_ref().map(|r| r.0.clone()),
+            Command::ReadRemovedBots(read) => read.before.as_ref().map(|b| b.0.clone()),
             Command::Ping => {
                 self.liveness.0 += 1;
                 self.pinged = Some(0);
@@ -153,7 +170,14 @@ impl Held {
                 self.requests = s.requests.iter().map(|r| (r.clone(), None)).collect();
                 let shown = |b: &Bot| Some((b.bot_id.0.clone(), b.folder_notice.clone()?));
                 self.notices = s.bots.iter().filter_map(shown).collect();
-                self.removed = s.removed_bots.as_ref().map(|bots| bots.to_vec());
+                let removed = s.removed_bots.as_ref();
+                self.removed = removed.map(|bots| bots.iter().map(HeldRemoved::from).collect());
+                for bot in removed.into_iter().flat_map(|bots| bots.iter()) {
+                    self.notice(&bot.bot_id, bot.folder_notice.as_ref());
+                }
+                for apart in s.removed_bot_notices.iter().flat_map(|all| all.iter()) {
+                    self.notice(&apart.bot.bot_id, Some(&apart.notice));
+                }
                 self.computer = s.computer.clone();
                 self.updates(s.update.as_deref());
                 self.space_full = s.space_full;
@@ -200,10 +224,19 @@ impl Held {
                     .insert(read.bot_id.0.clone(), read.notices.to_vec());
                 "answered".into()
             }
-            Reply::DevicesRemoved(_)
-            | Reply::FoldersRead(_)
-            | Reply::BotSettingsRead(_)
-            | Reply::RemovedBotNoticesRead(_) => "answered".into(),
+            Reply::DevicesRemoved(_) | Reply::FoldersRead(_) | Reply::BotSettingsRead(_) => {
+                "answered".into()
+            }
+            Reply::RemovedBotNoticesRead(read) => {
+                for apart in read.notices.iter() {
+                    self.notice(&apart.bot.bot_id, Some(&apart.notice));
+                }
+                "answered".into()
+            }
+            Reply::RemovedBotsRead(read) => {
+                self.removed_page(id, read);
+                "answered".into()
+            }
             Reply::CommandAccepted(a) if a.already_applied => "alreadyApplied".into(),
             Reply::CommandAccepted(_) => "accepted".into(),
             Reply::CommandRejected(r) => {
@@ -213,6 +246,31 @@ impl Held {
             other => panic!("not a reply this service gives: {other:?}"),
         };
         self.commands.insert(id.to_owned(), outcome);
+    }
+
+    /// The notice shown of a bot now, wherever the bot is.
+    fn notice(&mut self, bot: &BotId, notice: Option<&FolderNotice>) {
+        match notice {
+            Some(notice) => self.notices.insert(bot.0.clone(), notice.clone()),
+            None => self.notices.remove(&bot.0),
+        };
+    }
+
+    /// An older page goes before the bot it was read with. One read with none takes the place of all.
+    fn removed_page(&mut self, id: &str, read: &RemovedBotsRead) {
+        let page: Vec<HeldRemoved> = read.removed_bots.iter().map(HeldRemoved::from).collect();
+        let held = self.removed.get_or_insert_default();
+        match self.reads.get(id).cloned().flatten() {
+            None => *held = page,
+            Some(anchor) => {
+                if let Some(at) = held.iter().position(|one| one.bot.bot_id.0 == anchor) {
+                    held.splice(..at, page);
+                }
+            }
+        }
+        for bot in read.removed_bots.iter() {
+            self.notice(&bot.bot_id, bot.folder_notice.as_ref());
+        }
     }
 
     fn updates(&mut self, update: Option<&Update>) {
@@ -264,17 +322,23 @@ impl Held {
     }
 
     fn page(&mut self, id: &str, read: &MessagesRead) {
-        let Some(channel) = self.channels.get_mut(&read.channel_id.0) else {
-            return;
+        let channel = self.channels.get_mut(&read.channel_id.0);
+        let mut removed = self.removed.iter_mut().flatten();
+        let own = match channel {
+            Some(channel) => &mut channel.page,
+            None => match removed.find(|one| one.bot.channel_id == read.channel_id) {
+                Some(one) => &mut one.page,
+                None => return,
+            },
         };
         let page: Vec<HeldMessage> = read.messages.iter().map(message).collect();
         match self.reads.get(id).cloned().flatten() {
             None => {
                 self.stale.remove(&format!("page {}", read.channel_id.0));
-                channel.page = Some(page);
+                *own = Some(page);
             }
             Some(anchor) => {
-                if let Some(held) = &mut channel.page
+                if let Some(held) = own
                     && let Some(at) = held.iter().position(|m| m.id == anchor)
                 {
                     held.splice(..at, page);
@@ -448,6 +512,23 @@ impl Held {
                     },
                 );
             }
+            Event::BotRemoved(BotRemoved { bot }) => {
+                self.bots.remove(&bot.bot_id.0);
+                let page = self.channels.remove(&bot.channel_id.0);
+                let live = page.is_some();
+                self.notice(&bot.bot_id, bot.folder_notice.as_ref());
+                let removed = self.removed.get_or_insert_default();
+                let known = removed.iter_mut().find(|one| one.bot.bot_id == bot.bot_id);
+                match known {
+                    Some(one) => one.bot = bot.clone(),
+                    None if live => removed.push(HeldRemoved {
+                        bot: bot.clone(),
+                        page: page.and_then(|channel| channel.page),
+                    }),
+                    // Removed before those it holds: it comes with their page.
+                    None => {}
+                }
+            }
             Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
             Event::UpdateChanged(e) => self.updates(Some(&e.update)),
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
@@ -529,11 +610,14 @@ impl Held {
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
             "devices": self.devices,
             "links": self.links,
-            // No sequence this service plays removes one.
-            "removedBots": self.removed.as_ref().map(|bots| {
-                assert!(bots.is_empty(), "{bots:?}");
-                json!([])
-            }),
+            "removedBots": self.removed.as_ref().map(|bots| bots.iter()
+                .map(|one| json!({
+                    "botId": one.bot.bot_id,
+                    "channelId": one.bot.channel_id,
+                    "notice": one.bot.folder_notice.as_ref().map(|n| n.folder_name.0.clone()),
+                    "page": one.page.as_ref().map(page),
+                }))
+                .collect::<Vec<_>>()),
             "notices": notices,
             "made": self.made,
             "update": self.recorded_update(),

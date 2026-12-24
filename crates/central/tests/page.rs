@@ -380,7 +380,16 @@ async fn a_file_that_cannot_be_opened_now_is_not_called_changed() {
     assert_eq!(refused.status, 503);
     let said = String::from_utf8(refused.body).expect("text");
     assert!(said.contains("cannot be opened now"), "{said}");
-    assert_eq!(asks("/b.js").await.status, 503);
+    // A connection from before can end only now, and leave one more to take.
+    loop {
+        let status = asks("/b.js").await.status;
+        if status != 200 {
+            assert_eq!(status, 503);
+            break;
+        }
+        assert!(idle.len() < 64, "every file was opened");
+        idle.push(TcpStream::connect(addr).await.expect("connected"));
+    }
     drop(idle);
     soon(async {
         while asks("/a.js").await.status != 200 {

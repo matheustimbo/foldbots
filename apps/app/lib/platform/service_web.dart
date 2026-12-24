@@ -22,6 +22,7 @@ Future<FoldClient?> openClient(ThisDevice device) async {
     name: browserName(_navigator.userAgent, touches: _navigator.maxTouchPoints),
     link: link,
     inTurn: oneTabAtATime,
+    arrived: ThisDevice.takeArrival(device),
   );
 }
 
