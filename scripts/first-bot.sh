@@ -340,7 +340,7 @@ hand_over() {
   script="$(script_of "$now")"
   [ "$script" != "$self" ] || return 0
   # The other script may be from before anybody asked, and only this one is in the folder where the owner types.
-  case "$command" in start | update) note_typed || true ;; esac
+  case "$command" in start | update | back) note_typed || true ;; esac
   exec 9>&-
   exec "$BASH" "$script" "$command" ${typed[@]+"${typed[@]}"}
 }
@@ -1009,8 +1009,8 @@ wrap_engine() {
 # --- Bots made in the app ---------------------------------------------------------------------------
 
 # Every version has the same ones: what is each one's own is in `app`, and where they may not work in `never`.
-# `sure` is there once it was known where every program of the owner's is: a terminal of theirs told, or each
-# shell did.
+# Those that this script wrote there are in `found` too. `sure` is there once it was known where every program
+# of the owner's is: a terminal of theirs told, or each shell did.
 
 # Where shell $1 of the owner's looks for programs, when it is started with $2. Its startup files run as in a
 # new terminal, but with no network, nothing of this environment, and ten seconds at most. What they
@@ -1067,7 +1067,7 @@ whole_path() {
   [[ "$at" != /* ]] || say "$at"
 }
 
-# The folders that `never` names, one in a line. With $1, the lines there that close none instead.
+# The folders that `never` names, one in a line. With $1, the lines of the owner's that name none instead.
 of_never() {
   local line at
   while IFS= read -r line; do
@@ -1078,8 +1078,8 @@ of_never() {
     [[ "$at" != *[[:cntrl:]]* ]] || at=
     if [ -z "${1-}" ]; then
       [ -z "$at" ] || say "$at"
-    # A pattern, or a remark behind the path, is a name like any other here, and mostly of no folder.
-    elif [ -z "$at" ] || { [[ "$at" = *[*?#]* ]] && [ ! -e "$at" ]; }; then
+    # A pattern, or a remark behind the path, is a name like any other here. What this script found need not be there.
+    elif [ -z "$at" ] || { [ ! -d "$at" ] && ! grep -qxF -- "$at" "$folder/found" 2>/dev/null; }; then
       say "$line"
     fi
   done < <(cat -- "$folder/never" 2>/dev/null; echo)
@@ -1114,6 +1114,7 @@ END
   # An editor may have left no end of line.
   # shellcheck disable=SC1003 # It is sed's own.
   { sed '$a\' "$never" && printf '%s' "$added"; } | write "$never" || return 1
+  printf '%s' "$added" >>"$folder/found" || return 1
   printf '%s' "$added"
 }
 
@@ -1152,7 +1153,7 @@ note_programs() {
   : >"$folder/sure"
 }
 
-# Gives the version in use the list as it is now.
+# Gives the version in use the list as it is now. Its own can be from before the owner closed a folder.
 use_never() {
   local file="$here/node.json" line
   line="    \"never\": $(never_list),"
@@ -1215,7 +1216,7 @@ say_limits() {
   [ ! -s "$here/silent" ] ||
     say "$(cat -- "$here/silent") did not say where it looks for programs, so the app may show a folder that has some. If you know of one, write it in $folder/never"
   lines="$(of_never misread | shown | head -n 10 | paste -sd';' | sed 's/;/; /g')"
-  [ -z "$lines" ] || say "These lines of $folder/never close nothing, since each has to be the whole path of one folder: $lines"
+  [ -z "$lines" ] || say "These lines of $folder/never name no folder that is there. Each has to be the whole path of one folder: $lines"
 }
 
 # What the owner may want to know of the app's bots, once they can be made.
@@ -1629,6 +1630,8 @@ start_pieces() {
   session engine-node orchestration:read orchestration:operate settings:write providers:manage
   session engine-central orchestration:read orchestration:operate
   say "Starting the node service..."
+  # Every way a version comes to run goes through here, `back` and the way back after an update too.
+  use_never || fail "$folder/never could not be read again. Is the disk full? The node service was not started, since the app could then give a bot a folder that you closed."
   launch node "$here/bin/foldbots-node" "$here/node.json"
   began node '^foldbots-node: ready$'
   still_up engine node
@@ -1664,7 +1667,7 @@ start() {
     fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
   fi
   may_start
-  { note_typed && use_never; } || fail "$folder/never could not be read again. Is the disk full? Nothing was started."
+  note_typed || fail "$folder/never could not be written. Is the disk full? Nothing was started."
   ! on_trial || start_on_trial
   # An SSH connection that drops is one of these too.
   trap 'cut_short 130' INT TERM HUP PIPE
@@ -1675,6 +1678,7 @@ start() {
   it_ran
   settle
   start_updater
+  say_limits
   print_link
   trap - INT TERM HUP PIPE EXIT
 }

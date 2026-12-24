@@ -425,6 +425,8 @@ update() {
   : >"$folder/logs/update.log"
   bring
   say "Updated: version $new, of $date (${commit:0:7}). It started. Whether it still runs: $ME status. A page that is open connects by itself; load it again to get the new page."
+  now_uses
+  say_limits
   say "To go back to the one from before: $ME back"
 }
 
@@ -557,6 +559,7 @@ back() {
   confirm "Go back?"
   say() { printf '%s\n' "$*" 2>/dev/null || true; }
   : >"$folder/logs/update.log"
+  note_typed || true
   change_begins
   say "Taking every device out..."
   heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."

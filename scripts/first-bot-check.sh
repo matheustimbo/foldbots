@@ -279,19 +279,24 @@ setup_keeps_the_bots_out_of_the_folder_it_is_typed_in() {
 
 # A line that closes nothing is one that the owner counts on.
 setup_reads_the_owners_own_lines_and_says_which_it_cannot() {
+  # shellcheck disable=SC2016 # It is the shell's.
+  echo 'PATH="$HOME/later/bin:$PATH"' >"$at/home/.bashrc"
   run setup
   is 0
   # shellcheck disable=SC2016,SC2088 # It is what an owner writes.
-  printf '%s\n' '~/Private' '$HOME/Secret' '${HOME}/Third' "   $at/home/Fourth  " "$at/home/Work/*" 'Diary' '# a remark' '' >>"$test/never"
+  printf '%s\n' '~/Private' '$HOME/Secret' '${HOME}/Third' "   $at/home/Fourth  " "$at/home/Work/*" 'Diary' '# a remark' '' '~/Notes there' '~/My\ Docs' >>"$test/never"
+  mkdir "$at/home"/{Private,Secret,Third,Fourth,"My Docs"}
   run setup
   is 0
   local one
   for one in Private Secret Third Fourth; do forbids 2 "$at/home/$one" || die "the line about $one closes nothing"; done
-  says "close nothing"
+  says "name no folder that is there"
   run status
-  says "close nothing"
-  says "Work/*; Diary"
+  says "name no folder that is there"
+  says "Work/*; Diary; ~/Notes there; ~/My\\ Docs"
   hides Private
+  # What this script put there itself is no mistake of the owner's, whether it is there yet or not.
+  hides later/bin
   hides "a remark"
 }
 
@@ -305,6 +310,7 @@ start_reads_the_owners_list_again() {
   said="$(as_owner PATH="$at/home/typed/bin:$at/path:$at/path/system:/usr/bin:/bin" "$script" start 2>&1 </dev/null)" || code=$?
   is 0
   says "$at/home/typed/bin"
+  says "name no folder that is there"
   forbids 1 "$at/home/Private" || die "what the owner wrote does not count"
   forbids 1 "$at/home/typed/bin" || die "it does not know what the terminal knows"
   forbids 1 "$test" || die "a bot made in the app may have the test folder"
@@ -1504,7 +1510,7 @@ update_changes_the_version_and_keeps_the_conversation() {
 as_before_the_app() {
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e 'const fs = require("fs"), file = process.argv[1], { app, ...rest } = JSON.parse(fs.readFileSync(file)); fs.writeFileSync(file, JSON.stringify(rest))' "$1/node.json"
-  rm -rf "$test/app" "$test/never" "$test/sure"
+  rm -rf "$test/app" "$test/never" "$test/found" "$test/sure"
 }
 
 update_lets_the_app_make_bots_in_a_test_from_before() {
@@ -1592,6 +1598,10 @@ update_makes_no_bots_in_the_app_where_one_shell_is_silent() {
   rests
   must_tell last_result updated
   takes_bots 4 || die "the app makes no bots any more"
+  publish 5
+  run update --yes
+  is 0
+  says "bash did not say"
   run status
   says "bash did not say"
   run stop
@@ -1640,7 +1650,7 @@ update_with_an_old_script_knows_the_folder_it_is_typed_in_or_makes_no_bots() {
     run start
     is 0
     # As the scripts from before left it.
-    rm -rf "$test/app" "$test/never" "$test/sure"
+    rm -rf "$test/app" "$test/never" "$test/found" "$test/sure"
     looks "$(($(number) * 2))"
     asks "$(($(number) * 2 + 1))" start "$(newest)"
     rests_updated() { tells last_result updated && tells phase idle && [ "$(told_of running_commit)" = "$(newest)" ]; }
@@ -2034,6 +2044,42 @@ update_goes_on_when_the_connection_drops() {
   [ "$(number)" = 2 ] || die "it did not go on"
   all_run
   page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
+# The list is the owner's, and not of the version that was made when it was shorter.
+back_keeps_closed_what_was_closed_since() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "$at/home/Private" >>"$test/never"
+  run stop
+  is 0
+  run start
+  is 0
+  forbids 2 "$at/home/Private" || die "what the owner wrote does not count"
+  code=0
+  said="$(as_owner PATH="$at/home/typed/bin:$at/path:$at/path/system:/usr/bin:/bin" "$script" back --yes 2>&1 </dev/null)" || code=$?
+  is 0
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  forbids 1 "$at/home/Private" || die "back opens what the owner closed"
+  forbids 1 "$at/home/typed/bin" || die "it does not know what the terminal knows"
+  run stop
+  is 0
+}
+
+update_that_does_not_start_keeps_closed_what_was_closed_since() {
+  talked
+  publish 2
+  echo "$at/home/Private" >>"$test/never"
+  touch "$at/orders/node-refuses-2"
+  run update --yes
+  is 1
+  says "the version from before runs again"
+  [ "$(number)" = 1 ] || die "the version is $(number)"
+  forbids 1 "$at/home/Private" || die "the way back opens what the owner closed"
   run stop
   is 0
 }

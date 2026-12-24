@@ -245,7 +245,7 @@ The app shows the folders of your home by name, and never a file. It does not sh
 - the folder of your Claude login, and a folder that looks like a copy of a home;
 - links, other disks, and folders that others on this computer can change.
 
-A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too: `~/Private`, or the whole path. Then type `stop` and `start`: from there on it counts, and a bot that works in such a folder already does not start again. `scripts/first-bot.sh status` says which lines close nothing, and which shell did not say where it looks for programs. `start` adds the folders that your terminal looks in, and names them.
+A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too: `~/Private`, or the whole path. Then type `stop` and `start`: from there on it counts, and a bot that works in such a folder already does not start again. `back` and an update keep the list. `scripts/first-bot.sh status` says which lines name no folder that is there, and which shell did not say where it looks for programs. `start` adds the folders that your terminal looks in, and names them.
 
 This finds the folders of programs, and not a file that your shell reads from another folder, such as with `source ~/dotfiles/aliases`. Write such a folder in the list yourself.
 
