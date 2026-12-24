@@ -436,10 +436,11 @@ impl Updater for Desk {
         if self.has().shut {
             return Err(std::io::Error::other("shut"));
         }
-        self.has().orders.push(order.clone());
+        // Whoever waits for the order goes on once it is there, so what is done with it comes first.
         if self.has().quick {
             self.takes(order);
         }
+        self.has().orders.push(order.clone());
         Ok(())
     }
 }
