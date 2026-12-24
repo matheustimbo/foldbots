@@ -17,7 +17,9 @@
 //! - `models` says which model each word of the app is. The node checks that both are there and
 //!   uses neither.
 //! - `bot` is the mould: an entry of `bots` without what the node makes for each. That is its places
-//!   and, in `launch.env`, the provider's `HOME`: the bot's own state folder.
+//!   and, in `launch.env`, the provider's `HOME`: the bot's own state folder. Its `launch.home` is the
+//!   owner's home, where those bots' folders are ([`crate::folders`]). Its `launch.protect` always
+//!   has [`PROTECTED`].
 //!
 //! A fault in the section refuses the whole file, as any other of the owner's does. A fault in what
 //! the mould names (a tool, the login) refuses each bot made from it, alone. So does a fault in a
@@ -30,10 +32,27 @@
 //!   whose settings the launcher's git follows outside every jail; and the engine's own folder,
 //!   with its secrets, its state and programs it runs.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::*;
+use crate::folders::{Looks, Plan, holds_programs};
 use crate::steps::Steps;
+
+/// What programs of the owner's run or obey in a project without being asked: no bot from the app writes
+/// them.
+pub const PROTECTED: [&str; 9] = [
+    ".claude",
+    ".mcp.json",
+    ".vscode",
+    ".idea",
+    ".envrc",
+    ".husky",
+    ".githooks",
+    ".gitattributes",
+    ".lfsconfig",
+];
 
 /// What a launcher's settings hold that the node makes for each bot, besides [`SERVICE_OWNED`].
 const MADE_FOR_EACH: [&str; 4] = ["project", "private", "state", "socket_dir"];
@@ -77,6 +96,15 @@ pub struct App {
     pub models: Models,
     /// Told after each thing the node does for a bot from the app.
     pub steps: Steps,
+    /// When the node looks for where the hidden files of the owner's home lead.
+    pub looks: Looks,
+    /// How long a step may take that is asked for with no limit of its own.
+    pub within: Duration,
+    /// How long a bot may take to come up at a start of the node, or once it waited. As long as it takes:
+    /// nothing else waits for it.
+    pub up_within: Duration,
+    /// The owner's home.
+    owner: PathBuf,
     never: Vec<PathBuf>,
     mould: Mould,
 }
@@ -87,6 +115,14 @@ pub struct App {
 pub(crate) struct Claim {
     entry: BotFile,
     places: Vec<Place>,
+}
+
+impl Claim {
+    /// The folder it works in.
+    pub(crate) fn folder(&self) -> &Path {
+        let project = self.places.iter().find(|p| p.role == Role::Project);
+        project.map_or(Path::new("/"), |project| &project.path)
+    }
 }
 
 /// A path of the owner's where a bot from the app writes.
@@ -157,7 +193,17 @@ impl App {
     /// The section `file`, against `owner`'s places.
     pub(super) fn check(file: AppFile, owner: &Owner) -> Result<App, ConfigError> {
         let fail = |what: String| ConfigError(format!("the app section: {what}"));
-        let (home, mould) = (file.home, file.bot);
+        let (home, mut mould) = (file.home, file.bot);
+        let protect = mould
+            .launch
+            .entry("protect")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        // One that is no list is left for the launcher's settings to refuse.
+        if let Value::Array(protect) = protect {
+            let missing = PROTECTED.map(Value::from);
+            let missing = missing.into_iter().filter(|path| !protect.contains(path));
+            protect.extend(missing.collect::<Vec<_>>());
+        }
         let named = MADE_FOR_EACH.iter().chain(&SERVICE_OWNED);
         if let Some(field) = named
             .into_iter()
@@ -214,6 +260,10 @@ impl App {
             home,
             models: file.models,
             steps: Steps::default(),
+            looks: Looks::default(),
+            within: node_protocol::ANSWER_WITHIN,
+            up_within: Duration::from_secs(3600),
+            owner: read.launch.home.canonicalize().unwrap_or(read.launch.home),
             never: file.never,
             mould,
         };
@@ -270,6 +320,26 @@ impl App {
             .collect()
     }
 
+    /// The owner's home, as it resolves.
+    pub(crate) fn owners_home(&self) -> &Path {
+        &self.owner
+    }
+
+    /// `folder` as it is named from the owner's home on.
+    pub(crate) fn relative(&self, folder: &str) -> Option<String> {
+        let rest = Path::new(folder).strip_prefix(&self.owner).ok()?;
+        rest.to_str()
+            .filter(|rest| !rest.is_empty())
+            .map(Into::into)
+    }
+
+    /// What the mould shows every bot made from it.
+    fn read_only(&self) -> impl Iterator<Item = PathBuf> {
+        let paths = self.mould.launch.get("read_only").and_then(Value::as_array);
+        let paths = paths.into_iter().flatten().filter_map(Value::as_str);
+        paths.map(PathBuf::from)
+    }
+
     /// The folder of all of `bot`'s own places.
     pub(crate) fn places(&self, bot: &str) -> PathBuf {
         self.home.path().join("bots").join(bot)
@@ -309,6 +379,14 @@ impl Config {
     ) -> Result<Claim, String> {
         let info = mountinfo().map_err(|e| e.0)?;
         let entry = app.mould.entry(bot, folder, &app.own(bot, generation));
+        // Nothing ever ran there, and with it as its own no other bot would have a place.
+        if !apart(&info, app.home.path(), folder)? {
+            return Err(format!(
+                "its project {} is, holds or is inside the folder of the node's own records, {}",
+                folder.display(),
+                app.home.path().display()
+            ));
+        }
         // Its own links need no look: one on the way to a place refuses the bot in `place`.
         let (places, _) = declared(&entry).map_err(|e| e.0)?;
         let taken = others.iter().flat_map(|other| &other.places);
@@ -319,6 +397,92 @@ impl Config {
         }
         out_of_reach(&info, &self.links, &places).map_err(|e| e.0)?;
         Ok(Claim { entry, places })
+    }
+
+    /// Whether `folder` is, holds or is inside `path`.
+    pub(crate) fn touches(&self, path: &Path, folder: &Path) -> Result<bool, String> {
+        let info = mountinfo().map_err(|e| e.0)?;
+        let (_, end) = follow(path);
+        apart(&info, &end, folder).map(|apart| !apart)
+    }
+
+    /// Which folders of the home a bot of `app`'s may have, besides those of `taken`, the bots from the
+    /// app, and `told`, what the service that asks says is its own.
+    pub(crate) fn plan(
+        &self,
+        app: &App,
+        told: &[PathBuf],
+        mut taken: Vec<(String, PathBuf)>,
+    ) -> Plan {
+        let mut never = vec![(
+            "the folder of the node's own records".to_owned(),
+            app.home.path().to_owned(),
+        )];
+        // Who writes in the folder of a file puts another in its place. A home is judged by itself.
+        let not_the_home = |path: &Path| !app.owner.starts_with(path);
+        let mut programs = Vec::new();
+        for (field, path, kind) in self.owner.known().into_iter().chain(app.named()) {
+            let holder = path.parent().filter(|holder| not_the_home(holder));
+            match (kind, holder) {
+                (OwnerKind::Folder, _) => never.push((field, path)),
+                (OwnerKind::Home, _) | (_, None) => {}
+                (kind, Some(holder)) => {
+                    if kind == OwnerKind::Program {
+                        programs.push(holder.to_owned());
+                    }
+                    never.push((format!("the folder of {field}"), holder.to_owned()));
+                }
+            }
+        }
+        for login in &self.login_folders {
+            never.push(("the folder of a Claude Code login".into(), login.clone()));
+        }
+        for shown in app.read_only() {
+            never.push(("what every bot from the app reads".into(), shown));
+        }
+        for path in &app.never {
+            programs.push(follow(path).1);
+            never.push(("a folder the app section forbids".into(), path.clone()));
+        }
+        for holder in programs.iter().filter_map(|path| holds_programs(path)) {
+            if not_the_home(&holder) {
+                never.push(("a set of programs of the owner's".into(), holder));
+            }
+        }
+        for path in told {
+            let what = "a folder of the service that asks for bots";
+            never.push((what.into(), path.clone()));
+        }
+        for place in &self.owner.places {
+            match place.role {
+                Role::Project | Role::ReadOnly => {
+                    taken.push((place.bot.clone(), place.path.clone()));
+                }
+                role => never.push((
+                    format!("bot {}'s {}", place.bot, role.name()),
+                    place.path.clone(),
+                )),
+            }
+        }
+        Plan {
+            home: app.owner.clone(),
+            never,
+            taken,
+        }
+    }
+
+    /// Where the bots write: all that is `app`'s own, the folders of its bots, `taken`, and of each bot of
+    /// the file what its jail shows it to write, which is its project, its state folder and the git
+    /// directory in the launcher's folder.
+    pub(crate) fn written_by_bots(&self, app: &App, taken: Vec<PathBuf>) -> Vec<PathBuf> {
+        let own = self.owner.places.iter().filter(|place| match place.role {
+            Role::Project | Role::State | Role::Private => true,
+            Role::Socket | Role::ReadOnly => false,
+        });
+        let own = own.map(|place| place.path.clone());
+        let mut all = vec![app.home.path().to_owned()];
+        all.extend(own.chain(taken));
+        all
     }
 
     /// The first path of the owner's that is where `bot`, a bot of `app`'s, writes: in its own places,
