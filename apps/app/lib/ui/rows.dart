@@ -9,10 +9,13 @@ import 'press.dart';
 ///
 /// It builds all of them: a list that can be long is a lazy one.
 class SheetRows extends StatefulWidget {
-  const SheetRows({required this.children, this.under = 10, super.key}) : inCard = false;
+  const SheetRows({required this.children, this.under = 10, super.key}) : inCard = false, bare = false;
 
   /// Across a card, from side to side, between two lines.
-  const SheetRows.inCard({required this.children, super.key}) : inCard = true, under = 0;
+  const SheetRows.inCard({required this.children, super.key}) : inCard = true, bare = false, under = 0;
+
+  /// On a ground that is there already, as in a menu.
+  const SheetRows.bare({required this.children, super.key}) : inCard = false, bare = true, under = 0;
 
   /// Each a [SheetRow], a `Fold`, or anything with one in it.
   final List<Widget> children;
@@ -20,6 +23,7 @@ class SheetRows extends StatefulWidget {
   /// The space under it.
   final double under;
   final bool inCard;
+  final bool bare;
 
   @override
   State<SheetRows> createState() => _SheetRowsState();
@@ -50,6 +54,7 @@ class _SheetRowsState extends State<SheetRows> {
           ),
       ],
     );
+    if (widget.bare) return rows;
     if (widget.inCard) {
       final line = BorderSide(color: context.talk.border, width: Sizes.border);
       return DecoratedBox(
@@ -108,6 +113,8 @@ class SheetRow extends StatefulWidget {
     this.padding = const EdgeInsets.fromLTRB(10, 3, 12, 3),
     this.lineStart = Sizes.rowTextStart,
     this.top = false,
+    this.dim = false,
+    this.radius = BorderRadius.zero,
     super.key,
   });
 
@@ -137,6 +144,10 @@ class SheetRow extends StatefulWidget {
 
   /// The picture and the end stand at its top, and not in its middle.
   final bool top;
+
+  /// It says why it does nothing.
+  final bool dim;
+  final BorderRadius radius;
 
   @override
   State<SheetRow> createState() => _SheetRowState();
@@ -210,6 +221,8 @@ class _SheetRowState extends State<SheetRow> {
             selected: widget.selected,
             expanded: widget.expanded,
             focusNode: widget.focusNode,
+            dim: widget.dim,
+            radius: widget.radius,
             color: selected ? context.fold.row(BotPaint.channel).selected : null,
             hoverColor: selected ? null : color.hover,
             onGround: (over) {

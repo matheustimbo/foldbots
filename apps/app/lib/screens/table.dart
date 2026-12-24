@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
@@ -8,35 +9,86 @@ import 'channel/channel_screen.dart' deferred as channel;
 import 'deferred.dart';
 import 'devices/devices_screen.dart' deferred as devices;
 import 'edit_bot/edit_bot_screen.dart' deferred as edit_bot;
+import 'entry/naming.dart' deferred as naming;
+import 'entry/refused.dart' deferred as refused;
+import 'home/search_field.dart' deferred as search;
 import 'look/look_screen.dart' deferred as look;
 import 'new_bot/new_bot_screen.dart' deferred as new_bot;
 import 'not_mine/not_mine_screen.dart' deferred as not_mine;
-import 'talk/talk_screen.dart';
+import 'panel/panel_screen.dart' deferred as panel;
+import 'settings/settings_screen.dart' deferred as settings;
+import 'talk/talk_screen.dart' deferred as talk;
+
+// The first load of the web has the shell, the door and the list. Everything else is a part of its own here, and this
+// is the only file that imports a screen: an import of one elsewhere puts it back in the first load.
+
+final _addDevice = Part(add_device.loadLibrary);
+final _botFace = Part(bot_face.loadLibrary);
+final _botFolder = Part(bot_folder.loadLibrary);
+final _channel = Part(channel.loadLibrary);
+final _devices = Part(devices.loadLibrary);
+final _editBot = Part(edit_bot.loadLibrary);
+final _look = Part(look.loadLibrary);
+final _naming = Part(naming.loadLibrary);
+final _newBot = Part(new_bot.loadLibrary);
+final _notMine = Part(not_mine.loadLibrary);
+final _panel = Part(panel.loadLibrary);
+final _refused = Part(refused.loadLibrary);
+final _search = Part(search.loadLibrary);
+final _settings = Part(settings.loadLibrary);
+final _talk = Part(talk.loadLibrary);
+
+/// What one press from the list shows. The shell asks for it once the list is on screen.
+final besideTheList = [_talk, _panel, _search, _settings];
+
+/// For the tests.
+final everyPart = [
+  ...besideTheList, _addDevice, _botFace, _botFolder, _channel, _devices, _editBot, _look, _naming, _newBot, //
+  _notMine, _refused,
+];
 
 /// The one table of screens: the page of each route, or null for the two that stand where the list does.
 /// A route with no line here does not compile.
-///
-/// The list and a conversation are in the first load. Every other screen is a part of its own, which the
-/// web fetches when it is first opened.
 Widget? pageOf(AppRoute route) => switch (route) {
   FixedRoute.home || FixedRoute.settings => null,
-  TalkRoute(:final channelId) => TalkScreen(channelId),
-  FixedRoute.devices => Deferred(devices.loadLibrary, () => devices.DevicesScreen()),
-  FixedRoute.addDevice => Deferred(add_device.loadLibrary, () => add_device.AddDeviceScreen()),
-  FixedRoute.look => Deferred(look.loadLibrary, () => look.LookScreen()),
-  FixedRoute.newBot => Deferred(new_bot.loadLibrary, () => new_bot.NewBotScreen()),
-  FixedRoute.botFace => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen()),
-  FixedRoute.botFolder => Deferred(bot_folder.loadLibrary, () => bot_folder.BotFolderScreen()),
-  FixedRoute.notMine => Deferred(not_mine.loadLibrary, () => not_mine.NotMineScreen()),
-  FixedRoute.newChannel => Deferred(channel.loadLibrary, () => channel.ChannelScreen()),
-  EditChannelRoute(:final channelId) => Deferred(
-    channel.loadLibrary,
-    () => channel.ChannelScreen(channelId: channelId),
-  ),
-  EditBotRoute(part: EditPart.all) => Deferred(edit_bot.loadLibrary, () => edit_bot.EditBotScreen(route)),
-  EditBotRoute(part: EditPart.face) => Deferred(bot_face.loadLibrary, () => bot_face.BotFaceScreen(editing: route)),
-  EditBotRoute(part: EditPart.folder) => Deferred(
-    bot_folder.loadLibrary,
-    () => bot_folder.BotFolderScreen(editing: route),
-  ),
+  TalkRoute(:final channelId) => Deferred(_talk, () => talk.TalkScreen(channelId)),
+  FixedRoute.devices => Deferred(_devices, () => devices.DevicesScreen()),
+  FixedRoute.addDevice => Deferred(_addDevice, () => add_device.AddDeviceScreen()),
+  FixedRoute.look => Deferred(_look, () => look.LookScreen()),
+  FixedRoute.newBot => Deferred(_newBot, () => new_bot.NewBotScreen()),
+  FixedRoute.botFace => Deferred(_botFace, () => bot_face.BotFaceScreen()),
+  FixedRoute.botFolder => Deferred(_botFolder, () => bot_folder.BotFolderScreen()),
+  FixedRoute.notMine => Deferred(_notMine, () => not_mine.NotMineScreen()),
+  FixedRoute.newChannel => Deferred(_channel, () => channel.ChannelScreen()),
+  EditChannelRoute(:final channelId) => Deferred(_channel, () => channel.ChannelScreen(channelId: channelId)),
+  EditBotRoute(part: EditPart.all) => Deferred(_editBot, () => edit_bot.EditBotScreen(route)),
+  EditBotRoute(part: EditPart.face) => Deferred(_botFace, () => bot_face.BotFaceScreen(editing: route)),
+  EditBotRoute(part: EditPart.folder) => Deferred(_botFolder, () => bot_folder.BotFolderScreen(editing: route)),
 };
+
+/// Where the list was.
+Widget settingsPage() => Deferred(_settings, () => settings.SettingsScreen(), meanwhile: const SizedBox.expand());
+
+/// Beside the conversation, on the widest windows.
+Widget panelOf(ChannelId channelId) =>
+    Deferred(_panel, () => panel.PanelScreen(channelId), meanwhile: const SizedBox.expand());
+
+/// In the bar over the list. A field is an eighth of the program, which nobody needs to see the list.
+Widget searchField({required String label, required ValueChanged<String> onChanged}) => Deferred(
+  _search,
+  () => search.SearchField(label: label, onChanged: onChanged),
+  meanwhile: const SizedBox(),
+);
+
+/// The letter of the door that says why this device is not in, and how it gets in.
+Widget refusedLetter(EntryBarred entry) =>
+    Deferred(_refused, () => refused.Refused(entry), meanwhile: const SizedBox(), key: ValueKey(entry.why));
+
+Widget alreadyInLetter() => Deferred(_refused, () => refused.AlreadyIn(), meanwhile: const SizedBox());
+
+/// The letter of the door that asks for the name of this device.
+Widget namingLetter({required String name, required bool entering}) => Deferred(
+  _naming,
+  () => naming.Naming(name: name, entering: entering),
+  meanwhile: const SizedBox(),
+);

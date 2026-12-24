@@ -1,7 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
-import '../../platform/device.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../store/channels.dart';
@@ -11,8 +10,8 @@ import '../../theme/theme.dart';
 import '../../ui/aloud.dart';
 import '../../ui/avatar.dart';
 import '../../ui/channel_faces.dart';
-import '../../ui/confirm.dart';
 import '../../ui/icon.dart';
+import '../../ui/notice.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
@@ -217,8 +216,6 @@ class _Situation extends StatelessWidget {
 
 /// The connection's notice comes and goes in the room of the line under the name, and moves nothing. Beside the list,
 /// the list has it.
-///
-/// STAND-IN: `ConnectionBanner` has a sheet of its own.
 class _Under extends StatelessWidget {
   const _Under({required this.noticed, required this.child});
   final bool noticed;
@@ -228,35 +225,8 @@ class _Under extends StatelessWidget {
   Widget build(BuildContext context) => !noticed
       ? child
       : Select(
-          (state) => (state.status, state.closed),
+          (state) => state.status == ConnectionStatus.live,
           child: child,
-          builder: (context, connection, child) {
-            final (status, closed) = connection;
-            if (status == ConnectionStatus.live) return child!;
-            final style = TextStyles.situation.copyWith(color: context.talk.support);
-            final outdated = status == ConnectionStatus.outdated;
-            final says = Semantics(
-              container: true,
-              liveRegion: true,
-              child: Text(outdated ? t.app.outdated : closedText(closed) ?? t.app.reconnecting, style: style),
-            );
-            final reload = ThisDevice.of(context).reload;
-            if (!outdated || reload == null) return says;
-            return Wrap(
-              spacing: 12,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                says,
-                Confirm.link(
-                  of: 'page',
-                  says: t.app.reload,
-                  does: t.confirm.reloadDoes,
-                  loses: ClientScope.of(context).hasUnsent,
-                  onConfirm: reload,
-                  style: style,
-                ),
-              ],
-            );
-          },
+          builder: (context, isLive, child) => isLive ? child! : const ConnectionBanner.bare(),
         );
 }

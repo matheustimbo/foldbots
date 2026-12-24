@@ -127,6 +127,7 @@ ClientState space(
     serviceVersion: contractVersion,
     abilities: AbilityKnown.values.toSet(),
     space: const SpaceProfile(name: 'Oficina'),
+    spaces: const [Space(spaceId: SpaceId('space-1'), name: 'Oficina')],
     owner: owner,
     bots: bots,
     channels: all,

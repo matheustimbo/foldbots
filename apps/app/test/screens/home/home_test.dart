@@ -314,11 +314,7 @@ void main() {
   });
 
   testWidgets('an empty space, a full one, and older conversations to ask for', (tester) async {
-    final client = FakeClient(
-      space(const []).copyWith(
-        spaces: const [Space(spaceId: SpaceId('s'), name: 'Oficina')],
-      ),
-    );
+    final client = FakeClient(space(const []).copyWith());
     await showApp(tester, client: client);
     expect(find.text(t.newBot.emptySpace.says), findsOneWidget);
     expect(find.text(t.home.noneWaiting), findsNothing);
@@ -368,5 +364,25 @@ void main() {
         expect(rects.every((rect) => rect.height >= 58), isTrue);
       });
     }
+  }
+
+  for (final (where, size) in [('on a phone', phone), ('beside the list', three)]) {
+    testWidgets('takes the focus when a channel goes that its address had opened, $where', (tester) async {
+      final client = FakeClient(
+        space(
+          [bot('Bento')],
+          channels: [
+            channel('site', 'site', ['Bento']),
+          ],
+        ),
+      );
+      await showApp(tester, client: client, size: size, at: '#/c/site/editar');
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      client.change((state) => state.copyWith(channels: [talk('Bento')], recent: [talkWith('Bento')]));
+      tester.router.go(FixedRoute.home, beside: true);
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
+    });
   }
 }

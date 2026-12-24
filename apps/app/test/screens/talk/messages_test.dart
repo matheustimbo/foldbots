@@ -363,19 +363,20 @@ void main() {
     expect(find.text(t.conversation.empty), findsOneWidget);
   });
 
-  testWidgets(
-    'an empty channel shows who hears what is written in it',
-    (tester) async {
-      final client = bento(
-        channels: [
-          aChannel('team', name: 'Equipe', bots: ['bento']),
-        ],
-      );
-      await openTalk(tester, client, at: '#/c/team');
-      expect(saysOnScreen(tester, t.channelPage.reads('Bento', 1)), isTrue);
-    },
-    skip: true, // waits for the join: `ChannelArrived` of `screens/channel` goes in `TalkSeams.channelArrived`
-  );
+  testWidgets('an empty channel shows who hears what is written in it', (tester) async {
+    final client = bento(
+      channels: [
+        aChannel('team', name: 'Equipe', bots: ['bento']),
+      ],
+    );
+    client.change(
+      (state) => state.copyWith(
+        spaces: const [Space(spaceId: SpaceId('space-1'), name: 'Oficina')],
+      ),
+    );
+    await openTalk(tester, client, at: '#/c/team');
+    expect(saysOnScreen(tester, t.channelPage.reads('Bento', 1)), isTrue);
+  });
 
   group('bot faces', () {
     testWidgets('names an activity it does not know as an activity, never as idle', (tester) async {

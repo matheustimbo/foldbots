@@ -165,7 +165,7 @@ class _Writing extends StatelessWidget {
     final short = isShort(context);
     final gap = short ? 4.0 : 8.0;
     final under = short ? 4.0 : (context.shellWidth.beside ? 14.0 : 10.0);
-    final below = MediaQuery.paddingOf(context).bottom + MediaQuery.viewInsetsOf(context).bottom;
+    final below = MediaQuery.paddingOf(context).bottom;
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 0, 16, under + below),
       child: Center(

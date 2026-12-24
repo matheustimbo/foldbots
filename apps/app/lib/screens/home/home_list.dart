@@ -97,11 +97,22 @@ class HomeListState extends State<HomeList> {
 
   void _moved() {
     _findOpen();
+    if (_router.value != FixedRoute.home) return;
     final from = _from;
-    if (from == null || _router.value != FixedRoute.home) return;
     _from = null;
-    // A conversation the owner answered may have gone to a closed group, with no row to come back to.
-    if (!context.shellWidth.beside) WidgetsBinding.instance.addPostFrameCallback((_) => _focusRow(from));
+    if (from != null && !context.shellWidth.beside) {
+      // A conversation the owner answered may have gone to a closed group, with no row to come back to.
+      WidgetsBinding.instance.addPostFrameCallback((_) => _focusRow(from));
+      return;
+    }
+    // A page that went with its conversation took the focus with it.
+    if (_router.last case TalkRoute(:final channelId) || EditChannelRoute(:final channelId)
+        when talkIn(_client.state, channelId) == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final now = FocusManager.instance.primaryFocus;
+        if (mounted && (now is FocusScopeNode || !(now?.context?.mounted ?? false))) widget.onLost();
+      });
+    }
   }
 
   void open(ChannelId channelId) {
@@ -272,7 +283,7 @@ class HomeListState extends State<HomeList> {
       rows: wanted.isEmpty ? all : matching(state, all, wanted),
       noneWaiting: all.waiting.isEmpty,
       older: state.olderRemoved && offers(state, AbilityKnown.removeBots),
-      noBots: canMakeBots(state) && state.bots.isEmpty && state.channels.isEmpty,
+      noBots: hasNoBotYet(state),
       hadBots: state.hadBots,
     );
   }

@@ -1,3 +1,4 @@
+import 'package:app/ui/answer.dart';
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/confirm.dart';
 import 'package:app/ui/still.dart';
@@ -363,4 +364,28 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     // The binding fails a test that ends with a timer.
   });
+
+  testWidgets('fills the width that its place gives it, and takes no more than its words where it may choose', (
+    tester,
+  ) async {
+    const confirm = Confirm(of: 'a request', says: 'Negar', does: 'O bot segue sem isso.', onConfirm: _nothing);
+    double drawn() => tester.getSize(find.byType(AnswerFace)).width;
+    await showWidget(tester, const SizedBox(width: 300, child: confirm));
+    expect(drawn(), 300);
+    await showWidget(tester, const Align(child: confirm));
+    expect(drawn(), lessThan(200));
+  });
+
+  testWidgets('a screen reader hears only the text that is seen', (tester) async {
+    final handle = tester.ensureSemantics();
+    await show(tester);
+    String label() => tester.getSemantics(find.bySemanticsLabel(RegExp('^Negar'))).label;
+    expect(label(), 'Negar');
+    await tester.tap(button);
+    await tester.pump();
+    expect(label(), 'Negar?');
+    handle.dispose();
+  });
 }
+
+void _nothing() {}

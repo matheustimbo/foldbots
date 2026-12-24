@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
@@ -72,7 +73,13 @@ class _Toast extends StatelessWidget {
     child: Align(
       alignment: Alignment.bottomCenter,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, 84 + MediaQuery.paddingOf(context).bottom),
+        // Over the places, or over a phone's keyboard.
+        padding: EdgeInsets.fromLTRB(
+          16,
+          16,
+          16,
+          max(84 + MediaQuery.paddingOf(context).bottom, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        ),
         child: Semantics(
           liveRegion: true,
           child: DecoratedBox(

@@ -4,13 +4,14 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
+import '../channel/channel_arrived.dart';
 
 /// THE SEAM: what a conversation shows and the folders of other pages draw. When and where each stands is the
 /// conversation's, and so is what they are given. A null shows nothing. To join them, each body here becomes the widget
 /// that its line names.
 abstract final class TalkSeams {
   /// `ChannelArrived` of `screens/channel/channel_arrived.dart`: a channel with nothing said yet.
-  static Widget? channelArrived({required Channel channel}) => null;
+  static Widget? channelArrived({required Channel channel}) => ChannelArrived(channel);
 
   /// `Arrived` of `screens/new_bot/first_bot.dart`: a bot with nothing said yet. Its `folder` is
   /// `BotPages.of(context).arrived[bot.botId]`. [text]: what is in the field. [onTake]: the owner takes one of the first requests, and it goes to the field.
