@@ -12,9 +12,11 @@ import Security
 ///   and it can be read while the screen is locked.
 /// - `kSecAttrSynchronizable` is false: it does not go to iCloud.
 ///
-/// That keychain is there only for a build that a team signed. Any other gets `errSecMissingEntitlement`, and says that it
-/// has no safe place. It never goes to the login keychain instead, which holds an item apart by a list of programs and
-/// goes with the disk.
+/// That keychain is there only for a build that has an application identifier or a keychain access group
+/// (`com.apple.application-identifier`, `keychain-access-groups`). A signature of a team is not enough: both entitlements
+/// need a provisioning profile that allows them. `Release.entitlements` has neither yet, for there is no team. Until then a
+/// release keeps nothing, and the app says so, also when a read answers "not found" and only the write is refused.
+/// It never goes to the login keychain instead, which holds an item apart by a list of programs and goes with the disk.
 ///
 /// A trial, which is any build but a release, has no team. It uses the login keychain, under `dev.foldbots.app.trial`:
 /// what it keeps is never taken for the real one. The system is told to ask nothing of whoever sits there

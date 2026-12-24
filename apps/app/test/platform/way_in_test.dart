@@ -215,11 +215,29 @@ void main() {
     await way.start();
     expect(way.now, isA<WayAsking>().having((it) => it.keeps, 'keeps', isFalse));
     await way.use(readPairingLink(service.link())!);
+    expect((way.now as WayOpen).mustSay, isFalse, reason: 'it said so already');
     await until(() => clientOn(way).state.entry is EntryNaming);
     clientOn(way).enter('Mac da Lia');
     await until(() => clientOn(way).state.space != null);
     expect(place.texts, isEmpty);
     expect(device.kept.keys.where((key) => key == WayIn.serviceKey), isEmpty);
+  });
+
+  test('a place that reads, and has no room for a login, is told before the link is used', () async {
+    // As a release for the Mac may be, whose keychain says that it has nothing and refuses to keep anything.
+    place.writeFails = SafeTrouble.noPlace;
+    final way = made();
+    await way.start();
+    expect(way.now, isA<WayAsking>().having((it) => it.keeps, 'keeps', isTrue));
+    await way.use(readPairingLink(service.link())!);
+    expect((way.now as WayOpen).mustSay, isTrue);
+    way.said();
+    expect((way.now as WayOpen).mustSay, isFalse);
+    await until(() => clientOn(way).state.entry is EntryNaming);
+    expect(service.asked, isNot(contains('/pair')));
+    clientOn(way).enter('Mac da Lia');
+    await until(() => clientOn(way).state.space != null);
+    expect(device.kept, isNot(contains(WayIn.serviceKey)));
   });
 
   test('a place that is gone since does not lose the address of the service', () async {

@@ -31,11 +31,11 @@ final class WayShut extends Way {
   final SafeTrouble trouble;
 }
 
-/// The client takes it from here.
+/// The client takes it from here. [mustSay]: the login is in memory alone, and the owner was not told yet.
 final class WayOpen extends Way {
-  const WayOpen(this.client, {required this.keeps});
+  const WayOpen(this.client, {required this.mustSay});
   final FoldClient client;
-  final bool keeps;
+  final bool mustSay;
 }
 
 typedef PairingLink = ({Uri service, Link link});
@@ -61,6 +61,9 @@ final class WayIn extends ChangeNotifier {
   (Uri, Link?)? _tried;
   bool _isDisposed = false;
 
+  /// The owner was told that this device keeps no login.
+  bool _isSaid = false;
+
   Way get now => _now;
 
   Future<void> start() async {
@@ -71,6 +74,12 @@ final class WayIn extends ChangeNotifier {
 
   /// Uses a link, which the owner pressed the button for. The service is asked nothing before that.
   Future<void> use(PairingLink link) => _open(link.service, link.link);
+
+  /// The owner read that this device keeps no login, and goes on.
+  void said() {
+    _isSaid = true;
+    if (_now case WayOpen(:final client)) _go(WayOpen(client, mustSay: false));
+  }
 
   Future<void> tryAgain() async {
     if (_now is! WayShut) return;
@@ -112,7 +121,7 @@ final class WayIn extends ChangeNotifier {
     _client = client;
     _unlisten = client.listen(() => _heard(client, origin, keeps: keeps));
     client.start();
-    _go(WayOpen(client, keeps: keeps));
+    _go(WayOpen(client, mustSay: !keeps && !_isSaid));
   }
 
   void _heard(FoldClient client, String origin, {required bool keeps}) {
@@ -157,6 +166,8 @@ final class WayIn extends ChangeNotifier {
   void _go(Way way) {
     if (_isDisposed) return;
     _now = way;
+    // The page of either says it.
+    if (way is WayAsking && !way.keeps || way is WayShut && way.trouble == SafeTrouble.noPlace) _isSaid = true;
     notifyListeners();
   }
 

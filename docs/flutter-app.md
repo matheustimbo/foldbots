@@ -56,7 +56,8 @@ address of the page keeps them apart.
 ### The safe place
 
 Outside the web, the device's key and its token are one text for each service, in the safe place of the system
-(`platform/safe/`). The address of the service is no secret, and is in `kept.json`.
+(`platform/safe/`). The address of the service is no secret, and is in `kept.json`. A build that is no release has a name of
+its own in the safe place and a folder of its own for that file: it never touches what the owner's app keeps.
 
 | System | Where | File |
 |---|---|---|
@@ -66,10 +67,18 @@ Outside the web, the device's key and its token are one text for each service, i
 | Linux | The Secret Service, by libsecret when the system has it | `platform/safe/secret_service.dart` |
 | Windows | None yet | |
 
+A release for macOS needs more than a team's signature to have its place: an application identifier or a keychain access
+group in its entitlements, and a provisioning profile that allows it. Neither is in the project yet, so a release there
+keeps nothing and says so.
+
+On Linux any program of the same user can read the token from a keyring that is unlocked. The keyring keeps it from other
+users and from whoever takes the disk, and from nobody else.
+
 Each file says which attributes it sets and why. The rules that they share:
 
 - A place that does not open is never taken for an empty one. The app says so, erases nothing, and offers to try again.
 - With no safe place the app says so before the link is used, keeps nothing on the disk, and asks for a link at each start.
+  Whenever a login is in memory alone, the owner is told.
 - A device that was removed, or whose login ended, leaves nothing in the place.
 - An error has a number and never a text of what was kept.
 

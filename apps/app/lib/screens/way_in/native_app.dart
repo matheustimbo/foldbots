@@ -44,6 +44,7 @@ class NativeApp extends StatelessWidget {
         NoPlaceLetter(isLinux: _isLinux, onTryAgain: _tryAgain),
         LinkLetter(onUse: _use),
       ]),
+      WayOpen(mustSay: true) => _door([NoPlaceLetter(isLinux: _isLinux, onGoOn: way.said)]),
       WayOpen(:final client) => WayScope(
         key: ObjectKey(client),
         use: _use,

@@ -118,6 +118,19 @@ void main() {
     expect(find.byType(LinkLetter), findsOneWidget);
   });
 
+  testWidgets('one that turns out to have none says so before the owner names the device', (tester) async {
+    final way = await start(tester, MemoryPlace()..writeFails = SafeTrouble.noPlace);
+    expect(find.text(_n.noPlaceSays), findsNothing);
+    await tester.runAsync(() => way.use(readPairingLink(_good)!));
+    await tester.pump();
+    expect(find.text(_n.noPlaceSays), findsOneWidget);
+    expect(find.text(_n.noPlaceHint), findsOneWidget);
+    await tester.tap(find.text(_n.goOn));
+    await tester.pump();
+    expect(find.text(_n.noPlaceSays), findsNothing);
+    expect(way.now, isA<WayOpen>());
+  });
+
   testWidgets('a place that did not open can be tried again, and nothing else', (tester) async {
     final place = MemoryPlace()..readFails = SafeTrouble.shut;
     await start(tester, place, device: TestDevice({WayIn.serviceKey: 'https://machine.example-tailnet.ts.net'}));

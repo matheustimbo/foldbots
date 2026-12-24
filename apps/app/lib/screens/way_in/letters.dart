@@ -40,14 +40,17 @@ class ShutLetter extends StatelessWidget {
   );
 }
 
-/// There is no safe place. [onTryAgain]: this device was in, with one that is not there now.
+/// There is no safe place. [onTryAgain]: this device was in, with one that is not there now. [onGoOn]: the letter is all
+/// there is on the page, and the app comes after it.
 class NoPlaceLetter extends StatelessWidget {
-  const NoPlaceLetter({required this.isLinux, this.onTryAgain, super.key});
+  const NoPlaceLetter({required this.isLinux, this.onTryAgain, this.onGoOn, super.key});
   final bool isLinux;
   final VoidCallback? onTryAgain;
+  final VoidCallback? onGoOn;
 
   @override
   Widget build(BuildContext context) => PaperCard(
+    focused: onGoOn != null,
     icon: Pic.stop,
     head: nativeWords.noPlaceHead,
     says: nativeWords.noPlaceSays,
@@ -55,6 +58,7 @@ class NoPlaceLetter extends StatelessWidget {
       const SizedBox(height: 8),
       Text([nativeWords.noPlaceHint, if (isLinux) nativeWords.noKeyring].join(' ')),
       if (onTryAgain case final onTryAgain?) OnlyButton(AnswerButton(t.entry.tryAgain, onPress: onTryAgain)),
+      if (onGoOn case final onGoOn?) OnlyButton(AnswerButton(nativeWords.goOn, strong: true, onPress: onGoOn)),
     ],
   );
 }
