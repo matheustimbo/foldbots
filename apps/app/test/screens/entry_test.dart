@@ -344,14 +344,17 @@ void main() {
       expect(tester.widget<EditableText>(field).focusNode.hasPrimaryFocus, isTrue);
       final said = tester.getSemantics(field).getSemanticsData();
       expect(said.validationResult, SemanticsValidationResult.invalid);
-      expect(said.hint, 'Escreva um nome para continuar.');
+      expect((said.label, said.hint), ('Nome deste aparelho', 'Escreva um nome para continuar.'));
       expect(client.state.entry, isA<EntryNaming>());
     });
 
     testWidgets('has its field called by what it is for', (tester) async {
       await showApp(tester, client: naming());
       final said = tester.getSemantics(field).getSemanticsData();
-      expect((said.label, said.value), ('Nome deste aparelho', _name));
+      expect(
+        (said.label, said.hint, said.value),
+        ('Nome deste aparelho', 'Com ele, você reconhece este aparelho na lista.', _name),
+      );
       expect(find.bySemanticsLabel(RegExp('Com ele, você reconhece este aparelho na lista')), findsOneWidget);
       expect(said.flagsCollection.isTextField, isTrue);
     });
@@ -385,6 +388,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Escreva um nome para continuar.'), findsNothing);
       expect(client.state.entry, same(entering));
+    });
+
+    testWidgets('finds nothing wrong when it is pressed twice before it is drawn again', (tester) async {
+      final client = naming();
+      await showApp(tester, client: client);
+      await tester.tap(button('Entrar'));
+      await tester.tap(button('Entrar'));
+      await tester.pumpAndSettle();
+      expect(client.state.entry, isA<EntryPairing>());
+      expect(find.text('Escreva um nome para continuar.'), findsNothing);
     });
 
     testWidgets('keeps the field in view over the keyboard of a phone', (tester) async {
@@ -435,6 +448,22 @@ void main() {
       expect(client.triesAgain, 0);
       await pass(42);
       await tester.tap(button('Tentar de novo'));
+      expect(client.triesAgain, 1);
+    });
+
+    testWidgets('keeps the focus on the button through that minute, and tries with Enter after it', (tester) async {
+      final client = FakeClient(_at(_barred(EntryRefusalKnown.tooManyAttempts)));
+      await showApp(tester, client: client);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      _expectFocusOn(tester, 'Tentar de novo em 1:00');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      expect(client.triesAgain, 0);
+      client.tick(60 * 1000);
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump();
+      _expectFocusOn(tester, 'Tentar de novo');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       expect(client.triesAgain, 1);
     });
 

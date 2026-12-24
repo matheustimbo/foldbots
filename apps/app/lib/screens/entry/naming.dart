@@ -10,6 +10,7 @@ import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
+import 'described.dart';
 
 /// Asks what this device is called, and says that it is entering.
 class Naming extends StatefulWidget {
@@ -35,8 +36,10 @@ class _NamingState extends State<Naming> {
   }
 
   void _enter() {
-    if (widget.entering) return;
-    final entered = ClientScope.of(context).client.enter(_name);
+    final client = ClientScope.of(context).client;
+    // Asked of the client: a second press can come before this is built again.
+    if (client.state.entry is! EntryNaming) return;
+    final entered = client.enter(_name);
     setState(() => _missing = !entered);
     if (!entered) _focus.requestFocus();
   }
@@ -54,19 +57,22 @@ class _NamingState extends State<Naming> {
         const SizedBox(height: 8),
         Text(naming.hint),
         const SizedBox(height: 16),
-        LineField(
-          value: _name,
-          onChanged: (name) => setState(() => _name = name),
-          onEnter: _enter,
-          aloud: naming.field,
-          max: deviceNameMax,
-          wrong: _missing ? naming.missing : null,
-          // The focus goes to the field, which says it.
-          wrongLive: false,
-          fixed: entering,
-          focusNode: _focus,
-          color: context.talk.background,
-          action: TextInputAction.go,
+        Described(
+          by: _missing ? null : naming.hint,
+          child: LineField(
+            value: _name,
+            onChanged: (name) => setState(() => _name = name),
+            onEnter: _enter,
+            aloud: naming.field,
+            max: deviceNameMax,
+            wrong: _missing ? naming.missing : null,
+            // The focus goes to the field, which says it.
+            wrongLive: false,
+            fixed: entering,
+            focusNode: _focus,
+            color: context.talk.background,
+            action: TextInputAction.go,
+          ),
         ),
         const SizedBox(height: 12),
         // It keeps its colour while it enters, which a `MainButton` does not.

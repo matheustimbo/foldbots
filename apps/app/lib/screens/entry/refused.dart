@@ -187,11 +187,36 @@ class _Only extends StatelessWidget {
 }
 
 class _TryAgain extends StatelessWidget {
-  const _TryAgain();
+  const _TryAgain({this.left = 0});
+
+  /// In seconds, until it does something. It is one button all the time, so that it keeps the focus.
+  final int left;
 
   @override
-  Widget build(BuildContext context) =>
-      _Only(AnswerButton(t.entry.tryAgain, strong: true, onPress: ClientScope.of(context).client.tryAgain));
+  Widget build(BuildContext context) {
+    final talk = context.talk;
+    final waits = left > 0;
+    final client = ClientScope.of(context).client;
+    return _Only(
+      Press(
+        onPress: waits ? () {} : client.tryAgain,
+        dim: waits,
+        radius: AnswerFace.radius,
+        child: AnswerFace(
+          strong: !waits,
+          child: Text(
+            waits ? t.entry.tryAgainIn(minutesLeft(left)) : t.entry.tryAgain,
+            // A number that counts keeps its place.
+            style: AnswerFace.text.copyWith(
+              color: waits ? talk.answerText : talk.strongText,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// The same, once the pause of the service is over. Until then it says how long is left.
@@ -214,23 +239,7 @@ class _AfterPauseState extends State<_AfterPause> {
   @override
   Widget build(BuildContext context) => CountDown(
     until: _until,
-    builder: (context, left) => left!.seconds == 0
-        ? const _TryAgain()
-        : _Only(
-            DisabledAnswer(
-              child: AnswerFace(
-                child: Text(
-                  t.entry.tryAgainIn(minutesLeft(left.seconds)),
-                  // A number that counts keeps its place.
-                  style: AnswerFace.text.copyWith(
-                    color: context.talk.answerText,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-            ),
-          ),
+    builder: (context, left) => _TryAgain(left: left!.seconds),
   );
 }
 
