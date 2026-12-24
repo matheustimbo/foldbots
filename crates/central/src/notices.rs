@@ -5,6 +5,7 @@
 //! stays when the bot or the device goes.
 
 use crate::commands::rejected;
+use crate::removed;
 use crate::space::{Tx, fits, new_id};
 use client_contract::bounds::FOLDER_NOTICES_MAX;
 use client_contract::*;
@@ -76,9 +77,10 @@ pub(crate) fn shown(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<FolderNotice>> {
     Ok(all(tx, bot)?.into_iter().next())
 }
 
-/// Whether the space ever had the bot, as far as it still knows: one that is gone is known by its notices.
+/// Whether the space ever had the bot.
 fn is_known(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
-    Ok(tx.bot(bot)?.is_some() || count(tx, bot)? > 0)
+    let had = "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id = ?1)";
+    tx.sql.query_row(had, [&bot.0], |r| r.get(0))
 }
 
 pub(crate) fn read(tx: &Tx<'_>, read: &ReadFolderNotices) -> Sql<Reply> {
@@ -119,6 +121,8 @@ pub(crate) fn dismiss(
         tx.sql.execute(gone, [&shown.notice_id.0])?;
         if let Some(bot) = tx.bot(bot)? {
             tx.emit(Event::BotChanged(BotChanged { bot }))?;
+        } else if let Some(bot) = removed::removed(tx, bot)? {
+            tx.emit(Event::BotRemoved(BotRemoved { bot }))?;
         }
     }
     Ok(Ok(go.len()))

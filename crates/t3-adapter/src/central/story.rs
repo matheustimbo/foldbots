@@ -308,6 +308,13 @@ impl Story {
         })
     }
 
+    /// The turn under way, or the first of those that are to begin and that T3 Code does not hold.
+    pub fn works_on(&self) -> Option<RunId> {
+        let waits = || self.turns.iter().find(|turn| turn.works());
+        self.under_way()
+            .or_else(|| waits().map(|turn| turn.run.id.clone()))
+    }
+
     /// The bot's turn under way, if it began before `then`. What was asked then, it asked: T3 Code runs
     /// one turn at a time in a thread.
     pub fn under_way_since(&self, then: &str) -> Option<RunId> {

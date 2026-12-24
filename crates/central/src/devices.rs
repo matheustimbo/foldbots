@@ -3,6 +3,7 @@
 //! Every function here is one part of a unit of work: what it changes in the store and in the links
 //! counts from the commit on, together.
 
+use crate::changing;
 use crate::clock::{Now, millis};
 use crate::limits::Limits;
 use crate::links::{Fate, Guest, Hash, Link, Verdict};
@@ -341,6 +342,7 @@ fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> S
         )?;
     }
     making::end_those_of_the_gone(tx)?;
+    changing::end_those_of_the_gone(tx)?;
     forget(tx, limits)?;
     tx.credentials = Some(credentials(tx)?);
     tell(tx)?;

@@ -78,10 +78,26 @@ struct HandState {
     down: AtomicBool,
     hangs: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
+    heard: Mutex<Vec<Word>>,
     changed: Notify,
 }
 
+/// What the engine heard of a bot, but for [`Engine::runs`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Word {
+    Pauses(BotId, bool),
+    Leaves(BotId),
+}
+
 impl Engine for Hand {
+    fn pauses(&self, bot: BotId, paused: bool) {
+        self.hears(Word::Pauses(bot, paused));
+    }
+
+    fn leaves(&self, bot: AppBot) {
+        self.hears(Word::Leaves(bot.bot));
+    }
+
     fn runs(&self, bot: AppBot) {
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
@@ -112,6 +128,38 @@ impl Engine for Hand {
 }
 
 impl Hand {
+    fn hears(&self, word: Word) {
+        let mut heard = self.0.heard.lock().unwrap_or_else(|e| panic!("{e}"));
+        heard.push(word);
+        self.0.changed.notify_waiters();
+    }
+
+    /// Waits until it heard this.
+    pub async fn until_heard(&self, word: &Word) {
+        self.until(|hand| hand.heard().contains(word)).await;
+    }
+
+    pub fn heard(&self) -> Vec<Word> {
+        let heard = self.0.heard.lock();
+        heard.unwrap_or_else(|e| panic!("{e}")).clone()
+    }
+
+    /// Waits until the last it was told of this bot of the app is so.
+    pub async fn until_runs(&self, bot: &BotId, so: impl Fn(&AppBot) -> bool) {
+        let last = |hand: &Self| hand.told().into_iter().rfind(|(told, _)| told.bot == *bot);
+        self.until(|hand| last(hand).is_some_and(|(told, _)| so(&told)))
+            .await;
+    }
+
+    async fn until(&self, there: impl Fn(&Self) -> bool) {
+        soon(async {
+            while !there(self) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    }
+
     /// The bots of the app it was told of, each with how many deliveries it had been handed before.
     pub fn told(&self) -> Vec<(AppBot, usize)> {
         let told = self.0.told.lock();

@@ -13,7 +13,8 @@
 
 mod support;
 
-use central::engine::{Ended, Refused, Report};
+use central::computer::State;
+use central::engine::{Asked, Ended, Refused, Report};
 use central::{Limits, Seed, SeedChannel, Timing};
 use client_contract::*;
 use serde_json::{Value, json};
@@ -99,8 +100,11 @@ impl Names {
     }
 
     fn actual(&self, kind: &'static str, recorded: &str) -> String {
-        // The `before` of a page names a message or a request.
+        // The `before` of a page names a message, a request or a bot.
         if kind == "cursor" {
+            if recorded.starts_with("bot_") {
+                return self.actual("bot", recorded);
+            }
             let request = ("request", recorded.to_owned());
             return match self.0.get(&request) {
                 Some(actual) => actual.clone(),
@@ -230,8 +234,9 @@ impl Names {
             }
             (Value::Array(r), Value::Array(a)) => {
                 let most = r.len().max(a.len());
-                // Two pages end at the same message. Any other two lists start at the same item.
-                let ends = at.ends_with("/messages");
+                // Two pages end at the same message, and two lists of removed bots at the one removed last. Any
+                // other two lists start at the same item.
+                let ends = at.ends_with("/messages") || at.ends_with("/removedBots");
                 let item = |list: &[Value], n: usize| {
                     let missing = if ends { most - list.len() } else { 0 };
                     n.checked_sub(missing).and_then(|n| list.get(n).cloned())
@@ -638,6 +643,44 @@ impl Run {
                 self.world.gone().await;
                 self.activity(bento(), BotActivity::Done).await;
             }
+            ("bot_removed_while_read", "connect") => {
+                let asked = Asked {
+                    channel: ch("ch_pipa"),
+                    ..push_request("req_print")
+                };
+                let printing = Report::Wrote {
+                    channel: ch("ch_pipa"),
+                    message: key("m_4"),
+                    offset: 0,
+                    text: "Printing".into(),
+                };
+                let reports = self.world.reports();
+                let pipa = BotId("bot_pipa".into());
+                for report in [Report::Asked(Box::new(asked)), printing] {
+                    let taken = reports.report(&pipa, report);
+                    soon(taken).await.expect("taken");
+                }
+            }
+            ("bot_removed_while_read", "receive 1001") => {
+                // The service answers `older-1` first. The reply stays on the way until its step.
+                let reply = self.client().next().await.expect("a frame");
+                assert!(matches!(reply, ServiceFrame::Reply(_)), "{reply:?}");
+                self.early.push_back(reply);
+                let gone = Command::RemoveBot(RemoveBot {
+                    bot_id: BotId("bot_pipa".into()),
+                });
+                assert_eq!(self.phone().await.ask(gone).await, ACCEPTED);
+            }
+            ("bot_removed_while_read", "receive 1005") => {
+                let seen = SeenNotice {
+                    bot_id: BotId("bot_pipa".into()),
+                    notice_id: FolderNoticeId("notice_1".into()),
+                };
+                let seen = Command::NoticeBots(NoticeBots {
+                    notices: list(vec![seen]),
+                });
+                assert_eq!(self.phone().await.ask(seen).await, ACCEPTED);
+            }
             ("silent_peer", "receive 701") => {
                 self.activity(bento(), BotActivity::Working).await;
             }
@@ -745,7 +788,7 @@ impl Run {
             Arrives::Sent => {
                 let actual = self.sent(&recorded).await;
                 let mut wire = serde_json::to_value(&actual).expect("json");
-                if self.name != "bot_made_again" {
+                if !is_of_version_five(&self.name) {
                     as_before_version_five(&mut wire);
                 }
                 let mut differ = vec![];
@@ -767,6 +810,11 @@ impl Run {
             self.events.insert(name, actual);
         }
     }
+}
+
+/// Whether the recording is of a service that makes and removes bots.
+fn is_of_version_five(sequence: &str) -> bool {
+    ["bot_made_again", "bot_removed_while_read"].contains(&sequence)
 }
 
 /// Takes out what version 5 adds to a frame, which the older recordings do not have, and checks that it is
@@ -933,6 +981,38 @@ fn known(sequence: &str) -> Known {
             lost: &[],
             ends: vec![],
         },
+        // The recorded state holds one removed bot, and leaves the other to a page: this one has room for
+        // both. It says at once whose notice waits, and answers a connection's commands in order, so
+        // `older-1` was read before the removal.
+        "bot_removed_while_read" => {
+            let notice = json!({
+                "noticeId": "notice_1",
+                "clientId": "client_phone_1",
+                "deviceName": "Safari on iPhone",
+                "folderName": "festa",
+                "at": "2026-12-20T18:00:00Z",
+                "waiting": 0,
+            });
+            let fofa = json!({
+                "botId": "bot_fofa",
+                "name": "Fofa",
+                "look": a_bot("b", "b", BotActivity::Idle).look,
+                "spaceId": "sp_lume",
+                "channelId": "ch_fofa",
+                "removedAt": "2026-12-21T07:45:00Z",
+                "lastMessage": null,
+            });
+            Known {
+                differs: vec![
+                    ("state-1/reply/bots/1/folderNotice", notice),
+                    ("state-1/reply/olderRemovedBots", json!(false)),
+                    ("state-1/reply/removedBots/0", fofa),
+                    ("older-1/reply/position", json!("1000")),
+                ],
+                lost: &["channelPreviewChanged", "unreadChanged"],
+                ends: vec![],
+            }
+        }
         "device_chain" | "ended_older_than_page" | "silent_peer" => Known {
             differs: vec![],
             lost: &[],
@@ -1006,12 +1086,83 @@ fn space(sequence: &str, recorded: &Value) -> (Seed, Limits) {
     if sequence == "bot_made_again" {
         channels.clear();
     }
+    let mut bots: Vec<Bot> = bots;
+    if sequence == "bot_removed_while_read" {
+        limits.page_messages = 2;
+        bots = vec![
+            a_bot("bot_bento", "Bento", BotActivity::Idle),
+            a_bot("bot_pipa", "Pipa", BotActivity::AwaitingApproval),
+        ];
+        let pipa = || BotId("bot_pipa".into());
+        let channel = |id, name: Option<&str>, bots, history: Vec<Message>| SeedChannel {
+            channel_id: ch(id),
+            name: name.map(text),
+            bots,
+            read_up_to: history.last().map(|last| last.message_id.clone()),
+            history,
+        };
+        let asked = "Can you print the invitations?";
+        let talk = vec![
+            a_message("m_1", None, asked),
+            a_message("m_2", Some("bot_pipa"), "How many?"),
+            a_message("m_3", None, "Forty"),
+        ];
+        let list = a_message("m_t1", Some("bot_pipa"), "The list is ready");
+        channels = vec![
+            channel("ch_pipa", None, vec![pipa()], talk),
+            channel("ch_team", Some("Equipe"), vec![bento(), pipa()], vec![list]),
+        ];
+    }
     let seed = Seed {
         bots,
         channels,
         ..seed()
     };
     (seed, limits)
+}
+
+/// Writes in the store of a stopped service that its bots were made from the app, that two others were
+/// removed, and that Pipa works in a folder that existed.
+fn made_from_the_app(world: &World) {
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    let made =
+        "INSERT INTO app_bots VALUES (?1, 'sp', 1, 'a', 'directly', 'asksToSend', 'fastest')";
+    for (id, name) in [("bot_fofa", "Fofa"), ("bot_gota", "Gota")] {
+        let channel = id.replace("bot_", "ch_");
+        for (row, with) in [
+            (
+                "INSERT INTO bots (bot_id, name, role, look, pinned, activity)
+                 SELECT ?1, ?2, role, look, pinned, activity FROM bots LIMIT 1",
+                vec![id, name],
+            ),
+            (
+                "INSERT INTO channels (channel_id) VALUES (?1)",
+                vec![&channel],
+            ),
+            (
+                "INSERT INTO channel_bots VALUES (?1, 0, ?2)",
+                vec![&channel, id],
+            ),
+            (
+                "INSERT INTO removed_bots (bot_id, channel_id, at, let_go)
+                 VALUES (?1, ?2, '2026-12-21T07:45:00Z', TRUE)",
+                vec![id, &channel],
+            ),
+        ] {
+            sql.execute(row, rusqlite::params_from_iter(with))
+                .expect("a removed bot");
+        }
+    }
+    for bot in ["bot_bento", "bot_pipa", "bot_fofa", "bot_gota"] {
+        sql.execute(made, [bot]).expect("a bot of the app");
+    }
+    sql.execute(
+        "INSERT INTO notices (notice_id, bot_id, client_id, device_name, folder_name, at)
+         VALUES ('notice_1', 'bot_pipa', 'client_phone_1', 'Safari on iPhone', 'festa',
+                 '2026-12-20T18:00:00Z')",
+        [],
+    )
+    .expect("a notice");
 }
 
 /// Plays a recorded sequence, checks every frame and the final state, and returns the steps as
@@ -1041,6 +1192,18 @@ async fn play(path: &Path) -> (Value, Value) {
             let mut world = World::with(seed, limits, timing).await;
             world.stop().await;
             world.tower = Some(Tower::with(&[Ability::MakeBots]));
+            world.start().await;
+            world
+        }
+        "bot_removed_while_read" => {
+            let mut world = World::with(seed, limits, timing).await;
+            world.stop().await;
+            made_from_the_app(&world);
+            let tower = Tower::with(&[Ability::MakeBots, Ability::RemoveBots]);
+            for bot in ["bot_bento", "bot_pipa"] {
+                tower.put(bot, State::Kept);
+            }
+            world.tower = Some(tower);
             world.start().await;
             world
         }
@@ -1133,7 +1296,7 @@ async fn play(path: &Path) -> (Value, Value) {
         }
     }
     let mut expected = run.names.translate(&expected);
-    if name != "bot_made_again" {
+    if !is_of_version_five(&name) {
         // The older recordings are of a service that told of no removed bot.
         assert_eq!(expected["removedBots"].take(), Value::Null, "{name}");
         expected["removedBots"] = json!([]);
@@ -1154,13 +1317,10 @@ async fn play(path: &Path) -> (Value, Value) {
     (json!(run.steps), ended)
 }
 
-/// Runs of a service that removes bots, or moves one to another folder, which this one does not do yet: it
-/// answers those commands with `notOffered`. The slices that do play them, and empty the list.
-const NOT_SERVED: [&str; 3] = [
-    "bot_removed_while_read",
-    "notice_seen_late",
-    "notices_of_removed_bots",
-];
+/// Runs this service does not play. One moves a bot to another folder, which this one does not do yet: it
+/// answers with `notOffered`, and the slice that does plays it. The other has a state with one removed bot and
+/// pages of two notices, where this one's state holds 30 and its pages 20: `tests/changing.rs` reads those.
+const NOT_SERVED: [&str; 2] = ["notice_seen_late", "notices_of_removed_bots"];
 
 /// The recorded sequences this service can play.
 fn sequences() -> Vec<PathBuf> {
@@ -1178,7 +1338,7 @@ async fn every_recorded_sequence_leaves_a_client_in_its_recorded_state() {
         play(path).await;
     }
     println!("{} sequences", sequences.len());
-    assert_eq!(sequences.len(), 10);
+    assert_eq!(sequences.len(), 11);
 }
 
 /// The same frames, to the contract's own TypeScript client.

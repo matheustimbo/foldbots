@@ -34,21 +34,31 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time: the answers in the order the owner gave them, and
-    /// then the messages in the order the owner wrote them. An answer passes the messages before it,
+    /// Each bot gets its deliveries one at a time: the answers in the order the owner gave them, with the
+    /// word that it was resumed, and then the messages in the order the owner wrote them. An answer passes the messages before it,
     /// since one of those can wait for the very work that waits for the answer. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
-    /// Tells the engine of a bot made from the app: of each at the start of the service, and of a new one as
-    /// soon as it is in the space, always before the first delivery to it. The configuration the engine
-    /// reads by itself does not name these. The last word on a bot holds, and the same word twice changes
-    /// nothing. It must not wait: the deliveries to every bot wait for it.
+    /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
+    /// soon as it is in the space, always before the first delivery to it, and of one that the owner edited,
+    /// paused or resumed. The configuration the engine reads by itself does not name these. The last word on
+    /// a bot holds, and the same word twice changes nothing. It must not wait: the deliveries to every bot
+    /// wait for it.
     ///
     /// An engine that does not know such bots leaves this as it is. They then get nothing from it.
     fn runs(&self, _bot: AppBot) {}
+
+    /// The owner paused a bot of the configuration, or resumed it. Of each that is paused the engine hears at
+    /// the start of the service too. What [`AppBot::paused`] says of a bot made from the app holds for this one.
+    fn pauses(&self, _bot: BotId, _paused: bool) {}
+
+    /// The owner removed this bot, for good. What it is doing ends now, and the engine begins nothing for it
+    /// again. It gets no delivery any more, and nothing is taken that it reports. The engine deletes nothing of
+    /// it. After a restart the service says so again, for as long as the computer has something of the bot.
+    fn leaves(&self, _bot: AppBot) {}
 }
 
 /// A bot made from the app, as the engine is to run it. The folder and the program that confines it are the
@@ -66,8 +76,10 @@ pub struct AppBot {
     pub generation: u64,
     pub strength: Strength,
     pub acts: Acts,
-    /// It is to do nothing and get nothing for now. No command pauses a bot yet, so the service says it of
-    /// none.
+    /// It is to do nothing for now, and gets no delivery. **What it was doing ends at once**, what it left in
+    /// the background too, and an answer that is on its way to it goes no further. What the engine took of the
+    /// owner's messages and the bot did not begin waits in the engine, in order, until
+    /// [`Body::Resumed`].
     pub paused: bool,
 }
 
@@ -95,6 +107,9 @@ pub enum Body {
     },
     /// The owner answered a request the bot opened under this key.
     Answer { request: Key, answer: Answer },
+    /// The owner resumed the bot. The messages the engine held back while it was paused go on now, before
+    /// those that are handed over after this.
+    Resumed,
 }
 
 /// What the owner answered, one of the answers the request offered.

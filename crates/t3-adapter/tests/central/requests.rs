@@ -108,7 +108,7 @@ impl Lab {
         self.config(json!({ "engine": section }));
     }
 
-    fn raise_command(&self, id: &str, line: &str) {
+    pub fn raise_command(&self, id: &str, line: &str) {
         let ran = tool(id, "command_execution", json!({ "input": line }));
         let asked = approval(id, "command", line);
         self.raise(Some(ran), record(id, "command"), asked);

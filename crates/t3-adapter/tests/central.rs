@@ -1,6 +1,8 @@
 //! `foldbots-server` between a client of the owner's and a T3 Code that does on demand what the real
 //! one does not. The contract suite has the same path over the real one, with the bot confined.
 
+#[path = "central/changing.rs"]
+mod changing;
 #[path = "central/joined.rs"]
 mod joined;
 #[path = "central/requests.rs"]

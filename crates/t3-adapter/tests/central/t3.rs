@@ -2,7 +2,8 @@
 //! command, never answer one, change a text, or name an instance wrongly. It answers the calls
 //! the connector makes, in the shapes the contract suite pins against the real one. How it ends
 //! turns, holds messages, moves a thread and knows a command again is pinned there by
-//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits` and
+//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`,
+//! `what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed` and
 //! `a_command_id_is_of_the_thread_it_was_used_in`.
 
 use std::collections::{BTreeMap, HashMap};
@@ -693,6 +694,14 @@ impl Shared {
                     run["queueHeld"] = json!(true);
                     self.tell(state, &thread, "run.updated", run);
                 }
+            }
+            "queue.resume" => {
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
+                self.begin_next(state, &thread);
             }
             "run.interrupt" => {
                 self.end_turn(state, &thread, Some(&command["runId"]));

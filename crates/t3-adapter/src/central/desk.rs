@@ -584,12 +584,11 @@ impl Case {
     }
 
     /// Whether an answer may reach T3 Code now. One to a question that waits for no turn begins a
-    /// turn, on whatever instance the thread is on.
+    /// turn, on whatever instance the thread is on. None reaches a bot the owner paused.
     async fn may_go(&self, at: &At<'_>) -> Result<bool, Trouble> {
-        if *self.request.response_capability() != ResponseCapability::Message {
-            return Ok(true);
-        }
-        at.link.runs_here(at.client, at.place, at.thread).await
+        let aside = *self.request.response_capability() == ResponseCapability::Message;
+        let goes = !aside || at.link.runs_here(at.client, at.place, at.thread).await?;
+        Ok(goes && !at.place.is_paused())
     }
 
     /// Tells T3 Code the answer. When it takes none, the bot is told so before the answer is dropped.
