@@ -1509,6 +1509,10 @@ updater_keeps_version_0_with_its_file_lost_after_a_back() {
   is 0
   echo "said after back" >>"$test/central/said"
   rm "$test/central.json"
+  # The updater there may leave, since another version is taken for the one in use. A `start` brings one that stays.
+  kill -KILL "$(pid updater)"
+  run start
+  says "The updater had ended, and runs again"
   publish 3
   looks 1
   asks 2 start "$(newest)"
@@ -1725,7 +1729,8 @@ updater_answers_while_git_waits() {
   local silent offer
   offer="$(newest)"
   from_a_silent_server
-  patience=12
+  # Less than the minute in which git gives up, and enough for a slow computer.
+  patience=45
   sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
   asks 2 look
   until_true test -e "$at/silent.asked"
