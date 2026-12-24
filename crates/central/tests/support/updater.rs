@@ -4,7 +4,8 @@
 
 use super::soon;
 use central::updater::{
-    Commit, Ended, Heard, Mark, Offer, Order, OrderAnswer, Running, State, Updater, Word,
+    Began, Commit, Ended, Heard, Left, Mark, Offer, Order, OrderAnswer, Running, State, Updater,
+    Word,
 };
 use client_contract::{NeedsComputer, Timestamp, UpdatePhase, UpdateProblem, UpdateResult};
 use std::io::Write;
@@ -24,8 +25,6 @@ struct Has {
     state: State,
     there: bool,
     garbled: bool,
-    /// How the update before ended is still there while another is under way, and after one that is left.
-    keeps_ends: bool,
     /// It takes orders the moment they come. If not, they wait for [`Desk::reads`].
     quick: bool,
     /// The folder of the orders is not to be written.
@@ -78,16 +77,17 @@ impl Desk {
                 state: State {
                     phase: UpdatePhase::Idle,
                     since: Timestamp(String::new()),
+                    run: None,
                     order: 0,
                     answer: None,
                     running: running("23"),
                     looked: None,
                     offer: Some(offer("28")),
                     ended: None,
+                    left: None,
                 },
                 there: true,
                 garbled: false,
-                keeps_ends: false,
                 quick: true,
                 shut: false,
                 orders: vec![],
@@ -130,14 +130,50 @@ impl Desk {
         has.written += 1;
     }
 
-    /// Goes to a phase, now.
+    /// Goes to a phase, now. An update that no order began was typed at the computer.
     pub fn goes(&self, phase: UpdatePhase) {
         let now = self.now();
-        self.says(|state| (state.phase, state.since) = (phase, now));
+        self.says(|state| {
+            if is_under_way(&phase) {
+                let typed = || Began {
+                    at: now.clone(),
+                    order: None,
+                };
+                state.run.get_or_insert_with(typed);
+            }
+            (state.phase, state.since) = (phase, now);
+        });
     }
 
+    /// Does nothing any more. An update that was under way was left at the computer.
     pub fn idles(&self) {
-        self.goes(UpdatePhase::Idle);
+        self.leaves(None);
+    }
+
+    /// Ends the update under way as left by this order, or at the computer.
+    pub fn leaves(&self, order: Option<u64>) {
+        let at = self.now();
+        self.says(|state| {
+            (state.phase, state.since) = (UpdatePhase::Idle, at.clone());
+            if let Some(run) = state.run.take() {
+                state.left = Some(Left { run, at, order });
+            }
+        });
+    }
+
+    /// Puts things right, as when a part of it was gone, or brings an older version back: the phase is that of a
+    /// change, and no update is under way.
+    pub fn repairs(&self) {
+        let now = self.now();
+        self.says(|state| (state.phase, state.since) = (UpdatePhase::Changing, now));
+    }
+
+    /// It lost what it had to say of the update under way.
+    pub fn forgets(&self) {
+        let now = self.now();
+        self.says(|state| {
+            (state.phase, state.since, state.run) = (UpdatePhase::Idle, now, None);
+        });
     }
 
     /// The look ends, and this is the offer there is.
@@ -157,13 +193,19 @@ impl Desk {
             if offer.failures >= 3 {
                 offer.needs_computer = Some(NeedsComputer::FailedThreeTimes);
             }
+            let typed = || Began {
+                at: at.clone(),
+                order: None,
+            };
             let ended = Ended {
                 offer: offer.commit.clone(),
                 result,
                 problem,
+                run: state.run.take().unwrap_or_else(typed),
                 at: at.clone(),
             };
-            (state.phase, state.since, state.ended) = (UpdatePhase::Idle, at, Some(ended));
+            (state.phase, state.since) = (UpdatePhase::Idle, at);
+            (state.ended, state.left) = (Some(ended), None);
         });
     }
 
@@ -198,10 +240,6 @@ impl Desk {
 
     pub fn shuts(&self, shut: bool) {
         self.has().shut = shut;
-    }
-
-    pub fn keeps_ends(&self, keeps: bool) {
-        self.has().keeps_ends = keeps;
     }
 
     pub fn is_quick(&self, quick: bool) {
@@ -275,11 +313,12 @@ impl Desk {
     /// What the page says it does with an order.
     fn takes(&self, order: &Order) {
         let (state, now) = (self.state(), self.now());
-        let keeps_ends = self.has().keeps_ends;
-        if order.number <= state.order {
+        if order.number <= state.order || order.number > state.order + 1_000_000 {
             return;
         }
-        let under_way = is_under_way(&state.phase);
+        let under_way = state.run.is_some();
+        // What is typed on the computer, and a repair.
+        let is_at_work = is_under_way(&state.phase) && !under_way;
         let offered = state.offer.as_ref();
         let is_offer = |c: &Commit| offered.is_some_and(|offer| offer.commit == *c);
         let minute_ago = self.at(self.1.load(Ordering::SeqCst) - 60_000).now();
@@ -287,6 +326,9 @@ impl Desk {
         let recent = looked.is_some_and(|(at, _)| at.0 > minute_ago.0);
         let answer = match &order.word {
             Word::Look | Word::Start(_) if under_way => OrderAnswer::UpdateOpen,
+            Word::Look | Word::Start(_) if is_at_work => OrderAnswer::Busy,
+            Word::Start(_) if state.phase == UpdatePhase::Looking => OrderAnswer::Busy,
+            Word::Leave(_) if !under_way => OrderAnswer::Taken,
             Word::Look if recent => OrderAnswer::TooSoon,
             Word::Look => OrderAnswer::Taken,
             Word::Start(c) | Word::Leave(c) if !is_offer(c) => OrderAnswer::OfferGone,
@@ -301,15 +343,28 @@ impl Desk {
             if answer != OrderAnswer::Taken {
                 return;
             }
-            let phase = match order.word {
-                Word::Look => UpdatePhase::Looking,
-                Word::Start(_) => UpdatePhase::Fetching,
-                Word::Leave(_) => UpdatePhase::Idle,
-            };
-            if !matches!(order.word, Word::Look) && !keeps_ends {
-                state.ended = None;
+            match order.word {
+                Word::Look => (state.phase, state.since) = (UpdatePhase::Looking, now),
+                Word::Start(_) => {
+                    let order = Some(order.number);
+                    state.run = Some(Began {
+                        at: now.clone(),
+                        order,
+                    });
+                    (state.phase, state.since) = (UpdatePhase::Fetching, now);
+                }
+                Word::Leave(_) => {
+                    if let Some(run) = state.run.take() {
+                        let order = Some(order.number);
+                        state.left = Some(Left {
+                            run,
+                            at: now.clone(),
+                            order,
+                        });
+                        (state.phase, state.since) = (UpdatePhase::Idle, now);
+                    }
+                }
             }
-            (state.phase, state.since) = (phase, now);
         });
         if let (Word::Start(c), OrderAnswer::Taken) = (&order.word, answer) {
             self.has().begun.push(c.clone());
@@ -434,6 +489,12 @@ pub fn written(state: &State) -> String {
     let mut line = |key: &str, value: &str| {
         text += &format!("{key}={value}\n");
     };
+    let began = |line: &mut dyn FnMut(&str, &str), name: &str, run: &Began| {
+        line(&format!("{name}_at"), &run.at.0);
+        if let Some(order) = run.order {
+            line(&format!("{name}_order"), &order.to_string());
+        }
+    };
     line("phase", &word(&state.phase));
     line("since", &state.since.0);
     line("order", &state.order.to_string());
@@ -456,6 +517,9 @@ pub fn written(state: &State) -> String {
     if let Some(made) = &state.running.made {
         line("running_made", &made.0);
     }
+    if let Some(run) = &state.run {
+        began(&mut line, "run", run);
+    }
     if let Some((at, failed)) = &state.looked {
         line("looked", &at.0);
         if *failed {
@@ -470,13 +534,7 @@ pub fn written(state: &State) -> String {
         }
         line("more_changes", &offer.more.to_string());
         if let Some(why) = &offer.needs_computer {
-            let why = match why {
-                NeedsComputer::FailedThreeTimes => "failures".into(),
-                NeedsComputer::NeedsAnswer => "question".into(),
-                NeedsComputer::HistoryChanged => "history".into(),
-                other => word(other),
-            };
-            line("needs_computer", &why);
+            line("needs_computer", &word(why));
         }
         if offer.failures > 0 {
             line("failures", &offer.failures.to_string());
@@ -489,6 +547,14 @@ pub fn written(state: &State) -> String {
             line("last_problem", &word(problem));
         }
         line("last_at", &ended.at.0);
+        began(&mut line, "last_run", &ended.run);
+    }
+    if let Some(left) = &state.left {
+        line("left_at", &left.at.0);
+        began(&mut line, "left_run", &left.run);
+        if let Some(order) = left.order {
+            line("left_order", &order.to_string());
+        }
     }
     text
 }

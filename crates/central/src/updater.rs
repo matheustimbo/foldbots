@@ -51,6 +51,9 @@ pub struct State {
     pub phase: UpdatePhase,
     /// When this phase began.
     pub since: Timestamp,
+    /// The update under way. Without one there is none, whatever the phase: `Changing` is then the updater
+    /// that puts things right, or an older version that somebody brings back at the computer.
+    pub run: Option<Began>,
     /// The number of the last order that got an answer. 0 before the first.
     pub order: u64,
     pub answer: Option<OrderAnswer>,
@@ -59,9 +62,28 @@ pub struct State {
     pub looked: Option<(Timestamp, bool)>,
     /// The newer version there is. One is always there while an update is under way.
     pub offer: Option<Offer>,
-    /// How the last update ended that was not left. It can stay while another is under way, and after one that
+    /// How the last update ended that was not left. It stays while another is under way, and after one that
     /// was left, so one that was told before is no news.
     pub ended: Option<Ended>,
+    /// The last update, when it was left.
+    pub left: Option<Left>,
+}
+
+/// How an update began. It tells one update from another: a device's by its order, and one of the computer
+/// by the time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Began {
+    pub at: Timestamp,
+    /// The number of the order that began it. `None` when that was typed at the computer.
+    pub order: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub run: Began,
+    pub at: Timestamp,
+    /// The number of the order that left it. `None` when it was left at the computer.
+    pub order: Option<u64>,
 }
 
 /// The version that runs.
@@ -93,6 +115,7 @@ pub struct Ended {
     /// There when it failed, and only then.
     pub problem: Option<UpdateProblem>,
     pub at: Timestamp,
+    pub run: Began,
 }
 
 /// What became of an order.

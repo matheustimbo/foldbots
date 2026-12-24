@@ -2,8 +2,10 @@
 //! `docs/update-files.md` is the whole interface, and this module is the service's side of it.
 
 use crate::private;
+use crate::updater::ORDER_MAX;
 use crate::updater::{
-    Commit, Ended, Heard, Mark, Offer, Order, OrderAnswer, Running, State, Updater, Word,
+    Began, Commit, Ended, Heard, Left, Mark, Offer, Order, OrderAnswer, Running, State, Updater,
+    Word,
 };
 use client_contract::bounds::UPDATE_CHANGES_MAX;
 use client_contract::{NeedsComputer, Text, Timestamp, UpdatePhase, UpdateProblem, UpdateResult};
@@ -163,6 +165,15 @@ impl Lines<'_> {
     fn must<T>(&self, key: &str, read: impl Fn(&str) -> Option<T>) -> Option<T> {
         self.may(key, read)?
     }
+
+    /// How an update began, by its two lines, or `None` when they are not there.
+    fn began(&self, at: &str, order: &str) -> Option<Option<Began>> {
+        let (at, order) = (self.may(at, time)?, self.may(order, order_number)?);
+        match at {
+            Some(at) => Some(Some(Began { at, order })),
+            None => order.is_none().then_some(None),
+        }
+    }
 }
 
 /// `None` when a line is missing that must be there, or holds a value of another shape.
@@ -182,16 +193,14 @@ fn state(said: &Lines<'_>) -> Option<State> {
             failures: said.may("failures", |v| number(v, 999))?.unwrap_or(0) as u32,
         }),
     };
-    let under_way = !matches!(phase, UpdatePhase::Idle | UpdatePhase::Looking);
-    if under_way && offer.is_none() {
+    let run = said.began("run_at", "run_order")?;
+    let is_at_rest = matches!(phase, UpdatePhase::Idle | UpdatePhase::Looking);
+    if run.is_some() && (is_at_rest || offer.is_none()) {
         return None;
     }
     let ended = match said.may("last_offer", commit)? {
         // An end that names no update is of a file that is not whole, and it does not say that nothing ended.
-        None if ["last_result", "last_problem", "last_at"]
-            .iter()
-            .any(|key| said.0.contains_key(key)) =>
-        {
+        None if said.0.keys().any(|key| key.starts_with("last_")) => {
             return None;
         }
         None => None,
@@ -207,13 +216,24 @@ fn state(said: &Lines<'_>) -> Option<State> {
                 },
                 result,
                 at: said.must("last_at", time)?,
+                run: said.began("last_run_at", "last_run_order")??,
             })
         }
+    };
+    let left = match said.may("left_at", time)? {
+        None if said.0.keys().any(|key| key.starts_with("left_")) => return None,
+        None => None,
+        Some(at) => Some(Left {
+            run: said.began("left_run_at", "left_run_order")??,
+            at,
+            order: said.may("left_order", order_number)?,
+        }),
     };
     Some(State {
         phase,
         since: said.must("since", time)?,
-        order: said.must("order", |v| number(v, crate::updater::ORDER_MAX))?,
+        run,
+        order: said.must("order", |v| number(v, ORDER_MAX))?,
         answer: said.may("answer", answer)?,
         running: Running {
             number: said.must("running", |v| number(v, 999))? as u16,
@@ -229,6 +249,7 @@ fn state(said: &Lines<'_>) -> Option<State> {
         },
         offer,
         ended,
+        left,
     })
 }
 
@@ -319,6 +340,11 @@ fn number(value: &str, most: u64) -> Option<u64> {
     number.filter(|_| plain && !zero)
 }
 
+/// The number of an order that was given.
+fn order_number(value: &str) -> Option<u64> {
+    number(value, ORDER_MAX).filter(|n| *n > 0)
+}
+
 fn time(value: &str) -> Option<Timestamp> {
     // The parser takes a space for the `T`, and parts of a second.
     let whole = value.len() == "2026-12-23T14:20:00Z".len()
@@ -346,6 +372,8 @@ answer=taken
 running=3
 running_commit=9d3b0c2a1f4e5d6c7b8a99887766554433221100
 running_made=2026-12-23T19:40:02Z
+run_at=2026-12-28T17:20:04Z
+run_order=17
 looked=2026-12-28T17:19:55Z
 offer=4f0c1e6b5a7d8c9b0a1f2e3d4c5b6a7980716253
 offer_made=2026-12-28T11:02:44Z
@@ -390,6 +418,10 @@ more_changes=0
         let building = State {
             phase: UpdatePhase::Building,
             since: at("2026-12-28T17:20:31Z"),
+            run: Some(Began {
+                at: at("2026-12-28T17:20:04Z"),
+                order: Some(17),
+            }),
             order: 17,
             answer: Some(OrderAnswer::Taken),
             running: Running {
@@ -410,6 +442,7 @@ more_changes=0
                 failures: 0,
             }),
             ended: None,
+            left: None,
         };
         assert_eq!(lab.files().hear(), Heard::Here(Box::new(building)));
     }
@@ -428,29 +461,37 @@ more_changes=0
         read(BUILDING.replacen(from, to, 1).as_bytes())
     }
 
+    /// The same without the update that is under way, and with these lines.
+    fn at_rest(phase: &str, more: &str) -> Result<State, Bad> {
+        let run = "run_at=2026-12-28T17:20:04Z\nrun_order=17\n";
+        let phase = format!("phase={phase}");
+        let rest = BUILDING.replace(run, "").replace("phase=building", &phase);
+        read((rest + more).as_bytes())
+    }
+
     #[test]
     fn only_words_of_the_contract_come_out_of_the_file() {
         fn word(value: &impl serde::Serialize) -> String {
             let value = serde_json::to_value(value).expect("json");
             value.as_str().expect("a word").to_owned()
         }
-        let phase = |word: &str| said("phase=building", &format!("phase={word}")).map(|s| s.phase);
+        let phase = |word: &str| at_rest(word, "").map(|s| s.phase);
         let result = |word: &str| {
             let end = format!(
-                "phase=idle\nlast_offer={TWO}\nlast_result={word}\nlast_at=2026-12-28T17:30:00Z"
+                "last_offer={TWO}\nlast_result={word}\nlast_at=2026-12-28T17:30:00Z\nlast_run_at=2026-12-28T17:20:00Z\n"
             );
             let end = if word == "failed" {
-                end + "\nlast_problem=noRoom"
+                end + "last_problem=noRoom\n"
             } else {
                 end
             };
-            said("phase=building", &end).map(|s| s.ended.expect("an end"))
+            at_rest("idle", &end).map(|s| s.ended.expect("an end"))
         };
         let problem = |word: &str| {
             let end = format!(
-                "phase=idle\nlast_offer={TWO}\nlast_result=failed\nlast_problem={word}\nlast_at=2026-12-28T17:30:00Z"
+                "last_offer={TWO}\nlast_result=failed\nlast_problem={word}\nlast_at=2026-12-28T17:30:00Z\nlast_run_at=2026-12-28T17:20:00Z\n"
             );
-            said("phase=building", &end).map(|s| s.ended.expect("an end").problem.expect("one"))
+            at_rest("idle", &end).map(|s| s.ended.expect("an end").problem.expect("one"))
         };
         let needs = |word: &str| {
             let with = format!("more_changes=0\nneeds_computer={word}\nfailures=3");
@@ -505,14 +546,68 @@ more_changes=0
 
     #[test]
     fn an_end_that_is_not_whole_is_garbled_and_not_an_end_of_nothing() {
-        let end = "last_result=updated\nlast_at=2026-12-28T17:30:00Z";
-        let with = |end: &str| said("phase=building", &format!("phase=idle\n{end}"));
+        let end =
+            "last_result=updated\nlast_at=2026-12-28T17:30:00Z\nlast_run_at=2026-12-28T17:20:00Z";
+        let with = |end: &str| at_rest("idle", &format!("{end}\n"));
         assert_eq!(with(end), Err(Bad::Garbled));
         assert_eq!(with("last_at=2026-12-28T17:30:00Z"), Err(Bad::Garbled));
         assert_eq!(with(&format!("last_offer={TWO}")), Err(Bad::Garbled));
         let failed = format!("last_offer={TWO}\n{}", end.replace("updated", "failed"));
         assert_eq!(with(&failed), Err(Bad::Garbled), "failed for no reason");
         assert!(with(&format!("last_offer={TWO}\n{end}")).is_ok());
+    }
+
+    /// An update is under way while the file says when it began, and at no other time.
+    #[test]
+    fn a_change_without_a_run_is_no_update_and_needs_no_offer() {
+        let run = "run_at=2026-12-28T17:20:04Z\nrun_order=17\n";
+        let at = BUILDING.find("offer=").expect("there");
+        let repair = BUILDING[..at]
+            .replace(run, "")
+            .replace("building", "changing");
+        let state = read(repair.as_bytes()).expect("read");
+        assert_eq!((state.phase, state.run), (UpdatePhase::Changing, None));
+        assert_eq!(
+            said("run_order=17\n", "").map(|s| s.run.expect("one").order),
+            Ok(None)
+        );
+        for (from, to) in [
+            ("run_order=17", "run_order=0"),
+            ("run_order=17", "run_order=1000000000000000000"),
+            ("run_at=2026-12-28T17:20:04Z\n", ""),
+            ("phase=building", "phase=idle"),
+            ("phase=building", "phase=looking"),
+        ] {
+            assert_eq!(said(from, to), Err(Bad::Garbled), "{from} {to}");
+        }
+        let bare = &BUILDING[..at];
+        assert_eq!(
+            read(bare.as_bytes()),
+            Err(Bad::Garbled),
+            "it brings nothing"
+        );
+    }
+
+    #[test]
+    fn who_began_and_who_left_an_update_is_read_whole_or_not_at_all() {
+        let lines = "left_at=2026-12-28T17:40:00Z\nleft_run_at=2026-12-28T17:30:00Z\nleft_run_order=18\nleft_order=19\n";
+        let with = |lines: &str| said("more_changes=0\n", &format!("more_changes=0\n{lines}"));
+        let left = with(lines).expect("read").left.expect("one");
+        assert_eq!((left.run.order, left.order), (Some(18), Some(19)));
+        assert_eq!(
+            (left.run.at, left.at),
+            (at("2026-12-28T17:30:00Z"), at("2026-12-28T17:40:00Z"))
+        );
+        let typed = lines.replace("left_run_order=18\nleft_order=19\n", "");
+        let left = with(&typed).expect("read").left.expect("one");
+        assert_eq!((left.run.order, left.order), (None, None));
+        for gone in [
+            "left_at=2026-12-28T17:40:00Z\n",
+            "left_run_at=2026-12-28T17:30:00Z\n",
+        ] {
+            assert_eq!(with(&lines.replace(gone, "")), Err(Bad::Garbled), "{gone}");
+        }
+        assert_eq!(with(&lines.replace("=19", "=0")), Err(Bad::Garbled));
     }
 
     #[test]

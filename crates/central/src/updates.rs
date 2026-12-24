@@ -10,7 +10,9 @@ use crate::commands::{accepted, rejected};
 use crate::limits::{Limits, Timing};
 use crate::roll::Authorised;
 use crate::space::{Tx, broken, fits, is_one_line, json, new_id, parse};
-use crate::updater::{Commit, Ended, Heard, Mark, Order, OrderAnswer, Running, State, Word};
+use crate::updater::{
+    Began, Commit, Ended, Heard, Left, Mark, Order, OrderAnswer, Running, State, Word,
+};
 use client_contract::bounds::{UPDATE_CHANGE_MAX, UPDATE_CHANGES_MAX, UPDATE_NOTICES_MAX};
 use client_contract::*;
 use rusqlite::{OptionalExtension, Row, params};
@@ -94,7 +96,18 @@ struct Run {
     /// The number of the order that asked for it, and whether the updater took that.
     asked: Option<u64>,
     taken: bool,
+    /// When it began, by the updater, once it said so.
+    began: Option<Timestamp>,
     leave: Option<Leave>,
+}
+
+impl Run {
+    /// Whether the updater speaks of this one: by the order that began it, which is never given twice, or, when
+    /// it was typed at the computer, by the time.
+    fn is(&self, began: &Began) -> bool {
+        began.order == self.asked
+            && (began.order.is_some() || self.began.as_ref() == Some(&began.at))
+    }
 }
 
 /// An order to leave the update, with the device that asked for it.
@@ -107,6 +120,7 @@ struct Leave {
 struct Kept {
     running: Option<String>,
     taken_down: Option<String>,
+    left_down: Option<String>,
     last: Option<EndedUpdate>,
     left: Option<LeftUpdate>,
 }
@@ -141,6 +155,7 @@ fn open(tx: &Tx<'_>) -> Sql<Option<Run>> {
                 since: Timestamp(r.get("since")?),
                 asked: number(r, "asked")?.map(i64::unsigned_abs),
                 taken: r.get("taken")?,
+                began: r.get::<_, Option<String>>("began")?.map(Timestamp),
                 leave: leave.zip(by).map(|(number, by)| Leave {
                     number: number.unsigned_abs(),
                     by,
@@ -155,8 +170,8 @@ fn begin(tx: &Tx<'_>, begun: &Run) -> Sql<()> {
     tx.sql
         .execute(
             "INSERT INTO update_run
-               (id, run_id, client_id, device_name, at, offer_commit, offer, phase, since, asked)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+               (id, run_id, client_id, device_name, at, offer_commit, offer, phase, since, asked, taken, began)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 begun.run.run_id.0,
                 by.map(|by| &by.client_id.0),
@@ -167,6 +182,8 @@ fn begin(tx: &Tx<'_>, begun: &Run) -> Sql<()> {
                 json(&begun.phase)?,
                 begun.since.0,
                 begun.asked.map(crate::space::signed),
+                begun.taken,
+                begun.began.as_ref().map(|began| &began.0),
             ],
         )
         .map(drop)
@@ -197,6 +214,7 @@ fn kept(tx: &Tx<'_>) -> Sql<Kept> {
         Ok(Kept {
             running: r.get("running")?,
             taken_down: r.get("taken_down")?,
+            left_down: r.get("left_down")?,
             last: whole(r.get("last")?)?,
             left: r
                 .get::<_, Option<String>>("gone")?
@@ -570,22 +588,16 @@ fn end_look(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<()> {
 }
 
 fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
-    let under_way = !matches!(state.phase, UpdatePhase::Idle | UpdatePhase::Looking);
     let Some(open) = open(tx)? else {
-        if under_way {
-            begin_at_the_computer(tx, state)?;
-        } else if let Some(ended) = news(tx, state)? {
-            // Nobody saw it begin.
-            let run = UpdateRun {
-                run_id: UpdateRunId(new_id("update")),
-                by: None,
-                at: ended.at.clone(),
-            };
-            let at = ended.at.clone();
-            end(tx, run, ended, at)?;
-        }
-        return Ok(false);
+        return match &state.run {
+            Some(run) => begin_unasked(tx, state, run).map(|()| false),
+            None => unseen(tx, state),
+        };
     };
+    // Without a run in the state none is under way, whatever its phase.
+    let under_way = state.run.as_ref().is_some_and(|run| open.is(run));
+    let ended = state.ended.as_ref().filter(|ended| open.is(&ended.run));
+    let was_left = state.left.as_ref().is_some_and(|left| open.is(&left.run));
     let answer = |number| state.answer.filter(|_| state.order == number);
     let waits = !open.taken && open.phase != UpdatePhase::Leaving;
     if let Some(asked) = open.asked.filter(|_| waits) {
@@ -608,7 +620,7 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
         match answer(leave.number) {
             _ if open.phase == UpdatePhase::Leaving => {}
             // It ended before the updater read this.
-            _ if !under_way && news(tx, state)?.is_some_and(|e| e.offer == open.commit) => {}
+            _ if !under_way && ended.is_some() => {}
             // Another order came after it, from a copy of the store that is newer than this one.
             None if !under_way => {}
             Some(OrderAnswer::Taken) => {
@@ -631,19 +643,15 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
         }
     }
     if under_way {
-        if state
-            .offer
-            .as_ref()
-            .is_some_and(|o| o.commit != open.commit)
-        {
-            // Another one is under way. This one ended, and nobody can say how any more.
-            forget_run(tx)?;
-            return Ok(true);
-        }
         // What was left never goes on, whatever comes in between.
         if open.phase != UpdatePhase::Leaving && state.phase != open.phase {
             set_phase(tx, &state.phase, &after(&state.since, &open.since)?)?;
         }
+        return Ok(false);
+    }
+    // The updater still puts things right, and says how this one ended once it did.
+    let at_rest = matches!(state.phase, UpdatePhase::Idle | UpdatePhase::Looking);
+    if !at_rest && state.run.is_none() && ended.is_none() && !was_left {
         return Ok(false);
     }
     end_open(tx, open, state)?;
@@ -651,25 +659,52 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
     Ok(true)
 }
 
+/// Takes down an update that came and went while nobody heard the updater. Says whether there may be more.
+fn unseen(tx: &Tx<'_>, state: &State) -> Sql<bool> {
+    let run = |began: &Began, end: &Timestamp| UpdateRun {
+        run_id: UpdateRunId(new_id("update")),
+        by: None,
+        at: began.at.clone().min(end.clone()),
+    };
+    if let Some(ended) = news(tx, state)? {
+        let at = ended.at.clone();
+        end(tx, run(&ended.run, &at), ended, at)?;
+        return Ok(true);
+    }
+    let known = kept(tx)?.left_down;
+    if let Some(left) = &state.left
+        && known != Some(mark_of(&left.run))
+    {
+        let told = LeftUpdate {
+            run: run(&left.run, &left.at),
+            by: None,
+            at: left.at.clone(),
+        };
+        keep_left(tx, &told, Some(left))?;
+    }
+    Ok(false)
+}
+
 /// The end that the updater tells, when it was not taken down yet.
 fn news(tx: &Tx<'_>, state: &State) -> Sql<Option<Ended>> {
     let Some(ended) = &state.ended else {
         return Ok(None);
     };
-    let known = kept(tx)?.taken_down == Some(mark_of(ended)?);
+    let known = kept(tx)?.taken_down == Some(mark_of(&ended.run));
     Ok((!known).then(|| ended.clone()))
 }
 
-fn mark_of(ended: &Ended) -> Sql<String> {
-    Ok(format!(
-        "{} {} {}",
-        ended.offer.0,
-        json(&ended.result)?,
-        ended.at.0
-    ))
+/// What tells one update from every other. Each ends once.
+fn mark_of(run: &Began) -> String {
+    let order = run
+        .order
+        .map_or_else(String::new, |order| order.to_string());
+    format!("{order} {}", run.at.0)
 }
 
-fn begin_at_the_computer(tx: &Tx<'_>, state: &State) -> Sql<()> {
+/// Takes down an update that this store did not ask for: it was typed at the computer, or its order is of a
+/// newer copy of the store than this one.
+fn begin_unasked(tx: &Tx<'_>, state: &State, run: &Began) -> Sql<()> {
     let Some((commit, offer)) = offer(tx, state)? else {
         return Ok(());
     };
@@ -678,14 +713,15 @@ fn begin_at_the_computer(tx: &Tx<'_>, state: &State) -> Sql<()> {
         run: UpdateRun {
             run_id: UpdateRunId(new_id("update")),
             by: None,
-            at: since.clone(),
+            at: run.at.clone().min(since.clone()),
         },
         commit,
         offer,
         phase: state.phase.clone(),
         since,
-        asked: None,
-        taken: false,
+        asked: run.order,
+        taken: true,
+        began: Some(run.at.clone()),
         leave: None,
     };
     begin(tx, &begun)
@@ -754,7 +790,7 @@ fn came_to_nothing(tx: &Tx<'_>, open: Run, problem: UpdateProblem) -> Sql<()> {
 fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
     forget_run(tx)?;
     let was_left = open.phase == UpdatePhase::Leaving;
-    if let Some(ended) = news(tx, state)?.filter(|e| e.offer == open.commit && !was_left) {
+    if let Some(ended) = state.ended.clone().filter(|e| open.is(&e.run) && !was_left) {
         let at = after(&ended.at, &open.since)?;
         return end(tx, open.run, ended, at);
     }
@@ -765,46 +801,61 @@ fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
             result: UpdateResult::Updated,
             problem: None,
             at: after(&state.since, &open.since)?,
+            run: Began {
+                at: open.began.unwrap_or_else(|| open.run.at.clone()),
+                order: open.asked,
+            },
         };
         let at = ended.at.clone();
         return end(tx, open.run, ended, at);
     }
-    // An updater that knows less than it did, or that took this order and says that it did not, lost what it
-    // had to say. Nobody left this one.
-    let is_lost = |asked: u64| {
-        let refused = state.answer.is_some_and(|a| a != OrderAnswer::Taken);
-        state.order < asked || (state.order == asked && refused)
-    };
-    if !was_left && open.taken && open.asked.is_some_and(is_lost) {
-        return came_to_nothing(tx, open, UpdateProblem::Interrupted);
-    }
-    // One that was left leaves its offer behind. Where that is gone too, an older copy of the store came
-    // back, or the computer was set up again, and nobody left anything.
-    if !was_left && !same(state.offer.as_ref().map(|o| &o.commit)) {
+    let left = state.left.as_ref().filter(|left| open.is(&left.run));
+    if left.is_none() && !was_left {
+        // An updater that knows less than it did, or that took this order and says that it did not, lost what
+        // it had to say.
+        let is_lost = |asked: u64| {
+            let refused = state.answer.is_some_and(|a| a != OrderAnswer::Taken);
+            state.order < asked || (state.order == asked && refused)
+        };
+        if open.taken && open.asked.is_some_and(is_lost) {
+            return came_to_nothing(tx, open, UpdateProblem::Interrupted);
+        }
+        // An older copy of the store came back, or the computer was set up again. Nobody can say how this one
+        // ended, and nobody left it.
         return Ok(());
     }
-    let left = LeftUpdate {
+    // The updater says which order left it. Without one, that was at the computer, whoever asked as well.
+    let by = |leave: &Leave| left.is_none_or(|left| left.order == Some(leave.number));
+    let told = LeftUpdate {
+        by: open.leave.filter(by).map(|leave| leave.by),
+        at: after(left.map_or(&state.since, |left| &left.at), &open.since)?,
         run: open.run,
-        by: open.leave.map(|leave| leave.by),
-        at: after(&state.since, &open.since)?,
     };
     if let Some(ended) = &state.ended {
-        take_down(tx, ended)?;
+        take_down(tx, &ended.run)?;
     }
+    keep_left(tx, &told, left)
+}
+
+fn take_down(tx: &Tx<'_>, run: &Began) -> Sql<()> {
     tx.sql
-        .execute("UPDATE updates SET gone = ?1", [json(&left)?])
+        .execute("UPDATE updates SET taken_down = ?1", [mark_of(run)])
         .map(drop)
 }
 
-fn take_down(tx: &Tx<'_>, ended: &Ended) -> Sql<()> {
+/// Tells that an update was left, which `said` is the updater's word for, if it has one.
+fn keep_left(tx: &Tx<'_>, told: &LeftUpdate, said: Option<&Left>) -> Sql<()> {
     tx.sql
-        .execute("UPDATE updates SET taken_down = ?1", [mark_of(ended)?])
+        .execute(
+            "UPDATE updates SET gone = ?1, left_down = ?2",
+            params![json(told)?, said.map(|left| mark_of(&left.run))],
+        )
         .map(drop)
 }
 
 /// Takes down how an update ended, and tells that it was at `at`.
 fn end(tx: &Tx<'_>, run: UpdateRun, ended: Ended, at: Timestamp) -> Sql<()> {
-    take_down(tx, &ended)?;
+    take_down(tx, &ended.run)?;
     match ended.result {
         UpdateResult::Updated => drop(tx.sql.execute("DELETE FROM update_failures", [])?),
         UpdateResult::Failed | UpdateResult::WentBack => {
@@ -995,6 +1046,7 @@ pub(crate) fn start(
         since: at,
         asked: Some(next_number(tx)?),
         taken: false,
+        began: None,
         leave: None,
     };
     begin(tx, &begun)?;

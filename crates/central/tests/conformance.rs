@@ -632,7 +632,8 @@ impl Run {
             }
             ("update_fails_and_nothing_changed", "receive 1406") => {
                 self.clock("14:23");
-                self.desk().idles();
+                let leave = self.desk().orders().last().expect("given").number;
+                self.desk().leaves(Some(leave));
                 self.desk().is_quick(true);
             }
             ("update_fails_and_nothing_changed", "send start-3") => self.clock("14:24"),

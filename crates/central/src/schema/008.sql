@@ -9,6 +9,8 @@ CREATE TABLE updates (
   running TEXT,
   -- The last end the updater told that was taken down here.
   taken_down TEXT,
+  -- The last one the updater told as left that was taken down here.
+  left_down TEXT,
   -- The contract's `last` and `left`.
   last TEXT,
   gone TEXT
@@ -32,6 +34,8 @@ CREATE TABLE update_run (
   since TEXT NOT NULL,
   -- The number of the order that asked for it. Null when it was begun at the computer.
   asked INTEGER,
+  -- When it began, by the updater. Null until it says so.
+  began TEXT,
   -- The updater took that order.
   taken INTEGER NOT NULL DEFAULT 0,
   -- The order to leave it, and the device that asked for that.

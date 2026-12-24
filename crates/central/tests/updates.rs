@@ -528,6 +528,7 @@ async fn an_older_store_that_comes_back_says_what_was_true_then() {
     desk.says(|state| {
         (state.running, state.offer, state.ended) = (running("23"), None, None);
         (state.phase, state.since) = (UpdatePhase::Idle, now);
+        (state.run, state.left, state.looked) = (None, None, None);
     });
     world.start().await;
     for name in ["web", "phone", "third"] {
@@ -592,32 +593,29 @@ async fn a_leave_names_one_run_and_never_touches_the_next() {
     assert_eq!(begun.iter().filter(|(_, word)| *word == "leave").count(), 1);
 }
 
-/// What the updater says of the one before stays in its file, or goes: either way it is told once.
+/// What the updater says of the one before stays in its file, and it is told once.
 #[tokio::test]
 async fn an_end_that_stays_in_the_state_is_no_end_of_the_next_update() {
-    for keeps in [true, false] {
-        let (mut world, desk) = world().await;
-        desk.keeps_ends(keeps);
-        let mut web = world.client("web").await;
-        let first = starts(&mut web).await;
-        desk.fails(UpdateProblem::NetworkLost);
-        phase(&mut web, UpdatePhase::Idle).await;
-        let second = starts_and_leaves(&mut web).await;
-        world.stop().await;
-        world.start().await;
-        let mut web = world.client("web").await;
-        let update = web.update().await;
-        assert_eq!(update.last.expect("an end").run.run_id, first);
-        assert_eq!(update.left.expect("one").run.run_id, second);
-        let third = starts(&mut web).await;
-        let update = web.held.update.clone().expect("told");
-        assert_eq!(update.last.expect("an end").run.run_id, first);
-        world.pass(MINUTE);
-        desk.fails(UpdateProblem::NetworkLost);
-        let update = phase(&mut web, UpdatePhase::Idle).await;
-        assert_eq!(update.last.expect("an end").run.run_id, third);
-        assert_eq!(update.left, None);
-    }
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let first = starts(&mut web).await;
+    desk.fails(UpdateProblem::NetworkLost);
+    phase(&mut web, UpdatePhase::Idle).await;
+    let second = starts_and_leaves(&mut web).await;
+    world.stop().await;
+    world.start().await;
+    let mut web = world.client("web").await;
+    let update = web.update().await;
+    assert_eq!(update.last.expect("an end").run.run_id, first);
+    assert_eq!(update.left.expect("one").run.run_id, second);
+    let third = starts(&mut web).await;
+    let update = web.held.update.clone().expect("told");
+    assert_eq!(update.last.expect("an end").run.run_id, first);
+    world.pass(MINUTE);
+    desk.fails(UpdateProblem::NetworkLost);
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(update.last.expect("an end").run.run_id, third);
+    assert_eq!(update.left, None);
 }
 
 /// Only the updater knows whether the change began.
@@ -654,7 +652,7 @@ async fn a_leave_is_answered_by_what_the_updater_says() {
     desk.goes(UpdatePhase::Changing);
     desk.until_heard(3).await;
     assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
-    desk.idles();
+    desk.leaves(Some(2));
     let after = phase(&mut web, UpdatePhase::Idle).await;
     let left = after.left.expect("one");
     assert_eq!(left.by.expect("a device").device_name.as_str(), "web");
@@ -848,6 +846,130 @@ async fn an_update_begun_at_the_computer_has_no_device_and_no_notice() {
         (None, Some(UpdateProblem::NoRoom))
     );
     assert_eq!(desk.orders(), []);
+}
+
+/// A part of FoldBots was gone, and the updater starts the version that runs again. It says `changing`
+/// meanwhile, as in a `back`, and no update is under way.
+#[tokio::test]
+async fn a_change_with_no_update_is_none() {
+    for known in [true, false] {
+        let (mut world, desk) = world().await;
+        let mut web = world.client("web").await;
+        let first = starts(&mut web).await;
+        desk.fails(UpdateProblem::NetworkLost);
+        let before = phase(&mut web, UpdatePhase::Idle).await;
+        if !known {
+            desk.says(|state| state.offer = None);
+        }
+        world.pass(MINUTE);
+        desk.repairs();
+        // The services are away meanwhile, and one of them may be there before it is over.
+        world.stop().await;
+        world.start().await;
+        let mut web = world.client("web").await;
+        let state = web.state().await;
+        assert!(state.abilities.expect("there").contains(&Ability::Updates));
+        let update = state.update.expect("known");
+        assert_eq!((&update.phase, &update.run), (&UpdatePhase::Idle, &None));
+        world.pass(MINUTE);
+        desk.idles();
+        let after = web.update().await;
+        assert_eq!((&after.phase, &after.run), (&UpdatePhase::Idle, &None));
+        assert_eq!((&after.last, &after.left), (&before.last, &None), "{known}");
+        assert_eq!(after.last.expect("an end").run.run_id, first);
+        assert_eq!(after.notices, before.notices);
+        let failures = after.offer.map(|offer| offer.needs_computer);
+        assert_eq!(failures, known.then_some(None));
+    }
+}
+
+/// The updater puts things right after it was killed in the middle, and says only then how it ended.
+#[tokio::test]
+async fn an_update_waits_for_its_end_while_the_updater_puts_things_right() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    let mut began = None;
+    desk.says(|state| began = state.run.take());
+    desk.until_heard(3).await;
+    assert_eq!(web.update().await.run.expect("open").run_id, run);
+    desk.says(|state| state.run = began);
+    desk.goes_back();
+    let last = phase(&mut web, UpdatePhase::Idle).await.last.expect("one");
+    assert_eq!(
+        (last.run.run_id, last.result),
+        (run, UpdateResult::WentBack)
+    );
+}
+
+/// `run_order` says whose an update is, so one of the same offer that was typed is not a device's.
+#[tokio::test]
+async fn an_update_is_told_from_another_by_its_order() {
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let first = starts(&mut web).await;
+    world.stop().await;
+    // It failed, and somebody typed `update` for the same offer before the service was back.
+    world.pass(MINUTE);
+    desk.fails(UpdateProblem::NetworkLost);
+    world.pass(MINUTE);
+    let typed = desk.now();
+    desk.goes(UpdatePhase::Fetching);
+    world.pass(MINUTE);
+    desk.goes(UpdatePhase::Building);
+    world.start().await;
+    let mut web = world.client("web").await;
+    let update = web.update().await;
+    let run = update.run.expect("a run");
+    assert_eq!((&run.by, &run.at), (&None, &typed));
+    assert_ne!(run.run_id, first);
+    let last = update.last.expect("an end");
+    assert_eq!((&last.run.run_id, last.run.by.is_some()), (&first, true));
+    // The end of the first is still in the file when the second is left, and is not told again.
+    desk.idles();
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(update.last, Some(last));
+    let left = update.left.expect("one");
+    assert_eq!((left.run.run_id, left.by), (run.run_id, None));
+}
+
+/// One that somebody began and left at the computer while the service was away is told as well, once.
+#[tokio::test]
+async fn an_update_that_was_left_while_nobody_heard_is_told_once() {
+    let (mut world, desk) = world().await;
+    world.stop().await;
+    let began = desk.now();
+    desk.goes(UpdatePhase::Fetching);
+    world.pass(MINUTE);
+    desk.idles();
+    world.start().await;
+    let mut web = world.client("web").await;
+    let left = web.update().await.left.expect("one");
+    assert_eq!((&left.by, &left.run.by), (&None, &None));
+    assert_eq!((&left.run.at, &left.at), (&began, &desk.now()));
+    world.stop().await;
+    world.start().await;
+    let again = world.client("web").await.update().await.left;
+    assert_eq!(again, Some(left));
+}
+
+/// A device asked to leave it, and somebody at the computer did so first.
+#[tokio::test]
+async fn an_update_that_was_left_at_the_computer_first_names_no_device() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    desk.is_quick(false);
+    let asked = envelope(leave(&run));
+    web.send(&asked).await;
+    desk.until_ordered(2).await;
+    desk.idles();
+    desk.reads();
+    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
+    let left = web.update().await.left.expect("one");
+    assert_eq!((left.run.run_id, left.by), (run, None));
 }
 
 // ---------- the look ----------
@@ -1072,7 +1194,7 @@ async fn an_updater_that_forgot_its_orders_is_not_given_the_same_one_again() {
     // The updater may also take the order in the file for one it was too busy for.
     desk.says(|state| (state.order, state.answer) = (1, Some(OrderAnswer::Busy)));
     // And that it does nothing now does not say that somebody left it.
-    desk.idles();
+    desk.forgets();
     let mut web = world.client("web").await;
     let update = web.update().await;
     assert_eq!((&update.phase, &update.left), (&UpdatePhase::Idle, &None));
@@ -1389,7 +1511,8 @@ async fn no_path_address_or_line_of_a_log_of_the_state_is_in_any_frame() {
     println!("{planted} plants in the state");
     assert!(planted > 100, "{planted}");
     // A word that is no word of the contract is not passed on either.
-    let word = idle.replace("phase=idle", "phase=verifying");
+    let word = "phase=verifying\nrun_at=2026-12-28T17:20:04Z";
+    let word = idle.replace("phase=idle", word);
     lay(folder.path(), "state", word.as_bytes());
     let update = web.update().await;
     let told = serde_json::to_value(&update.phase).expect("json");
