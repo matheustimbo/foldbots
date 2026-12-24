@@ -1,0 +1,170 @@
+{
+ "measured": "2026-12-24",
+ "host": "Apple M1 Max, load 5.1",
+ "mode": "profile",
+ "platform": "web wasm",
+ "refreshRate": 60,
+ "pixelRatio": 1,
+ "cases": [
+  {
+   "name": "no Foldie",
+   "seconds": 5.0027,
+   "frames": 301,
+   "timed": 301,
+   "dropped": 2,
+   "late": 0,
+   "build": [
+    0.899,
+    1.5,
+    2
+   ],
+   "raster": [
+    0.4,
+    0.799,
+    2.201
+   ]
+  },
+  {
+   "name": "1 thinking",
+   "seconds": 5.001,
+   "frames": 299,
+   "timed": 299,
+   "dropped": 1,
+   "late": 0,
+   "build": [
+    0.5,
+    1.701,
+    3.7
+   ],
+   "raster": [
+    0.5,
+    1.5,
+    3.701
+   ]
+  },
+  {
+   "name": "12 thinking",
+   "seconds": 5.000101,
+   "frames": 300,
+   "timed": 300,
+   "dropped": 2,
+   "late": 0,
+   "build": [
+    0.801,
+    2.201,
+    4.1
+   ],
+   "raster": [
+    1,
+    1.901,
+    3.7
+   ]
+  },
+  {
+   "name": "50 thinking",
+   "seconds": 5.007701,
+   "frames": 301,
+   "timed": 301,
+   "dropped": 1,
+   "late": 0,
+   "build": [
+    1.601,
+    3.299,
+    4.399
+   ],
+   "raster": [
+    2.2,
+    3.099,
+    4.301
+   ]
+  },
+  {
+   "name": "12 mixed",
+   "seconds": 5.001299,
+   "frames": 300,
+   "timed": 300,
+   "late": 0,
+   "build": [
+    1.101,
+    2,
+    3
+   ],
+   "raster": [
+    1.3,
+    2.099,
+    3
+   ]
+  },
+  {
+   "name": "50 mixed",
+   "seconds": 5.005601,
+   "frames": 301,
+   "timed": 301,
+   "late": 0,
+   "build": [
+    1.101,
+    2.599,
+    6.5
+   ],
+   "raster": [
+    2.401,
+    3.5,
+    9.5
+   ]
+  },
+  {
+   "name": "50 reacting",
+   "seconds": 5.003201,
+   "frames": 300,
+   "timed": 300,
+   "late": 0,
+   "build": [
+    1.599,
+    3.299,
+    4.801
+   ],
+   "raster": [
+    2,
+    3,
+    4.6
+   ]
+  },
+  {
+   "name": "12 idle",
+   "seconds": 5.0016,
+   "frames": 262,
+   "timed": 262,
+   "late": 0,
+   "build": [
+    0.399,
+    1.399,
+    2
+   ],
+   "raster": [
+    0.601,
+    2.101,
+    2.601
+   ]
+  },
+  {
+   "name": "50 still",
+   "seconds": 5.010599,
+   "frames": 0,
+   "timed": 0,
+   "late": 0,
+   "build": [
+    0,
+    0,
+    0
+   ],
+   "raster": [
+    0,
+    0,
+    0
+   ]
+  }
+ ],
+ "browser": "159.0.8154.113",
+ "gpu": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Max, Unspecified Version)",
+ "slower": 1
+}

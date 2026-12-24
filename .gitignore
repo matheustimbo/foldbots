@@ -6,6 +6,13 @@ pubspec.lock
 node_modules/
 /packages/foldies/dist-gallery/
 /packages/foldies_flutter/build/
+/packages/foldies_flutter/example/*
+!/packages/foldies_flutter/example/lib/
+!/packages/foldies_flutter/example/pubspec.yaml
+!/packages/foldies_flutter/example/analysis_options.yaml
+!/packages/foldies_flutter/example/web/
+/packages/foldies_flutter/example/web/*
+!/packages/foldies_flutter/example/web/index.html
 apps/web/dist/
 apps/web/dist-mock/
 *.tsbuildinfo
