@@ -187,6 +187,7 @@ setup_writes_a_private_folder_and_never_the_login() {
       }],
       app: {
         home: `${test}/app`, never: JSON.parse(require("fs").readFileSync(`${one}/node.json`)).app?.never,
+        not_searched: [],
         models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" },
         bot: {
           provider: "claude-code", model_credential: "claude-login-in-jail", claude_config_dir: `${home}/.claude`,
@@ -217,6 +218,11 @@ setup_writes_a_private_folder_and_never_the_login() {
 forbids() {
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e 'const [file, folder] = process.argv.slice(1); process.exit(JSON.parse(require("fs").readFileSync(file)).app?.never.includes(folder) ? 0 : 1)' "$test/v/$1/node.json" "$2"
+}
+# Where version $1 does not search for links, as JSON.
+not_searched() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1])).app?.not_searched))' "$test/v/$1/node.json"
 }
 takes_bots() { grep -q '"app": {' "$test/v/$1/node.json"; }
 
@@ -253,6 +259,27 @@ setup_finds_the_programs_of_every_shell() {
   run setup
   is 0
   [ "$before" = "$(cat "$test/never")" ] || die "the list grew with nothing new to it"
+}
+
+# The folders of the owner's agents, one of them a link to another disk. A test from before gets them with its
+# next update, which the new version's own script makes.
+update_leaves_the_folders_of_the_agents_out_of_the_search() {
+  versions
+  run setup
+  is 0
+  [ "$(not_searched 1)" = "[]" ] || die "it names a folder that is not there"
+  # As a version from before this has it.
+  sed -i '/^    "not_searched": /d' "$test/v/1/node.json"
+  mkdir -p "$at/home/.t3/worktrees" "$at/disk"
+  ln -s "$at/disk" "$at/home/.t3/artifacts"
+  run start
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  [ "$(not_searched 2)" = "[\"$at/home/.t3/artifacts\",\"$at/home/.t3/worktrees\"]" ] || die "the update names $(not_searched 2)"
+  run stop
+  is 0
 }
 
 # bash looks for programs in such a folder too, although the `~` is written as it is.
@@ -1310,15 +1337,134 @@ an_engine_that_fails_is_heard() {
   hides "[31m"
 }
 
+# What T3 Code leaves of provider $1, as the real one writes it: installed or not, its version, its status and
+# its message, each as JSON.
+leaves() {
+  cat >"$at/orders/leaves-$1" <<END
+{
+  "displayName": "MADE-UP-name",
+  "installed": $2,
+  "version": $3,
+  "status": $4,
+  "auth": {
+    "status": "unknown",
+    "email": "MADE-UP-owner@example.invalid"
+  },
+  "checkedAt": "2026-12-24T10:00:00.000Z",
+  "message": $5,
+  "versionAdvisory": {
+    "status": "MADE-UP-advice",
+    "message": null
+  }
+}
+END
+}
+
+# The start that follows stops, says why, and keeps the same words. Nothing of an account is in either.
+stops_for_the_provider() {
+  run start
+  is 1
+  says "The bot did not start"
+  hides MADE-UP-
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  [ -e "$test/update/outside" ] || die "the updater would start it again"
+  [ "$(mode "$test/logs/found.log")" = 600 ] || die "others can read the reason"
+  grep -qF "$(grep -F "    claudeAgent: " <<<"$said")" "$test/logs/found.log" || die "the reason was not kept"
+  ! grep -qF MADE-UP- "$test/logs/found.log" || die "it kept what may name an account"
+}
+
 an_engine_that_finds_a_program_of_the_owner_is_stopped() {
   run setup
   is 0
   touch "$at/orders/finds-claudeAgent"
-  run start
-  is 1
+  stops_for_the_provider
   says "outside the bot's walls"
   says "does not prevent"
-  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  says "    claudeAgent: installed=true status=ready version=2.1.355 checkedAt=2026-12-24T10:00:00.000Z message=(none)"
+  says "    codex: installed=false status=error version=null"
+  hides "did not get an answer in time"
+}
+
+# T3 Code writes `installed` also for a program that it had no answer about.
+an_engine_that_had_no_answer_in_time_is_stopped_and_says_so() {
+  run setup
+  is 0
+  leaves claudeAgent true null '"error"' '"Claude Agent CLI is installed but failed to run. Timed out while running command."'
+  stops_for_the_provider
+  says "did not get an answer in time"
+  says "message=Claude Agent CLI is installed but failed to run. Timed out while running command."
+  hides "It found a Claude Code"
+  leaves codex true null '"error"' '"Timed out while checking Codex app-server provider status."'
+  stops_for_the_provider
+  says "message=Timed out while checking Codex app-server provider status."
+  # One that was found beside one that did not answer is found.
+  leaves codex true '"0.99.0"' '"ready"' '"MADE-UP-words"'
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not get an answer in time"
+}
+
+# A message can quote what a program wrote: only the sentences that are known are shown.
+an_engine_with_words_of_an_account_shows_none() {
+  run setup
+  is 0
+  leaves claudeAgent true '"2.1.355 MADE-UP-version"' '"MADE-UP-status"' \
+    '"Codex app-server provider probe failed: Codex App Server process exited with code 1: \"MADE-UP-person\" at /home/MADE-UP-owner."'
+  stops_for_the_provider
+  says "message=Codex app-server provider probe failed: Codex App Server process exited with code 1 (the rest is cut"
+  says "version=(cut) "
+  says "status=(cut) "
+}
+
+# The sentence of the real one for a Codex that is not there is T3 Code's own: nothing of it is cut. And one that
+# was found is found, whatever is said of the other.
+an_engine_that_found_one_says_so_whatever_it_says_of_the_other() {
+  # shellcheck disable=SC2016 # The backticks are its own.
+  local none='Could not start Codex CLI (`codex`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH.'
+  run setup
+  is 0
+  touch "$at/orders/finds-claudeAgent"
+  leaves codex false null '"error"' "\"$none\""
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  says "message=$none"
+  hides "the rest is cut"
+  echo MADE-UP-words >"$at/orders/leaves-codex"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not say clearly"
+}
+
+# Only a clear "not installed" lets the start go on.
+an_engine_that_does_not_say_clearly_is_stopped() {
+  local odd
+  run setup
+  is 0
+  for odd in 'MADE-UP-words' '{' '[]' $'{\n  "installed": "false"\n}' $'{\n  "status": "error"\n}' \
+    $'{\n  "auth": {\n    "installed": false\n  }\n}' $'{\n  "installed": false,\n  "installed": null\n}' \
+    $'{\n  "installed": false,'; do
+    printf '%s\n' "$odd" >"$at/orders/leaves-claudeAgent"
+    stops_for_the_provider
+    says "did not say clearly"
+  done
+  # Both at once is found.
+  printf '{\n  "installed": false,\n  "installed": true\n}\n' >"$at/orders/leaves-claudeAgent"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  leaves claudeAgent false null '"warning"' '"Claude provider status has not been checked in this session yet."'
+  stops_for_the_provider
+  says "did not say clearly"
+  rm "$at/orders/leaves-claudeAgent"
+  touch "$at/orders/locks-claudeAgent"
+  stops_for_the_provider
+  says "did not say clearly"
+  says "    claudeAgent: (its file cannot be read)"
+  rm "$at/orders/locks-claudeAgent"
+  run start
+  is 0
+  [ ! -e "$test/update/outside" ] || die "the updater would not start it again"
+  run stop
+  is 0
 }
 
 clean_asks_and_deletes_only_its_own() {

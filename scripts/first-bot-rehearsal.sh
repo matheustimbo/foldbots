@@ -43,7 +43,7 @@ printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"MADE-UP-refresh","e
 chmod 600 "$LAB/token" "$LAB/home/.claude/.credentials.json"
 login_before="$(stat -c '%Y %Z %s' "$LAB/home/.claude/.credentials.json")"
 
-"$node" scripts/first-bot-model.mjs "$LAB/token" "$LAB/model-record" >"$LAB/model-port" &
+"$node" scripts/first-bot-model.mjs "$LAB/token" "$LAB/model-record" "$LAB/browser/go-on" >"$LAB/model-port" &
 model=$!
 until [ -s "$LAB/model-port" ]; do
   kill -0 "$model" 2>/dev/null || fail "the made-up model did not start"

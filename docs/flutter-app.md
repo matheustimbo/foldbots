@@ -57,6 +57,18 @@ One device may be paired with one service and then with another. What the client
 the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
 address of the page keeps them apart.
 
+A device that was in and gets no answer has a button for another link. The page that it opens is over the app, which goes on
+trying behind it, and to open or leave it changes nothing. When a link leads to another address:
+
+- The address and the login of before stay until the space of the new service came and its login is in the safe place. Until
+  then the way back is on the page, and leads to the service of before. Then the old login is erased, in one place of
+  the code, which asks for both. The old service lists the old device until the owner removes it there.
+- `foldbots.moving` in `kept.json` names both services from before the link is used. An app that was killed goes on from it:
+  with the new service if its login was kept, as the link is spent, with the way back still there; and with the old one if
+  not.
+- What the owner filled in for a bot or a channel comes along. What was asked and had no answer comes as not done, and is
+  sent to nobody: no service says that it is the same one as before.
+
 ### The safe place
 
 Outside the web, the device's key and its token are one text for each service, in the safe place of the system
@@ -170,6 +182,14 @@ RouterScope.of(context).up();
 What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
 close it before they leave the page.
 
+On iOS a page also goes back under the finger (`shell/swipe_back.dart`), from its edge or from inside it. The shell does
+it for every page whose header has a `BackArrow`, as `PageFrame` does, and the drag ends in what a press on that arrow does:
+a page writes nothing for it. An arrow that does not leave brings the page back to its place. While a finger drags, the page
+below is built, and the owner only looks at it (`ui/peek.dart`): it takes no focus, sends nothing to the service and says
+nothing aloud. What a page does because the owner came to it goes through `onceHere`, which waits until it is the page.
+`swipe_back_test.dart` goes through every page there is and looks. No other system has the drag, and the web build leaves it
+out.
+
 `routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
 shows the page above it. The shell applies it, so a page is built only when it can be there.
 
@@ -217,6 +237,7 @@ The test must show that:
 |---|---|
 | `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
 | `IconButtonOf` | A button that is only a picture |
+| `BackArrow` | The way back in a header that is not `PageFrame`'s. On iOS a drag of the page finds it |
 | `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
 | `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already. `ConnectionBanner.bare` is the same with no sheet, as under the name of a conversation |
 | `NoticeSheet` | Anything else the app says above a list or a page |

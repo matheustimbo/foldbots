@@ -4,9 +4,16 @@
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use client_contract::{Acts, BotMade, Command, MakeBot, Strength};
+use client_contract::{
+    Acts, BotId as Id, BotMade, Command, CommandRejection, MakeBot, PauseBot, RemoveBot,
+    Resolution, ResumeBot, Strength,
+};
+use owner::client::{ACCEPTED, rejected};
 use owner::making::{asks_for, fresh, made, until_reachable};
+use tokio::io::AsyncWriteExt;
 
 use super::*;
 
@@ -189,6 +196,449 @@ async fn a_bot_made_from_the_app_answers_its_first_message() {
         let home = talk.lab.dir().join("home");
         assert!(!said.contains(home.to_str().expect("text")), "{said}");
         talk.finish(server).await;
+    })
+    .await;
+}
+
+// ---------- paused, resumed and removed ----------
+
+impl Talk {
+    /// The runs of the thread: how each stands, and when it began.
+    async fn runs(&self, thread: &ThreadId) -> Vec<Value> {
+        let raw = self.raw_thread(thread).await;
+        raw["runs"].as_array().expect("runs").clone()
+    }
+
+    /// The turn at `at` was cut. The node service takes the bot's instance away too, and T3 Code may end the turn
+    /// for that before it is told to stop it.
+    async fn until_stopped(&self, thread: &ThreadId, at: usize) {
+        soon(async {
+            loop {
+                let run = self.runs(thread).await[at]["status"].clone();
+                if run == "interrupted" || run == "failed" {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+    }
+
+    /// The turn at `at` is over and those after it wait, held.
+    async fn until_held(&self, thread: &ThreadId, at: usize) {
+        self.until_stopped(thread, at).await;
+        let since = std::time::Instant::now();
+        loop {
+            let runs = self.runs(thread).await;
+            let waits = |run: &Value| run["status"] == "queued" && run["queueHeld"] == true;
+            if runs[at + 1..].iter().all(waits) {
+                return;
+            }
+            assert!(since.elapsed() < Duration::from_secs(30), "{runs:#?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+fn pause(bot: &str) -> Command {
+    let bot_id = Id(bot.into());
+    Command::PauseBot(PauseBot { bot_id })
+}
+
+fn resume(bot: &str) -> Command {
+    let bot_id = Id(bot.into());
+    Command::ResumeBot(ResumeBot { bot_id })
+}
+
+/// The bot stops in the middle of its turn. What it was sent before and since goes to it once it is resumed,
+/// in the order it was written, and it answers from its own jail as before.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_paused_bot_stops_in_its_turn_and_a_removed_one_for_good() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
+        let pipa = talk.makes(&mut owner, make).await;
+        let channel = owner.channel(&pipa.id).await;
+        let thread = ThreadId::new(made_of(&["thread", &channel, &pipa.id]));
+
+        let (first, _, steps) = in_two("never");
+        talk.plays(&mut owner, &pipa, &steps).await;
+        owner.until_reads(&pipa.id, growing_like(&first)).await;
+        for words in ["second", "third"] {
+            owner.write(&pipa.id, words).await;
+        }
+        talk.until_run(&thread, 2, "queued").await;
+        assert_eq!(owner.client.ask(pause(&pipa.id)).await, ACCEPTED);
+        talk.until_held(&thread, 0).await;
+        owner.write(&pipa.id, "fourth").await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(talk.runs(&thread).await.len(), 3);
+        assert_eq!(owner.does(&pipa.id).await, BotActivity::Paused);
+
+        assert_eq!(owner.client.ask(resume(&pipa.id)).await, ACCEPTED);
+        for at in 1..4 {
+            talk.until_run(&thread, at, "completed").await;
+        }
+        let runs = talk.runs(&thread).await;
+        let began: Vec<_> = runs
+            .iter()
+            .map(|run| run["startedAt"].to_string())
+            .collect();
+        assert!(began.is_sorted(), "{runs:#?}");
+        owner.until_it(&pipa.id, BotActivity::Done).await;
+        let said = server.said();
+        assert!(!said.contains("its turn failed"), "{said}");
+
+        // Removed in the middle of another turn.
+        let mut steps = begins("r");
+        steps.extend([grows("Again."), on_cue("never")]);
+        talk.plays(&mut owner, &pipa, &steps).await;
+        owner.until_reads(&pipa.id, growing_like("Again.")).await;
+        pipa.was_confined(&talk, "convites");
+        let remove = Command::RemoveBot(RemoveBot {
+            bot_id: Id(pipa.id.clone()),
+        });
+        assert_eq!(owner.client.ask(remove).await, ACCEPTED);
+        talk.until_stopped(&thread, 4).await;
+        let page = owner.client.page(&channel, None).await;
+        let last = page.messages.iter().last().expect("the conversation");
+        assert_eq!(last.failure, Some(FailureReason::Stopped));
+
+        // Its folder is the owner's. Whoever writes in its thread now gets no answer: nothing starts.
+        assert!(talk.lab.dir().join("home/FoldBots/convites").is_dir());
+        let own = json!({
+            "instanceId": instance_for(&BotId::new(&pipa.id)), "model": FAST
+        });
+        let more = json!({ "modelSelection": own });
+        talk.other(says_in(&thread, "are you there?", more))
+            .await
+            .ok();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let runs = talk.runs(&thread).await;
+        assert!(
+            runs[5..].iter().all(|run| run["status"] != "completed"),
+            "{runs:#?}"
+        );
+        assert_eq!(pipa.notes("received.jsonl"), "");
+        let state = owner.client.state().await;
+        assert!(state.bots.iter().all(|bot| bot.bot_id.0 != pipa.id));
+
+        // The bot of the files is there as before.
+        talk.play(&mut owner, "talk", &[ends(None)]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// A bot of the files, paused while it waits for the owner. Its card is gone, its turn is over, and nothing
+/// was allowed.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_bot_paused_while_it_asks_is_never_answered() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let steps = [
+            uses("u", "Bash", &command("printf lab")),
+            asks("a", "Bash", &command("printf lab"), json!({})),
+            waits(),
+            gave("u"),
+            ends(None),
+        ];
+        talk.play(&mut owner, "asks", &steps).await;
+        let asked = owner.asked(BOT).await;
+        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
+        let ended = owner.until_ended(BOT, &asked.request.request_id).await;
+        assert_eq!(ended, Resolution::TaskCancelled);
+        let channel = owner.channel(BOT).await;
+        let thread = ThreadId::new(made_of(&["thread", &channel, BOT]));
+        talk.until_run(&thread, 0, "interrupted").await;
+        owner.write(BOT, "after").await;
+        assert_eq!(owner.client.ask(resume(BOT)).await, ACCEPTED);
+        talk.until_run(&thread, 1, "completed").await;
+        assert!(
+            !talk
+                .notes("received.jsonl")
+                .contains("\"behavior\":\"allow\"")
+        );
+        assert_eq!(owner.waiting(BOT).await, []);
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// T3 Code is killed while a tool waits for the owner, who refuses it with a note, pauses the bot and resumes
+/// it. The request is over when T3 Code is back, so the note goes to the bot as a message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_note_of_a_refusal_reaches_a_bot_whose_turn_was_cut() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let steps = [
+            uses("u", "Bash", &command("printf lab")),
+            asks("a", "Bash", &command("printf lab"), json!({})),
+            waits(),
+            gave("u"),
+            ends(None),
+        ];
+        talk.play(&mut owner, "asks", &steps).await;
+        let asked = owner.asked(BOT).await;
+        let endpoint = talk.lab.endpoint();
+        talk.lab.kill();
+        owner.until_it(BOT, BotActivity::Paused).await;
+        let words = "Ask Lola first";
+        owner.answers(&asked, owner::requests::note(words)).await;
+        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
+        talk.lab.serve_again(&endpoint).await;
+        assert_eq!(owner.client.ask(resume(BOT)).await, ACCEPTED);
+        let thread = talk.thread(&mut owner).await;
+        talk.until_run(&thread, 1, "completed").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        assert!(talk.notes("received.jsonl").contains("\"user\":true"));
+        assert_eq!(talk.answers().len(), 0, "the bot was answered");
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["runs"].as_array().expect("runs").len(), 2, "{raw:#}");
+        let client = talk.lab.operator().await;
+        let stored = projection(&client, &thread).await;
+        let last = stored.messages.iter().rfind(|m| m.role == Role::User);
+        let last = &last.expect("a message").text;
+        assert!(
+            last.contains(words) && last.contains("Nothing was allowed"),
+            "{last}"
+        );
+        assert!(!server.said().contains(words));
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The socket of the node service, by a way that can lose what that service answers to a stop. The stop is
+/// done all the same. While it loses, no word to take the stop back gets through: `asked_back` says that one
+/// was on its way.
+struct Lossy {
+    loses: Arc<AtomicBool>,
+    asked_back: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Lossy {
+    fn on(socket: PathBuf) -> Self {
+        let own = socket.with_extension("own");
+        fs::rename(&socket, &own).expect("the socket moves");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("a socket");
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).expect("its mode");
+        let loses = Arc::new(AtomicBool::new(true));
+        let asked_back = Arc::new(AtomicBool::new(false));
+        let (lost, back) = (loses.clone(), asked_back.clone());
+        let task = tokio::spawn(async move {
+            let mut open = tokio::task::JoinSet::new();
+            while let Ok((asks, _)) = listener.accept().await {
+                let to = tokio::net::UnixStream::connect(&own).await;
+                let to = to.expect("the node");
+                open.spawn(carries(asks, to, lost.clone(), back.clone()));
+            }
+        });
+        Self {
+            loses,
+            asked_back,
+            task,
+        }
+    }
+}
+
+async fn carries(
+    asks: tokio::net::UnixStream,
+    answers: tokio::net::UnixStream,
+    loses: Arc<AtomicBool>,
+    asked_back: Arc<AtomicBool>,
+) {
+    let (asks, answers) = (BufReader::new(asks), BufReader::new(answers));
+    let (mut asks, mut answers) = (asks, answers);
+    loop {
+        let (mut question, mut answer) = (String::new(), String::new());
+        if asks.read_line(&mut question).await.unwrap_or(0) == 0 {
+            return;
+        }
+        if question.contains("\"ask\":\"takeBack\"") && loses.load(Ordering::SeqCst) {
+            asked_back.store(true, Ordering::SeqCst);
+            return;
+        }
+        if answers.write_all(question.as_bytes()).await.is_err()
+            || answers.read_line(&mut answer).await.unwrap_or(0) == 0
+            || (question.contains("\"ask\":\"stop\"") && loses.load(Ordering::SeqCst))
+            || asks.write_all(answer.as_bytes()).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// How each turn of a thread stands, and whether T3 Code holds it.
+type Stand = Vec<(Value, Value)>;
+
+impl Talk {
+    /// Looks at the thread, and keeps how it stands when that is another than the last.
+    async fn stands(&self, thread: &ThreadId, since: std::time::Instant, seen: &mut Vec<Stand>) {
+        let stand = |run: &Value| (run["status"].clone(), run["queueHeld"].clone());
+        let stand: Stand = self.runs(thread).await.iter().map(stand).collect();
+        if seen.last() != Some(&stand) {
+            println!("{:?}: {stand:?}", since.elapsed());
+            seen.push(stand);
+        }
+    }
+}
+
+/// The computer stops the bot in its turn, and its answer is lost, so the removal comes to nothing. The owner
+/// is told that nothing changed: what waited behind that turn is answered, in order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_waited_is_answered_after_a_removal_that_came_to_nothing() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let way = Lossy::on(talk.asks_by());
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
+        let pipa = talk.makes(&mut owner, make).await;
+        let channel = owner.channel(&pipa.id).await;
+        let thread = ThreadId::new(made_of(&["thread", &channel, &pipa.id]));
+        let (first, _, steps) = in_two("never");
+        talk.plays(&mut owner, &pipa, &steps).await;
+        owner.until_reads(&pipa.id, growing_like(&first)).await;
+        for words in ["second", "third"] {
+            owner.write(&pipa.id, words).await;
+        }
+        talk.until_run(&thread, 2, "queued").await;
+
+        let remove = Command::RemoveBot(RemoveBot {
+            bot_id: Id(pipa.id.clone()),
+        });
+        let since = std::time::Instant::now();
+        let mut seen = Vec::new();
+        let mut asked = Box::pin(owner.client.ask(remove));
+        let mut reply = None;
+        // Until the service asks the computer to take the stop back, which gets through only below. So what T3
+        // Code does here nobody asked it for, whoever is first: a look at it, or the answer to the owner.
+        while reply.is_none() || !way.asked_back.load(Ordering::SeqCst) {
+            tokio::select! {
+                said = &mut asked, if reply.is_none() => reply = Some(said),
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    talk.stands(&thread, since, &mut seen).await;
+                }
+            }
+            assert!(since.elapsed() < Duration::from_secs(60), "{seen:#?}");
+        }
+        drop(asked);
+        assert_eq!(reply, Some(rejected(CommandRejection::ComputerUnreachable)));
+        // What the service told T3 Code before or with that answer would have come by now.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        talk.stands(&thread, since, &mut seen).await;
+        // It ended the turn and held what waited by itself, and from then on nothing let that go.
+        let waits = (json!("queued"), json!(true));
+        let held = vec![(json!("failed"), Value::Null), waits.clone(), waits];
+        assert_eq!(seen.last(), Some(&held), "{seen:#?}");
+        let times = seen.iter().filter(|stand| **stand == held).count();
+        assert_eq!(times, 1, "{seen:#?}");
+        way.loses.store(false, Ordering::SeqCst);
+        for at in [1, 2] {
+            talk.until_run(&thread, at, "completed").await;
+        }
+        let runs = talk.runs(&thread).await;
+        assert_eq!(runs.len(), 3, "{runs:#?}");
+        assert_eq!(runs[0]["status"], "failed", "{runs:#?}");
+        assert!(
+            runs[1]["startedAt"].as_str() < runs[2]["startedAt"].as_str(),
+            "{runs:#?}"
+        );
+        owner.until_it(&pipa.id, BotActivity::Done).await;
+        // The stand-in says "ok" to a turn that plays nothing: one for each message that waited.
+        let read = owner.reads(&pipa.id).await;
+        let read: Vec<_> = read
+            .iter()
+            .map(|said| (said.text.trim(), &said.state))
+            .collect();
+        let whole = &MessageState::Complete;
+        let expected = [
+            (first.trim(), &MessageState::Failed),
+            ("ok", whole),
+            ("ok", whole),
+        ];
+        assert_eq!(read, expected);
+        talk.finish(server).await;
+        way.task.abort();
+    })
+    .await;
+}
+
+/// What the connector's pause stands on, and the T3 Code of `tests/central/t3.rs` does like this one.
+/// `queue.resume` lets go on what `thread.stop` holds, in order. Both are taken where there is nothing to
+/// stop or to let go on, and `queue.resume` is refused in a thread that is archived.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.start_node().await;
+        let (_, _, steps) = in_two("never");
+        write(
+            &talk.bot.state("long.play"),
+            &(steps.join("\n") + "\n"),
+            0o600,
+        );
+        let thread = talk.other_thread().await;
+        let does = |kind: &str| json!({ "type": kind, "threadId": thread });
+        for kind in ["thread.stop", "queue.resume"] {
+            talk.other(does(kind))
+                .await
+                .expect("taken with nothing there");
+        }
+        talk.other_says(&thread, "lab-play:long", talk.on_own())
+            .await;
+        talk.until_run(&thread, 0, "running").await;
+        for words in ["one", "two"] {
+            talk.other_says(&thread, words, talk.on_own()).await;
+        }
+        talk.until_run(&thread, 2, "queued").await;
+        talk.other(does("thread.stop")).await.expect("stopped");
+        talk.until_held(&thread, 0).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        talk.until_held(&thread, 0).await;
+        // Once more changes nothing.
+        talk.other(does("thread.stop")).await.expect("stopped");
+        talk.until_held(&thread, 0).await;
+        talk.other(does("queue.resume")).await.expect("resumed");
+        for at in [1, 2] {
+            talk.until_run(&thread, at, "completed").await;
+        }
+        let runs = talk.runs(&thread).await;
+        assert!(
+            runs[1]["startedAt"].as_str() < runs[2]["startedAt"].as_str(),
+            "{runs:#?}"
+        );
+        talk.other(does("thread.archive")).await.expect("archived");
+        talk.other(does("queue.resume"))
+            .await
+            .expect_err("archived");
+        talk.lab.finish().await;
     })
     .await;
 }

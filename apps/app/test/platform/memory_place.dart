@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:app/platform/safe/safe_place.dart';
 
 /// A safe place that lasts as long as the object, and fails when a test says so.
-final class MemoryPlace implements SafePlace {
+base class MemoryPlace implements SafePlace {
   final texts = <String, String>{};
   final asked = <String>[];
 

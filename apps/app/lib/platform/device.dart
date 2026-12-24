@@ -17,7 +17,15 @@ abstract interface class ThisDevice {
   /// A device that keeps nothing still has it until the app closes.
   void keep(String key, String value);
 
-  void forget(String key);
+  /// [ifIs]: only while that is what is kept, which another copy of the app may have changed since this one read it.
+  void forget(String key, {String? ifIs});
+
+  /// For a page that is loaded again, which finds it there. This tab alone has it, and only until it closes. What has no
+  /// pages keeps none.
+  void note(String key, String value);
+
+  /// What was noted, once: it is gone then.
+  String? takeNote(String key);
 
   /// For a page that is loaded again, which finds it there. This tab alone has it, and only until it closes. What has no
   /// pages keeps none.

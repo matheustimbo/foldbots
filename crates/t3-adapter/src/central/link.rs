@@ -12,12 +12,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex as StdMutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use broker::EngineVersion;
 use client_contract::{BotId, ChannelId, MessageId as OwnerMessage};
 use serde_json::Value;
 use tokio::sync::{Mutex, Notify, watch};
+use tokio::time::Instant;
 
 use super::ids::{self, Does};
 use super::say::{Said, clean, say};
@@ -50,6 +51,10 @@ const AHEAD: u32 = 8;
 
 /// How many times the connector looks whether what it set on a thread is so.
 const ROUNDS: u32 = 8;
+
+/// How long the node service may take to register a bot again that was resumed, before the terminal says that
+/// it is not.
+const COMES_BACK: Duration = Duration::from_secs(30);
 
 /// What stands in the way of a bot, in words for its owner. None of them holds a word T3 Code said:
 /// its reasons can quote what the owner wrote, now or before.
@@ -113,6 +118,9 @@ pub(super) enum Trouble {
     Unseen,
     #[error("T3 Code refused {0}. Its own log says why")]
     Refused(&'static str),
+    /// Never told: they know.
+    #[error("its owner paused it")]
+    Paused,
     /// It took the same command before, for a thread the bot was in earlier.
     #[error("T3 Code took {0} before, in another thread")]
     Elsewhere(&'static str),
@@ -135,9 +143,16 @@ impl Trouble {
         }
     }
 
-    /// What is said of this one: nothing of a deleted thread, which [`Place::say_deleted`] tells.
+    /// What is said of this one: nothing of a deleted thread, which [`Place::say_deleted`] tells, and
+    /// nothing of what the owner did to the bot themselves. The node service takes the instance of a paused
+    /// bot away, and needs a moment to bring it back.
     pub fn tell(&self, said: &Said, place: &Place) {
-        if *self != Self::Deleted {
+        let known = match self {
+            Self::Deleted | Self::Paused => true,
+            Self::NotRegistered => place.comes_back(),
+            _ => false,
+        };
+        if !known {
             said.once(place.line(&self.to_string()));
         }
     }
@@ -162,8 +177,8 @@ pub(super) enum View {
 #[derive(Debug)]
 pub(super) struct Place {
     pub bot: BotId,
-    /// The bot's name, for the title of its thread.
-    pub name: String,
+    /// The bot's name, for the title of the next thread made for it.
+    name: StdMutex<String>,
     pub channel: ChannelId,
     pub folder: PathBuf,
     /// The bot's own instance, and the model it runs.
@@ -172,6 +187,8 @@ pub(super) struct Place {
     pub program: PathBuf,
     /// Whether the bot asks its owner before it acts. Its confinement is the wall in both.
     pub mode: RuntimeMode,
+    /// Whether the owner has it paused, and since when it is so.
+    paused: watch::Sender<(bool, Option<Instant>)>,
     /// The bot's thread may have come to be.
     pub nudge: Notify,
     pub view: watch::Sender<View>,
@@ -202,12 +219,13 @@ impl Place {
     ) -> Self {
         Self {
             bot,
-            name,
+            name: StdMutex::new(name),
             channel,
             folder,
             selection,
             program,
             mode,
+            paused: watch::Sender::new((false, None)),
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
             halted: AtomicBool::new(false),
@@ -218,6 +236,41 @@ impl Place {
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
         }
+    }
+
+    pub fn name(&self) -> String {
+        let name = self.name.lock().unwrap_or_else(PoisonError::into_inner);
+        name.clone()
+    }
+
+    pub fn rename(&self, name: String) {
+        *self.name.lock().unwrap_or_else(PoisonError::into_inner) = name;
+    }
+
+    /// From the moment this returns, nothing is sent to a bot that is paused.
+    pub fn pause(&self, paused: bool) {
+        self.paused.send_if_modified(|now| {
+            let changes = now.0 != paused;
+            if changes {
+                *now = (paused, Some(Instant::now()));
+            }
+            changes
+        });
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.borrow().0
+    }
+
+    /// Tells of each time the owner pauses the bot or resumes it.
+    pub fn pauses(&self) -> watch::Receiver<(bool, Option<Instant>)> {
+        self.paused.subscribe()
+    }
+
+    /// Whether the owner has it paused, or resumed it a moment ago.
+    fn comes_back(&self) -> bool {
+        let (paused, since) = *self.paused.borrow();
+        paused || since.is_some_and(|since| since.elapsed() < COMES_BACK)
     }
 
     pub fn thread(&self) -> ThreadId {
@@ -436,23 +489,9 @@ impl Link {
         message: &OwnerMessage,
         text: &str,
     ) -> Result<(), Trouble> {
-        let client = self.client().await?;
-        if !self.is_registered(&client, place).await? {
-            return Err(Trouble::NotRegistered);
-        }
-        let mut view = place.view.subscribe();
-        let seen = tokio::time::timeout(CALL, view.wait_for(|view| *view != View::NotYet));
-        match seen.await.map(|view| view.map(|view| *view)) {
-            Ok(Ok(View::Clear)) => {}
-            Ok(Ok(_)) => return Err(Trouble::Unseen),
-            _ => return Err(Trouble::Unreachable("its thread was not read yet")),
-        }
+        let client = self.ready(place).await?;
         let thread = self.current(&client, place).await?;
-        if thread.archived_at.is_some() {
-            return Err(Trouble::Archived);
-        }
-        self.check_folder(place, &thread).await?;
-        self.put_right(&client, place, thread).await?;
+        self.make_fit(&client, place, thread).await?;
         let command = Command::MessageDispatch(MessageDispatch {
             thread_id: place.thread(),
             message_id: ids::message(message),
@@ -477,6 +516,77 @@ impl Link {
             }
             sent => sent,
         }
+    }
+
+    /// Lets go on what T3 Code holds of the bot's messages since it was paused, in the order they were
+    /// written. A message that goes there first would be answered before them. `of` is the delivery that
+    /// says so.
+    pub async fn go_on(&self, place: &Place, of: u64) -> Result<(), Trouble> {
+        let client = self.ready(place).await?;
+        self.find(&client, place).await?;
+        let Held::Here(thread) = self.thread(&client, &place.thread()).await? else {
+            // Nothing waits in a thread that is not there.
+            return Ok(());
+        };
+        let thread_id = thread.id.clone();
+        self.make_fit(&client, place, *thread).await?;
+        let of = format!("{} {of}", thread_id.as_str());
+        let id = ids::command(Does::GoOn, &of);
+        let command = Command::QueueResume { thread_id };
+        let what = "to let its thread go on";
+        self.dispatch(&client, place, id, command, what).await
+    }
+
+    /// Waits until this program may send something to the bot: its own instance is there, and this program
+    /// sees what it does.
+    async fn ready(&self, place: &Place) -> Result<T3Client, Trouble> {
+        let client = self.client().await?;
+        if !self.is_registered(&client, place).await? {
+            return Err(Trouble::NotRegistered);
+        }
+        let mut view = place.view.subscribe();
+        let seen = tokio::time::timeout(CALL, view.wait_for(|view| *view != View::NotYet));
+        match seen.await.map(|view| view.map(|view| *view)) {
+            Ok(Ok(View::Clear)) => Ok(client),
+            Ok(Ok(_)) => Err(Trouble::Unseen),
+            _ => Err(Trouble::Unreachable("its thread was not read yet")),
+        }
+    }
+
+    /// Sees that what begins in the thread runs as the owner has the bot run. It is the last look before
+    /// something goes there, so it is here that one the owner paused meanwhile gets nothing.
+    async fn make_fit(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: ThreadSummary,
+    ) -> Result<(), Trouble> {
+        if thread.archived_at.is_some() {
+            return Err(Trouble::Archived);
+        }
+        self.check_folder(place, &thread).await?;
+        self.put_right(client, place, thread).await?;
+        if place.is_paused() {
+            return Err(Trouble::Paused);
+        }
+        Ok(())
+    }
+
+    /// Stops all that the bot does in its thread, and has T3 Code hold what waits there.
+    pub async fn hush(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        id: &ThreadId,
+    ) -> Result<(), Trouble> {
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let of = format!("{} {}", id.as_str(), now.unwrap_or_default().as_nanos());
+        let command = Command::ThreadStop {
+            thread_id: id.clone(),
+        };
+        let id = ids::command(Does::Hush, &of);
+        self.dispatch(client, place, id, command, "to stop its thread")
+            .await
     }
 
     /// Ends one turn, and what it left in the background. `false` when T3 Code refuses, as for one
@@ -569,7 +679,7 @@ impl Link {
         let command = Command::ThreadCreate(ThreadCreate {
             thread_id: thread.clone(),
             project_id: project,
-            title: place.name.clone(),
+            title: place.name(),
             title_renamed: true,
             model_selection: place.selection.clone(),
             runtime_mode: place.mode,
@@ -609,7 +719,7 @@ impl Link {
             let make = |command_id, n| CreateProject {
                 command_id,
                 project_id: ids::project(thread, n),
-                title: place.name.clone(),
+                title: place.name(),
                 workspace_root: place.folder.clone(),
                 create_workspace_root_if_missing: false,
                 default_model_selection: place.selection.clone(),

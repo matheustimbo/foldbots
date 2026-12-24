@@ -35,6 +35,9 @@
 //! ([`Node::go_on`]). It is started once, and has as long for it as at a start of the node
 //! ([`App::up_within`]); one that then does not run is refused, as there.
 //!
+//! A new folder that the node makes right in `FoldBots` waits for no look when its bot is made, and its
+//! bot comes up again also when the look failed ([`AppBots::linked_so_far`]).
+//!
 //! A folder the node made for a bot goes when its making is taken back, if it is empty.
 
 use std::collections::BTreeMap;
@@ -52,7 +55,7 @@ use broker::{BotId, Engine, ProviderStart, Provision};
 use launch::settings::Private;
 
 use crate::config::{App, BotConfig, Claim, Config, InReach, Refusal, check_app_id};
-use crate::folders::{Fit, Found, Ground, Links, Plan, Unfit};
+use crate::folders::{But, FOLDBOTS, Fit, Found, Ground, Links, Plan, Unfit};
 use crate::records::{self, Publishes, Record, Records, Setting, State};
 use crate::{MOST_SHOWN, Node, Room, another_program, bot, fds, one_line};
 
@@ -64,6 +67,9 @@ const ENGINE_SETTLES: Duration = Duration::from_secs(25);
 
 /// How long the node goes on with a removal before it lets something else be asked.
 const GO_ON_FOR: Duration = Duration::from_secs(5);
+
+/// How long the making of a bot in a new folder waits, each time, for the look for the home's links.
+const NEW_WAITS: Duration = Duration::from_secs(1);
 
 /// The most places the service that asks for bots may say are its own, all its questions together.
 const TOLD_MAX: usize = 4 * FORBIDDEN_MAX;
@@ -353,6 +359,23 @@ fn no_folder(folder: &str) -> impl Fn(Unfit) -> No + '_ {
     }
 }
 
+/// Whether `path`, from the home on, is a folder right in `FoldBots`.
+fn in_foldbots(path: &str) -> bool {
+    let name = path
+        .strip_prefix(FOLDBOTS)
+        .and_then(|rest| rest.strip_prefix('/'));
+    name.is_some_and(|name| !name.contains('/'))
+}
+
+/// Whether `choice` has the node make a folder right in `FoldBots`.
+fn is_new_in_foldbots(choice: &Choice) -> bool {
+    match choice {
+        Choice::Fresh { .. } => true,
+        Choice::Make { path } => in_foldbots(path),
+        Choice::Use { .. } => false,
+    }
+}
+
 fn holds_nul(path: &Path) -> bool {
     path.as_os_str().as_bytes().contains(&0)
 }
@@ -503,11 +526,44 @@ impl AppBots {
 
     /// What there is to know of the home's links, and no word of a bot's in it.
     fn links(&self, config: &Config) -> Links {
+        let bots = self.written_by_bots(config);
+        let (left_out, _) = self.app().left_out(&bots);
+        self.links.but(But { bots, left_out })
+    }
+
+    /// Where the bots write, as far as it is known that it is theirs.
+    fn written_by_bots(&self, config: &Config) -> Vec<PathBuf> {
         // What a record that is not read names is not among them: it only forbids, and would hide a link of
         // the owner's own.
         let claimed = self.known.values().filter_map(|known| known.claim.as_ref());
         let taken = claimed.map(|claim| claim.folder().to_owned()).collect();
-        self.links.but(config.written_by_bots(self.app(), taken))
+        config.written_by_bots(self.app(), taken)
+    }
+
+    /// Judges by what is known of the links so far, for a folder the node made itself, right in `FoldBots`.
+    /// It was not there before, so nothing of before leads to it but a link that hung in the air, or one to
+    /// `FoldBots` itself. One that a look came to see by now closes it all the same.
+    fn linked_so_far(&mut self) {
+        self.linked = Arc::new(Ok(self.links.so_far()));
+    }
+
+    /// Whether `bot` was made and is not kept yet.
+    fn is_held(&self, bot: &str) -> bool {
+        let known = self.known.get(bot);
+        let record = known.and_then(|known| known.record.as_ref().ok());
+        record.is_some_and(|record| record.state == State::Held)
+    }
+
+    /// Whether the node made the folder of `bot` itself, right in `FoldBots`.
+    fn made_in_foldbots(&self, bot: &str) -> bool {
+        let record = self
+            .known
+            .get(bot)
+            .and_then(|known| known.record.as_ref().ok());
+        record.is_some_and(|record| {
+            let path = self.app().relative(&record.now.folder);
+            record.now.made && path.is_some_and(|path| in_foldbots(&path))
+        })
     }
 
     /// Whether `bot` is being started beside the node.
@@ -788,7 +844,10 @@ impl<E: Engine + Provision> Node<E> {
         match app.known.get(bot).map(|known| known.record.clone()) {
             None => {
                 app.records.free(bot).map_err(No::Refused)?;
-                self.look(limit.work).await?;
+                match is_new_in_foldbots(&ask.folder) {
+                    true => self.look_for_new(limit.work).await?,
+                    false => self.look(limit.work).await?,
+                }
                 let app = self.app.as_mut().ok_or(No::NoApp)?;
                 begun = app.begin(&self.config, &ask);
                 if begun.is_err() && !app.known.contains_key(bot) {
@@ -872,9 +931,33 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Learns where the hidden files of the home lead, for what this step judges. It ends by `until`.
     async fn look(&mut self, until: Instant) -> Result<(), No> {
+        self.say_what_is_searched();
         let app = self.app.as_mut().ok_or(No::NoApp)?;
         let found = look(&app.links(&self.config), until).await;
         app.linked = found.map_err(No::Refused)?.ok_or_else(late)?;
+        Ok(())
+    }
+
+    /// Says which folders the owner's file leaves out of the look and that are searched all the same.
+    fn say_what_is_searched(&mut self) {
+        let Some(app) = &self.app else { return };
+        let (_, others) = app.app().left_out(&app.written_by_bots(&self.config));
+        for line in others {
+            let line = one_line(line.chars());
+            if !self.said.contains(&line) {
+                self.said.push(line);
+            }
+        }
+    }
+
+    /// [`Node::look`] for a folder the node makes itself, right in `FoldBots`: it waits a moment, and then
+    /// has what is known.
+    async fn look_for_new(&mut self, until: Instant) -> Result<(), No> {
+        let soon = until.min(Instant::now() + NEW_WAITS);
+        let looked = self.look(soon).await.and_then(|()| self.knows_links());
+        if looked.is_err() {
+            self.app.as_mut().ok_or(No::NoApp)?.linked_so_far();
+        }
         Ok(())
     }
 
@@ -1257,10 +1340,11 @@ impl<E: Engine + Provision> Node<E> {
             }
             self.let_go();
         }
-        let looked = self
-            .look(limit.work)
-            .await
-            .and_then(|()| self.knows_links());
+        let app = self.app.as_ref().ok_or(No::NoApp)?;
+        let looked = match app.is_held(bot) && app.made_in_foldbots(bot) {
+            true => self.look_for_new(limit.work).await,
+            false => self.look_to_start(bot, limit.work).await,
+        };
         if let Err(no) = looked {
             self.waits(bot, &no);
             return Err(no);
@@ -1276,6 +1360,21 @@ impl<E: Engine + Provision> Node<E> {
             }
         }
         started
+    }
+
+    /// Learns by `until` where the hidden files lead, as far as the start of `bot` needs it.
+    async fn look_to_start(&mut self, bot: &str, until: Instant) -> Result<(), No> {
+        let made = self
+            .app
+            .as_ref()
+            .is_some_and(|app| app.made_in_foldbots(bot));
+        self.look(until).await?;
+        match self.knows_links() {
+            // The owner may have made a link to it since, so a look that goes on is waited for.
+            Err(_) if made => self.app.as_mut().ok_or(No::NoApp)?.linked_so_far(),
+            known => known?,
+        }
+        Ok(())
     }
 
     /// Has `bot` wait for a look, since `no`.
@@ -1298,12 +1397,14 @@ impl<E: Engine + Provision> Node<E> {
     /// Brings up the bots from the app that their records say run, once the file's bots do. When it is not
     /// known soon where the home's hidden files lead, they wait beside the node.
     pub(crate) async fn start_app(&mut self, room: Room) {
+        self.say_what_is_searched();
         let Some(app) = &self.app else { return };
         let (all, at_start) = (app.to_start.clone(), app.app().looks.at_start);
         for (up, bot) in all.iter().enumerate() {
             // A start may last longer than what a look found is good for.
-            let looked = self.look(Instant::now() + at_start).await;
-            if let Err(no) = looked.and_then(|()| self.knows_links()) {
+            let looked = self.look_to_start(bot, Instant::now() + at_start).await;
+            if let Err(no) = looked {
+                // Those the node need not wait for come up beside it ([`Node::go_on`]).
                 all[up..].iter().for_each(|bot| self.holds_back(bot, &no));
                 return self.say_who_waits(&no);
             }
@@ -1461,7 +1562,7 @@ impl<E: Engine + Provision> Node<E> {
         }
         let Some(app) = &mut self.app else { return };
         let waiting = app.waiting();
-        let Some(bot) = waiting.first().cloned() else {
+        let Some(mut bot) = waiting.first().cloned() else {
             return;
         };
         let Some(found) = app.links(&self.config).ready() else {
@@ -1469,9 +1570,20 @@ impl<E: Engine + Provision> Node<E> {
         };
         app.linked = found;
         if let Err(no) = self.knows_links() {
-            // Each goes on waiting, and stands by that.
-            waiting.iter().for_each(|bot| self.waits(bot, &no));
-            return self.say_who_waits(&no);
+            // Each goes on waiting, and stands by that, but for those whose folder the node made.
+            let Some(app) = &mut self.app else { return };
+            let (made, others): (Vec<_>, Vec<_>) = waiting
+                .into_iter()
+                .partition(|bot| app.made_in_foldbots(bot));
+            app.linked_so_far();
+            others.iter().for_each(|bot| self.waits(bot, &no));
+            if !others.is_empty() {
+                self.say_who_waits(&no);
+            }
+            match made.into_iter().next() {
+                Some(first) => bot = first,
+                None => return,
+            }
         }
         let start = self.start_of(&bot, Room::now(fds::room().left));
         let Some(app) = &mut self.app else { return };

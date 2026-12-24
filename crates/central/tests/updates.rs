@@ -5,6 +5,7 @@
 
 mod support;
 
+use central::computer::State;
 use central::updater::{Order, OrderAnswer, Word};
 use central::{Limits, Step, UPDATES_VERSION};
 use client_contract::*;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::client::*;
+use support::computer::{Question, Tower};
 use support::device::order;
 use support::updater::{Desk, asked, commit, lay, offer, running, written};
 use support::*;
@@ -627,7 +629,7 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
 async fn the_spaces_stay_as_they_are_while_the_version_changes() {
     let (mut world, desk) = world().await;
     world.stop().await;
-    world.tower = Some(support::computer::Tower::default());
+    world.tower = Some(Tower::default());
     world.start().await;
     let mut web = world.client("web").await;
     let abilities = web.state().await.abilities.expect("there");
@@ -671,6 +673,182 @@ async fn the_spaces_stay_as_they_are_while_the_version_changes() {
     assert!(matches!(web.ask_with(made).await, Reply::SpaceMade(_)));
     assert_eq!(web.ask_with(renamed).await, ACCEPTED);
     assert_eq!(web.ask_with(removed).await, ACCEPTED);
+}
+
+/// A world with an updater and a computer, and these bots, which the computer keeps.
+async fn with_bots(tower: &Tower, names: &[&str]) -> (World, Desk, Vec<BotMade>) {
+    let (mut world, desk) = world().await;
+    world.stop().await;
+    world.tower = Some(tower.clone());
+    world.timing.retry = Duration::from_millis(5);
+    world.timing.computer = HANG * 2;
+    world.start().await;
+    let mut web = world.client("web").await;
+    let space = web.state().await.spaces.expect("a list")[0]
+        .space_id
+        .clone();
+    let mut bots = vec![];
+    for name in names {
+        let make = MakeBot {
+            space_id: space.clone(),
+            name: text(name),
+            job: text("Convites"),
+            look: a_bot("b", "b", BotActivity::Idle).look,
+            folder: FolderChoice::Fresh(FreshFolder {
+                name: NewFolderName((*name).into()),
+            }),
+            acts: Acts::Directly,
+            publishes: Publishes::AsksToSend,
+            strength: Strength::Fastest,
+            role: None,
+        };
+        let Reply::BotMade(made) = web.ask(Command::MakeBot(make)).await else {
+            panic!("no bot");
+        };
+        until_state(tower, &made.bot_id, Some(State::Kept)).await;
+        bots.push(made);
+    }
+    (world, desk, bots)
+}
+
+async fn until_state(tower: &Tower, bot: &BotId, state: Option<State>) {
+    let has = || {
+        let bots = tower.bots().into_iter();
+        let mut own = bots.filter(|has| has.at.bot == *bot);
+        own.next().map(|has| has.state)
+    };
+    soon(async {
+        while has() != state {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+}
+
+fn edit(bot: &BotId, name: Option<&str>, publishes: Option<Publishes>) -> Command {
+    Command::EditBot(EditBot {
+        bot_id: bot.clone(),
+        name: name.map(text),
+        job: None,
+        look: None,
+        folder: None,
+        acts: None,
+        publishes,
+        strength: None,
+    })
+}
+
+/// Nor does a bot change: its pause or its removal would be undone with the store, after the computer did its
+/// part of it for good.
+#[tokio::test]
+async fn no_bot_changes_while_the_version_does() {
+    let tower = Tower::whole();
+    let (mut world, desk, bots) = with_bots(&tower, &["Pipa", "Bia"]).await;
+    let [pipa, bia] = [&bots[0].bot_id, &bots[1].bot_id];
+    let mut web = world.client("web").await;
+    let of = |bot: &BotId| bot.clone();
+    let pause = |bot| Command::PauseBot(PauseBot { bot_id: of(bot) });
+    assert_eq!(web.ask(pause(bia)).await, ACCEPTED);
+    until_state(&tower, bia, Some(State::Leaving)).await;
+    starts(&mut web).await;
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    world.stop().await;
+    let old = Copied::of(&world.path());
+    world.start().await;
+
+    let mut web = world.client("web").await;
+    let before = web.state().await.bots;
+    let met = tower.asked();
+    let told = world.hand.told().len();
+    let commands = [
+        pause(pipa),
+        Command::ResumeBot(ResumeBot { bot_id: of(bia) }),
+        edit(pipa, Some("Nina"), None),
+        edit(bia, None, Some(Publishes::AsksAlways)),
+        Command::RemoveBot(RemoveBot { bot_id: of(pipa) }),
+    ];
+    let commands = commands.map(envelope);
+    for command in &commands {
+        let busy = rejected(CommandRejection::Busy);
+        assert_eq!(web.ask_with(command).await, busy, "{command:?}");
+    }
+    assert_eq!(web.state().await.bots, before);
+    let more = tower.asked().split_off(met.len());
+    assert!(more.iter().all(|q| *q == Question::List), "{more:?}");
+    assert_eq!(world.hand.told().len(), told);
+
+    world.stop().await;
+    old.back(&world.path());
+    desk.goes_back();
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.state().await.bots, before);
+    // The client sends each again by itself, under the same id.
+    for command in &commands {
+        assert_eq!(web.ask_with(command).await, ACCEPTED, "{command:?}");
+    }
+    let state = web.state().await;
+    assert!(state.bots.iter().all(|b| b.bot_id != *pipa));
+    let resumed = state.bots.iter().find(|b| b.bot_id == *bia);
+    assert_eq!(resumed.expect("there").paused, Some(false));
+    let removed = state.removed_bots.expect("a list");
+    assert_eq!((removed.len(), removed[0].name.as_str()), (1, "Nina"));
+}
+
+/// The owner asked for an edit and a removal just before the version changed. The new version ends both, with
+/// what the computer does for good, and then goes back: the version before ends them the same.
+#[tokio::test]
+async fn what_a_computer_was_asked_of_a_bot_ends_the_same_in_the_version_before() {
+    let tower = Tower::whole();
+    let (mut world, desk, bots) = with_bots(&tower, &["Pipa", "Bia"]).await;
+    let [pipa, bia] = [&bots[0].bot_id, &bots[1].bot_id];
+    let gone = envelope(Command::RemoveBot(RemoveBot {
+        bot_id: pipa.clone(),
+    }));
+    let edits = envelope(edit(bia, Some("Nina"), Some(Publishes::AsksAlways)));
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    starts(&mut web).await;
+    tower.settles(false);
+    phone.send(&gone).await;
+    phone.send(&edits).await;
+    tower.until_asked(&Question::Stop(pipa.clone()), 1).await;
+    tower.until_asked(&Question::Change(bia.clone()), 1).await;
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    drop((web, phone));
+    world.stop().await;
+    let old = Copied::of(&world.path());
+    tower.settles(true);
+
+    for goes_back in [false, true] {
+        if goes_back {
+            world.stop().await;
+            old.back(&world.path());
+            desk.goes_back();
+        }
+        world.start().await;
+        let mut phone = world.client("phone").await;
+        for command in [&gone, &edits] {
+            // It waits for the computer's answer again, or that came before.
+            let reply = phone.ask_with(command).await;
+            assert!(reply == ACCEPTED || reply == ALREADY, "{reply:?}");
+        }
+        until_state(&tower, pipa, None).await;
+        until_state(&tower, bia, Some(State::Kept)).await;
+        let state = phone.state().await;
+        assert!(state.bots.iter().all(|b| b.bot_id != *pipa));
+        let edited = state.bots.iter().find(|b| b.bot_id == *bia);
+        assert_eq!(edited.expect("there").name.as_str(), "Nina");
+        let removed = state.removed_bots.expect("a list");
+        assert_eq!((removed.len(), &removed[0].bot_id), (1, pipa));
+        let own = |has: &support::computer::Resident| has.at.bot == *bia;
+        let has = tower.bots().into_iter().find(own).expect("kept");
+        assert_eq!(has.publishes, Some(Publishes::AsksAlways));
+    }
+    world.stop().await;
+    assert_eq!(world.count("SELECT count(*) FROM changes"), 0);
 }
 
 /// The same holds for who takes a device out at the terminal: one taken for removed would be in again. It holds

@@ -1092,6 +1092,17 @@ never_list() {
   say "[$list]"
 }
 
+# The folders of the owner's agents where the node does not search for where the home's hidden files lead: they
+# may hold millions of files, and no program reads its settings there. They are named, and nothing in them is
+# read.
+not_searched_list() {
+  local at list=''
+  for at in "$home/.t3/artifacts" "$home/.t3/worktrees"; do
+    [ ! -d "$at" ] || list+="${list:+, }$(json "$at")"
+  done
+  say "[$list]"
+}
+
 # Adds to `never` each folder on standard input that is in the owner's home, and says which were not there. It
 # takes none away, since another terminal may not know of one, and the owner can write more.
 keep_out() {
@@ -1183,6 +1194,7 @@ app_part() {
   "app": {
     "home": $(json "$folder/app"),
     "never": $(never_list),
+    "not_searched": $(not_searched_list),
     "models": { "strongest": "claude-opus-5-6", "fastest": "claude-sonnet-5-6" },
     "bot": {
       "provider": "claude-code",
@@ -1552,11 +1564,85 @@ start_engine() {
   # It says there which providers it found by itself. It must find none.
   within 60 test -s "$seen/claudeAgent.json" -a -s "$seen/codex.json" ||
     did_not_start engine "It did not say which programs it found, so this script cannot tell that it runs none of yours."
-  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" || {
+  found_none "$seen" || {
     # So that the updater does not start it again by itself.
     { mkdir -p "$updates" && : >"$updates/outside"; } || true
-    did_not_start engine "It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it."
+    { say "$found_words" | write "$folder/logs/found.log"; } 2>/dev/null || true
+    did_not_start engine "$found_words"
   }
+}
+
+# Whether T3 Code says of both providers, in folder $1, that they are not installed. Anything else is a no, and
+# then $found_words is why. Its files (0.1.17) are JSON with a line for each field, two spaces in.
+found_words=
+found_none() {
+  local driver file all='' kind='' why
+  for driver in claudeAgent codex; do
+    file="$1/$driver.json"
+    all+=$'\n'"    $driver: $(told_of "$file")"
+    ! says_not_installed "$file" || continue
+    if had_no_answer "$file"; then
+      kind="${kind:-unanswered}"
+    elif grep -qE '"installed": *true' "$file" 2>/dev/null; then
+      kind=found
+    else
+      [ "$kind" = found ] || kind=unclear
+    fi
+  done
+  case "$kind" in
+    '') return 0 ;;
+    found) why="It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it." ;;
+    unanswered) why="It looked for a Claude Code and a Codex outside the bot's walls, where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start." ;;
+    unclear) why="It did not say clearly that it found no Claude Code and no Codex outside the bot's walls, so this script cannot tell that it runs none of yours. The bot did not start." ;;
+  esac
+  found_words="$why"$'\n'"What it said of each, which is also in $folder/logs/found.log:$all"
+  return 1
+}
+
+says_not_installed() {
+  [ "$(head -n 1 "$1" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$1" 2>/dev/null)" = "}" ] &&
+    [[ "$(grep -aE '^ {0,2}"installed"' "$1")" =~ ^'  "installed": false',?$ ]] &&
+    ! grep -qaE '"installed": *true|status has not been checked' "$1"
+}
+
+# It writes `"installed": true` also when the time it gives a program to answer, 20 seconds, is over: in the
+# program of 0.1.17, checkClaudeProviderStatus (line 575190) and checkCodexProviderStatus (line 583642).
+had_no_answer() {
+  [ "$(field "$1" installed)$(field "$1" version)" = truenull ] &&
+    [[ "$(field "$1" message)" =~ ^\"('Claude Agent CLI is installed but failed to run. Timed out while running command.'|'Timed out while checking Codex app-server provider status.')\"$ ]]
+}
+
+# Field $2 of file $1, as it is there.
+field() { LC_ALL=C sed -nE "s/^  \"$2\": (.*[^,]),?\$/\1/p" "$1" 2>/dev/null | head -n 1; }
+
+# What may be shown of file $1. The rest of it can name an account, and so can a message, which may quote a
+# program: of one, only what T3 Code itself always says is left.
+told_of() {
+  local message known installed status version at
+  [ -r "$1" ] || { printf '(its file cannot be read)'; return 0; }
+  installed="$(only "$(field "$1" installed)" 'true|false')"
+  status="$(only "$(field "$1" status)" 'ready|warning|error|disabled')"
+  version="$(only "$(field "$1" version)" 'null|[0-9]+(\.[0-9]+){1,3}')"
+  at="$(only "$(field "$1" checkedAt)" '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,15}Z')"
+  message="$(field "$1" message)"
+  message="${message#\"}"
+  message="${message%\"}"
+  known="$(LC_ALL=C grep -aoE "^($SENTENCES)" <<<"$message" || true)"
+  if [ -z "$message" ]; then
+    known="(none)"
+  elif [ "$known" != "$message" ]; then
+    known="${known:+$known }(the rest is cut, since it could name an account)"
+  fi
+  printf 'installed=%s status=%s version=%s checkedAt=%s message=%s' "$installed" "$status" "$version" "$at" "$known"
+}
+# shellcheck disable=SC2016 # The backticks are its own.
+SENTENCES='Claude Agent CLI \(`claude`\) was not found on PATH\.|Failed to execute Claude Agent CLI health check\.|Claude Agent CLI is installed but failed to run\.( Timed out while running command\.)?|Claude Agent CLI failed while checking account status\.|Could not verify Claude authentication status from initialization result\.|Timed out after [0-9.]+s while checking Claude account status\.|Claude Code is not signed in\.|(Claude|Codex) provider status has not been checked in this session yet\.|Timed out while checking Codex app-server provider status\.|Codex app-server provider probe failed:( Codex App Server process exited( with code [0-9]+)?)?|Could not start Codex CLI \(`codex`\)\.( Check Settings → Providers → Codex → Binary path on the server\. Installing ChatGPT or Codex desktop may not add codex to PATH\.)?|Codex CLI is not signed in\.'
+
+# Value $1 without its quotes, if all of it is $2.
+only() {
+  local value="${1#\"}"
+  value="${value%\"}"
+  if [ -z "$value" ]; then printf '(none)'; elif [[ "$value" =~ ^($2)$ ]]; then printf %s "$value"; else printf '(cut)'; fi
 }
 
 engine_answers_or_ended() {

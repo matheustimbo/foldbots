@@ -8,6 +8,9 @@ class NativeWords {
   String get nothingToPaste => 'Nenhum texto copiado para colar.';
   String get goOn => 'Continuar';
 
+  /// Under what a device that was in says while nothing answers it.
+  String get anotherLink => 'Entrar com outro link';
+
   /// Over the address that the link leads to.
   String get leadsTo => 'Este link leva a este endereço:';
   String get onlyYours => 'Continue só se é o endereço do seu FoldBots.';
