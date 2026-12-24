@@ -1580,7 +1580,7 @@ found_none() {
   case "$kind" in
     '') return 0 ;;
     found) why="It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it." ;;
-    unanswered) why="It looked for a Claude Code and a Codex outside the bot's walls, where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start. Look for one before you start again: in $folder/engine-home/.local/bin there must be nothing." ;;
+    unanswered) why="It looked for a Claude Code and a Codex outside the bot's walls, where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start." ;;
     unclear) why="It did not say clearly that it found no Claude Code and no Codex outside the bot's walls, so this script cannot tell that it runs none of yours. The bot did not start." ;;
   esac
   found_words="$why"$'\n'"What it said of each, which is also in $folder/logs/found.log:$all"
@@ -1615,7 +1615,7 @@ told_of() {
   message="$(field "$1" message)"
   message="${message#\"}"
   message="${message%\"}"
-  known="$(LC_ALL=C grep -oE "^($SENTENCES)" <<<"$message" || true)"
+  known="$(LC_ALL=C grep -aoE "^($SENTENCES)" <<<"$message" || true)"
   if [ -z "$message" ]; then
     known="(none)"
   elif [ "$known" != "$message" ]; then
@@ -1624,7 +1624,7 @@ told_of() {
   printf 'installed=%s status=%s version=%s checkedAt=%s message=%s' "$installed" "$status" "$version" "$at" "$known"
 }
 # shellcheck disable=SC2016 # The backticks are its own.
-SENTENCES='Claude Agent CLI \(`claude`\) was not found on PATH\.|Failed to execute Claude Agent CLI health check\.|Claude Agent CLI is installed but failed to run\.( Timed out while running command\.)?|Claude Agent CLI failed while checking account status\.|Could not verify Claude authentication status from initialization result\.|Timed out after [0-9.]+s while checking Claude account status\.|Claude Code is not signed in\.|(Claude|Codex) provider status has not been checked in this session yet\.|Timed out while checking Codex app-server provider status\.|Codex app-server provider probe failed:( Codex App Server process exited( with code [0-9]+)?)?|Could not start Codex CLI \(`codex`\)\.|Codex CLI is not signed in\.'
+SENTENCES='Claude Agent CLI \(`claude`\) was not found on PATH\.|Failed to execute Claude Agent CLI health check\.|Claude Agent CLI is installed but failed to run\.( Timed out while running command\.)?|Claude Agent CLI failed while checking account status\.|Could not verify Claude authentication status from initialization result\.|Timed out after [0-9.]+s while checking Claude account status\.|Claude Code is not signed in\.|(Claude|Codex) provider status has not been checked in this session yet\.|Timed out while checking Codex app-server provider status\.|Codex app-server provider probe failed:( Codex App Server process exited( with code [0-9]+)?)?|Could not start Codex CLI \(`codex`\)\.( Check Settings → Providers → Codex → Binary path on the server\. Installing ChatGPT or Codex desktop may not add codex to PATH\.)?|Codex CLI is not signed in\.'
 
 # Value $1 without its quotes, if all of it is $2.
 only() {

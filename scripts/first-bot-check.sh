@@ -1389,6 +1389,25 @@ an_engine_with_words_of_an_account_shows_none() {
   says "status=(cut) "
 }
 
+# The sentence of the real one for a Codex that is not there is T3 Code's own: nothing of it is cut. And one that
+# was found is found, whatever is said of the other.
+an_engine_that_found_one_says_so_whatever_it_says_of_the_other() {
+  # shellcheck disable=SC2016 # The backticks are its own.
+  local none='Could not start Codex CLI (`codex`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH.'
+  run setup
+  is 0
+  touch "$at/orders/finds-claudeAgent"
+  leaves codex false null '"error"' "\"$none\""
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  says "message=$none"
+  hides "the rest is cut"
+  echo MADE-UP-words >"$at/orders/leaves-codex"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not say clearly"
+}
+
 # Only a clear "not installed" lets the start go on.
 an_engine_that_does_not_say_clearly_is_stopped() {
   local odd
