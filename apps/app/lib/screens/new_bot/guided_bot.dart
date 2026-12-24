@@ -519,21 +519,6 @@ MakeStep stepOf(BotField field) => switch (field) {
   BotField.folder => MakeStep.folder,
 };
 
-/// What a question is about, inside a sentence.
-String thingOf(MakeStep step) => switch (step) {
-  MakeStep.look => t.newBot.things.look,
-  MakeStep.name => t.newBot.things.name,
-  MakeStep.job => t.newBot.things.job,
-  MakeStep.folder => t.newBot.things.folder,
-  MakeStep.rest => '',
-};
-
-/// The name of the bot inside a sentence, or null while there is none that fits in one.
-String? spokenOf(BotDraft draft) => switch (spokenInDraft(draft)) {
-  null => null,
-  final name => named(name),
-};
-
 /// The card of the open question.
 class _Card extends StatelessWidget {
   const _Card({required this.shows, required this.question, required this.children, super.key});
