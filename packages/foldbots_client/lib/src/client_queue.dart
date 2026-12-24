@@ -81,7 +81,8 @@ extension _Queue on FoldClient {
         ..addAll(_pagesWanted(commands))
         ..addAll(_endedWanted(commands))
         ..addAll(_requestsWanted(commands))
-        ..addAll(_botsWanted(commands));
+        ..addAll(_botsWanted(commands))
+        ..addAll(_updatesWanted());
     }
     for (final MapEntry(key: channelId, value: upTo)
         in _toMark.entries.toList()) {
@@ -203,6 +204,29 @@ extension _Queue on FoldClient {
         after: list?.folders.lastOrNull?.name,
       );
     }
+  }
+
+  /// The look that the page of updates wants as it opens.
+  List<Command> _updatesWanted() {
+    if (_shownUpdate.isEmpty) return const [];
+    final update = _state.update;
+    final ended = endToTell(_state);
+    // The page says that the last update was left, how it ended, or that this version is new. A look
+    // would take that away unread.
+    if (updatePage(update) is LeftPage) {
+      _looks = false;
+    } else if (ended != null) {
+      _looks = false;
+      _setUpdate(withSeen(update, ended).copyWith(tells: (ended,)));
+    } else if (update.now != null && update.hasArrived) {
+      _looks = false;
+    }
+    if (!_looks || !canUpdate(_state)) return const [];
+    _looks = false;
+    return updatePresses(_state).contains(UpdatePress.look) &&
+            !lookedJustNow(update, _now())
+        ? const [CommandLookForUpdate()]
+        : const [];
   }
 
   /// The bots of which a screen shows how they work, and it is not known.

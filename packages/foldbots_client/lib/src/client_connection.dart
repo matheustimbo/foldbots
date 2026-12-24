@@ -222,7 +222,7 @@ extension _Connecting on FoldClient {
 
   /// This device is not authorised, or no longer: drops all this client holds of the space, and stops.
   void _shutOut(Barred why, {bool? others}) {
-    final lostText = hasUnsentText(_state) || _unsent.any((check) => check());
+    final lostText = _holdsUnsent;
     stop();
     if (!canPass(why)) _link = null;
     for (final held in <Map<Object?, Object?>>[
@@ -232,6 +232,7 @@ extension _Connecting on FoldClient {
       _shownRequests,
       _shownFolders,
       _shownNotices,
+      _shownUpdate,
       _marked,
       _toMark,
     ]) {
@@ -337,7 +338,9 @@ extension _Connecting on FoldClient {
       case EventEnvelope():
         final before = _state.owed;
         _set(received(_state, frame, _now()), soon: true);
-        if (!identical(_state.owed, before)) _pump();
+        if (!identical(_state.owed, before) || frame.event is UpdateChanged) {
+          _pump();
+        }
       case ReplyEnvelope():
         _replied(frame);
     }
@@ -383,6 +386,7 @@ extension _Connecting on FoldClient {
       }
       _connectionTimer ??= _timer(() => _stable = true, stableMs);
       if ((_state.serviceVersion ?? 0) < abilitiesSince) _dropUnreadable();
+      _letGoOfUpdates();
     }
     _pump();
   }
@@ -406,6 +410,24 @@ extension _Connecting on FoldClient {
         ),
       );
       _forget(asked);
+    }
+  }
+
+  /// What was asked of an update on an older connection, and is not to go on this one.
+  void _letGoOfUpdates() {
+    // It would close the connection over a command it cannot read.
+    final isOld = (_state.serviceVersion ?? 0) < updatesSince;
+    final isLate = serviceNow() - _startedAt > startLastsMs;
+    for (final MapEntry(key: commandId, value: command)
+        in _state.pending.entries.toList()) {
+      final goes = switch (command) {
+        StartUpdate() => !isOld && !isLate,
+        LeaveUpdate() || DismissUpdateNotice() => !isOld,
+        _ => true,
+      };
+      if (goes) continue;
+      _set(refused(_state, commandId, const Failed(Unheard.noAnswer)));
+      _forget(commandId);
     }
   }
 
@@ -477,6 +499,9 @@ extension _Connecting on FoldClient {
       timers.clear();
     }
     final before = _state.pending;
+    if (_shownUpdate.isNotEmpty && _reading((c) => c is CommandLookForUpdate)) {
+      _looks = true;
+    }
     _set(disconnected(_state, closed: reason, clock: _now()));
     for (final commandId in before.keys) {
       if (!_state.pending.containsKey(commandId)) _forget(commandId);

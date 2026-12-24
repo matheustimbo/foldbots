@@ -26,6 +26,7 @@ import 'status.dart';
 import 'store.dart';
 import 'text.dart';
 import 'transport.dart';
+import 'update.dart';
 
 part 'client_connection.dart';
 part 'client_queue.dart';
@@ -130,6 +131,21 @@ final class OwnNote extends Choice {
   final String note;
 }
 
+/// Whether an app that the service gives may load itself again on another version.
+enum LoadAgain {
+  /// The version that runs is the one this app came with, or there is no connection to get another by.
+  notNeeded,
+
+  /// The owner wrote or chose something that is not sent, and would lose it.
+  losesUnsent,
+
+  /// Something the owner asked for has no answer yet.
+  awaitsAnswer,
+
+  /// Nothing is lost.
+  ready,
+}
+
 class FoldClient {
   FoldClient(
     this._transport, {
@@ -138,6 +154,8 @@ class FoldClient {
     KeptText? removed,
     KeptText? newBot,
     this._newChannel,
+    this._updatesSeen,
+    bool arrived = false,
     CommandId Function()? newCommandId,
     SetTimer? setTimer,
     int Function()? now,
@@ -157,7 +175,13 @@ class FoldClient {
     if (entry case EntryOptions(:final ServiceDoor door, :final credential)) {
       credential.checkIsFor(door.service);
     }
-    _state = ClientState(removed: readRemoved(removed?.read()));
+    _state = ClientState(
+      removed: readRemoved(removed?.read()),
+      update: HeldUpdate(
+        seen: readSeen(_updatesSeen?.read()),
+        hasArrived: arrived,
+      ),
+    );
     _restoreNewBot(newBot?.read());
     _restore<MakeChannel>(_newChannel?.read());
     _store = SliceStore(_state);
@@ -177,6 +201,9 @@ class FoldClient {
   final KeptText? _removed;
   final KeptText? _newBot;
   final KeptText? _newChannel;
+
+  /// The updates whose end the owner saw, so each is told once.
+  final KeptText? _updatesSeen;
   final CommandId Function() _newCommandId;
   final SetTimer _setTimer;
   final int Function() _now;
@@ -253,6 +280,17 @@ class FoldClient {
   final _shownRequests = <BotRequestId, int>{};
   final _shownFolders = <FolderPath, int>{};
   final _shownNotices = <BotId, int>{};
+  final _shownUpdate = <Symbol, int>{};
+
+  /// The page of updates opened, and wants a look for a newer version.
+  bool _looks = false;
+
+  /// When the owner started the update that has no answer yet, by the service's clock. This device's
+  /// own may stand still while it sleeps.
+  int _startedAt = 0;
+
+  /// Runs until the change of version takes longer than it should.
+  Cancel? _changeTimer;
 
   int _rereads = rereads;
   Cancel? _refill;
@@ -307,6 +345,8 @@ class FoldClient {
     _saying = null;
     _justAnswered?.cancel();
     _justAnswered = null;
+    _changeTimer?.call();
+    _changeTimer = null;
     // The code of a link is not to outlive what shows it.
     _set(
       _state.copyWith(
@@ -382,6 +422,23 @@ class FoldClient {
 
   /// Keeps every notice of a bot read, those that wait too, while they are on screen. Returns the release.
   Cancel showNotices(BotId botId) => _hold(_shownNotices, botId);
+
+  /// The page of updates is on screen. As it opens, the computer looks for a newer version. Returns
+  /// the release.
+  Cancel showUpdate() {
+    _looks = true;
+    final release = _hold(_shownUpdate, #page);
+    return () {
+      release();
+      if (_shownUpdate.isNotEmpty) return;
+      // What came of a press is of the page that was open. One that has no answer yet goes on.
+      if (_state.update.asked?.status is! Sending) forgetUpdateAsked();
+      passLeft();
+      if (_state.update.tells != null) {
+        _setUpdate(_state.update.copyWith(tells: (null,)));
+      }
+    };
+  }
 
   Cancel _hold<K>(Map<K, int> shown, K key) {
     shown[key] = (shown[key] ?? 0) + 1;
@@ -595,6 +652,105 @@ class FoldClient {
     ].join();
     dismiss(textId);
     return text;
+  }
+
+  // Updates
+
+  void _setUpdate(HeldUpdate update) => _set(_state.copyWith(update: update));
+
+  /// Looks for a newer version. Returns whether the minute since the last look is over: before that
+  /// nobody is asked, and the page can say so.
+  bool lookForUpdate() {
+    if (!_isLive || !updatePresses(_state).contains(UpdatePress.look)) {
+      return true;
+    }
+    if (lookedJustNow(_state.update, _now())) return false;
+    if (_reading((c) => c is CommandLookForUpdate)) return true;
+    // Whoever asks for a look goes on from how the last update ended.
+    _setUpdate(_state.update.copyWith(tells: (null,)));
+    _make([const CommandLookForUpdate()]);
+    return true;
+  }
+
+  /// Begins to bring the offer the owner said yes to. Does nothing when it is not the one there is.
+  /// The bots stop when the version changes: `botsAtWork` says which are in the middle of something.
+  void startUpdate(UpdateOfferId offerId) {
+    if (!_isLive ||
+        _state.update.now?.offer?.offerId != offerId ||
+        !updatePresses(_state).contains(UpdatePress.start) ||
+        _reading((c) => c is StartUpdate)) {
+      return;
+    }
+    _startedAt = serviceNow();
+    _make([StartUpdate(offerId: offerId)]);
+  }
+
+  /// Leaves the update that the owner sees under way. Does nothing when it is not the one there is.
+  void leaveUpdate(UpdateRunId runId) {
+    if (!_isLive ||
+        _state.update.now?.run?.runId != runId ||
+        !updatePresses(_state).contains(UpdatePress.leave) ||
+        _reading((c) => c is LeaveUpdate)) {
+      return;
+    }
+    _make([LeaveUpdate(runId: runId)]);
+  }
+
+  /// The owner read that the last update was left, and goes on.
+  void passLeft() {
+    final update = _state.update;
+    if (updatePage(update) case LeftPage(:final left)) {
+      _setUpdate(withSeen(update, left.run.runId));
+      _pump();
+    }
+  }
+
+  /// The owner read what came of their last press.
+  void forgetUpdateAsked() {
+    if (_state.update.asked == null) return;
+    _setUpdate(_state.update.copyWith(asked: (null,)));
+  }
+
+  /// The owner was told that this app is of another version now.
+  void knowArrival() {
+    if (!_state.update.hasArrived) return;
+    _setUpdate(_state.update.copyWith(hasArrived: false));
+  }
+
+  /// The owner saw the notice that another device began an update.
+  void dismissUpdateNotice(UpdateNoticeId noticeId) {
+    final shown = shownUpdateNotice(_state.update, _state.clientId);
+    if (shown?.noticeId != noticeId ||
+        (_state.serviceVersion ?? 0) < updatesSince ||
+        _reading((c) => c is DismissUpdateNotice && c.noticeId == noticeId)) {
+      return;
+    }
+    _make([DismissUpdateNotice(noticeId: noticeId)]);
+  }
+
+  /// Whether this app may load itself again now, once `slices.hasNewPage` is true. It is for an app
+  /// that the service gives, as the web build. What the owner writes on a screen is in no state, so
+  /// ask again every second, and load only after two [LoadAgain.ready] in a row: an owner who erased
+  /// a text may be about to write another. [holdsUnsent] says what the screens hold.
+  LoadAgain mayLoadAgain() {
+    if (!hasNewPage(_state)) return LoadAgain.notNeeded;
+    if (_holdsUnsent || _losesDraft) return LoadAgain.losesUnsent;
+    // An answer on its way is not a text, and would be lost with no word.
+    return _reading((c) => !isRead(c))
+        ? LoadAgain.awaitsAnswer
+        : LoadAgain.ready;
+  }
+
+  bool get _holdsUnsent =>
+      hasUnsentText(_state) || _unsent.any((check) => check());
+
+  /// What is filled in for a bot, which this device could not keep, or for a channel, or changed of a
+  /// bot, which none keeps.
+  bool get _losesDraft {
+    final channel = _state.channelDraft;
+    return (_state.draft?.touched == true && _newBot?.read() == null) ||
+        (channel != null && isChannelChanged(channel)) ||
+        hasBotEdit(_state);
   }
 
   // The owner's devices
@@ -1136,6 +1292,7 @@ class FoldClient {
     _state = state;
     _keep(before);
     _setLinkTimer(before);
+    _setChangeTimer(before);
     _setLostTimer();
     if (soon && _publishMs > 0) {
       _publishing ??= _setTimer(_publish, _publishMs);
@@ -1161,6 +1318,9 @@ class FoldClient {
         !(removed.isEmpty && before.removed.isEmpty)) {
       _removed?.write(removed.isEmpty ? null : writeRemoved(removed));
     }
+    if (!identical(_state.update.seen, before.update.seen)) {
+      _updatesSeen?.write(writeSeen(_state.update.seen));
+    }
   }
 
   void _setLinkTimer(ClientState before) {
@@ -1173,6 +1333,19 @@ class FoldClient {
         : _setTimer(
             () => _set(linkTimeOver(_state)),
             math.max(0, ends - _now()),
+          );
+  }
+
+  /// Tells when the change of version takes longer than it should.
+  void _setChangeTimer(ClientState before) {
+    final update = _state.update;
+    if (identical(update.now, before.update.now)) return;
+    _changeTimer?.call();
+    _changeTimer = !isChanging(_state) || update.isLate
+        ? null
+        : _setTimer(
+            () => _setUpdate(_state.update.copyWith(isLate: true)),
+            math.max(0, update.since + changeLateMs - _now()),
           );
   }
 

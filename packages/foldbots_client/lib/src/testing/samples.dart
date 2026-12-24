@@ -6,6 +6,7 @@ import '../collections.dart';
 import '../history.dart';
 import '../read.dart';
 import '../state.dart';
+import '../update.dart';
 
 /// The day of every made-up time.
 const sampleAt = Timestamp('2026-12-24T09:00:00.000Z');
@@ -131,6 +132,44 @@ RequestSummary summaryOf(BotRequest request) => RequestSummary(
 ApprovalToken sampleTokenOf(BotRequestId id) =>
     ApprovalToken('token-${id.value}'.padRight(32, '0'));
 
+/// The version that runs, and with [offer] a newer one.
+Update anUpdate({
+  UpdatePhase phase = UpdatePhaseKnown.idle,
+  UpdateRun? run,
+  UpdateLook? look = const UpdateLook(at: sampleAt, failed: false),
+  UpdateOffer? offer,
+  EndedUpdate? last,
+  LeftUpdate? left,
+  List<UpdateNotice> notices = const [],
+}) => Update(
+  running: const RunningVersion(
+    versionId: RunningVersionId('version-1'),
+    madeAt: sampleAt,
+  ),
+  phase: phase,
+  since: sampleAt,
+  run: run,
+  look: look,
+  offer: offer,
+  last: last,
+  left: left,
+  notices: notices,
+);
+
+/// A newer version, with what the owner notices of it.
+UpdateOffer anOffer({
+  String id = 'offer-1',
+  List<String> changes = const ['A paused bot comes back sooner.'],
+  int moreChanges = 0,
+  NeedsComputer? needsComputer,
+}) => UpdateOffer(
+  offerId: UpdateOfferId(id),
+  madeAt: sampleAt,
+  changes: changes,
+  moreChanges: moreChanges,
+  needsComputer: needsComputer,
+);
+
 /// A client that is connected and read the space. [messages]: the whole history of their channels.
 ClientState aState({
   String space = 'Space',
@@ -140,6 +179,7 @@ ClientState aState({
   List<BotRequest> requests = const [],
   Set<AbilityKnown>? abilities,
   List<Device>? devices,
+  Update? update,
 }) {
   final byChannel = <ChannelId, List<Message>>{
     for (final channel in channels) channel.channelId: [],
@@ -184,5 +224,6 @@ ClientState aState({
         ),
     },
     devices: devices,
+    update: withUpdate(const HeldUpdate(), update, sampleAt, 0),
   );
 }

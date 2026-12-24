@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 import 'clock.dart';
 import 'scenario.dart';
 import 'service.dart';
+import 'updater.dart';
 
 /// Lets a test see every text the client sends, by connection.
 final class Wire implements Transport {
@@ -135,12 +136,15 @@ final class Setup {
 Future<Setup> setUpClient({
   Seed? seed,
   double Function() random = mostly,
-  int version = 5,
+  int? version,
   Five five = const Five(),
   int Function(String? reply)? takes,
   KeptText? removed,
   Memory? newBot,
   Memory? newChannel,
+  UpdateSeed? update,
+  Memory? updatesSeen,
+  bool arrived = false,
 }) async {
   final clock = Clock();
   final service = FakeService(
@@ -149,6 +153,7 @@ Future<Setup> setUpClient({
     schedule: clock.setTimer,
     version: version,
     five: five,
+    update: update,
   );
   final wire = Wire(takes == null ? service : Slow(service, clock, takes));
   final setup = Setup._(
@@ -163,6 +168,8 @@ Future<Setup> setUpClient({
       removed: removed,
       newBot: newBot?.text,
       newChannel: newChannel?.text,
+      updatesSeen: updatesSeen?.text,
+      arrived: arrived,
     ),
   );
   await setup._start();

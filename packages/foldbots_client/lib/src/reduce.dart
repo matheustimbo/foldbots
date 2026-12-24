@@ -15,6 +15,7 @@ import 'read.dart';
 import 'state.dart';
 import 'status.dart';
 import 'text.dart';
+import 'update.dart';
 
 /// The messages a channel's history grows to on its own. Only the owner reading older ones passes it.
 const messagesHeld = 400;
@@ -137,11 +138,15 @@ ClientState sent(
       return next.copyWith(link: (LinkMaking(commandId),));
     case EndDeviceLink(:final linkId):
       return withCancel(next, linkId, const Sending());
+    case CommandLookForUpdate() || StartUpdate() || LeaveUpdate():
+      final asked = UpdateAsked(
+        commandId: commandId,
+        command: command,
+        known: runsOf(state.update.now),
+        status: const Sending(),
+      );
+      return next.copyWith(update: state.update.copyWith(asked: (asked,)));
     case Hello() ||
-        // Those of an update: this client makes none yet.
-        CommandLookForUpdate() ||
-        StartUpdate() ||
-        LeaveUpdate() ||
         DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
@@ -180,7 +185,7 @@ ClientState _withPause(
 );
 
 /// The answer of a read, or of a ping, matters only on the connection that asked.
-bool _isRead(Command command) => switch (command) {
+bool isRead(Command command) => switch (command) {
   Hello() ||
   CommandPing() ||
   CommandReadState() ||
@@ -198,12 +203,14 @@ bool _isRead(Command command) => switch (command) {
 /// What is not sent again on the next connection. A removal that waited would happen long after the
 /// owner asked, out of their sight, and so would a change of folder, or a pause that they ended
 /// since on another device. The answer with a link's code comes once. A link that is to be cancelled
-/// lets a device in while that waits.
+/// lets a device in while that waits. A look for a newer version is asked again by the page that
+/// wants it.
 bool _isNowOrNever(Command command) => switch (command) {
   RemoveDevice() ||
   RemoveChannel() ||
   CommandMakeDeviceLink() ||
   EndDeviceLink() ||
+  CommandLookForUpdate() ||
   EditBot() ||
   PauseBot() ||
   ResumeBot() ||
@@ -231,7 +238,7 @@ ClientState disconnected(
         ? ConnectionStatus.outdated
         : ConnectionStatus.offline,
     pending: state.pending.only(
-      (_, command) => !_isRead(command) && !_isNowOrNever(command),
+      (_, command) => !isRead(command) && !_isNowOrNever(command),
     ),
     folderNotices: state.folderNotices.only((_, read) => read.notices != null),
     removals: state.removals.map(
@@ -251,6 +258,9 @@ ClientState disconnected(
     ),
     link: state.link is LinkMaking
         ? (const LinkFailed(Unheard.noAnswer),)
+        : null,
+    update: state.update.asked?.command is CommandLookForUpdate
+        ? state.update.copyWith(asked: (null,))
         : null,
   );
 }
@@ -325,7 +335,12 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       );
     case Hello():
       return reason == const Rejected(CommandRejectionKnown.unsupportedVersion)
-          ? next.copyWith(status: ConnectionStatus.outdated)
+          ? next.copyWith(
+              status: ConnectionStatus.outdated,
+              // The service is back, so a change of version is over. What it says of updates from
+              // now on, this app cannot know.
+              update: state.update.copyWith(now: (null,), isLate: false),
+            )
           : next;
     case MakeBot():
       if (state.making?.commandId != commandId) return next;
@@ -415,11 +430,11 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       return isMakingLink(state, commandId)
           ? next.copyWith(link: (LinkFailed(reason),))
           : next;
-    // Those of an update: this client makes none yet.
-    case CommandLookForUpdate() ||
-        StartUpdate() ||
-        LeaveUpdate() ||
-        DismissUpdateNotice() ||
+    case CommandLookForUpdate() || StartUpdate() || LeaveUpdate():
+      return next.copyWith(
+        update: withUpdateRefused(state.update, commandId, failed),
+      );
+    case DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
         MarkRead() ||
@@ -606,11 +621,20 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
               removals: state.removals.plus(clientId, const Accepted()),
             )
           : next;
+    case CommandLookForUpdate():
+      // The state has what came of it, or is about to.
+      return next.copyWith(
+        update: withAsked(state.update, commandId, (_) => null),
+      );
+    case StartUpdate() || LeaveUpdate():
+      return next.copyWith(
+        update: withAsked(
+          state.update,
+          commandId,
+          (asked) => asked.now(const Accepted()),
+        ),
+      );
     case Hello() ||
-        // Those of an update: this client makes none yet.
-        CommandLookForUpdate() ||
-        StartUpdate() ||
-        LeaveUpdate() ||
         DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
@@ -665,11 +689,21 @@ ClientState _receivedFrame(ClientState state, ServiceFrame frame, int clock) {
       if (reply is DeviceLinkMade && command is CommandMakeDeviceLink) {
         return _withLink(state, commandId, reply, clock - milliseconds(at));
       }
-      return _withReply(state, commandId, command, reply);
+      final next = _withReply(state, commandId, command, reply);
+      return reply is StateRead && command is CommandReadState
+          ? next.copyWith(
+              update: withUpdate(next.update, reply.update, at, clock),
+            )
+          : next;
     case EventEnvelope(:final seq, :final at, :final event):
       final position = state.position;
       if (position != null && seq <= position) return state;
-      return _withEvent(state.copyWith(position: (seq,)), event, at);
+      final next = state.copyWith(position: (seq,));
+      return event is UpdateChanged
+          ? next.copyWith(
+              update: withUpdate(next.update, event.update, at, clock),
+            )
+          : _withEvent(next, event, at);
   }
 }
 
@@ -1563,12 +1597,10 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         computerAway: isAway,
         waitingFull: isAway ? null : const {},
       );
-    // This client shows nothing of an update yet, and it changes nothing else.
-    case UpdateChanged():
-      return state;
-    // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
+    // An update, which `_receivedFrame` takes. Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
     // not know.
-    case MessageAdded() ||
+    case UpdateChanged() ||
+        MessageAdded() ||
         MessageDelta() ||
         TaskStateChanged() ||
         AuthorizationPending() ||

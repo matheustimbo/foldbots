@@ -12,6 +12,8 @@ import 'read.dart';
 import 'state.dart';
 import 'status.dart';
 import 'store.dart';
+import 'update.dart';
+import 'update.dart' as rules show hasNewPage;
 
 /// Where the app stands before any screen of the space: at the door, or in.
 typedef DoorView = ({
@@ -247,7 +249,7 @@ final class Slices {
 
   Slice<AwayNotice?> get away => _of(#away, (s) => s.away);
 
-  /// What there is to tell of devices and folders, in order.
+  /// What there is to tell of devices, updates and folders, in order.
   Slice<List<Notice>> get notices => _of(
     #notices,
     noticeQueue,
@@ -260,9 +262,36 @@ final class Slices {
       s.removedNotices,
       s.folderNotices,
       s.noticesRefused,
+      s.update,
+      s.abilities,
+      s.serviceVersion,
     ],
     isSame: (a, b) => a.isEmpty && b.isEmpty,
   );
+
+  // Updates
+
+  /// All that is known of the version that runs, and of a newer one. [updatePage] says what the page
+  /// of updates shows of it.
+  Slice<HeldUpdate> get update => _of(#update, (s) => s.update);
+
+  /// The service updates from the app: there is a page of updates, and a way to it.
+  Slice<bool> get hasUpdates => _of(#canUpdate, canUpdate);
+  Slice<List<UpdatePress>> get presses => _of(
+    #updatePresses,
+    updatePresses,
+    inputs: (s) => [s.update, s.abilities, s.serviceVersion],
+    isSame: sameList,
+  );
+
+  /// The service said that it changes its version, and is not back: that is why there is no
+  /// connection, or why it does not answer.
+  Slice<bool> get isChangingVersion => _of(#changing, isChanging);
+
+  /// Another version runs than when this app read its first state, and the service is there to give a
+  /// new page. For an app that the service gives, as the web build: it then asks
+  /// `client.mayLoadAgain`.
+  Slice<bool> get hasNewPage => _of(#newPage, rules.hasNewPage);
 
   // Devices
 

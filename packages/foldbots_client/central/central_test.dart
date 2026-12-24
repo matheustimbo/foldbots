@@ -263,4 +263,84 @@ void main() {
     );
     await until(() => expect(app.state.devices, hasLength(1)));
   });
+
+  test('a device brings an update, the other hears who did, and both say why '
+      'the service is away until the new version runs', () async {
+    final service = await Service.start('update', updates: true);
+    final updater = service.updater;
+    final phone = await App.paired(service, name: 'Celular');
+    final note = await App.paired(service, name: 'Notebook');
+    final offer = phone.state.update.now!.offer!;
+    expect(offer.changes, ['Um bot em pausa volta mais rápido.']);
+    expect(phone.client.slices.presses.value, contains(UpdatePress.start));
+
+    phone.client.startUpdate(offer.offerId);
+    final order = await updater.order('start');
+    expect(order['offer'], Updater.offered);
+    final began = {'run_at': Updater.now, 'run_order': order['number']};
+    await updater.says({
+      ...began,
+      'phase': 'fetching',
+      'order': order['number'],
+      'answer': 'taken',
+    });
+    await until(
+      () => expect(phone.state.update.asked?.status, const Accepted()),
+    );
+    UpdateNotice? told(App app) => [
+      for (final notice in app.client.slices.notices.value)
+        if (notice is UpdateBegunNotice) notice.notice,
+    ].firstOrNull;
+    await until(() => expect(told(note)?.deviceName, 'Celular'));
+    expect(told(phone), isNull);
+    for (final (app, who) in [
+      (phone, Someone.here),
+      (note, const OtherDevice('Celular')),
+    ]) {
+      await until(
+        () => expect(updatePage(app.state.update), isA<PreparingPage>()),
+      );
+      expect(whoOf(app.state.update.now?.run?.by, app.state.clientId), who);
+    }
+
+    await updater.says({'phase': 'changing'});
+    final both = [phone, note];
+    for (final app in both) {
+      await until(
+        () => expect(app.client.slices.isChangingVersion.value, true),
+      );
+    }
+    await service.end(ProcessSignal.sigterm);
+    for (final app in both) {
+      await until(() => expect(app.state.status, isNot(ConnectionStatus.live)));
+      expect(app.client.slices.isChangingVersion.value, isTrue);
+      expect(app.client.mayLoadAgain(), LoadAgain.notNeeded);
+    }
+    await updater.says({
+      'phase': 'idle',
+      'running': '2',
+      'running_commit': Updater.offered,
+      'run_at': null,
+      'run_order': null,
+      for (final key in ['offer', 'offer_made', 'change1', 'more_changes'])
+        key: null,
+      'last_offer': Updater.offered,
+      'last_result': 'updated',
+      'last_at': Updater.now,
+      'last_run_at': began['run_at'],
+      'last_run_order': order['number'],
+    });
+    await service.run();
+    for (final app in both) {
+      await app.isLive();
+      await until(() => expect(app.client.slices.hasNewPage.value, isTrue));
+      expect(app.client.slices.isChangingVersion.value, isFalse);
+      await until(() => expect(app.client.mayLoadAgain(), LoadAgain.ready));
+    }
+    // The notice waited for the owner through the change.
+    await until(() => expect(told(note)?.deviceName, 'Celular'));
+    note.client.dismissUpdateNotice(told(note)!.noticeId);
+    await until(() => expect(note.state.update.now?.notices, isEmpty));
+    await until(() => expect(phone.state.update.now?.notices, isEmpty));
+  });
 }
