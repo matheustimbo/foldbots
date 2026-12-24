@@ -1,23 +1,17 @@
 // A bot that its owner changes, pauses and removes, as they do it: from its row, from its conversation and on its page,
 // with what asks for a second press, what waits while it works, and what is there against a service that does less.
-import { FolderPath, MessageId, PersonId, Timestamp, type Ability, type Bot, type Message } from "@foldbots/client-contract";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FolderPath, MessageId, PersonId, Timestamp, type Ability, type Message } from "@foldbots/client-contract";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import type userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
-import { devicesOf } from "../../mock/devices.ts";
 import { withPlaced } from "../../mock/making.ts";
-import { DUNA, IRIS, KIKO, VEGA, channelOf, scenario } from "../../mock/scenario.ts";
-import { BOT_ABILITIES, MockService, OWNER, WAITING_MAX, type MockOptions, type MockSeed } from "../../mock/service.ts";
-import { FoldClient, RECONNECT_FIRST_MS } from "../core/client.ts";
+import { DUNA, IRIS, KIKO, VEGA, channelOf } from "../../mock/scenario.ts";
+import { OWNER, WAITING_MAX, type MockOptions, type MockSeed, type MockService } from "../../mock/service.ts";
+import { RECONNECT_FIRST_MS } from "../core/client.ts";
 import { LOST_ANSWER_MS } from "../core/edit-bot.ts";
-import { App } from "./App.tsx";
-import { ClientContext } from "./client-context.ts";
-import { GuardContext } from "./lock.ts";
-import { BotReactionsContext, botReactions } from "./reactions.ts";
 import { HOLD_MS } from "./RowMenu.tsx";
 import { ARM_MS } from "./second-press.ts";
-
 import { BUSY, FREE, REMOVE, RENAME, armed, button, field, having, menuRows, noButton, open, page, passes, plain, rename, reopen, row, sees, sees_not, settled, talk, toast } from "./edit-bot.kit.tsx";
 
 describe("the menu of a bot's row", () => {
@@ -723,5 +717,3 @@ async function moves(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: /^Usar/ }, { timeout: 3000 }));
   await vi.waitFor(() => expect(button("Manter a pasta de antes")).toBeDefined());
 }
-
-/** The page is loaded again on the same service. */

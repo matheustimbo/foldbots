@@ -106,7 +106,6 @@ export function useEditingPage(state: ClientState, asked: Route, route: Route) {
     say(was.isChanged ? words.away.left(name) : words.remove.done(name));
   }, [say, words, asked, botRemovals, state]);
 
-  // The bot is gone, or was never the owner's to edit: the address says where the page is, or going back would lead to it again.
   /** The browser asks before it loads the page again, or closes it: the changes live in the page. */
   const holds = hasBotEdit(state);
   useEffect(() => {
@@ -116,6 +115,7 @@ export function useEditingPage(state: ClientState, asked: Route, route: Route) {
     return () => window.removeEventListener("beforeunload", ask);
   }, [holds]);
 
+  // The bot is gone, or was never the owner's to edit: the address says where the page is, or going back would lead to it again.
   const isElsewhere = isEditing(asked) && !isEditing(route);
   useEffect(() => {
     const now = routeNow();

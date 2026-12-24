@@ -908,8 +908,9 @@ const milliseconds = (at: Timestamp | undefined): number => (at === undefined ? 
  */
 const olderThan = ([first]: readonly RemovedBot[], held: readonly RemovedBot[]): readonly RemovedBot[] =>
   held.slice(0, Math.max(0, held.findIndex((b) => b.botId === first?.botId))).map((bot) => {
-    const { folderNotice: _, ...rest } = bot;
-    return rest;
+    const older = { ...bot };
+    delete older.folderNotice;
+    return older;
   });
 
 /** Replaces everything the service owns. What was on screen stays there, faded, until it is read again. */

@@ -1,5 +1,5 @@
 // What the tests about editing a bot share: the app open on the busy space, and what the owner sees and does there.
-import { FolderPath, type Bot } from "@foldbots/client-contract";
+import type { Bot } from "@foldbots/client-contract";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, vi } from "vitest";
@@ -98,6 +98,7 @@ export const rename = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.type(field(/^Função/), RENAME);
 };
 
+/** The page is loaded again on the same service. */
 export async function reopen(service: MockService): Promise<FoldClient> {
   const client = new FoldClient(service.transport, { random: () => 0.5 });
   clients.push(client);

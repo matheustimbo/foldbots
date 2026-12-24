@@ -55,6 +55,24 @@ describe("a bot the owner changes", () => {
     expect(state().settings.get(IRIS)?.settings?.strength).toBe("fastest");
   });
 
+  it("is read again each time its page opens, for no event says what another device changed in how it works", async () => {
+    const { client, clock, service, state, edit } = await setup();
+    await edit(IRIS);
+    client.leaveEdit();
+    service.asks({ type: "editBot", botId: IRIS, strength: "fastest" });
+    await clock.settle();
+    const before = service.received("readBotSettings").length;
+    await edit(IRIS);
+    expect(service.received("readBotSettings").length).toBeGreaterThan(before);
+    expect(state().settings.get(IRIS)).toMatchObject({ settings: { strength: "fastest" }, stale: false });
+  });
+
+  it("is not at work while it waits for the limit of the account to pass", () => {
+    expect(isAtWork({ activity: "rateLimited" })).toBe(false);
+    expect(waitsIn({ activity: "rateLimited" } as Bot, { strength: "fastest" })).toBeNull();
+    expect(isAtWork({ activity: "asking" })).toBe(true);
+  });
+
   it("is not changed by what was put back as it was, nor by a space at the end of its name", async () => {
     const { client, state, edit } = await setup();
     await edit(IRIS);
@@ -531,11 +549,18 @@ describe("a bot that has not answered", () => {
   });
 
   it("is not when the app already says why it cannot answer", async () => {
-    const { since, service, clock } = await post();
+    const { since, service, clock, state } = await post();
     service.loseComputer(true);
     await clock.settle();
     expect(since()).toBeNull();
     service.loseComputer(false);
+    await clock.settle();
+    expect(since()).not.toBeNull();
+    service.dropConnections();
+    expect(state().status).toBe("offline");
+    expect(since()).toBeNull();
+    await clock.advance(RECONNECT_FIRST_MS);
+    expect(since()).not.toBeNull();
     service.setPaused(CORAL, true);
     await clock.settle();
     expect(since()).toBeNull();
