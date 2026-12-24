@@ -320,6 +320,31 @@ void main() {
     expect(client.commandsOf<CommandMakeDeviceLink>(), hasLength(2));
   });
 
+  testWidgets('is not asked for by a press that ends after the owner left', (tester) async {
+    for (final (says_, how) in [
+      ('Tentar de novo', () => client.reject(client.idOf<CommandMakeDeviceLink>(), CommandRejectionKnown.invalid)),
+      ('Fazer outro link', () => client.endsLink(const DeviceLinkEndingExpired())),
+    ]) {
+      await open(tester);
+      if (says_ == 'Tentar de novo') {
+        await ask(tester);
+      } else {
+        await add(tester);
+      }
+      how();
+      await tester.pump();
+      await tester.pump();
+      await seenLongEnough(tester);
+      final finger = await tester.startGesture(tester.getCenter(says(says_)));
+      history.back();
+      await finger.up();
+      expect(client.commandsOf<CommandMakeDeviceLink>(), hasLength(1), reason: says_);
+      await arrived(tester);
+      expect(isOnDevices(), isTrue);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('is not made for one more than the space takes', (tester) async {
     await open(tester, devices: [...devicesOf('four'), ...manyDevices(28)]);
     await ask(tester);

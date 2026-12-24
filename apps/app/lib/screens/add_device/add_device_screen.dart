@@ -191,11 +191,17 @@ class _OverLink extends StatelessWidget {
       says: says,
       hint: hint,
       answers: [
-        AnswerButton(t.link.another, strong: isExpired, onPress: ClientScope.of(context).client.askForLink),
+        AnswerButton(t.link.another, strong: isExpired, onPress: () => _askAgain(context)),
         if (!isExpired) AnswerButton(isReplaced ? t.link.leave : t.link.seeDevices, onPress: onBack),
       ],
     );
   }
+}
+
+/// A press may end after the owner left and before the page is gone: that one asks for nothing, for the link would open
+/// with nobody to see it.
+void _askAgain(BuildContext context) {
+  if (RouterScope.of(context).value == FixedRoute.addDevice) ClientScope.of(context).client.askForLink();
 }
 
 class _FailedLink extends StatelessWidget {
@@ -222,7 +228,7 @@ class _FailedLink extends StatelessWidget {
       head: isSilent ? t.link.failed.head : t.link.failed.refused,
       says: t.link.failed.says,
       hint: isSilent ? t.link.failed.hint : whyNot(reason),
-      answers: [AnswerButton(t.link.tryAgain, strong: true, onPress: ClientScope.of(context).client.askForLink)],
+      answers: [AnswerButton(t.link.tryAgain, strong: true, onPress: () => _askAgain(context))],
     );
   }
 }
