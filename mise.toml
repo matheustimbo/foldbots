@@ -10,6 +10,10 @@ tools = { node = "26.13.1", dart = "3.14.0", "npm:typescript" = "7.1.2" } # Dart
 [task_templates.web-tools]
 tools = { node = "26.13.1", pnpm = "12.21.0" }
 
+# The Flutter packages' tools. Node and pnpm are for what the TypeScript package is asked.
+[task_templates.flutter-tools]
+tools = { flutter = "3.50.1", node = "26.13.1", pnpm = "12.21.0" }
+
 [tasks.check]
 description = "Format check, lint, unit tests, and the generated Unicode tables when a python3 with Unicode 16.0 is there"
 run = [
@@ -148,3 +152,23 @@ run = "apps/app/tool/web.sh"
 [tasks.app-tokens]
 description = "Flutter app: writes lib/theme/tokens.g.dart anew from design/tokens.json"
 run = "bash -c 'cd apps/app && source tool/flutter.sh && dart run tool/tokens.dart'"
+
+[tasks.foldies-flutter]
+extends = "flutter-tools"
+description = "The Foldies in Flutter: generated files up to date with the TypeScript package, format, analyzer, and tests"
+dir = "packages/foldies_flutter"
+run = [
+  "pnpm install --frozen-lockfile --filter @foldbots/foldies",
+  "flutter pub get",
+  "dart tool/data.dart --check",
+  "node tool/drawing.mjs --check",
+  "dart format --output=none --set-exit-if-changed lib test tool example/lib",
+  "flutter analyze",
+  "flutter test",
+]
+
+[tasks.foldies-flutter-web]
+extends = "flutter-tools"
+description = "The Foldies in Flutter, in Chrome: the gallery built for WebAssembly, its still faces against the TypeScript ones, and frame times against perf/budget.json. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies_flutter"
+run = "tool/web.sh"
