@@ -547,6 +547,12 @@ too, but T3 Code then answers that one first, so the connector sends `queue.resu
 message that waited in the central service. T3 Code takes both commands where there is nothing to stop or
 to let go on. It refuses `queue.resume` in a thread that is archived.
 
+**A turn that fails because its instance went holds what waits behind it, with no `thread.stop`.**
+(`what_waited_is_answered_after_a_removal_that_came_to_nothing`) The node service stops a bot and takes
+its instance away. The turn under way ends as `failed`, and up to two seconds later every message behind
+it has `queueHeld: true`. Once the instance is there again, `queue.resume` lets them go on, in order. Not
+checked: a turn that ends well in the moment before its instance goes, so that the next begins on none.
+
 An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
 another instance before it interrupts one. When T3 Code gives no answer to that which can be read, the
 connector interrupts all the same: the one that waited then begins, and is stopped too.

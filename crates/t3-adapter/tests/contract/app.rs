@@ -4,13 +4,16 @@
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use client_contract::{
-    Acts, BotId as Id, BotMade, Command, MakeBot, PauseBot, RemoveBot, Resolution, ResumeBot,
-    Strength,
+    Acts, BotId as Id, BotMade, Command, CommandRejection, MakeBot, PauseBot, RemoveBot,
+    Resolution, ResumeBot, Strength,
 };
-use owner::client::ACCEPTED;
+use owner::client::{ACCEPTED, rejected};
 use owner::making::{asks_for, fresh, made, until_reachable};
+use tokio::io::AsyncWriteExt;
 
 use super::*;
 
@@ -371,6 +374,165 @@ async fn a_bot_paused_while_it_asks_is_never_answered() {
         );
         assert_eq!(owner.waiting(BOT).await, []);
         talk.finish(server).await;
+    })
+    .await;
+}
+
+/// T3 Code is killed while a tool waits for the owner, who refuses it with a note, pauses the bot and resumes
+/// it. The request is over when T3 Code is back, so the note goes to the bot as a message.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_note_of_a_refusal_reaches_a_bot_whose_turn_was_cut() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let steps = [
+            uses("u", "Bash", &command("printf lab")),
+            asks("a", "Bash", &command("printf lab"), json!({})),
+            waits(),
+            gave("u"),
+            ends(None),
+        ];
+        talk.play(&mut owner, "asks", &steps).await;
+        let asked = owner.asked(BOT).await;
+        let endpoint = talk.lab.endpoint();
+        talk.lab.kill();
+        owner.until_it(BOT, BotActivity::Paused).await;
+        let words = "Ask Lola first";
+        owner.answers(&asked, owner::requests::note(words)).await;
+        assert_eq!(owner.client.ask(pause(BOT)).await, ACCEPTED);
+        talk.lab.serve_again(&endpoint).await;
+        assert_eq!(owner.client.ask(resume(BOT)).await, ACCEPTED);
+        let thread = talk.thread(&mut owner).await;
+        talk.until_run(&thread, 1, "completed").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        assert!(talk.notes("received.jsonl").contains("\"user\":true"));
+        assert_eq!(talk.answers().len(), 0, "the bot was answered");
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["runs"].as_array().expect("runs").len(), 2, "{raw:#}");
+        let client = talk.lab.operator().await;
+        let stored = projection(&client, &thread).await;
+        let last = stored.messages.iter().rfind(|m| m.role == Role::User);
+        let last = &last.expect("a message").text;
+        assert!(
+            last.contains(words) && last.contains("Nothing was allowed"),
+            "{last}"
+        );
+        assert!(!server.said().contains(words));
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// The socket of the node service, by a way that can lose what that service answers to a stop. The stop is
+/// done all the same.
+struct Lossy {
+    loses: Arc<AtomicBool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Lossy {
+    fn on(socket: PathBuf) -> Self {
+        let own = socket.with_extension("own");
+        fs::rename(&socket, &own).expect("the socket moves");
+        let listener = tokio::net::UnixListener::bind(&socket).expect("a socket");
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).expect("its mode");
+        let loses = Arc::new(AtomicBool::new(true));
+        let lost = loses.clone();
+        let task = tokio::spawn(async move {
+            let mut open = tokio::task::JoinSet::new();
+            while let Ok((asks, _)) = listener.accept().await {
+                let to = tokio::net::UnixStream::connect(&own).await;
+                open.spawn(carries(asks, to.expect("the node"), lost.clone()));
+            }
+        });
+        Self { loses, task }
+    }
+}
+
+async fn carries(
+    asks: tokio::net::UnixStream,
+    answers: tokio::net::UnixStream,
+    loses: Arc<AtomicBool>,
+) {
+    let (asks, answers) = (BufReader::new(asks), BufReader::new(answers));
+    let (mut asks, mut answers) = (asks, answers);
+    loop {
+        let (mut question, mut answer) = (String::new(), String::new());
+        if asks.read_line(&mut question).await.unwrap_or(0) == 0
+            || answers.write_all(question.as_bytes()).await.is_err()
+            || answers.read_line(&mut answer).await.unwrap_or(0) == 0
+            || (question.contains("\"ask\":\"stop\"") && loses.load(Ordering::SeqCst))
+            || asks.write_all(answer.as_bytes()).await.is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// The computer stops the bot in its turn, and its answer is lost, so the removal comes to nothing. The owner
+/// is told that nothing changed: what waited behind that turn is answered, in order.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_waited_is_answered_after_a_removal_that_came_to_nothing() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.takes_bots();
+        talk.start_node().await;
+        let way = Lossy::on(talk.asks_by());
+        let server = talk.server().await;
+        let mut owner = talk.owner(&server).await;
+        until_reachable(&mut owner).await;
+        let make = asks_for(&mut owner.client, "Pipa", fresh("convites")).await;
+        let pipa = talk.makes(&mut owner, make).await;
+        let channel = owner.channel(&pipa.id).await;
+        let thread = ThreadId::new(made_of(&["thread", &channel, &pipa.id]));
+        let (first, _, steps) = in_two("never");
+        talk.plays(&mut owner, &pipa, &steps).await;
+        owner.until_reads(&pipa.id, growing_like(&first)).await;
+        for words in ["second", "third"] {
+            owner.write(&pipa.id, words).await;
+        }
+        talk.until_run(&thread, 2, "queued").await;
+
+        let remove = Command::RemoveBot(RemoveBot {
+            bot_id: Id(pipa.id.clone()),
+        });
+        let since = std::time::Instant::now();
+        let mut seen = Vec::new();
+        let mut asked = Box::pin(owner.client.ask(remove));
+        let reply = loop {
+            tokio::select! {
+                reply = &mut asked => break reply,
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                    let runs = talk.runs(&thread).await;
+                    let stand = |run: &Value| (run["status"].clone(), run["queueHeld"].clone());
+                    let stand: Vec<_> = runs.iter().map(stand).collect();
+                    if seen.last() != Some(&stand) {
+                        println!("{:?}: {stand:?}", since.elapsed());
+                        seen.push(stand);
+                    }
+                }
+            }
+        };
+        drop(asked);
+        assert_eq!(reply, rejected(CommandRejection::ComputerUnreachable));
+        way.loses.store(false, Ordering::SeqCst);
+        for at in [1, 2] {
+            talk.until_run(&thread, at, "completed").await;
+        }
+        let runs = talk.runs(&thread).await;
+        assert!(
+            runs[1]["startedAt"].as_str() < runs[2]["startedAt"].as_str(),
+            "{runs:#?}"
+        );
+        owner.until_it(&pipa.id, BotActivity::Done).await;
+        talk.finish(server).await;
+        way.task.abort();
     })
     .await;
 }
