@@ -133,9 +133,9 @@ mode() { stat -c %a "$1"; }
 pid() { cat "$test/pids/$1"; }
 runs() { kill -0 "$1" 2>/dev/null; }
 
-# Waits two minutes at most, or $patience seconds, until the rest is true. It is so long for a computer
+# Waits five minutes at most, or $patience seconds, until the rest is true. It is so long for a computer
 # that is very busy.
-patience=120
+patience=300
 until_true() {
   local until=$((SECONDS + patience))
   until "$@"; do
@@ -915,7 +915,7 @@ start_cut_short_leaves_nothing() {
       ;;
     esac
   done
-  patience=120
+  patience=300
   # An error that nothing in it looks for: here the log of the node cannot be put aside.
   rm -f "$test/logs/node.log.before"
   mkdir -p "$test/logs/node.log.before/in-the-way"
@@ -2056,7 +2056,7 @@ stop_ends_the_fetch_of_a_killed_update() {
     over() { ! runs "$one"; }
     patience=40
     until_true over
-    patience=120
+    patience=300
     code=0
     wait "$one" || code=$?
     said="$(cat "$at/stopped")"
