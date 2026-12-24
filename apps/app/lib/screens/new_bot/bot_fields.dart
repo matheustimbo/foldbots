@@ -6,6 +6,7 @@ import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
+import '../../ui/peek.dart';
 import '../../ui/plate.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
@@ -69,16 +70,18 @@ class _ReadsFoldersState extends State<ReadsFolders> {
   @override
   void initState() {
     super.initState();
-    _after(() {
-      _shown.client.forgetFolders();
-      _hold();
-    });
+    onceHere(
+      () => _after(() {
+        _shown.client.forgetFolders();
+        _hold();
+      }),
+    );
   }
 
   @override
   void didUpdateWidget(ReadsFolders old) {
     super.didUpdateWidget(old);
-    _after(_hold);
+    onceHere(() => _after(_hold));
   }
 
   /// Asking is telling whoever listens, which a build may not do.

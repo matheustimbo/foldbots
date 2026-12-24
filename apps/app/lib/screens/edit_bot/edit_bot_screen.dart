@@ -17,6 +17,7 @@ import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/peek.dart';
 import '../../ui/rows.dart';
 import '../../ui/toast.dart';
 import '../../words/sentences.dart';
@@ -103,10 +104,7 @@ class _EditingState extends State<_Editing> {
   BotField? _refused;
 
   /// The page of the face or of the folder, when the owner comes back from there.
-  late final EditPart? _from = switch (BotPages.of(context).last) {
-    EditBotRoute(:final part, :final botId) when botId == widget.route.botId && part != EditPart.all => part,
-    _ => null,
-  };
+  EditPart? _from;
 
   @override
   void initState() {
@@ -114,8 +112,16 @@ class _EditingState extends State<_Editing> {
     for (final each in [_open, _saves, _drops]) {
       each.addListener(_changed);
     }
-    if (_from == EditPart.face) _face.requestFocus();
-    if (_from == EditPart.folder) _folder.requestFocus();
+    onceHere(
+      () => setState(() {
+        _from = switch (BotPages.of(context).last) {
+          EditBotRoute(:final part, :final botId) when botId == widget.route.botId && part != EditPart.all => part,
+          _ => null,
+        };
+        if (_from == EditPart.face) _face.requestFocus();
+        if (_from == EditPart.folder) _folder.requestFocus();
+      }),
+    );
     if (_open.value case final fold?) _bringUp(fold);
   }
 

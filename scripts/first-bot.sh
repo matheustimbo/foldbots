@@ -1100,6 +1100,17 @@ never_list() {
   say "[$list]"
 }
 
+# The folders of the owner's agents where the node does not search for where the home's hidden files lead: they
+# may hold millions of files, and no program reads its settings there. They are named, and nothing in them is
+# read.
+not_searched_list() {
+  local at list=''
+  for at in "$home/.t3/artifacts" "$home/.t3/worktrees"; do
+    [ ! -d "$at" ] || list+="${list:+, }$(json "$at")"
+  done
+  say "[$list]"
+}
+
 # Adds to `never` each folder on standard input that is in the owner's home, and says which were not there. It
 # takes none away, since another terminal may not know of one, and the owner can write more.
 keep_out() {
@@ -1191,6 +1202,7 @@ app_part() {
   "app": {
     "home": $(json "$folder/app"),
     "never": $(never_list),
+    "not_searched": $(not_searched_list),
     "models": { "strongest": "claude-opus-5-6", "fastest": "claude-sonnet-5-6" },
     "bot": {
       "provider": "claude-code",

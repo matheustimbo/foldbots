@@ -10,6 +10,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/icon.dart';
+import '../../ui/keyboard.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
 import '../../ui/shared_width.dart';
@@ -181,7 +182,8 @@ class ComposerState extends State<Composer> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _talk.draft,
-    builder: (context, _) => Select(_facts, builder: (context, facts, _) => _look(context, facts)),
+    // All of it belongs to the field: who sends goes on writing.
+    builder: (context, _) => FieldGround(child: Select(_facts, builder: (context, facts, _) => _look(context, facts))),
   );
 
   Widget _look(BuildContext context, _Facts facts) {

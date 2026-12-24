@@ -287,6 +287,8 @@ The app shows the folders of your home by name, and never a file. It does not sh
 
 A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too: `~/Private`, or the whole path. Then type `stop` and `start`: from there on it counts, and a bot that works in such a folder already does not start again. `back` and an update keep the list. `scripts/first-bot.sh status` says which lines name no folder that is there, and which shell did not say where it looks for programs. `start` adds the folders that your terminal looks in, and names them.
 
+To know what your hidden files are links to, the node service searches your hidden folders. It does not search `~/.t3/artifacts` and `~/.t3/worktrees`, where agents may keep millions of files: a link into one of them closes it, and what a link inside them leads to is not known. `setup` and `update` write this in `node.json`, as `not_searched`.
+
 This finds the folders of programs, and not a file that your shell reads from another folder, such as with `source ~/dotfiles/aliases`. Write such a folder in the list yourself.
 
 So **whoever holds a device of yours, unlocked, can put a bot in any other folder of your home, one after another**. Such a bot can:
