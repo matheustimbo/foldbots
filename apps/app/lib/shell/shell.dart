@@ -12,6 +12,7 @@ import '../screens/settings/settings_screen.dart';
 import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
+import '../ui/reactions.dart';
 import '../words/words.dart';
 import 'empty_side.dart';
 import 'layout.dart';
@@ -100,55 +101,57 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final page = pageOf(route);
     final inSettings = route.isSettings;
     final list = _ListSide(inSettings: inSettings, placeHere: _placeHere, router: _router);
-    return Focus(
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: _key,
-      child: Select(
-        (state) => route is TalkRoute && talkIn(state, route.channelId) != null,
-        builder: (context, isTalk, _) {
-          final three = width == ShellWidth.three && isTalk;
-          return CustomMultiChildLayout(
-            delegate: _ShellLayout(width, hasPanel: three),
-            children: [
-              LayoutId(
-                id: _Part.list,
-                child: ValueListenableBuilder(
-                  valueListenable: _covered,
-                  child: list,
-                  builder: (context, covered, child) {
-                    final hidden = covered && !width.beside && page != null;
-                    // It keeps its place and what is open in it, and costs nothing while it is hidden.
-                    return Offstage(
-                      offstage: hidden,
-                      child: TickerMode(
-                        enabled: !hidden,
-                        child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              if (width.beside || page != null)
+    return PlaysReactions(
+      child: Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: _key,
+        child: Select(
+          (state) => route is TalkRoute && talkIn(state, route.channelId) != null,
+          builder: (context, isTalk, _) {
+            final three = width == ShellWidth.three && isTalk;
+            return CustomMultiChildLayout(
+              delegate: _ShellLayout(width, hasPanel: three),
+              children: [
                 LayoutId(
-                  id: _Part.page,
-                  child: FocusTraversalGroup(
-                    child: page == null
-                        ? inSettings
-                              ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
-                              : const EmptySide()
-                        : _SlidesIn(
-                            key: ValueKey(route),
-                            slides: !width.beside,
-                            onThere: () => _covered.value = true,
-                            child: page,
-                          ),
+                  id: _Part.list,
+                  child: ValueListenableBuilder(
+                    valueListenable: _covered,
+                    child: list,
+                    builder: (context, covered, child) {
+                      final hidden = covered && !width.beside && page != null;
+                      // It keeps its place and what is open in it, and costs nothing while it is hidden.
+                      return Offstage(
+                        offstage: hidden,
+                        child: TickerMode(
+                          enabled: !hidden,
+                          child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
+                        ),
+                      );
+                    },
                   ),
                 ),
-              if (three && route is TalkRoute) LayoutId(id: _Part.panel, child: PanelScreen(route.channelId)),
-            ],
-          );
-        },
+                if (width.beside || page != null)
+                  LayoutId(
+                    id: _Part.page,
+                    child: FocusTraversalGroup(
+                      child: page == null
+                          ? inSettings
+                                ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
+                                : const EmptySide()
+                          : _SlidesIn(
+                              key: ValueKey(route),
+                              slides: !width.beside,
+                              onThere: () => _covered.value = true,
+                              child: page,
+                            ),
+                    ),
+                  ),
+                if (three && route is TalkRoute) LayoutId(id: _Part.panel, child: PanelScreen(route.channelId)),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -257,7 +260,7 @@ class _SlidesInState extends State<_SlidesIn> with SingleTickerProviderStateMixi
     super.didChangeDependencies();
     if (_started) return;
     _started = true;
-    if (!widget.slides || MediaQuery.disableAnimationsOf(context)) {
+    if (!widget.slides || Motion.isReduced(context)) {
       _controller.value = 1;
       // The list goes from under it after this frame, which is being built.
       WidgetsBinding.instance.addPostFrameCallback((_) => _there());
