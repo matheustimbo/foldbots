@@ -45,6 +45,20 @@ void main() {
   double topOf(WidgetTester tester, Finder finder) => tester.getTopLeft(finder).dy;
   ScrollPosition scroll(WidgetTester tester) => tester.state<ScrollableState>(find.byType(Scrollable).first).position;
 
+  testWidgets('opens the conversation of a row pressed by a finger that takes its time', (tester) async {
+    for (final name in ['Bento', 'Pipa', 'Tuca', 'Caju']) {
+      await showApp(tester, client: FakeClient(ordinary()));
+      final finger = await tester.startGesture(tester.getCenter(row(name)));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(tester.router.value, TalkRoute(talkWith(name)), reason: name);
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('says who needs the owner first, then the conversations, and who works in one line', (tester) async {
     await showApp(tester, client: FakeClient(ordinary()));
     expect(rows(tester), ['Bento', 'Pipa', 'Tuca', 'Lila', 'Caju', 'casa']);

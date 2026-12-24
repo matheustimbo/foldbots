@@ -211,30 +211,29 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
         endColor: selected ? color.faintSelected : color.faint,
       ),
     );
-    if (selected || _over) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          color: ground,
-          borderRadius: radius,
-          // Over the line that the row before it draws at its end.
-          boxShadow: widget.first ? null : [BoxShadow(color: ground, offset: const Offset(0, -Sizes.border))],
-        ),
-        child: row,
-      );
-    }
-    if (widget.last) return row;
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        Positioned(
-          left: Sizes.rowTextStart,
-          right: 12,
-          bottom: 0,
-          height: Sizes.border,
-          child: ColoredBox(color: color.divider),
-        ),
-        row,
-      ],
+    // One tree for all of it: a finger that is down on the row lights it, and has to find it there when it leaves.
+    final isLit = selected || _over;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: isLit ? ground : null,
+        borderRadius: radius,
+        // Over the line that the row before it draws at its end.
+        boxShadow: !isLit || widget.first ? null : [BoxShadow(color: ground, offset: const Offset(0, -Sizes.border))],
+      ),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          if (!isLit && !widget.last)
+            Positioned(
+              left: Sizes.rowTextStart,
+              right: 12,
+              bottom: 0,
+              height: Sizes.border,
+              child: ColoredBox(color: color.divider),
+            ),
+          row,
+        ],
+      ),
     );
   }
 
