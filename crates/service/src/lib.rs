@@ -12,7 +12,8 @@
 //!
 //! With an `app` section in the configuration it also takes bots while it runs, each made, changed,
 //! stopped and forgotten beside the others ([`app`]), and finds them again by their records
-//! ([`records`]). Nothing outside this process can ask for that yet.
+//! ([`records`]). The service of the app asks for that over a socket of this user's alone
+//! ([`socket`]), and gets for a bot only an ordinary folder of the owner's home ([`folders`]).
 //!
 //! # What it guarantees
 //!
@@ -93,9 +94,10 @@
 //!   socket, also while the node starts: then the programs this start wrote go too. SIGHUP
 //!   reloads the policy.
 //! - **Nothing of the owner's is deleted.** The service writes only in `run/<bot>` and in the home of
-//!   the `app` section. Of a bot from the app that is taken back or forgotten it removes the
-//!   launcher's folder and the state it made there, whatever the bot left in them, and never the
-//!   folder the bot worked in. In `run/<bot>` it replaces or removes only its own names
+//!   the `app` section, and makes in the owner's home the new folder a bot from the app asks for. Of
+//!   such a bot that is taken back or forgotten it removes the launcher's folder and the state it made
+//!   there, whatever the bot left in them. The folder the bot worked in stays, but for one the node
+//!   made for a bot whose making is taken back: that goes if it is empty. In `run/<bot>` it replaces or removes only its own names
 //!   (`launch.json`, `provider` and their `.new`), each only when it is a regular file of this
 //!   user's with one name. In a bot's `private/refused` it removes each refusal the launcher left
 //!   once it told it. A bot whose folder holds anything else is refused, and that entry stays.
@@ -169,6 +171,12 @@
 //! - **Which thread ids exist.** A bot can make the service ask the engine to locate any thread
 //!   id. The answer is the same refusal for a thread missing and one out of reach; their timing
 //!   may differ, bounded by the bot's engine call slots.
+//! - **That a folder given to a bot from the app holds nothing the owner would not give.** What the rules
+//!   for folders cannot see is in [`folders`]: among it a copy of a home deep inside, the settings of a
+//!   project in a folder of several, and what changes in a folder while its bot runs.
+//! - **The places of the app's service, before it names them.** They are told to the node by the
+//!   service at each start, and not kept. A bot from the app that was for good and works in one runs from
+//!   the node's start until then, and is stopped ([`Node::forbid`]).
 //! - **A mount made after the check.** Places and owner's paths are judged on disk once, at
 //!   load.
 //! - **What is judged again when it is used.** Every file below sits in folders only this user and
@@ -186,15 +194,17 @@ pub mod app;
 pub mod bot;
 pub mod config;
 pub mod fds;
+pub mod folders;
 pub mod memory;
 mod policy;
 pub mod records;
+pub mod socket;
 pub mod steps;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use broker::{
     BotId, Broker, Engine, EngineError, EngineVersion, Launch, Policy, PolicyError, ProjectId,
@@ -212,13 +222,18 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// How often [`run`] looks for what the launcher refused.
 const REFUSED_RUNS_EVERY: Duration = Duration::from_secs(1);
 
+/// How often [`run`] goes on with what waits ([`Node::go_on`]).
+const GO_ON_EVERY: Duration = Duration::from_secs(10);
+
 /// How many kinds of refused request [`run`] reports per bot when it stops.
 pub const REFUSALS_SHOWN: usize = 20;
 
 use app::AppBots;
 pub use bot::{OWNER_VARIABLES, PROVIDER_PORT, SERVICE_VARIABLES, exit_config};
 use config::{BotConfig, CLAUDE_LOGIN, Config, Owner, Refusal};
+use node_protocol::Question;
 use policy::Joint;
+use socket::{Asked, Door};
 
 /// The engine, shared by the broker, which asks it about threads, and the node, which registers
 /// each bot's provider with it.
@@ -324,7 +339,7 @@ impl Room {
 
 /// A running node. Dropping it closes every exit and removes every socket.
 pub struct Node<E: Engine> {
-    config: Config,
+    config: Arc<Config>,
     engine: Arc<E>,
     credential: Option<Credential>,
     /// Why no bot runs with this engine, if none does.
@@ -338,6 +353,8 @@ pub struct Node<E: Engine> {
     withdrawn: Vec<BotId>,
     unproven: Vec<(BotId, PathBuf)>,
     warnings: Vec<String>,
+    /// What there is to say of the bots from the app since [`Node::said`] was asked.
+    said: Vec<String>,
 }
 
 /// What a start has made so far. Dropped before the start ends, as when a stop signal cuts it
@@ -380,7 +397,8 @@ impl Refusals {
 
 impl<E: Engine + Provision> Node<E> {
     /// Opens the broker on the policy, then starts each bot that passed the configuration's
-    /// checks, then each from the app that its record says runs, with the descriptors [`fds::room`]
+    /// checks, then each from the app that its record says runs, or leaves those to [`Node::go_on`] when it
+    /// takes long to know whether they may ([`app`]), with the descriptors [`fds::room`]
     /// and the memory [`memory::room`] leave. A bot that fails is refused alone.
     /// Call it in a Tokio runtime.
     pub async fn start(config: Config, engine: E) -> Result<Node<E>, StartError> {
@@ -394,14 +412,12 @@ impl<E: Engine + Provision> Node<E> {
         mut room: Room,
     ) -> Result<Node<E>, StartError> {
         let engine = Arc::new(engine);
-        let mut from_app = Vec::new();
         let mut app = None;
         let mut strays = Vec::new();
         if let Some(section) = config.app.take() {
             let mut refused = Vec::new();
-            let (bots, pass) = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
+            let bots = AppBots::open(section, &config, &mut refused).map_err(StartError)?;
             config.refused.extend(refused);
-            from_app = pass;
             strays = bots.strays().map_err(StartError)?;
             app = Some(bots);
         }
@@ -410,15 +426,10 @@ impl<E: Engine + Provision> Node<E> {
             .as_ref()
             .map(|app| app.app().steps.clone())
             .unwrap_or_default();
-        let rules = from_app
-            .iter()
-            .filter_map(|bot| Some((bot.id.clone(), app.as_ref()?.mode(bot.id.as_str())?)))
-            .collect();
         let joint = Arc::new(Joint::new(
             config.policy.clone(),
             config.asks_for_login.clone(),
             app_on_login,
-            rules,
         ));
         let source = joint.clone();
         let (broker, loaded) = Broker::open_reading(
@@ -436,6 +447,7 @@ impl<E: Engine + Provision> Node<E> {
         let credential = bot::credential(&config).map_err(StartError)?;
         let run = config.run.path();
         let per_bot = per_bot(engine.as_ref());
+        let whole = room;
         let mut refused = Refusals(config.refused.clone());
         let (mut warnings, no_engine) = judged(engine.version().await);
         warnings.extend(strays);
@@ -463,7 +475,7 @@ impl<E: Engine + Provision> Node<E> {
         // Which bots start, decided before any does.
         let mut chosen = VecDeque::new();
         let mut waiting = VecDeque::new();
-        for bot in config.bots.iter().chain(&from_app) {
+        for bot in &config.bots {
             if let Some(reason) = &no_engine {
                 refused.say(bot.id.as_str(), reason.clone());
                 continue;
@@ -487,10 +499,15 @@ impl<E: Engine + Provision> Node<E> {
                 }
             }
         }
+        // Of one whose name the file has, nothing is in `run`.
+        let from_app = app.iter().flat_map(|app| app.to_start());
+        let from_app = from_app.filter(|bot| !config.names(bot));
+        let from_app: Vec<String> = from_app.map(str::to_owned).collect();
         let keep: HashSet<&str> = chosen
             .iter()
             .chain(&waiting)
             .map(|(b, _)| b.id.as_str())
+            .chain(from_app.iter().map(String::as_str))
             .collect();
         let withdrawn = withdraw(run, &keep, &listed, engine.as_ref(), &mut refused).await;
 
@@ -512,8 +529,8 @@ impl<E: Engine + Provision> Node<E> {
             .await;
             match started {
                 Ok(running) => partial.running.push(running),
-                Err(reason) => {
-                    let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
+                Err(failed) => {
+                    let reason = undo(run, bot, &folder, engine.as_ref(), failed.why).await;
                     partial.folders.pop();
                     refused.say(bot.id.as_str(), reason);
                     // Its share goes to the first bot that waits for room.
@@ -530,12 +547,12 @@ impl<E: Engine + Provision> Node<E> {
             let reason = undo(run, bot, &folder, engine.as_ref(), reason).await;
             refused.say(bot.id.as_str(), reason);
         }
-        let unfinished = app.as_mut().map(|app| {
-            app.told(&refused.0);
-            app.unfinished()
-        });
+        let unfinished = app.as_ref().map(AppBots::unfinished);
+        // Their programs go too when a stop signal cuts this start short.
+        let folders = from_app.iter().map(|bot| run.join(bot));
+        partial.folders.extend(folders);
         let mut node = Node {
-            config,
+            config: Arc::new(config),
             engine,
             credential,
             no_engine,
@@ -547,7 +564,9 @@ impl<E: Engine + Provision> Node<E> {
             withdrawn,
             unproven,
             warnings,
+            said: Vec::new(),
         };
+        node.start_app(whole).await;
         node.finish(unfinished.unwrap_or_default()).await;
         partial.folders.clear();
         Ok(node)
@@ -684,6 +703,13 @@ async fn undo<E: Provision>(
     reason
 }
 
+const WITHDRAWN: &str = "its registration from an earlier run is withdrawn";
+const STAYS_REGISTERED: &str = "the engine refused to withdraw its registration from an earlier run: it \
+                                may still start this bot's provider";
+
+const MAY_STAY_REGISTERED: &str =
+    "the engine does not say what it holds, so it may still be registered";
+
 /// Removes the service's files for every bot folder in `run` but `keep`'s, and withdraws every
 /// registration of `listed` that is provably this node's, but `keep`'s. Returns the bots gone
 /// from the configuration that were withdrawn. A bot refused at this start has its withdrawal,
@@ -715,20 +741,29 @@ async fn withdraw<E: Provision>(
         }
         let refused_now = refused.has(bot.as_str());
         match engine.unregister(bot, start).await {
-            Ok(()) if refused_now => refused.say(
-                bot.as_str(),
-                "its registration from an earlier run is withdrawn".into(),
-            ),
+            Ok(()) if refused_now => refused.say(bot.as_str(), WITHDRAWN.into()),
             Ok(()) => withdrawn.push(bot.clone()),
-            Err(_) => refused.say(
-                bot.as_str(),
-                "the engine refused to withdraw its registration from an earlier run: it may \
-                 still start this bot's provider"
-                    .into(),
-            ),
+            Err(_) => refused.say(bot.as_str(), STAYS_REGISTERED.into()),
         }
     }
     withdrawn
+}
+
+/// Leaves the engine nothing of `bot`, which was refused, to start, and says what came of it when there
+/// was something or it stays.
+async fn withdraw_one<E: Provision>(run: &Path, bot: &str, engine: &E) -> Option<String> {
+    if let Err(e) = bot::clear(&run.join(bot)) {
+        return Some(format!("its files from an earlier run stay: {e}"));
+    }
+    let id = BotId::new(bot);
+    let listed = engine.registered().await.ok()?;
+    let (_, start) = listed
+        .iter()
+        .find(|(listed, start)| *listed == id && is_ours(run, listed, start))?;
+    Some(match engine.unregister(&id, start).await {
+        Ok(()) => WITHDRAWN.into(),
+        Err(_) => STAYS_REGISTERED.into(),
+    })
 }
 
 impl<E: Engine> Node<E> {
@@ -866,6 +901,15 @@ where
                 "raised the soft limit on open files from {from} to the hard limit, {to}"
             ));
         }
+        // Before anything of the node is touched: another node may have it.
+        let mut door = match config.app.as_ref().map(|app| Door::open(app.home.path())) {
+            None => None,
+            Some(Ok(door)) => Some(door),
+            Some(Err(e)) => {
+                say(&format!("the socket the app asks this node by: {e}"));
+                return ExitCode::from(2);
+            }
+        };
         let ids = config.bots.iter().map(|b| b.id.clone()).collect();
         let owner = config.owner.clone();
         let starting = async {
@@ -934,8 +978,37 @@ where
         say("ready");
         let mut look = tokio::time::interval(REFUSED_RUNS_EVERY);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut go_on = tokio::time::interval(GO_ON_EVERY);
+        go_on.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut told = Told::default();
         loop {
+            // A caller that asks again and again is told once.
+            for line in node.said() {
+                if told.is_new(&line, Instant::now()) {
+                    say(&line);
+                }
+            }
             tokio::select! {
+                asked = next(&mut door) => {
+                    // Dropped at a signal, a step leaves what a kill there would.
+                    tokio::select! {
+                        _ = term.recv() => break,
+                        _ = int.recv() => break,
+                        () = answered(&mut node, door.as_ref(), asked, say) => {}
+                    }
+                }
+                () = async {
+                    tokio::select! {
+                        _ = go_on.tick() => {}
+                        () = node.arrival() => {}
+                    }
+                } => {
+                    tokio::select! {
+                        _ = term.recv() => break,
+                        _ = int.recv() => break,
+                        () = node.go_on() => {}
+                    }
+                }
                 _ = look.tick() => {
                     // Off the runtime's workers: it reads a small folder for each bot.
                     tokio::task::block_in_place(|| {
@@ -970,4 +1043,77 @@ where
     // A bot's checks may still wait on a file that never answers: the process ends without them.
     runtime.shutdown_timeout(STOP_GRACE);
     code
+}
+
+/// How long a line about a bot from the app is not said again.
+const SAID_ONCE_IN: Duration = Duration::from_secs(600);
+
+/// The most lines [`Told`] remembers.
+const TOLD_MAX: usize = 64;
+
+/// What was said of late, the oldest first.
+#[derive(Default)]
+struct Told(VecDeque<(Instant, String)>);
+
+impl Told {
+    /// Whether `line` is to be said `now`: not when it was a little while ago.
+    fn is_new(&mut self, line: &str, now: Instant) -> bool {
+        self.0
+            .retain(|(at, _)| now.duration_since(*at) < SAID_ONCE_IN);
+        if self.0.iter().any(|(_, told)| told == line) {
+            return false;
+        }
+        if self.0.len() == TOLD_MAX {
+            self.0.pop_front();
+        }
+        self.0.push_back((now, line.to_owned()));
+        true
+    }
+}
+
+/// The next question at `door`, if there is one.
+async fn next(door: &mut Option<Door>) -> Asked {
+    let asked = match door {
+        Some(door) => door.next().await,
+        None => None,
+    };
+    match asked {
+        Some(asked) => asked,
+        None => std::future::pending().await,
+    }
+}
+
+/// Answers `asked`: a list of folders beside the node, and anything else before it goes on.
+async fn answered<E: Engine + Provision>(
+    node: &mut Node<E>,
+    door: Option<&Door>,
+    asked: Asked,
+    say: impl Fn(&str) + Send + 'static,
+) {
+    if let (Question::Folders { path, after }, Some(door)) = (&asked.question, door)
+        && let Ok(listing) = node.listing(path.clone(), after.clone())
+    {
+        return door.list(asked, listing, say);
+    }
+    let answer = node.answer(asked.question.clone(), asked.limit).await;
+    asked.answer(answer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two callers whose questions fail in turn do not fill the terminal.
+    #[test]
+    fn a_line_is_said_once_in_a_while() {
+        let (mut told, now) = (Told::default(), Instant::now());
+        for (line, new) in [("a", true), ("b", true), ("a", false), ("b", false)] {
+            assert_eq!(told.is_new(line, now), new, "{line}");
+        }
+        assert!(told.is_new("a", now + SAID_ONCE_IN));
+        for number in 0..2 * TOLD_MAX {
+            assert!(told.is_new(&number.to_string(), now + SAID_ONCE_IN));
+        }
+        assert_eq!(told.0.len(), TOLD_MAX);
+    }
 }

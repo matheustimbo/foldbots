@@ -27,15 +27,22 @@ const PLANS = [
     steps: [
       {
         tool: "AskUserQuestion",
-        input: { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: "Red" }, { label: "Blue", description: "Blue" }] }] },
+        input: { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: "Like a brick" }, { label: "Blue", description: "Like the sea" }] }] },
       },
-      { text: (body) => `REHEARSAL-3: I could not ask. I was told: ${lastResult(body)}` },
+      { text: (body) => `REHEARSAL-3: I asked, and I was told: ${lastResult(body)}` },
     ],
   },
   { word: "ten paragraphs", steps: [{ text: "REHEARSAL-4: that was the tenth.", slow: 10 }] },
   { word: "second message", steps: [{ text: "REHEARSAL-5: this is the second one." }] },
   { word: "long story", steps: [{ text: "REHEARSAL-6: the end of the story.", slow: 60 }] },
   { word: "still there", steps: [{ text: (body) => `REHEARSAL-7: still here. ${memory(body)}` }] },
+  {
+    word: "allowed.txt",
+    steps: [
+      { tool: "Bash", input: { command: "echo 'My owner said yes' > allowed.txt && wc -c allowed.txt", description: "Write the file" } },
+      { text: (body) => `REHEARSAL-8: I ran it, and it said: ${lastResult(body)}` },
+    ],
+  },
 ];
 
 const blocks = (message) => (typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content);

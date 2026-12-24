@@ -12,28 +12,10 @@ use std::time::{Duration, Instant};
 use broker::Imported;
 use gitferry::limits::GRACE;
 use gitferry::{Caller, Error, Limits};
-use support::Lab;
-
-/// How long, in seconds, a wrapped git holds when nothing stops it. Far past every deadline here,
-/// so a call that returns sooner stopped it.
-const HOLD: u64 = 120;
-
-/// How late a stop may be noticed, or a call return, on a loaded machine. Counted from the moment
-/// the stop was due, so how long the lab took to get there is not in it.
-const LATE: Duration = Duration::from_secs(10);
+use support::{HOLD, LATE, Lab, once_reached};
 
 /// The owner's time in the tests that meet a deadline inside it.
 const OWNER_TIME: Duration = Duration::from_secs(3);
-
-/// Makes `attempt` with more and more time for the checks until it reaches the step under test.
-/// The checks run many gits, and how long those take is the machine's business: an attempt whose
-/// deadline came before the step shows nothing about it, and returns `None`. Only that may: once
-/// the step is reached, what the import does is judged.
-fn once_reached<T>(attempt: impl Fn(Duration) -> Option<T>) -> T {
-    (1..=6)
-        .find_map(|doubled| attempt(Duration::from_secs(1 << doubled)))
-        .expect("no attempt reached the step under test")
-}
 
 /// Imports `work` with `checks` before the owner's time, and says how long after its deadline the
 /// call returned. `None` when its time was over before a wrapped git made `mark`; it must have

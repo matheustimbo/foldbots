@@ -9,8 +9,9 @@
 //! a peek at the other bot (`peek PLAN`), a provider that keeps calling (`calling-decoy BOT
 //! MARK`), the launcher's targets (`reach`), a record of what it gets (`session`), a provider that calls
 //! the model (`model-calls NAME`) and a barrier
-//! around any of them (`barrier STEP ...`), and the service's verdict on a configuration
-//! (`load-config PATH`). It needs FUSE, bubblewrap
+//! around any of them (`barrier STEP ...`), a bot that writes and commits (`works`),
+//! the service's verdict on a configuration
+//! (`load-config PATH`), and its answers in a mount namespace (`lists CONFIG ENGINE TIMES QUESTION ...`). It needs FUSE, bubblewrap
 //! and unprivileged user namespaces, so it runs only when asked: `mise run node`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -18,6 +19,7 @@
 mod bound;
 mod client;
 mod comes;
+mod folder;
 mod jailprobe;
 mod labnet;
 mod lifecycle;
@@ -47,6 +49,14 @@ const TESTS: &[(&str, fn())] = &[
     (
         "a_third_bot_comes_and_goes",
         comes::a_third_bot_comes_and_goes,
+    ),
+    (
+        "a_bot_works_in_a_folder_of_the_home",
+        folder::a_bot_works_in_a_folder_of_the_home,
+    ),
+    (
+        "a_mount_is_in_no_list_and_is_no_bots",
+        folder::a_mount_is_in_no_list_and_is_no_bots,
     ),
     ("lifecycle_sigterm", lifecycle::sigterm),
     ("lifecycle_sigkill", lifecycle::sigkill),
@@ -99,6 +109,8 @@ fn main() -> std::process::ExitCode {
         Some("session") => reach::session(&args[1..]),
         Some("model-calls") => login::provider(&args[1]),
         Some("barrier") => reach::barrier(&args[1..]),
+        Some("works") => folder::works(),
+        Some("lists") => folder::lists(&args[1..]),
         Some("load-config") => bound::load(&args[1..]),
         _ => {
             let filters: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();

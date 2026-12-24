@@ -9,7 +9,7 @@ const FIT = 4;
 /** The size of each face in px, for one, two, and more. */
 const sizeFor = (faces: number) => (faces === 1 ? 36 : faces === 2 ? 28 : 22);
 
-export function ChannelFaces({ state, channel }: { state: ClientState; channel: Channel }) {
+export function ChannelFaces({ state, channel }: { state: ClientState; channel: Pick<Channel, "botIds"> }) {
   const bots = channel.botIds.flatMap((id) => botById(state, id) ?? []);
   const shown = bots.length > FIT ? bots.slice(0, FIT - 1) : bots;
   const size = sizeFor(shown.length);

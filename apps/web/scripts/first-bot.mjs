@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 // The owner's part of docs/first-bot.md in headless Chromium: opens the link that `start` printed and
-// types the five things, against the test that scripts/first-bot.sh runs. scripts/first-bot-model.mjs
+// types the five things, answers what the bot asks, and at the end has the bot ask first, against the test that scripts/first-bot.sh runs. scripts/first-bot-model.mjs
 // plays the model, and answers by a word of each message. Judged by what the page shows and by what is
 // in the bot's folder. scripts/first-bot-rehearsal.sh runs this.
 // Usage: node scripts/first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], with the
 // link on standard input: it lets a device in, and a command line is no place for it.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
+import { press, unfold } from "./moving.mjs";
 
 const [lab, test, script, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!script) throw new Error("usage: first-bot.mjs <lab folder> <test folder> <first-bot.sh> [chromium path], the link on standard input");
@@ -24,7 +25,7 @@ const IDLE = 125_000;
 
 const began = Date.now();
 const tell = (what) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${what}`);
-const command = async (name) => (await promisify(execFile)(script, [name], { env: process.env })).stdout;
+const command = async (...typed) => (await promisify(execFile)(script, typed, { env: process.env })).stdout;
 
 /** The processes of the bot's session, as the host sees them: those whose home is the bot's. */
 const session = () =>
@@ -62,6 +63,29 @@ const rests = async (page) => {
   tell(`     its states: ${seen.join(", ")}`);
   return seen;
 };
+
+/** The card of what the bot asks, opened as the owner opens it, with the bot waiting. Says what the page said on it. */
+const asked = async (page, title) => {
+  const card = page.locator(".request-card");
+  await card.getByText(title, { exact: true }).waitFor();
+  await page.locator(".conversation-header .situation").getByText(/^Espera sua resposta/).waitFor();
+  const closed = await card.innerText();
+  await unfold(page, title);
+  await card.getByRole("group", { name: "Respostas" }).first().waitFor();
+  tell(`     a card: "${inLine(closed)}", and opened: "${inLine(await card.innerText())}"`);
+  assert.equal(await card.count(), 1, "more than one card");
+  return card;
+};
+/** Waits until no card is left, and what stays in its place says that it was answered, and with what. */
+const answered = async (page, title, words) => {
+  const ended = page.locator(".request-ended").filter({ hasText: title });
+  await ended.getByText("Respondido", { exact: true }).waitFor();
+  await page.locator(".request-ended + .message-owner").getByText(words, { exact: true }).last().waitFor();
+  assert.equal(await page.locator(".request-card").count(), 0, "the card is still there");
+};
+const inLine = (text) => text.replace(/\s*\n\s*/g, " | ");
+/** What the owner can press on a card, in order: docs/first-bot.md names each. */
+const buttons = async (card) => (await card.getByRole("button").allInnerTexts()).map(inLine);
 
 const browser = await chromium.launch({ executablePath, headless: true, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
 const device = async (viewport) => {
@@ -107,11 +131,16 @@ try {
   tell("2    a file and a command: both files are in the bot's folder");
 
   await say(page, "Ask me which colour I like, with your question tool.");
+  const question = await asked(page, "Which colour?");
+  assert.deepEqual(await buttons(question), ["Red | Like a brick", "Blue | Like the sea", "Responder com suas palavras", "Cancelar a tarefa"]);
+  assert.ok(!(await messages(page)).some(({ text }) => text.includes("REHEARSAL-3")), "the bot did not wait for the answer");
+  await press(page, question.getByRole("button", { name: /^Blue/ }));
   const told = await answer(page, "REHEARSAL-3");
-  assert.match(told, /Your owner cannot see or answer this yet/);
-  assert.equal(await page.locator(".request-card").count(), 0, "a card appeared");
-  await rests(page);
-  tell(`3    the bot's question was refused, with no card: "${told}"`);
+  assert.match(told, /Blue/, "the bot did not hear the answer");
+  assert.doesNotMatch(told, /Red/, "the bot heard another answer");
+  await answered(page, "Which colour?", "Blue");
+  assert.ok((await rests(page)).includes("Espera sua resposta"));
+  tell(`3    the bot's question came as a card, the owner picked Blue on it, and the bot went on: "${told}"`);
 
   await say(page, "Write ten paragraphs about the history of bread.");
   await until("the slow answer begins", async () => (await messages(page)).some(({ text }) => text.includes("Part 2 of 10")));
@@ -166,10 +195,59 @@ try {
   await rests(page);
   tell(`6    the session ended after ${ended} s with nothing to do, and a message ${IDLE / 1000} s after the last answer was answered by a new one in the jail: "${resumed}"`);
 
+  // "Have the bot ask you first", as the page for the owner says it.
+  const file = join(test, "v", "1", "central.json");
+  const [before, after, ...others] = readFileSync(file, "utf8").split('"engine": {\n');
+  assert.ok(after !== undefined && others.length === 0, "the file has not one line to put it below");
+  writeFileSync(file, `${before}"engine": {\n    "asksFirst": ["lia"],\n${after}`);
+  await command("restart-server");
+  await page.locator(".connection-banner").waitFor({ state: "detached" });
+  await say(page, "Make a file called allowed.txt with a command.");
+  const permission = await asked(page, "Posso rodar este comando?");
+  assert.equal(await permission.locator(".facts .exact").innerText(), "echo 'My owner said yes' > allowed.txt && wc -c allowed.txt", "the command is not there whole");
+  assert.deepEqual(await buttons(permission), ["Aprovar", "Negar", "Negar com um recado", "Cancelar a tarefa"]);
+  assert.ok(!existsSync(join(project, "allowed.txt")), "it ran before the owner allowed it");
+  await press(page, permission.getByRole("button", { name: "Aprovar", exact: true }));
+  const ran = await answer(page, "REHEARSAL-8");
+  assert.match(ran, /18 allowed\.txt/);
+  assert.equal(readFileSync(join(project, "allowed.txt"), "utf8"), "My owner said yes\n");
+  await answered(page, "Posso rodar este comando?", "Aprovar");
+  await rests(page);
+  tell(`7    a bot that asks first: its command came whole on a card, waited, and ran once the owner allowed it: "${ran}"`);
+
   const all = await messages(page);
   assert.equal(all.filter(({ cut }) => cut !== null).length, 1, "another message was cut");
   await page.screenshot({ path: join(lab, "page.png") });
   tell("all of it is as the page for the owner says");
+
+  // Section 10 of the page: a newer version, with this conversation in it, and then back.
+  const answers = async (at, word) => (await messages(at)).filter(({ text, cut }) => cut === null && text.includes(word));
+  const isNew = async (at) => (await at.locator('meta[name="rehearsal"]').count()) === 1;
+  assert.ok(!(await isNew(page)), "the page is the new one before the update");
+  const updating = Date.now();
+  await command("update", "--yes");
+  tell(`10   updated, in ${Math.round((Date.now() - updating) / 1000)} s`);
+  await page.reload();
+  assert.ok(await isNew(page), "the page is not the new version's");
+  if (!(await page.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await page.locator(".row").first().click();
+  await answer(page, "REHEARSAL-6");
+  await say(page, "Are you still there, after the update?");
+  const remembers = await until("the answer after the update", async () => (await answers(page, "REHEARSAL-7"))[1]);
+  assert.doesNotMatch(remembers.text, /I do not know/, "the bot forgot the conversation at the update");
+  tell(`     the same device is in, the conversation is there, and the bot remembers: "${remembers.text}"`);
+
+  const link2 = (await command("back", "--yes")).trim().split("\n").at(-1).replace(/^ready: /, "");
+  for (const out of [page, phone]) {
+    await out.goto(new URL(link2).origin);
+    await out.getByText("Este aparelho foi removido.").waitFor();
+  }
+  const again2 = await device({ width: 1280, height: 860 });
+  await enter(again2, link2);
+  if (!(await again2.getByRole("textbox", { name: /^Mensagem para/ }).isVisible())) await again2.locator(".row").first().click();
+  await answer(again2, "REHEARSAL-7");
+  assert.equal((await answers(again2, "REHEARSAL-7")).length, 1, "what was said after the update came back too");
+  assert.ok(!(await isNew(again2)), "the page is still the new version's");
+  tell("     back: both devices are out, a new link let one in, and the conversation is as it was at the update");
 } catch (error) {
   // What failed may quote the link, and with it its code.
   console.log(`FAIL ${error.stack}`.replace(/pair#[\w-]+/g, "pair#(cut)"));

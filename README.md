@@ -2,7 +2,7 @@
 
 Always-on bots that work through your own [T3 Code](https://github.com/pingdotgg/t3code) servers.
 
-The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. It has no approvals yet.
+The project is at an early stage. What can be tried is one bot on your own computer, for a test: [docs/first-bot.md](docs/first-bot.md) takes you from setup to a conversation and back to nothing. What the bot asks reaches you in the app, and you answer it there.
 
 ## What it will be
 
@@ -28,7 +28,8 @@ T3 Code runs the agents and keeps the original conversations. This project does 
 | `crates/broker` | The broker: checks each tool call a bot makes against the node's policy before the engine sees it |
 | `crates/client-contract` | The wire contract between the service and its clients, in Rust. See its [README](crates/client-contract/README.md) |
 | `crates/central` | `foldbots-central`, the service that owns the state of the owner's spaces in a SQLite file and serves the client contract over a WebSocket on loopback, with the engine behind a port and a lab engine for tests. The owner declares the bots in its configuration file, and another program can run it as a library with an engine of its own. Its crate docs list its choices, its limits, and what it does not do yet; it serves the owner's devices alone, each let in by a link and known by its credential. **Copy the store's folder before an update**: a build that opened a store may move it up, and the build before then refuses it |
-| `crates/private-socket` | Binds one Unix socket that only its owner can reach, in a directory no other user can redirect. The node service's exits and the central service's control socket use it |
+| `crates/private-socket` | Binds one Unix socket that only its owner can reach, in a directory no other user can redirect. The node service's exits and its socket for the app, and the central service's control socket use it |
+| `crates/node-protocol` | What the service of the app asks the node about the bots made in it, and what the node answers, one line of JSON each over a private Unix socket. Its crate docs are the protocol |
 | `packages/client-contract-ts` | TypeScript types for the client contract, generated from the Rust types |
 | `packages/client-contract-dart` | Dart types for the client contract, generated from the Rust types |
 | `crates/gitfilter` | `foldbots-gitfilter`, a FUSE filter over a bot's project that gives the bot its own git directory and refuses the writes it knows can make the host's git run a program; its crate docs say what stays open (owner config that runs code from the work tree) |
@@ -50,7 +51,7 @@ mise run client-contract-check  # client contract checks in TypeScript and Dart
 mise run central    # the central service end to end: recorded sequences, a client in Node, and a SIGKILL at every step
 mise run gitfilter  # mount tests of the git filter (Linux, needs FUSE)
 mise run launch     # the launcher end to end: the jail over the filter's view (needs bubblewrap, user namespaces and FUSE)
-mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in half a minute
+mise run first-bot-check  # scripts/first-bot.sh by itself, with stand-ins, in one to two minutes
 mise run first-bot        # the rehearsal of docs/first-bot.md with your installed Claude Code and a made-up model (local only)
 ```
 

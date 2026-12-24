@@ -12,10 +12,10 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 
 ## What to know before you start
 
-- **The bot acts without asking.** It writes files and runs commands in its folder. It can break everything there. The folder is a copy, so your original is safe.
+- **The bot acts without asking.** It writes files and runs commands in its folder. It can break everything there. The folder is a copy, so your original is safe. You can have it [ask you first](#have-the-bot-ask-you-first).
 - **The bot holds your Claude login's token, and that is the whole login, not model calls alone.** Claude Code signs in with several rights. One of them, `user:mcp_servers`, is how it lists what you connected to your Claude account. So whoever gets the token can spend your plan, and may reach what is connected, such as your mail, files or chat, until the token expires. What Anthropic's server really accepts with it was not proven. Take the worse case.
 - **Nothing stops a bot that wants to give the token away.** Put nothing private in its folder, and do not send it to read pages or files from people you do not trust. If you think the token got out, go to [section 9](#9-if-you-think-the-token-got-out).
-- **There are no approvals yet.** When the bot asks for something, the answer is no, by itself. You see no card, and the bot is told to go on without it.
+- **What the bot asks comes to you as a card**, and the bot waits for your answer. What cannot be shown to you whole is refused by itself: you see no card, and the bot is told why.
 - **It uses your plan.** What the bot does counts in your Claude usage.
 - If you look into the bot's folder, use `ls` and `cat`. Do not run your own `git` there: the bot can write files that a customised git would run.
 
@@ -82,7 +82,7 @@ Read the line `The bot will use the Claude login in ...`. If it names the wrong 
 scripts/first-bot.sh setup --login /path/to/the/folder
 ```
 
-Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then.
+Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then. After an `update` (part 10), run `git pull` in this folder first. `setup` takes the programs from here, and refuses when what is here does not come after what your test has, or when it cannot tell: older programs may not read the newer conversations.
 
 ## 3. Start
 
@@ -158,7 +158,14 @@ You see what the bot wrote.
 
 > Ask me which colour I like, with your question tool.
 
-No card appears, because this test has none. The bot is told that you cannot see its question or answer it yet, and it says so in its own words.
+The word under the bot's name changes to `Espera sua resposta`, and a card comes: `Pedido de Code Lia`, the bot's question, and `Abrir`. Press `Abrir`. The card now shows what you can pick, one button each. Press a colour: that sends it. A press in the first second after the card appears or opens does nothing.
+
+The card goes away. In its place stays `Respondido`, with the question, and your answer under it. The bot goes on, and its next message shows that it heard you.
+
+The card has two more buttons:
+
+- `Responder com suas palavras`: what you write in the field below then goes to the bot as the answer.
+- `Cancelar a tarefa`: the bot stops what it was doing. It asks you to press it twice.
 
 **Four. A second message while it works.** Send the first, and send the second before the answer ends:
 
@@ -181,6 +188,25 @@ scripts/first-bot.sh restart-server
 The page loses its connection and comes back by itself. The half story stays, with `Parou antes de terminar esta mensagem. O serviço parou e começou de novo.` under it. After it the whole story appears, because the bot never stopped writing.
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
+
+### Have the bot ask you first
+
+Open `~/foldbots-test/v/1/central.json` and add this line right below `"engine": {`. The `1` is the number of the version that runs: `scripts/first-bot.sh status` says it in its first line. When that line says that your test is from before there were versions, the file is `~/foldbots-test/central.json`.
+
+```json
+    "asksFirst": ["lia"],
+```
+
+Then run `scripts/first-bot.sh restart-server`. What the bot was doing without asking is stopped. From then on each command that Claude Code does not run by itself comes to you as a card, and nothing of it happens before you answer. To see one, type:
+
+> Make a file called allowed.txt with a command.
+
+The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que vai rodar` is the whole command. `Aprovar` lets it run, once. When it is too long for the screen, `Aprovar` works only after you saw all of it. `Negar` does not let it run, and the bot goes on without it. `Negar com um recado` does the same, and lets you write to the bot why. `Cancelar a tarefa` stops the bot. None of these three is done at the first press: you confirm it with a second one.
+
+- The bot cannot use its tools for editing files then: T3 Code does not say what would change, so you could not read it. The bot is told to use a command.
+- The command on the card is whole. What T3 Code does not say is what the bot set beside it, such as a time limit, or that it goes on in the background.
+- It is a courtesy of Claude Code, and no wall. What Claude Code takes for harmless, such as reading a file, it does without a card.
+- To undo it, take the line out and run `restart-server` again. `setup` and `update` write the file anew, without the line. So after an `update` the bot acts without asking again, until you put the line in the new version's file.
 
 ## 6. When something does not answer
 
@@ -235,6 +261,45 @@ It does not end your Claude login, and the token the bot had stays valid until i
 4. Look at what is connected to your account, such as mail or files, for anything you did not do.
 
 These steps are from [Anthropic's help page](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions), read in December 2026. It does not say how soon a token that someone copied stops working, and it was not tried here. `/logout` in Claude Code signs you out too, but its documentation does not say that a copied token stops working, so do not rely on it alone.
+
+## 10. Get a newer version
+
+With the test running:
+
+```sh
+scripts/first-bot.sh update
+```
+
+It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
+
+1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. A bot that is at work stops in the middle, and you have to ask it again. The page connects by itself. Load it again to get the new page.
+
+At the end you see `Updated: version 2, of ...`. No device needs a new link.
+
+**If you asked the bot to ask you first (section 5), do it again now.** The new version has a `central.json` of its own, without the line `asksFirst`, so the bot acts without asking until you put the line in that file and run `restart-server`. `update` does not say so.
+
+If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
+
+**If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
+
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+
+The other commands act on the version that runs, whatever is in this folder.
+
+## 11. Go back
+
+```sh
+scripts/first-bot.sh back
+```
+
+This brings back the version from before the last update, with the conversations as they were then. It says what you lose, and asks:
+
+- Every message, answer and notice since the update is gone, and so is every bot made or changed in the app since.
+- What the bots did in their folders stays, so the files can be ahead of the conversation.
+- Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
+
+Only the last version is kept, so you can go back once. What you left stays on the disk until the next `update` is done, which brings the newest version again.
 
 ## What is not proven
 

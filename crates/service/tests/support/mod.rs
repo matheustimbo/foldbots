@@ -3,6 +3,9 @@
 
 #![allow(dead_code, clippy::unwrap_used)]
 
+pub mod app;
+pub mod process;
+
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -56,6 +59,8 @@ pub struct LabEngine {
     pub refuse_unregister: Vec<String>,
     /// Registration never answers.
     pub hang_register: bool,
+    /// The registration of this bot answers only once this is set.
+    pub slow_register: Option<(String, Arc<std::sync::atomic::AtomicBool>)>,
     /// Which listing of the registrations never answers, counted from 1.
     pub hang_listing: Option<usize>,
     /// How it says it hands its tool servers; in an argument when `None`.
@@ -217,6 +222,13 @@ impl Provision for LabEngine {
         if self.hang_register {
             std::future::pending::<()>().await;
         }
+        if let Some((slow, answers)) = &self.slow_register
+            && slow == bot.as_str()
+        {
+            while !answers.load(std::sync::atomic::Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
         if self.refuse.iter().any(|b| b == bot.as_str()) {
             return Err(EngineError);
         }
@@ -289,7 +301,9 @@ pub fn private(path: &Path) {
 impl Lab {
     pub fn new() -> Lab {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        // Not the temporary folder's own entry: a home is in no folder others can write.
+        let root = dir.path().canonicalize().unwrap().join("h");
+        private(&root);
         private(&root.join("run"));
         private(&root.join("exits"));
         std::fs::write(root.join("key"), "lab-key-not-a-credential\n").unwrap();
@@ -501,8 +515,13 @@ pub fn release(fifo: &Path) {
 }
 
 /// Waits up to 5 s for `check`.
-pub fn soon(mut check: impl FnMut() -> bool) -> bool {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+pub fn soon(check: impl FnMut() -> bool) -> bool {
+    within(Duration::from_secs(5), check)
+}
+
+/// Waits up to `limit` for `check`.
+pub fn within(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + limit;
     while std::time::Instant::now() < deadline {
         if check() {
             return true;

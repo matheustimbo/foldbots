@@ -564,20 +564,23 @@ pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     }
 }
 
-/// A recorded command of each kind version 5 added.
+/// Every recorded command of each kind version 5 added, in the order of the files' names: a kind
+/// has more than one recording, and the order a folder is listed in is not the same everywhere.
 pub fn commands_of_version_five() -> Vec<Command> {
     let kinds = |version: &str| {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../client-contract/golden")
             .join(version);
         let files = std::fs::read_dir(folder).expect("the fixtures");
-        let mut found = std::collections::BTreeMap::new();
-        for file in files {
-            let path = file.expect("a fixture").path();
+        let mut paths: Vec<_> = files.map(|file| file.expect("a fixture").path()).collect();
+        paths.sort();
+        let mut found = std::collections::BTreeMap::<String, Vec<Command>>::new();
+        for path in paths {
             let text = std::fs::read_to_string(path).expect("the fixture");
             if let Ok(envelope) = CommandEnvelope::from_text(&text) {
                 let written = serde_json::to_value(&envelope.command).expect("json");
-                found.insert(written["type"].to_string(), envelope.command);
+                let kind = written["type"].to_string();
+                found.entry(kind).or_default().push(envelope.command);
             }
         }
         found
@@ -585,7 +588,7 @@ pub fn commands_of_version_five() -> Vec<Command> {
     let mut new = kinds("v5");
     new.retain(|kind, _| !kinds("v4").contains_key(kind));
     assert_eq!(new.len(), 17, "{:?}", new.keys());
-    new.into_values().collect()
+    new.into_values().flatten().collect()
 }
 
 pub fn a_bot(id: &str, name: &str, activity: BotActivity) -> Bot {
