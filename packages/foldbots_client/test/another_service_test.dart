@@ -1,6 +1,8 @@
 // One address leads to one service after the other, as the end of a tunnel does, while the app is open.
 // What was asked of the first is not for the second: the `clientId` that each gives this device says
 // which one it is.
+import 'dart:async';
+
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/src/bots.dart'
     show decodeKept, decodeKeptChannel, encodeKept, encodeKeptChannel;
@@ -434,6 +436,91 @@ void main() {
       expect(decodeKept(run.newBot.kept).draft?.name, 'Nuno');
       expect(decodeKept(run.newBot.kept).asked, isNull);
       expect(run.newChannel.kept, isNull);
+    });
+  });
+
+  group('an old request', () {
+    test('that another copy sent and had answered shows as made', () async {
+      final one = _Run();
+      await one.leaveOld();
+      final other = _Run(beside: one);
+      other.first.refuseConnections(refuse: true);
+      await other.start();
+      expect(other.client.state.making?.status, isA<Sending>());
+      await one.start();
+      expect(one.client.state.making?.status, isA<Accepted>());
+      expect((one.newBot.kept, one.newChannel.kept), (null, null));
+
+      other.address.leadsTo = one.first;
+      one.first.commands.clear();
+      await other.clock.advance(reconnectMaxMs);
+      expect(other.client.state.status, ConnectionStatus.live);
+      expect(other.client.state.making?.status, isA<Accepted>());
+      expect(other.client.state.draft, isNull);
+      expect(other.client.state.channelActs[null]?.status, isA<Accepted>());
+      expect(_asked(one.first), isEmpty);
+      expect((one.newBot.kept, one.newChannel.kept), (null, null));
+    });
+
+    for (final isTaken in [true, false]) {
+      test('waits until its service is written: '
+          '${isTaken ? 'it was' : 'it was not'}', () async {
+        final run = _Run();
+        await run.leaveOld();
+        final old = (run.newBot.kept, run.newChannel.kept);
+        final waiting = Completer<void>();
+        run.newBot.waiting = waiting;
+        run.newChannel.waiting = waiting;
+        await run.start();
+        expect(run.client.state.status, ConnectionStatus.live);
+        expect(_asked(run.first), isEmpty);
+        // Nor on another connection.
+        run.first.dropConnections();
+        await run.clock.advance(reconnectMaxMs);
+        expect(run.client.state.status, ConnectionStatus.live);
+        expect(_asked(run.first), isEmpty);
+        expect(run.client.state.making?.status, isA<Sending>());
+
+        if (!isTaken) {
+          run.newBot.kept = old.$1;
+          run.newChannel.kept = old.$2;
+          bool refuses(String? text) => text?.contains('"clientId"') ?? false;
+          run.newBot.refuses = refuses;
+          run.newChannel.refuses = refuses;
+        }
+        waiting.complete();
+        await run.clock.settle();
+        if (isTaken) {
+          expect(_asked(run.first), hasLength(2));
+          expect(run.client.state.making?.status, isA<Accepted>());
+        } else {
+          run.expectOldEnded();
+          expect(decodeKept(run.newBot.kept).draft?.name, 'Nuno');
+          expect(run.keptAs, (null, null));
+        }
+      });
+    }
+
+    test('waits while the device cannot say what it keeps, and is not '
+        'ended', () async {
+      final run = _Run();
+      await run.leaveOld();
+      await run.startUnread(run.first);
+      final old = (run.newBot.kept, run.newChannel.kept);
+      run.newBot.isUnreadable = true;
+      run.newChannel.isUnreadable = true;
+      run.first.letGo();
+      await run.clock.settle();
+      expect(run.client.state.status, ConnectionStatus.live);
+      expect(run.client.state.making?.status, isA<Sending>());
+      expect(run.client.losesOnClosing, isTrue);
+      expect(_asked(run.first), isEmpty);
+      expect((run.newBot.kept, run.newChannel.kept), old);
+      run.newBot.isUnreadable = false;
+      run.newChannel.isUnreadable = false;
+      await run.clock.advance(5000);
+      expect(_asked(run.first), hasLength(2));
+      expect(run.client.state.making?.status, isA<Accepted>());
     });
   });
 

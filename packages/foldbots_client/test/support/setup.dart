@@ -1,4 +1,5 @@
 // A client over the stand-in service, with a clock moved by hand.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -95,8 +96,15 @@ final class Memory {
 
   /// The device does not take such a text, and keeps what it had.
   bool Function(String? text) refuses = (_) => false;
+
+  /// The device cannot say now what it has.
+  bool isUnreadable = false;
+
+  /// A write waits until this ends.
+  Completer<void>? waiting;
   KeptText get text => KeptText(
-    read: () => kept,
+    read: () => isUnreadable ? throw const FormatException('unread') : kept,
+    written: () => waiting?.future ?? Future.value(),
     write: (text) {
       if (!refuses(text)) kept = text;
     },

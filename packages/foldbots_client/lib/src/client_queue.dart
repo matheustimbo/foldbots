@@ -51,6 +51,7 @@ extension _Queue on FoldClient {
       if (command is PostMessage && !posting.add(command.channelId)) continue;
       if (_inFlight.containsKey(commandId) ||
           _waiting.containsKey(commandId) ||
+          _unclaimed.contains(commandId) ||
           !_isReady(command)) {
         continue;
       }
@@ -271,6 +272,7 @@ extension _Queue on FoldClient {
   void _forget(CommandId commandId) {
     _texts.remove(commandId);
     _askedAs.remove(commandId);
+    _unclaimed.remove(commandId);
     _busyTries.remove(commandId);
   }
 

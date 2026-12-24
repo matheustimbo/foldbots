@@ -1,6 +1,7 @@
 // Two copies of the app over one store, as two tabs of a browser or two windows of a desktop: what
 // one keeps of a bot or a channel is not the other's to take away.
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/src/bots.dart' show decodeKept, encodeKept;
 import 'package:test/test.dart';
 
 import 'support/scenario.dart';
@@ -347,5 +348,72 @@ void main() {
       expect(one.state.channelActs[null]?.status, isA<Failed>());
       expect(kept.kept, newer);
     });
+  });
+
+  group('a device that does not take a text', () {
+    test('as the answer comes takes the next one, over what it still has of '
+        'this copy', () async {
+      final kept = Memory();
+      final one = await _copy(kept);
+      await _ask(one, 'Nuno');
+      final asked = kept.kept;
+      kept.refuses = (_) => true;
+      _refuse(one, MakeBot);
+      await one.clock.settle();
+      _type(one, 'Lia');
+      expect(kept.kept, asked);
+      expect(one.client.losesOnClosing, isTrue);
+      kept.refuses = (_) => false;
+      _type(one, 'Lia Maria');
+      expect(decodeKept(kept.kept).asked, isNull);
+      expect(decodeKept(kept.kept).draft?.name, 'Lia Maria');
+      expect(one.client.losesOnClosing, isFalse);
+      one.client.dropDraft();
+      expect(kept.kept, isNull);
+    });
+
+    test('leaves what another copy has there of the other', () async {
+      final kept = Memory();
+      final (one, other) = (await _copy(kept), await _copy(kept));
+      _type(other, 'Lia');
+      final newer = kept.kept;
+      kept.refuses = (_) => true;
+      _type(one, 'Nuno');
+      expect(one.client.losesOnClosing, isTrue);
+      kept.refuses = (_) => false;
+      one.client.dropDraft();
+      expect(kept.kept, newer);
+    });
+
+    test('or cannot say what it has keeps that', () async {
+      final kept = Memory();
+      final one = await _channelCopy(kept);
+      await _askChannel(one, 'abertura');
+      final asked = kept.kept;
+      kept.isUnreadable = true;
+      _refuse(one, MakeChannel);
+      await one.clock.settle();
+      expect(one.state.channelActs[null]?.status, isA<Failed>());
+      expect(kept.kept, asked);
+      final next = await _channelCopy(kept); // it starts all the same
+      expect(next.state.status, ConnectionStatus.live);
+      expect(kept.kept, asked);
+    });
+  });
+
+  test('what a copy could not keep is not taken for kept when its older draft '
+      'is there again', () async {
+    final kept = Memory();
+    final one = await _copy(kept);
+    await _ask(one, 'Nuno');
+    final own = kept.kept!;
+    kept.kept = encodeKept((
+      draft: decodeKept(own).draft!.copyWith(name: 'Lia'),
+      asked: null,
+    ));
+    _refuse(one, MakeBot);
+    await one.clock.settle();
+    kept.kept = own;
+    expect(one.client.losesOnClosing, isTrue);
   });
 }

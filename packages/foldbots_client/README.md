@@ -46,7 +46,7 @@ client.start();
   memory of that copy alone: to close it loses it. `client.losesOnClosing` says so, as does
   `leaveDraft()`, which returns false. Nothing tells of what the other copy does, so ask
   `losesOnClosing` as the app closes, and warn. Pass `watch` for `removed`, or the list of one copy takes
-  the place of the other's.
+  the place of the other's. `read` throws when the device cannot say now what it has: null is for nothing.
 - **What is kept of a command** has the `clientId` that this device had at the service it was asked of,
   because one address can lead to another service later, also while the app is open. That is the one of
   the space on screen, and not of the last connection. What was asked under another `clientId` than the
@@ -56,7 +56,8 @@ client.start();
   The two apps share the shape. A bot is `{"version":1,"draft":…,"asked":{"text":…,"clientId":…}}`, and a
   channel is `{"version":1,"asked":{"text":…,"clientId":…}}`, where `text` is the exact command. With no
   `clientId`, or for a channel the bare command, it is of an app of before, and of the service that takes
-  it first: its `clientId` is written beside it before it goes. It does not go, and ends as above, when
+  it first: its `clientId` is written beside it, and it goes once `KeptText.written` ended and the device
+  has that. It does not go, and ends as above, when
   another copy of the app wrote another one there, when it is no longer kept, or when the device does not
   take what is written.
 - **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door

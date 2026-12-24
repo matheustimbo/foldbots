@@ -39,13 +39,23 @@ typedef SetTimer = Cancel Function(void Function() run, int ms);
 
 /// A text that the device keeps between two runs of the app.
 final class KeptText {
-  const KeptText({required this.read, required this.write, this.watch});
+  const KeptText({
+    required this.read,
+    required this.write,
+    this.written,
+    this.watch,
+  });
 
-  /// What is kept now, which another window may have written since: not a copy of the start.
+  /// What is kept now, which another window may have written since: not a copy of the start. It throws
+  /// when the device cannot say now, which is not the same as nothing. What waits to be [written] counts.
   final String? Function() read;
 
   /// Null: nothing is kept any more.
   final void Function(String? text) write;
+
+  /// Ends when no write waits any more. From then on [read] gives what the device has, which is not what
+  /// was written when it did not take it. Null: a write never waits.
+  final Future<void> Function()? written;
 
   /// Tells when another window of the app wrote.
   final void Function(void Function() changed)? watch;
@@ -81,6 +91,9 @@ const busyFirstMs = 1000;
 /// Reads after lost events: this many at once, then one per refill, however many events are lost.
 const rereads = 3;
 const rereadRefillMs = 10000;
+
+/// After this long the device is asked again what it keeps, when it could not say.
+const claimAgainMs = 1000;
 
 /// Whole requests read at a time.
 const requestReads = 4;
@@ -180,9 +193,11 @@ class FoldClient {
       credential.checkIsFor(door.service);
     }
     _state = ClientState(
-      removed: readRemoved(removed?.read()),
+      removed: readRemoved(removed == null ? null : _thereIn(removed)?.$1),
       update: HeldUpdate(
-        seen: readSeen(_updatesSeen?.read()),
+        seen: readSeen(
+          _updatesSeen == null ? null : _thereIn(_updatesSeen)?.$1,
+        ),
         hasArrived: arrived,
       ),
     );
@@ -194,7 +209,9 @@ class FoldClient {
     slices = Slices(_store);
     removed?.watch?.call(() {
       // Not by `_set`, which would write it back, over what the other window wrote since.
-      _state = _state.copyWith(removed: readRemoved(removed.read()));
+      final there = _thereIn(removed);
+      if (there == null) return;
+      _state = _state.copyWith(removed: readRemoved(there.$1));
       _publish();
     });
   }
@@ -285,6 +302,9 @@ class FoldClient {
   /// Who this device was to the service that each command was asked of, for those of an earlier run
   /// of the app. The others were asked as [_seenAs].
   final _askedAs = <CommandId, ClientId>{};
+
+  /// Those of an earlier run that were kept with no word of the service. None goes before [_claim].
+  final _unclaimed = <CommandId>{};
   final _busyTries = <CommandId, int>{};
 
   /// Commands a busy service gets again after a wait.
@@ -972,7 +992,11 @@ class FoldClient {
     if (asked == null || envelope == null) return;
     final (:text, :clientId) = asked;
     _texts[envelope.commandId] = text;
-    if (clientId != null) _askedAs[envelope.commandId] = clientId;
+    if (clientId == null) {
+      _unclaimed.add(envelope.commandId);
+    } else {
+      _askedAs[envelope.commandId] = clientId;
+    }
     _state = sent(_state, envelope);
   }
 
