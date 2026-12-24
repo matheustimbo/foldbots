@@ -5,6 +5,7 @@
 //! "app": {
 //!   "home": "/home/owner/.foldbots",
 //!   "never": ["/home/owner/miniconda3"],
+//!   "not_searched": ["/home/owner/.cache/agents"],
 //!   "models": { "strongest": "...", "fastest": "..." },
 //!   "bot": { "provider": "claude-code", "launch": { "home": "...", "tools": {}, "...": "..." } }
 //! }
@@ -14,6 +15,10 @@
 //!   of this user's, mode `0700`, apart from every place of the file's bots, and not in
 //!   `~/.local` or `~/.config`, where the jail lets no bot write.
 //! - `never` names folders no such bot may work in, below or above. It only forbids.
+//! - `not_searched` names folders that the look for where the home's hidden files lead does not go into,
+//!   for they are too big. No program of the owner's may read settings there: what a link in one leads to
+//!   is not known ([`crate::folders`]). A link into one closes it. The home, what holds it, a hidden folder
+//!   of its first level and the known folders of settings are refused.
 //! - `models` says which model each word of the app is. The node checks that both are there and
 //!   uses neither.
 //! - `bot` is the mould: an entry of `bots` without what the node makes for each. That is its places
@@ -37,7 +42,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::*;
-use crate::folders::{Looks, Plan, holds_programs};
+use crate::folders::{Looks, Plan, holds_programs, may_be_left_out};
 use crate::steps::Steps;
 
 /// What programs of the owner's run or obey in a project without being asked: no bot from the app writes
@@ -66,6 +71,8 @@ pub(super) struct AppFile {
     home: PathBuf,
     #[serde(default)]
     never: Vec<PathBuf>,
+    #[serde(default)]
+    not_searched: Vec<PathBuf>,
     models: Models,
     pub(super) bot: Mould,
 }
@@ -106,6 +113,8 @@ pub struct App {
     /// The owner's home.
     owner: PathBuf,
     never: Vec<PathBuf>,
+    /// The owner's folders no look for links goes into, as the file names them.
+    not_searched: Vec<PathBuf>,
     mould: Mould,
 }
 
@@ -238,6 +247,12 @@ impl App {
                 path.display()
             )));
         }
+        let owners_home = read.launch.home.canonicalize();
+        let owners_home = owners_home.unwrap_or_else(|_| read.launch.home.clone());
+        for path in &file.not_searched {
+            may_be_left_out(&owners_home, path)
+                .map_err(|why| fail(format!("not_searched: {} {why}", path.display())))?;
+        }
         // Not kept among the paths known to be the owner's: the bots' own places are in it.
         let places: Vec<&Place> = owner.places.iter().collect();
         let home = owner
@@ -263,8 +278,9 @@ impl App {
             looks: Looks::default(),
             within: node_protocol::ANSWER_WITHIN,
             up_within: Duration::from_secs(3600),
-            owner: read.launch.home.canonicalize().unwrap_or(read.launch.home),
+            owner: owners_home,
             never: file.never,
+            not_searched: file.not_searched,
             mould,
         };
         let longest = app
@@ -323,6 +339,15 @@ impl App {
     /// The owner's home, as it resolves. A folder the socket names is below it.
     pub fn owners_home(&self) -> &Path {
         &self.owner
+    }
+
+    /// The folders no look for links goes into, as each resolves now. One that came to lead to settings
+    /// is looked in.
+    pub(crate) fn left_out(&self) -> Vec<PathBuf> {
+        let named = self.not_searched.iter();
+        named
+            .filter_map(|path| may_be_left_out(&self.owner, path).ok())
+            .collect()
     }
 
     /// The folder of the socket the node is asked by, and of the bots' records.
