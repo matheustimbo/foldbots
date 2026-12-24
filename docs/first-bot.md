@@ -365,7 +365,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, or did not say clearly that it found none, it does not try again: `status` says so, `logs/found.log` in the test's folder says why, and the next start is yours.
 
 ## 11. Go back
 

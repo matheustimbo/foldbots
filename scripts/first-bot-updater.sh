@@ -529,7 +529,7 @@ sweep() {
 
 show_update() {
   read_state
-  [ ! -e "$updates/outside" ] || say "T3 Code found a Claude Code or a Codex outside the bot's walls when it last started, and ran it. Nothing starts it again but you. Before you do, find out how it found it."
+  [ ! -e "$updates/outside" ] || say "When T3 Code last started, it found a Claude Code or a Codex outside the bot's walls and ran it, or did not say clearly that it found none. Nothing starts it again but you. Before you do, read why in $folder/logs/found.log"
   [ -z "${state[offer]-}" ] || say "There is a newer version, of ${state[offer_made]:0:10} (${state[offer]:0:7})."
   case "${state[needs_computer]-}" in
     failedThreeTimes) say "It failed three times, so the app does not bring it any more. Try it here: $ME update" ;;
