@@ -41,6 +41,12 @@ class NoticeSheet extends StatelessWidget {
   }
 }
 
+/// Whether the app has something to say of its connection. While the version changes, a band over everything says why
+/// there is none, between two tries and during each.
+bool isToTellOfConnection(ClientState state) =>
+    state.status != ConnectionStatus.live &&
+    (state.status == ConnectionStatus.outdated || !isChanging(state) || closedText(state.closed) != null);
+
 /// That the service is not there, for as long as it is not. Nothing while it is.
 class ConnectionBanner extends StatelessWidget {
   const ConnectionBanner({super.key}) : bare = false;
@@ -59,40 +65,44 @@ class ConnectionBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Select(
-    (state) => (state.status, state.closed),
+    (state) => isToTellOfConnection(state) ? (state.status, state.closed) : null,
     builder: (context, connection, _) {
+      if (connection == null) return const SizedBox.shrink();
       final (status, closed) = connection;
-      if (status == ConnectionStatus.live) return const SizedBox.shrink();
-      final says = Semantics(
-        container: true,
-        liveRegion: true,
-        child: Text(status == ConnectionStatus.outdated ? t.app.outdated : closedText(closed) ?? t.app.reconnecting),
-      );
-      final reload = ThisDevice.of(context).reload;
-      if (status != ConnectionStatus.outdated || reload == null) return _on(context, says);
-      final shown = ClientScope.of(context);
-      return _on(
-        context,
-        SharedWidth(
-          gap: 12,
-          lineGap: 0,
-          children: [
-            Share(from: 220, child: says),
-            Share(
-              of: 0,
-              // What was written and not sent lives in the page.
-              child: Confirm.link(
-                of: 'page',
-                says: t.app.reload,
-                does: t.confirm.reloadDoes,
-                loses: shown.hasUnsent,
-                onConfirm: reload,
-                style: TextStyles.hintStrong.copyWith(color: context.fold.color.hintStrong),
-              ),
-            ),
-          ],
-        ),
-      );
+      if (status == ConnectionStatus.outdated) return _on(context, const Outdated());
+      final says = Semantics(container: true, liveRegion: true, child: Text(closedText(closed) ?? t.app.reconnecting));
+      return _on(context, says);
     },
   );
+}
+
+/// That the page is of a version that went, and the way to another.
+class Outdated extends StatelessWidget {
+  const Outdated({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final says = Semantics(container: true, liveRegion: true, child: Text(t.app.outdated));
+    final reload = ThisDevice.of(context).reload;
+    if (reload == null) return says;
+    return SharedWidth(
+      gap: 12,
+      lineGap: 0,
+      children: [
+        Share(from: 220, child: says),
+        Share(
+          of: 0,
+          // What was written and not sent lives in the page.
+          child: Confirm.link(
+            of: 'page',
+            says: t.app.reload,
+            does: t.confirm.reloadDoes,
+            loses: ClientScope.of(context).hasUnsent,
+            onConfirm: reload,
+            style: TextStyles.hintStrong.copyWith(color: context.fold.color.hintStrong),
+          ),
+        ),
+      ],
+    );
+  }
 }
