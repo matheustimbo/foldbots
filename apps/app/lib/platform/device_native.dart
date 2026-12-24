@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../theme/tokens.g.dart';
@@ -10,19 +11,26 @@ import 'device.dart';
 /// Reads what was kept at once, before the first frame: one small file costs less than a plugin's round
 /// trip to the platform, and the first frame has the owner's theme.
 ThisDevice openDevice() {
-  final folder = _folder();
+  final folder = folderOf(
+    Platform.operatingSystem,
+    env: Platform.environment,
+    container: Directory.systemTemp.parent.path,
+  );
   return NativeDevice(folder == null ? null : File('$folder${Platform.pathSeparator}kept.json'));
 }
 
-/// The folder the platform gives this app for its own files. Null when it says none.
-String? _folder() {
-  final env = Platform.environment;
+/// The folder that [system] gives this app for its own files. Null when it says none. [container] is what the temporary
+/// folder is in: on a phone, the app's own.
+@visibleForTesting
+String? folderOf(String system, {required Map<String, String> env, required String container}) {
   String? under(String? base, String path) => base == null || base.isEmpty ? null : '$base/$path';
-  return switch (Platform.operatingSystem) {
+  return switch (system) {
     // The engine points the temporary folder at the app's own `code_cache`, beside its `files`.
-    'android' => '${Directory.systemTemp.parent.path}/files',
-    // The app's own container, on a phone and in the sandbox of a computer.
-    'ios' || 'macos' => under(env['HOME'], 'Library/Application Support/FoldBots'),
+    'android' => '$container/files',
+    // Dart gives an app there no environment, so no `HOME`.
+    'ios' => '$container/Library/Application Support/FoldBots',
+    // The app's own container too, in the sandbox.
+    'macos' => under(env['HOME'], 'Library/Application Support/FoldBots'),
     'linux' => under(env['XDG_CONFIG_HOME'], 'foldbots') ?? under(env['HOME'], '.config/foldbots'),
     'windows' => under(env['APPDATA'], 'FoldBots'),
     _ => null,

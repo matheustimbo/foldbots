@@ -37,4 +37,15 @@ void main() {
       expect(device.read('foldbots.theme'), 'light');
     }
   });
+
+  test('has a folder on every platform, on a phone with no environment', () {
+    String? of(String system, [Map<String, String> env = const {}]) => folderOf(system, env: env, container: '/app');
+    expect(of('ios'), '/app/Library/Application Support/FoldBots');
+    expect(of('android'), '/app/files');
+    expect(of('macos', {'HOME': '/home'}), '/home/Library/Application Support/FoldBots');
+    expect(of('linux', {'HOME': '/home'}), '/home/.config/foldbots');
+    expect(of('linux', {'HOME': '/home', 'XDG_CONFIG_HOME': '/kept'}), '/kept/foldbots');
+    expect(of('windows', {'APPDATA': '/data'}), '/data/FoldBots');
+    expect(of('linux'), isNull);
+  });
 }
