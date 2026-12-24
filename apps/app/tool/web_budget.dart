@@ -1,13 +1,13 @@
 // Holds the web build to its budget: what a browser takes to the first screen, after gzip.
 //
-//   dart run tool/web_budget.dart          fails when a set of files is past its limit in perf/web.json
-//   dart run tool/web_budget.dart --write  writes the limits anew: what there is now, and a tenth more
+//   dart run tool/web_budget.dart
+//
+// It fails when a set of files is past its limit in perf/web.json. perf/README.md says when a limit may rise.
 import 'dart:convert';
 import 'dart:io';
 
-void main(List<String> args) {
-  final file = File('perf/web.json');
-  final budget = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+void main() {
+  final budget = jsonDecode(File('perf/web.json').readAsStringSync()) as Map<String, Object?>;
   final gzip = GZipCodec(level: 9);
   var failed = false;
   for (final MapEntry(key: name, :value) in budget.entries) {
@@ -24,7 +24,6 @@ void main(List<String> args) {
       sizes[path] = gzip.encode(built.readAsBytesSync()).length;
     }
     final total = sizes.values.fold(0, (sum, size) => sum + size);
-    if (args.contains('--write')) value['limit'] = (total * 1.1 / 1000).ceil() * 1000;
     final limit = value['limit']! as int;
     final over = total > limit;
     failed |= over;
@@ -36,6 +35,5 @@ void main(List<String> args) {
       }
     }
   }
-  if (args.contains('--write')) file.writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(budget)}\n');
   if (failed) exit(1);
 }

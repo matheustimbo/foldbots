@@ -76,12 +76,16 @@ class _SheetRowsState extends State<SheetRows> {
 
 /// The rows that have a ground of their own now: the one that is open, and the one under the pointer.
 class _Lit extends ChangeNotifier {
-  final _rows = <int>{};
+  /// Where each stands. By the row and not by its place, which another may have taken.
+  final _rows = <Object, int>{};
 
-  bool beside(int row) => _rows.contains(row) || _rows.contains(row - 1);
+  bool beside(int place) => _rows.values.any((lit) => lit == place || lit == place - 1);
 
-  void put(int row, {required bool lit}) {
-    if (lit ? _rows.add(row) : _rows.remove(row)) notifyListeners();
+  /// [place] is null when [row] has no ground of its own.
+  void put(Object row, int? place) {
+    if (_rows[row] == place) return;
+    place == null ? _rows.remove(row) : _rows[row] = place;
+    notifyListeners();
   }
 }
 
@@ -104,16 +108,19 @@ class SheetRow extends StatefulWidget {
     required this.face,
     required this.child,
     this.end,
+    this.endWords,
     this.onPress,
     this.label,
     this.selected,
     this.expanded,
+    this.checked,
     this.focusNode,
     this.faceWidth = 57,
     this.padding = const EdgeInsets.fromLTRB(10, 3, 12, 3),
     this.lineStart = Sizes.rowTextStart,
     this.top = false,
     this.dim = false,
+    this.lights = true,
     this.radius = BorderRadius.zero,
     super.key,
   });
@@ -121,6 +128,9 @@ class SheetRow extends StatefulWidget {
   final Widget face;
   final Widget child;
   final Widget? end;
+
+  /// Words at its end, such as when it was last seen. They go under [child] when there is little room for both.
+  final Widget? endWords;
 
   /// Null: it is only to be read.
   final VoidCallback? onPress;
@@ -133,6 +143,9 @@ class SheetRow extends StatefulWidget {
 
   /// It opens and closes what is under it: whether that is open.
   final bool? expanded;
+
+  /// It is a box to check, and [end] shows it: whether it is checked.
+  final bool? checked;
   final FocusNode? focusNode;
 
   /// The room of [face], with the space after it.
@@ -147,6 +160,9 @@ class SheetRow extends StatefulWidget {
 
   /// It says why it does nothing.
   final bool dim;
+
+  /// It has a ground of its own under the pointer.
+  final bool lights;
   final BorderRadius radius;
 
   @override
@@ -154,6 +170,9 @@ class SheetRow extends StatefulWidget {
 }
 
 class _SheetRowState extends State<SheetRow> {
+  /// A page of 340 less the margins of the sheet, in letters of the size that is usual.
+  static const _littleRoom = 340 - 2 * Sizes.sheetMargin;
+
   RowPlace? _place;
   bool _over = false;
 
@@ -161,7 +180,7 @@ class _SheetRowState extends State<SheetRow> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final place = RowPlace.maybeOf(context);
-    if (_place case final old? when old.index != place?.index) _put(old, lit: false);
+    if (_place case final old? when old._lit != place?._lit) old._lit.put(this, null);
     _place = place;
     _tell();
   }
@@ -174,7 +193,7 @@ class _SheetRowState extends State<SheetRow> {
 
   @override
   void deactivate() {
-    if (_place case final place?) _put(place, lit: false);
+    _place?._lit.put(this, null);
     super.deactivate();
   }
 
@@ -185,10 +204,28 @@ class _SheetRowState extends State<SheetRow> {
   }
 
   void _tell() {
-    if (_place case final place?) _put(place, lit: _over || (widget.selected ?? false));
+    if (_place case final place?) place._lit.put(this, _over || (widget.selected ?? false) ? place.index : null);
   }
 
-  void _put(RowPlace place, {required bool lit}) => place._lit.put(place.index, lit: lit);
+  /// What it says, and [words] at its end or under that. The room is that of the whole row.
+  Widget _with(Widget words) => LayoutBuilder(
+    builder: (context, room) {
+      final face = widget.faceWidth + widget.padding.horizontal;
+      return room.maxWidth + face <= MediaQuery.textScalerOf(context).scale(_littleRoom)
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [widget.child, words],
+            )
+          : Row(
+              crossAxisAlignment: widget.top ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+              children: [
+                Expanded(child: widget.child),
+                Padding(padding: const EdgeInsets.only(left: 10), child: words),
+              ],
+            );
+    },
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -206,7 +243,12 @@ class _SheetRowState extends State<SheetRow> {
               width: widget.faceWidth,
               child: Align(alignment: Alignment.centerLeft, heightFactor: 1, child: widget.face),
             ),
-            Expanded(child: widget.child),
+            Expanded(
+              child: switch (widget.endWords) {
+                null => widget.child,
+                final words => _with(words),
+              },
+            ),
             ?widget.end,
           ],
         ),
@@ -218,15 +260,16 @@ class _SheetRowState extends State<SheetRow> {
         : Press(
             onPress: onPress,
             label: widget.label,
-            selected: widget.selected,
+            kind: widget.checked == null ? PressKind.button : PressKind.check,
+            selected: widget.checked ?? widget.selected,
             expanded: widget.expanded,
             focusNode: widget.focusNode,
             dim: widget.dim,
             radius: widget.radius,
             color: selected ? context.fold.row(BotPaint.channel).selected : null,
-            hoverColor: selected ? null : color.hover,
+            hoverColor: selected || !widget.lights ? null : color.hover,
             onGround: (over) {
-              _over = over;
+              _over = over && widget.lights;
               _tell();
             },
             child: inside,
@@ -273,6 +316,7 @@ class PlateRow extends StatelessWidget {
     this.selected,
     this.focusNode,
     this.arrow = true,
+    this.dim = false,
     this.picColor,
     super.key,
   });
@@ -289,6 +333,9 @@ class PlateRow extends StatelessWidget {
   /// At its end, that it leads somewhere.
   final bool arrow;
 
+  /// As of a [SheetRow].
+  final bool dim;
+
   /// Of the picture. Null: as on a page. In the place of the list it is that of the text.
   final Color? picColor;
 
@@ -297,6 +344,7 @@ class PlateRow extends StatelessWidget {
     onPress: onPress,
     selected: selected,
     focusNode: focusNode,
+    dim: dim,
     // The plate, in the middle of the room of a face.
     face: Padding(
       padding: const EdgeInsets.only(left: 3),
@@ -308,7 +356,7 @@ class PlateRow extends StatelessWidget {
             child: PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: context.fold.color.faint),
           )
         : null,
-    child: RowWords(name: name, says: says),
+    child: RowWords(name: name, says: says, quiet: dim),
   );
 }
 

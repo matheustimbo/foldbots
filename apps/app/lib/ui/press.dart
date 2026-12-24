@@ -12,6 +12,9 @@ enum PressKind {
   /// One of a few, of which one is chosen. See [RadioPress].
   radio,
 
+  /// What is checked or not. See [CheckPress].
+  check,
+
   /// What shows one part of a page. Around its tabs goes a `Semantics` with the role of a tab bar.
   tab,
 }
@@ -52,7 +55,7 @@ class Press extends StatefulWidget {
   final String? hint;
   final PressKind kind;
 
-  /// It is the one open, of its list; or the one chosen, of its radios or tabs.
+  /// It is the one open, of its list; or the one chosen, of its radios or tabs; or it is checked.
   final bool? selected;
 
   /// It opens and closes something: whether that is open.
@@ -116,11 +119,13 @@ class _PressState extends State<Press> {
     super.dispose();
   }
 
+  bool get _isChecked => widget.kind == PressKind.radio || widget.kind == PressKind.check;
+
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
     final enter = key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
-    // As in a browser, Enter chooses no radio.
-    if (enter ? widget.kind == PressKind.radio : key != LogicalKeyboardKey.space) return KeyEventResult.ignored;
+    // As in a browser, Enter chooses no radio and checks no box.
+    if (enter ? _isChecked : key != LogicalKeyboardKey.space) return KeyEventResult.ignored;
     // A key that is held is one press.
     if (event is KeyDownEvent) {
       widget.onBegan?.call(event.timeStamp);
@@ -170,11 +175,11 @@ class _PressState extends State<Press> {
       button: widget.kind == PressKind.button ? true : null,
       role: widget.kind == PressKind.tab ? SemanticsRole.tab : null,
       inMutuallyExclusiveGroup: radio ? true : null,
-      checked: radio ? widget.selected ?? false : null,
+      checked: _isChecked ? widget.selected ?? false : null,
       enabled: !widget.dim,
       label: widget.label,
       hint: widget.hint,
-      selected: radio ? null : widget.selected,
+      selected: _isChecked ? null : widget.selected,
       expanded: widget.expanded,
       excludeSemantics: widget.label != null,
       onTap: _tapAloud,
@@ -184,7 +189,7 @@ class _PressState extends State<Press> {
         onKeyEvent: _key,
         onFocusChange: (_) => _showRing(),
         child: MouseRegion(
-          cursor: SystemMouseCursors.click,
+          cursor: widget.dim ? MouseCursor.defer : SystemMouseCursors.click,
           onEnter: (_) => _ground(() => _over = true),
           onExit: (_) => _ground(() => _over = false),
           child: Listener(
@@ -266,6 +271,8 @@ class RadioPress<T extends Object> extends StatefulWidget {
     required this.value,
     required this.builder,
     this.label,
+    this.onBegan,
+    this.focusNode,
     this.color,
     this.chosenColor,
     this.hoverColor,
@@ -278,6 +285,10 @@ class RadioPress<T extends Object> extends StatefulWidget {
 
   /// What a screen reader says instead of the words inside.
   final String? label;
+
+  /// As of a [Press].
+  final void Function(Duration at)? onBegan;
+  final FocusNode? focusNode;
   final Color? color;
 
   /// Its ground while it is the one chosen. Null: [color].
@@ -290,8 +301,9 @@ class RadioPress<T extends Object> extends StatefulWidget {
 }
 
 class _RadioPressState<T extends Object> extends State<RadioPress<T>> with RadioClient<T> {
+  FocusNode? _own;
   @override
-  final focusNode = FocusNode(debugLabel: 'a choice');
+  FocusNode get focusNode => widget.focusNode ?? (_own ??= FocusNode(debugLabel: 'a choice'));
   @override
   bool get tristate => false;
   @override
@@ -308,7 +320,7 @@ class _RadioPressState<T extends Object> extends State<RadioPress<T>> with Radio
   @override
   void dispose() {
     registry = null;
-    focusNode.dispose();
+    _own?.dispose();
     super.dispose();
   }
 
@@ -321,6 +333,7 @@ class _RadioPressState<T extends Object> extends State<RadioPress<T>> with Radio
       selected: chosen,
       onPress: () => group.onChanged(widget.value),
       label: widget.label,
+      onBegan: widget.onBegan,
       focusNode: focusNode,
       focusColor: context.talk.strong,
       color: chosen ? widget.chosenColor ?? widget.color : widget.color,
@@ -329,4 +342,61 @@ class _RadioPressState<T extends Object> extends State<RadioPress<T>> with Radio
       child: widget.builder(context, chosen: chosen),
     );
   }
+}
+
+/// What is checked or not, by itself.
+class CheckPress extends StatelessWidget {
+  const CheckPress({
+    required this.checked,
+    required this.onToggle,
+    required this.child,
+    this.label,
+    this.hint,
+    this.dim = false,
+    this.onBegan,
+    this.focusNode,
+    this.color,
+    this.hoverColor,
+    this.radius = BorderRadius.zero,
+    super.key,
+  });
+
+  final bool checked;
+
+  /// With what it is to be from now on.
+  final ValueChanged<bool> onToggle;
+  final Widget child;
+
+  /// What a screen reader says instead of the words inside.
+  final String? label;
+
+  /// What a screen reader says after the words.
+  final String? hint;
+
+  /// It cannot change now, and a press does nothing.
+  final bool dim;
+
+  /// As of a [Press].
+  final void Function(Duration at)? onBegan;
+  final FocusNode? focusNode;
+  final Color? color;
+  final Color? hoverColor;
+  final BorderRadius radius;
+
+  @override
+  Widget build(BuildContext context) => Press(
+    kind: PressKind.check,
+    selected: checked,
+    onPress: dim ? () {} : () => onToggle(!checked),
+    label: label,
+    hint: hint,
+    dim: dim,
+    onBegan: onBegan,
+    focusNode: focusNode,
+    focusColor: context.talk.strong,
+    color: color,
+    hoverColor: dim ? null : hoverColor,
+    radius: radius,
+    child: child,
+  );
 }

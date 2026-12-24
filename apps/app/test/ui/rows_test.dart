@@ -1,4 +1,4 @@
-import 'dart:ui' show Tristate;
+import 'dart:ui' show CheckedState, Tristate;
 
 import 'package:app/theme/theme.dart';
 import 'package:app/ui/fold.dart';
@@ -163,5 +163,91 @@ void main() {
     await tester.tap(find.text('Como age'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a row whose act is on its way says that it is off, and one that is a box says so', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await showWidget(
+      tester,
+      SheetRows(
+        children: [
+          PlateRow(icon: Pic.pause, name: 'Pausar', dim: true, onPress: () {}),
+          Fold(icon: Pic.bin, name: 'Remover', dim: true, open: false, onToggle: () {}),
+          SheetRow(face: const SizedBox(), checked: true, onPress: () {}, child: const Text('Nina')),
+        ],
+      ),
+    );
+    SemanticsData said(String name) => tester.getSemantics(find.text(name)).getSemanticsData();
+    expect(said('Pausar').flagsCollection.isEnabled, Tristate.isFalse);
+    expect(said('Remover').flagsCollection.isEnabled, Tristate.isFalse);
+    expect(said('Nina').flagsCollection.isChecked, CheckedState.isTrue);
+    expect(said('Nina').flagsCollection.isButton, isFalse);
+    semantics.dispose();
+  });
+
+  testWidgets('the words at the end of a row go under its name when there is little room', (tester) async {
+    Future<(Rect, Rect)> places(double width, double textScale) async {
+      await showWidget(
+        tester,
+        SheetRows(
+          children: [
+            SheetRow(
+              face: const SizedBox(),
+              endWords: const Text('visto há 3 minutos'),
+              onPress: () {},
+              child: const RowWords(name: 'Computador de casa'),
+            ),
+          ],
+        ),
+        size: Size(width, 800),
+        textScale: textScale,
+      );
+      expect(tester.takeException(), isNull);
+      final found = (tester.getRect(find.text('Computador de casa')), tester.getRect(find.text('visto há 3 minutos')));
+      await tester.pumpWidget(const SizedBox());
+      return found;
+    }
+
+    for (final width in [320.0, 390.0]) {
+      final (name, end) = await places(width, 2);
+      expect(end.top, greaterThanOrEqualTo(name.bottom), reason: 'at $width');
+      expect(end.left, name.left);
+      // Two lines at most.
+      expect(name.height, lessThan(100), reason: 'at $width');
+    }
+    final (name, end) = await places(390, 1);
+    expect(end.left, greaterThan(name.right));
+    expect(end.center.dy, moreOrLessEquals(name.center.dy, epsilon: 2));
+  });
+
+  testWidgets('a row that comes in over the one that is open leaves the lines beside it away', (tester) async {
+    final names = ValueNotifier(['a', 'open', 'b']);
+    addTearDown(names.dispose);
+    await showWidget(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: names,
+        builder: (context, now, _) => SheetRows(
+          children: [
+            for (final name in now)
+              PlateRow(
+                key: ValueKey(name),
+                icon: Pic.phone,
+                name: name,
+                selected: name == 'open' ? true : null,
+                onPress: () {},
+              ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(lines(tester), 0);
+    names.value = ['x', 'a', 'open', 'b'];
+    await tester.pumpAndSettle();
+    expect(lines(tester), 1);
+    names.value = ['a', 'open'];
+    await tester.pumpAndSettle();
+    expect(lines(tester), 0);
   });
 }
