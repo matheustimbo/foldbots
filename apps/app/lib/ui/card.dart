@@ -282,7 +282,7 @@ class _DotsState extends State<Dots> with SingleTickerProviderStateMixin {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (Motion.isReduced(context)) {
       _turn.stop();
     } else if (!_turn.isAnimating) {
       unawaited(_turn.repeat());
