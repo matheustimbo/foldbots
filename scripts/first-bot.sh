@@ -145,8 +145,19 @@ need_set_up() {
   local now
   need_folder
   now="$(current)" || exit 1
-  is_whole "$now" || fail "The setup of $folder did not end. Run it again: $ME setup"
+  is_whole "$now" || not_whole
   use_version "$now"
+}
+
+# Why nothing can go on, when no version is whole. A setup that did not end left nothing that anybody said.
+not_whole() {
+  local left
+  ! lost_its_file 0 ||
+    fail "$folder/central.json is lost, and without it this test cannot run. Every conversation is still there, and nothing was changed. Set the test up again, and it starts with all of them: $ME setup"
+  left="$(left_behind)"
+  [ -z "$left" ] ||
+    fail "Files of this test are lost, and without them it cannot run. Nothing was changed. You can set it up again, but it starts without what was said in $left. That stays there: only \`clean\` deletes it. To set it up: $ME setup"
+  fail "The setup of $folder did not end. Run it again: $ME setup"
 }
 
 # --- Versions ---------------------------------------------------------------------------------------
@@ -190,7 +201,7 @@ last_that_ran() {
   for at in "$folder"/ran "$folder"/v/*/ran; do
     [ -e "$at" ] || continue
     if [ "$at" = "$folder/ran" ]; then one=0; else one="${at%/ran}" one="${one##*/}"; fi
-    is_whole "$one" || continue
+    is_whole "$one" || lost_its_file "$one" || continue
     if [ -z "$newest" ] || [ "$at" -nt "$newest" ]; then newest="$at" last="$one"; fi
   done
   say "$last"
@@ -208,6 +219,18 @@ highest() {
 
 folder_of() { if [ "$1" = 0 ]; then say "$folder"; else say "$folder/v/$1"; fi; }
 is_whole() { if [ "$1" = 0 ]; then [ -f "$folder/central.json" ]; else [ -f "$folder/v/$1/version" ]; fi; }
+has_words() { [ -n "$(ls -A -- "$(folder_of "$1")/central" 2>/dev/null)" ]; }
+# Whether version $1 is version 0 with all that was said in it, and only lost the file that says that it is
+# whole. It stays the one in use, and `setup` takes its data along: every program there is comes after it. Of
+# another version that lost its file nobody knows which programs come after it.
+lost_its_file() { [ "$1" = 0 ] && ! is_whole 0 && has_words 0 && [ -d "$folder/engine" ]; }
+# Where something was said that a setup does not take along, when it takes the data of version $1, or of none.
+left_behind() {
+  local at all=''
+  [ -n "${1-}" ] || is_whole 0 || ! has_words 0 || all=", $folder"
+  for at in "$folder"/v/*; do is_whole "${at##*/}" || ! has_words "${at##*/}" || all+=", $at"; done
+  say "${all:2}"
+}
 script_of() { if [ "$1" = 0 ]; then say "$self"; else say "$folder/v/$1/first-bot.sh"; fi; }
 
 # What was written down of the version in use: before, commit, date, changed, page_port, engine_port.
@@ -287,8 +310,9 @@ prune() {
     ! is_whole "${at##*/}" || rm -rf --one-file-system -- "${at:?}"
   done
   case " $* " in *" 0 "*) return ;; esac
-  # First what says that version 0 is there.
-  for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
+  is_whole 0 || ! has_words 0 || return 0
+  # First what says that version 0 is there, and then what was said, or a death in the middle keeps the rest.
+  for part in central.json central ran node.json policy.json bin web engine-program engine-tools engine; do
     rm -rf --one-file-system -- "${folder:?}/${part:?}"
   done
 }
@@ -445,11 +469,22 @@ ending() {
 }
 
 gone() { ! is_marked "$1" && ! ending "$1"; }
+
+# The processes that were written down in pids/$1, one in a line, but for a number that is another program's by
+# now: one with no mark, that began after it was written. `ps` counts whole seconds, so two more are given.
+noted() {
+  local pid age written
+  written="$(stat -c %Y -- "$folder/pids/$1" 2>/dev/null)" || return 0
+  while read -r pid; do
+    age="$(ps -o etimes= -p "$pid" 2>/dev/null)" || continue
+    if is_marked "$pid" || [ $(($(date +%s) - age)) -le $((written + 2)) ]; then say "$pid"; fi
+  done <"$folder/pids/$1"
+}
 none_marked() { [ -z "$(marked)" ]; }
 
 stop_piece() {
   local pid
-  pid="$(cat "$folder/pids/$1" 2>/dev/null || true)"
+  pid="$(noted "$1")"
   if [ -n "$pid" ]; then
     ! is_marked "$pid" || kill -TERM "$pid" 2>/dev/null || true
     within 15 gone "$pid" || ! is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true
@@ -469,8 +504,9 @@ all_over() {
 
 # Stops everything, looks, and says what is left. It fails if anything is.
 stop_all() {
-  local piece pid mount left=0 seen
-  seen="$(marked)"
+  local piece pid mount left=0 seen still=''
+  # What the last `stop` saw does not carry the mark any more.
+  seen="$(marked) $(noted ending)"
   for piece in server engine node; do stop_piece "$piece"; done
   # A bot's session ends with T3 Code, a moment later.
   if ! within 10 all_over; then
@@ -490,8 +526,10 @@ stop_all() {
     left=1
   done
   for pid in $(tr -s ' ' '\n' <<<"$seen" | sort -u); do
-    ! ending "$pid" || { say "Still ending: process $pid"; left=1; }
+    ! ending "$pid" || { say "Still ending: process $pid"; still+="$pid"$'\n' left=1; }
   done
+  rm -f -- "$folder/pids/ending"
+  [ -z "$still" ] || { printf '%s' "$still" >"$folder/pids/ending"; } 2>/dev/null || true
   while IFS= read -r mount; do
     say "Still mounted: $(plain "$mount" | shown)"
     left=1
@@ -1058,7 +1096,7 @@ END
 }
 
 setup() {
-  local again='' open found why before='' next
+  local again='' open found why before='' next left
   if is_ours; then
     again=yes
     take_lock
@@ -1081,7 +1119,7 @@ setup() {
     if is_whole "$before"; then
       version="$before" here="$(folder_of "$before")"
       refuse_older
-    else
+    elif ! lost_its_file "$before"; then
       before=
     fi
     project="${project:-$(remembered project)}"
@@ -1144,6 +1182,10 @@ setup() {
   set_current "$next"
   # shellcheck disable=SC2086 # None, or a number.
   prune "$next" $before
+  ! lost_its_file "${before:-none}" || say "Every conversation of the version that lost its central.json is in the new one."
+  left="$(left_behind "$before")"
+  [ -z "$left" ] ||
+    say "What was said in $left is not in this version: a file is lost there, and without it this script cannot tell which programs can read it. It stays there: only \`clean\` deletes it."
   say ""
   say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
   say "Next: $ME start"
@@ -1278,10 +1320,9 @@ print_link() {
 # What is looked at before anything starts.
 may_start() {
   local own="$folder/engine-home/.local/bin" piece pid
-  # A piece that ended by itself a moment ago may still have its port.
-  for piece in $PIECES; do
-    pid="$(cat "$folder/pids/$piece" 2>/dev/null || true)"
-    [ -z "$pid" ] || within 15 gone "$pid" || true
+  # A piece that ended by itself a moment ago may still have its port, and so may what `stop` saw still ending.
+  for piece in $PIECES ending; do
+    for pid in $(noted "$piece"); do within 15 gone "$pid" || true; done
   done
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
