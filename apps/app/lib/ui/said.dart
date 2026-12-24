@@ -21,6 +21,9 @@ class Said extends StatelessWidget {
   /// The name after the job. [TextStyles.aside] in the theme's faint colour when null.
   final TextStyle? beside;
 
+  /// Between the job and the name, over the space there.
+  static const _apart = 3.0;
+
   @override
   Widget build(BuildContext context) {
     final job = bot?.job;
@@ -29,8 +32,14 @@ class Said extends StatelessWidget {
       job == null
           ? TextSpan(text: text)
           : TextSpan(
-              text: '\u2068$job\u2069 ',
-              children: [TextSpan(text: '\u2068${bot!.name}\u2069', style: aside)],
+              text: '\u2068$job\u2069',
+              children: [
+                const TextSpan(
+                  text: ' ',
+                  style: TextStyle(letterSpacing: _apart),
+                ),
+                TextSpan(text: '\u2068${bot!.name}\u2069', style: aside),
+              ],
             ),
       style: style,
       maxLines: lines,
