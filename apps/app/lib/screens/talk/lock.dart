@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -11,6 +14,8 @@ import '../../ui/still.dart';
 final class LetterLock extends ChangeNotifier {
   LetterLock({required this.onRefused}) {
     _still.addListener(_over);
+    GestureBinding.instance.pointerRouter.addGlobalRoute(_pointer);
+    FocusManager.instance.addEarlyKeyEventHandler(_keyDown);
   }
 
   /// The owner pressed what does nothing yet.
@@ -57,6 +62,23 @@ final class LetterLock extends ChangeNotifier {
     _still.began(stamp);
   }
 
+  /// Notes when each press went down, whatever it is on: a `Confirm` tells nobody.
+  void _pointer(PointerEvent event) {
+    if (event is PointerDownEvent) _pressed = event.timeStamp;
+    if (event is PointerUpEvent || event is PointerCancelEvent) _forgetSoon();
+  }
+
+  KeyEventResult _keyDown(KeyEvent event) {
+    if (event is KeyDownEvent) {
+      _pressed = event.timeStamp;
+      _forgetSoon();
+    }
+    return KeyEventResult.ignored;
+  }
+
+  /// The press acts at once, before this. What comes later with no finger and no key, as from a screen reader, is now.
+  void _forgetSoon() => scheduleMicrotask(() => _pressed = null);
+
   /// Whether the press that ends now may act. When not, the owner is told.
   bool takes() {
     if (_moves == 0 || _still.saw()) return true;
@@ -87,6 +109,8 @@ final class LetterLock extends ChangeNotifier {
 
   @override
   void dispose() {
+    GestureBinding.instance.pointerRouter.removeGlobalRoute(_pointer);
+    FocusManager.instance.removeEarlyKeyEventHandler(_keyDown);
     if (_locked) FocusManager.instance.removeEarlyKeyEventHandler(_key);
     _still
       ..removeListener(_over)
@@ -141,6 +165,7 @@ class LetterPress extends StatelessWidget {
     this.label,
     this.expanded,
     this.focusNode,
+    this.kind = PressKind.button,
     this.radius = BorderRadius.zero,
     super.key,
   });
@@ -150,10 +175,12 @@ class LetterPress extends StatelessWidget {
   final String? label;
   final bool? expanded;
   final FocusNode? focusNode;
+  final PressKind kind;
   final BorderRadius radius;
 
   @override
   Widget build(BuildContext context) => Press(
+    kind: kind,
     label: label,
     expanded: expanded,
     focusNode: focusNode,
