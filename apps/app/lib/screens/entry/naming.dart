@@ -8,9 +8,7 @@ import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
-import '../../ui/press.dart';
 import '../../words/words.dart';
-import 'described.dart';
 
 /// Asks what this device is called, and says that it is entering.
 class Naming extends StatefulWidget {
@@ -57,35 +55,23 @@ class _NamingState extends State<Naming> {
         const SizedBox(height: 8),
         Text(naming.hint),
         const SizedBox(height: 16),
-        Described(
-          by: _missing ? null : naming.hint,
-          child: LineField(
-            value: _name,
-            onChanged: (name) => setState(() => _name = name),
-            onEnter: _enter,
-            aloud: naming.field,
-            max: deviceNameMax,
-            wrong: _missing ? naming.missing : null,
-            // The focus goes to the field, which says it.
-            wrongLive: false,
-            fixed: entering,
-            focusNode: _focus,
-            color: context.talk.background,
-            action: TextInputAction.go,
-          ),
+        LineField(
+          value: _name,
+          onChanged: (name) => setState(() => _name = name),
+          onEnter: _enter,
+          aloud: naming.field,
+          described: naming.hint,
+          max: deviceNameMax,
+          wrong: _missing ? naming.missing : null,
+          // The focus goes to the field, which says it.
+          wrongLive: false,
+          fixed: entering,
+          focusNode: _focus,
+          color: context.talk.background,
+          action: TextInputAction.go,
         ),
         const SizedBox(height: 12),
-        // It keeps its colour while it enters, which a `MainButton` does not.
-        Press(
-          onPress: _enter,
-          dim: entering,
-          radius: MainFace.radius,
-          focusOutside: true,
-          child: MainFace(
-            entering ? naming.entering : naming.enter,
-            before: entering ? Dots(color: context.talk.strongText) : null,
-          ),
-        ),
+        MainButton(entering ? naming.entering : naming.enter, busy: entering, fades: false, onPress: _enter),
       ],
     );
   }

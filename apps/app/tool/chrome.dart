@@ -163,6 +163,11 @@ final class Tab {
       final params = message['params']! as Map<String, Object?>;
       if (message['method'] == 'Runtime.exceptionThrown') errors.add('${params['exceptionDetails']}');
       if (message['method'] == 'Runtime.consoleAPICalled' && params['type'] == 'error') errors.add('${params['args']}');
+      if (message['method'] == 'Runtime.consoleAPICalled') {
+        said.add(
+          [for (final part in params['args']! as List<Object?>) (part! as Map<String, Object?>)['value']].join(' '),
+        );
+      }
     });
   }
   final Chrome _chrome;
@@ -170,6 +175,9 @@ final class Tab {
 
   /// What went wrong in the page, as its console says it.
   final List<String> errors = [];
+
+  /// Every line of its console.
+  final List<String> said = [];
 
   Future<Map<String, Object?>> send(String method, [Map<String, Object?> params = const {}]) =>
       _chrome._send(method, params, _session);

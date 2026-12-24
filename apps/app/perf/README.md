@@ -5,6 +5,7 @@ Numbers are of release or profile builds, never of debug. Each says where it was
 | Budget | File | Held by |
 |---|---|---|
 | Bytes of the web's first load, after gzip | `web.json` | `mise run app-web`, in CI |
+| Start and frames of a long list in the browser | `frames.json` | `mise run app-perf`, by hand: the numbers are of the computer |
 
 **A limit rises only with a measure of what is in the first part and of what was tried to take out, never to make a gate
 pass.** Both go in this file, with the date.
@@ -53,3 +54,23 @@ letters of the door are late parts now; one late part for all of them gives the 
   weigh more than about 40 KB together. They are empty today.
 - **Material is not used.** A page with a text field and selectable text is 589 KB on `widgets` alone and 738 KB
   with Material's `TextField` and `SelectionArea` (`main.dart.wasm`, gzip -9).
+
+## Start, frames and memory, on 24/12/2026
+
+The list with 500 conversations: its first frame, and a scroll to the end and back in 8 seconds. `test/demo/measure.dart`
+measures, `tool/perf.dart` starts it. Fresh start each time, the middle one of three runs, on one Apple silicon Mac, times in
+milliseconds.
+
+| What | Chrome, release, WebAssembly | macOS, profile | Android emulator, profile |
+|---|---|---|---|
+| First frame, from the start of the app | 483 | 315 | 653 |
+| Build of a frame, middle and 99th of 100 | 1.4 and 2.9 | 0.7 and 1.4 | 1.4 and 2.6 |
+| Raster of a frame, middle and 99th of 100 | 0.8 and 1.7 | 0.6 and 0.8 | 2.1 and 3.7 |
+| Slowest build and raster | 3.5 and 2.0 | 1.8 and 1.8 | 4.5 and 7.5 |
+| Memory of the process before and after, MB | not told | 145 and 154 | 198 and 227 |
+
+A frame has 16.7 ms at 60 a second, and 8.3 at 120. An emulator is not a phone: no phone was measured. iOS has no profile
+build for a simulator, so it was not measured either. The limits of `frames.json` are about twice what Chrome gave.
+
+**Icons are paths, and not letters of a font.** 300 icons that change colour at each frame, build and raster of the middle
+frame: in Chrome 0.4 and 1.4 as paths, 3.5 and 0.9 as letters; on macOS 0.4 and 0.5 as paths, 3.6 and 0.5 as letters.

@@ -97,8 +97,10 @@ shows the page above it. The shell applies it, so a page is built only when it c
 ### What goes on above the pages
 
 A page is gone when the owner leaves it. What still has to happen then goes in the watch of its folder
-(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`), which `shell/over_pages.dart` puts around the shell once and
-for as long as the space is open. A watch listens to the client and the router, and builds only its child.
+(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`), which `shell/over_pages.dart` puts around the
+shell once and for as long as the space is open. A watch listens to the client and the router, and builds only its
+child. On the web a page is fetched late, and the owner may leave before it is there: what has to be ended when they do
+is ended by the watch, unless the page itself is what began it.
 
 What a page remembers after it is gone, and the service does not keep, is in `store/memory.dart`: write a class in
 the page's folder and ask for it with `PageMemory.of(context).one(MyClass.new)`. It goes with the space.
