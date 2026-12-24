@@ -560,6 +560,8 @@ jobs:
 
   app-central:
     name: Flutter app against the central service
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # Flutter comes as in the job of the app's checks.
