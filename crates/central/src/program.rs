@@ -9,7 +9,7 @@ use crate::node::{Node, NodeAt};
 use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
-use crate::{Clock, Limits, Web, control, own, running};
+use crate::{Clock, Limits, UpdateFiles, Web, control, own, running};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -276,6 +276,9 @@ pub(crate) async fn start<E: Engine>(
     options.web = web;
     options.address = config.address;
     options.bots = config.bots;
+    if let Some(update) = config.update {
+        options.updater = Some(Box::new(UpdateFiles::new(update.folder)));
+    }
     change(&mut options, &folder);
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;

@@ -1,8 +1,9 @@
 // The rules no frame carries, against cases.json: which texts are blank, which close reasons this
 // build knows, which devices are left when one is removed, which have an author the list does not
 // hold, what a client says of a link that ended while it was away, what it does with the answer to
-// `makeDeviceLink`, which commands it may send to a service, which bots answer a message, and which
-// folders a page holds. The devices, the replies, and the commands are read with the generated decoder.
+// `makeDeviceLink`, which commands it may send to a service, which bots answer a message, which folders
+// a page holds, what the page of updates offers, and how many bots are at work. The devices, the
+// replies, the commands, and the updates are read with the generated decoder.
 //
 //   node check/cases.mjs <cases.json>
 
@@ -16,7 +17,7 @@ if (!file) {
   console.error("usage: node check/cases.mjs <cases.json>");
   process.exit(2);
 }
-const { blank, closeReasons, removals, authors, openLinks, linkAnswers, offers, hearers, folderPages } = JSON.parse(fs.readFileSync(file, "utf8"));
+const { blank, closeReasons, removals, authors, openLinks, linkAnswers, offers, hearers, folderPages, updatePages, botsAtWork } = JSON.parse(fs.readFileSync(file, "utf8"));
 assert.ok(blank.length > 0 && closeReasons.known.length > 0);
 for (const { text, blank: want } of blank) assert.equal(isBlank(text), want, JSON.stringify(text));
 for (const { reason } of closeReasons.known) assert.equal(decodeCloseReason(reason), reason);
@@ -91,7 +92,7 @@ const next = (reply, waiting) => {
 };
 for (const { about, reply, waiting, then } of linkAnswers) assert.equal(next(replyOf(reply), waiting), then, about);
 
-// What a command takes of a service of version 5, or null when an older one does it too.
+// What a command takes of the service, or null when one older than version 5 does it too.
 const takes = (command) => {
   const chosen = ({ folder, acts, publishes }) => [
     ...(folder?.kind === "use" ? ["existingFolders"] : []),
@@ -125,13 +126,20 @@ const takes = (command) => {
     case "noticeBots":
     case "readFolderNotices":
     case "readRemovedBotNotices":
+    case "dismissUpdateNotice":
       return [];
+    case "lookForUpdate":
+    case "startUpdate":
+    case "leaveUpdate":
+      return ["updates"];
     case "postMessage":
       return command.to?.length > 0 ? [] : null;
     default:
       return null;
   }
 };
+// The version that brought a command that takes something.
+const since = ({ type }) => (/Update/.test(type) ? 6 : 5);
 const hearing = (botIds, to = []) => {
   if (botIds.length === 0) return "notFound";
   if (new Set(to).size < to.length || to.some((b) => !botIds.includes(b))) return "invalid";
@@ -139,8 +147,9 @@ const hearing = (botIds, to = []) => {
 };
 assert.ok(offers.length > 0 && hearers.length > 0);
 for (const { about, version, abilities = [], command, offered } of offers) {
-  const taken = takes(decodeCommandEnvelope(JSON.stringify({ commandId: "cmd_1", command })).command);
-  assert.equal(taken === null || (version >= 5 && taken.every((a) => abilities.includes(a))), offered, about);
+  const read = decodeCommandEnvelope(JSON.stringify({ commandId: "cmd_1", command })).command;
+  const taken = takes(read);
+  assert.equal(taken === null || (version >= since(read) && taken.every((a) => abilities.includes(a))), offered, about);
 }
 for (const { about, botIds, to, then } of hearers) assert.deepEqual(hearing(botIds, to), then, about);
 
@@ -152,6 +161,29 @@ const folderPage = ({ names, home, after, size }) => {
 };
 assert.ok(folderPages.length > 0);
 for (const { about, then, more, ...asked } of folderPages) assert.deepEqual(folderPage(asked), { then, more }, about);
+
+// What the owner can press on the page of updates.
+const presses = ({ abilities, update }) => {
+  if (update === undefined || !abilities.includes("updates")) return [];
+  const { phase, offer } = update;
+  if (phase === "idle") return offer && !offer.needsComputer ? ["look", "start"] : ["look"];
+  return phase === "fetching" || phase === "building" ? ["leave"] : [];
+};
+const stateOf = (more) =>
+  replyOf({ type: "stateRead", position: "1", space: { name: "Lume" }, owner: "p_1", bots: [], channels: [], requests: [], away: null, ...more });
+assert.ok(updatePages.length > 0 && botsAtWork.length > 0);
+for (const { about, then, ...state } of updatePages) assert.deepEqual(presses(stateOf(state)), then, about);
+
+// The bots that a change now stops in the middle: those at work, and apart from them those that wait for the owner.
+const atRest = ["idle", "done", "paused", "error", "rateLimited"];
+const waits = ["awaitingApproval", "asking"];
+const stopped = (activities) => ({
+  working: activities.filter((a) => !atRest.includes(a) && !waits.includes(a)).length,
+  waiting: activities.filter((a) => waits.includes(a)).length,
+});
+const activityOf = (activity) =>
+  decodeServiceFrame(JSON.stringify({ seq: "1", at, event: { type: "botActivityChanged", botId: "bot_1", activity } })).event.activity;
+for (const { about, activities, then } of botsAtWork) assert.deepEqual(stopped(activities.map(activityOf)), then, about);
 console.log(
-  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, ${hearers.length} lists of who answers, and ${folderPages.length} pages of folders`,
+  `   ok: ts agrees on ${blank.length} texts, ${closeReasons.known.length} close reasons, ${removals.length} removals, ${authors.length} lists of authors, ${openLinks.length} links that ended, ${linkAnswers.length} answers to makeDeviceLink, ${offers.length} commands offered or not, ${hearers.length} lists of who answers, ${folderPages.length} pages of folders, ${updatePages.length} pages of updates, and ${botsAtWork.length} counts of bots at work`,
 );

@@ -11,7 +11,8 @@ use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
     AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
-    DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, Timestamp, Uint64,
+    DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, Timestamp, Uint64, UpdateNoticeId,
+    UpdateOfferId, UpdateRunId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,9 +34,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 ///   commands meanwhile. The same id sent again while the first is under way gets the same answer,
 ///   once there is one. When the computer does not answer, the client hears `computerUnreachable`, and
 ///   then nothing changed.
-/// - A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a
-///   field one of them brought, only to a service whose `welcome` says version 5 or later and whose
-///   state lists the [`Ability`](crate::Ability) it takes.
+/// - A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or
+///   a field one of them brought, only to a service whose `welcome` says that version or a later one and
+///   whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.
 /// - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
 ///   never answers by a command id it read from a frame it refused. It closes the connection,
 ///   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
@@ -105,6 +106,17 @@ pub enum Command {
     MakeSpace(MakeSpace),
     RenameSpace(RenameSpace),
     RemoveSpace(RemoveSpace),
+    /// Look for a newer version. The owner opened the page of updates, or asked there: a client never
+    /// sends it by itself. The service answers `commandAccepted` once the look began, and `updateChanged`
+    /// brings its end.
+    ///
+    /// While a look is under way, or when the last one ended less than a minute ago, the answer is
+    /// `commandAccepted` with `alreadyApplied`, and the state has what it found. While an update is under
+    /// way it is `updateOpen`. When the updater does not answer it is `computerUnreachable`.
+    LookForUpdate,
+    StartUpdate(StartUpdate),
+    LeaveUpdate(LeaveUpdate),
+    DismissUpdateNotice(DismissUpdateNotice),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -564,6 +576,50 @@ pub struct RemoveSpace {
     pub space_id: SpaceId,
 }
 
+/// Bring the newer version the owner saw, all the way: the computer fetches it, builds it, and changes to
+/// it as soon as it is whole, whatever the bots are doing. No other command says when to change, because
+/// nothing waits for one. The owner said yes to all of it, and until `changing` they can leave it with
+/// [`LeaveUpdate`].
+///
+/// It names an offer, not a version: see [`UpdateOfferId`]. Any device may send it. The service writes
+/// the [notice](crate::UpdateNotice) for the others, sends `updateChanged`, and answers
+/// `commandAccepted`. Otherwise it answers with the first of these that holds: `updateOpen`,
+/// `offerGone`, `needsComputer`, `computerUnreachable`.
+///
+/// Sent again after the service came back, by a client that lost the answer, it gets `alreadyApplied` as
+/// every command does, and starts nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StartUpdate {
+    pub offer_id: UpdateOfferId,
+}
+
+/// Leave an update that is being fetched or built. Nothing changed, and the offer stays. Any device may.
+/// The service answers `commandAccepted` once the phase is `leaving`, and the `idle` that follows says in
+/// `left` which device did.
+///
+/// It names the [run](crate::UpdateRun), so one that arrives late never leaves a later try of the same
+/// offer. Once the phase is `changing` it gets `updateChanging`. A run that is being left, or that `left`
+/// names, gets `commandAccepted` with `alreadyApplied`, and every other run `notFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaveUpdate {
+    pub run_id: UpdateRunId,
+}
+
+/// The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every
+/// client, and `updateChanged` brings the next that waits, or none.
+///
+/// The service dismisses it only while it is the one this device is shown: the oldest that another device
+/// left. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what
+/// the owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so
+/// never sends it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissUpdateNotice {
+    pub notice_id: UpdateNoticeId,
+}
+
 impl CommandEnvelope {
     /// Reads a command from its text, as the service reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -627,6 +683,10 @@ impl<'de> Deserialize<'de> for Command {
             "makeSpace" => Self::MakeSpace(member.known()?),
             "renameSpace" => Self::RenameSpace(member.known()?),
             "removeSpace" => Self::RemoveSpace(member.known()?),
+            "lookForUpdate" => Self::LookForUpdate,
+            "startUpdate" => Self::StartUpdate(member.known()?),
+            "leaveUpdate" => Self::LeaveUpdate(member.known()?),
+            "dismissUpdateNotice" => Self::DismissUpdateNotice(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

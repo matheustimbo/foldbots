@@ -45,7 +45,8 @@ export const askedDraft = (of: Channel | null, { name, botIds }: MakeChannel | E
 };
 
 const isSameSet = (a: readonly BotId[], b: readonly BotId[]): boolean => a.length === b.length && a.every((id) => b.includes(id));
-const isRenamed = ({ of, name }: ChannelDraft): boolean => tidy(name) !== tidy(of?.name ?? "");
+/** The owner wrote another name. */
+export const isRenamed = ({ of, name }: ChannelDraft): boolean => tidy(name) !== tidy(of?.name ?? "");
 const hasOtherBots = ({ of, botIds }: ChannelDraft): boolean => !isSameSet(botIds, of?.botIds ?? []);
 
 /** There is something to save, or to lose. */

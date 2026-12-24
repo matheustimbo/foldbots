@@ -62,6 +62,12 @@ impl<'a> Sizes<'a> {
         rows
     }
 
+    /// The most bytes a named type takes.
+    #[cfg(test)]
+    pub fn of(&self, name: &str) -> u64 {
+        self.definition(self.def(name))
+    }
+
     fn def(&self, name: &str) -> &'a Value {
         &self.defs[name]
     }

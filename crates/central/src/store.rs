@@ -26,6 +26,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/005.sql"),
     include_str!("schema/006.sql"),
     include_str!("schema/007.sql"),
+    include_str!("schema/008.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -825,6 +826,7 @@ mod tests {
                 (4, "SELECT name FROM devices"),
                 (6, "SELECT folder FROM app_bots"),
                 (7, "SELECT author_removed FROM devices"),
+                (8, "SELECT id FROM updates"),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -844,7 +846,8 @@ mod tests {
         assert!(at(2) >= 7 && at(3) >= 3 && at(4) >= 4, "{versions:?}");
         assert!(at(5) >= 7, "{versions:?}");
         assert!(at(6) >= 4, "{versions:?}");
-        assert_eq!(at(7), 1, "{versions:?}");
+        assert!(at(7) >= 7, "{versions:?}");
+        assert_eq!(at(8), 1, "{versions:?}");
     }
 
     #[test]

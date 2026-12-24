@@ -50,6 +50,7 @@
 //! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
 //! | Computer | The machine the bots and their folders are on. The service asks it, and it can be out of reach while the service is there. |
 //! | Ability | A part of the contract the service does now. A client shows the rest closed. |
+//! | Update | Bringing the version of FoldBots the computer follows, in place of the one that runs. The computer does it. A client only says yes to the offer it shows. |
 //! | Device | A browser or an app the owner authorised, by a link that works once. The service knows it by a credential, and it is the client: its `ClientId` names both. |
 
 mod blank;
@@ -68,6 +69,7 @@ mod open;
 mod reply;
 mod request;
 mod scalar;
+mod update;
 
 pub use blank::{BLANK, is_blank};
 pub use bot::*;
@@ -84,10 +86,11 @@ pub use open::UnknownMember;
 pub use reply::*;
 pub use request::*;
 pub use scalar::*;
+pub use update::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 5;
+pub const CONTRACT_VERSION: u32 = 6;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.

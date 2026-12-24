@@ -1,0 +1,23 @@
+{
+  "seq": "150",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRemoved",
+    "bot": {
+      "botId": "bot_fofa",
+      "name": "Fofa",
+      "look": {
+        "shape": "cat",
+        "color": "peach",
+        "eyes": "sparkle",
+        "mouth": "double",
+        "cheek": "freckles",
+        "temperament": "calm"
+      },
+      "spaceId": "sp_lume",
+      "channelId": "ch_fofa",
+      "removedAt": "2026-12-23T09:45:00Z",
+      "lastMessage": null
+    }
+  }
+}

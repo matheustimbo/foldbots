@@ -12,6 +12,7 @@ use crate::notices;
 use crate::origin::Address;
 use crate::roll::{Credentials, Roll};
 use crate::store::{Store, StoreError};
+use crate::updates::{self, Watch};
 use client_contract::bounds::{
     BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
 };
@@ -38,8 +39,11 @@ pub(crate) struct Facts {
     pub secret: Vec<u8>,
     /// The id of the first space, and the only one.
     pub space: SpaceId,
-    /// The parts of contract version 5 that work in this run.
+    /// The parts of contract version 5 that work in this run. What the updater adds is not among them: it
+    /// comes and goes while the service runs.
     pub abilities: Vec<Ability>,
+    /// What is known of the updater. None for a service that has none. Only a commit changes it.
+    pub updater: Option<Watch>,
     /// The computer is within reach.
     pub near: bool,
     /// Where another device opens a link.
@@ -83,6 +87,8 @@ pub(crate) struct Tx<'a> {
     pub errands: Vec<Errand>,
     /// The bots of the app that the engine is to hear of.
     pub joined: Vec<AppBot>,
+    /// What is known of the updater, when this unit of work changed it: see [`Tx::watch`].
+    watch: Option<Watch>,
 }
 
 /// What a commit lets out.
@@ -95,6 +101,7 @@ pub(crate) struct Done {
     pub credentials: Option<Credentials>,
     pub errands: Vec<Errand>,
     pub joined: Vec<AppBot>,
+    pub watch: Option<Watch>,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of
@@ -131,6 +138,7 @@ impl<'a> Tx<'a> {
             credentials: None,
             errands: Vec::new(),
             joined: Vec::new(),
+            watch: None,
         })
     }
 
@@ -144,6 +152,7 @@ impl<'a> Tx<'a> {
             credentials: self.credentials,
             errands: self.errands,
             joined: self.joined,
+            watch: self.watch,
         })
     }
 
@@ -158,6 +167,18 @@ impl<'a> Tx<'a> {
     pub fn links(&mut self) -> &mut Links {
         let roll = &self.facts.roll;
         self.links.get_or_insert_with(|| roll.links())
+    }
+
+    /// What is known of the updater, as this unit of work has it so far. None for a service without one.
+    pub fn watch(&self) -> Option<&Watch> {
+        self.watch.as_ref().or(self.facts.updater.as_ref())
+    }
+
+    pub fn watch_mut(&mut self) -> Option<&mut Watch> {
+        if self.watch.is_none() {
+            self.watch.clone_from(&self.facts.updater);
+        }
+        self.watch.as_mut()
     }
 
     /// Records an event under the next `seq`.
@@ -455,7 +476,12 @@ impl<'a> Tx<'a> {
         } else {
             ComputerState::Unreachable
         };
-        let abilities = &self.facts.abilities;
+        let mut abilities = self.facts.abilities.clone();
+        // A service with no computer to ask has nothing to say of one.
+        let computer = (!abilities.is_empty()).then_some(computer);
+        if self.watch().is_some_and(|updater| updater.there) {
+            abilities.push(Ability::Updates);
+        }
         Ok(StateRead {
             position: Uint64(position),
             space: SpaceProfile {
@@ -477,9 +503,9 @@ impl<'a> Tx<'a> {
             older_removed_bots: Some(false),
             removed_bot_notices: Some(List::default()),
             older_removed_bot_notices: Some(false),
-            // A service with no computer to ask has nothing to say of one.
-            computer: (!abilities.is_empty()).then_some(computer),
-            abilities: Some(fits(List::new(abilities.clone()))?),
+            computer,
+            abilities: Some(fits(List::new(abilities))?),
+            update: updates::update(self)?.map(Box::new),
         })
     }
 
@@ -684,6 +710,16 @@ impl<'a> Tx<'a> {
         Ok(self.mac(nonce, request, client)?.verify_slice(mac).is_ok())
     }
 
+    /// A MAC over `what` that only this store's key makes, the same in every copy of the store. It is never
+    /// one of [`Tx::mac`]: there a length follows the first 16 bytes, and here a word.
+    pub fn seal(&self, what: &str) -> Sql<[u8; MAC]> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.facts.secret)
+            .map_err(|_| broken("the store's key"))?;
+        mac.update(b"foldbots update\0");
+        mac.update(what.as_bytes());
+        Ok(mac.finalize().into_bytes().into())
+    }
+
     fn mac(&self, nonce: &[u8], request: &BotRequestId, client: &ClientId) -> Sql<Hmac<Sha256>> {
         let mut mac = Hmac::<Sha256>::new_from_slice(&self.facts.secret)
             .map_err(|_| broken("the store's key"))?;
@@ -767,7 +803,7 @@ pub(crate) fn fits<T>(value: Result<T, OverBound>) -> Sql<T> {
     value.map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, e.into()))
 }
 
-fn broken(what: &'static str) -> rusqlite::Error {
+pub(crate) fn broken(what: &'static str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, Type::Blob, what.into())
 }
 
@@ -960,6 +996,7 @@ impl Store {
                         opened: (r.get(3)?, self.clock.steady()),
                         space: SpaceId(r.get(4)?),
                         abilities: vec![],
+                        updater: None,
                         near: false,
                         owner: PersonId(r.get(0)?),
                         machine: r.get(1)?,

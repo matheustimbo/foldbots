@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_mark_read-0f3a9c2e7b5d",
+  "command": {
+    "type": "markRead",
+    "channelId": "ch_bento",
+    "upTo": "m_4"
+  }
+}

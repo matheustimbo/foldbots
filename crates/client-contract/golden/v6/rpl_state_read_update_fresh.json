@@ -1,0 +1,45 @@
+{
+  "commandId": "cmd_read_state-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "stateRead",
+    "position": "150",
+    "space": {
+      "name": "Lume"
+    },
+    "owner": "p_owner",
+    "bots": [],
+    "channels": [],
+    "requests": [],
+    "away": null,
+    "spaceFull": false,
+    "spaces": [
+      {
+        "spaceId": "sp_lume",
+        "name": "Lume"
+      },
+      {
+        "spaceId": "sp_casa",
+        "name": "Casa"
+      }
+    ],
+    "removedBots": [],
+    "olderRemovedBots": false,
+    "removedBotNotices": [],
+    "olderRemovedBotNotices": false,
+    "hadBots": false,
+    "computer": "reachable",
+    "abilities": [
+      "updates"
+    ],
+    "update": {
+      "running": {
+        "versionId": "version_23",
+        "madeAt": "2026-12-23T18:00:00Z"
+      },
+      "phase": "idle",
+      "since": "2026-12-28T14:00:00Z",
+      "notices": []
+    }
+  }
+}

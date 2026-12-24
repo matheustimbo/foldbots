@@ -99,10 +99,10 @@ describe("the page that edits a bot", () => {
     const { user, client } = await open({ at: page(IRIS) });
     const leaves = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
     expect(leaves()).toBe(false);
-    expect(hasUnsent(newMemory(), client.getState())).toBe(false);
+    expect(hasUnsent(newMemory(), client)).toBe(false);
     await rename(user);
     expect(leaves()).toBe(true);
-    expect(hasUnsent(newMemory(), client.getState())).toBe(true);
+    expect(hasUnsent(newMemory(), client)).toBe(true);
     await user.click(button("Descartar"));
     await user.click(button("Confirmar: descartar"));
     await toast("Voltou ao que era.");
