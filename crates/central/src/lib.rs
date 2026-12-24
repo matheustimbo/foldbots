@@ -73,8 +73,8 @@
 //!
 //! Known limits:
 //!
-//! - Nothing removes a bot from the store, and the contract holds 50 bots and 100 channels. Those that
-//!   left the file count, and past either the service does not start.
+//! - Nothing removes a bot of the file from the space, and the contract holds 50 bots and 100 channels. Those
+//!   that left the file count, and past either the service does not start.
 //! - **A request that a bot left open when it left the file can still be approved.** Its card stays,
 //!   the approval is accepted, and it is delivered when the `id` comes back, with no bound in time. An
 //!   engine that still holds the request would then run the command, weeks later perhaps.
@@ -123,6 +123,11 @@
 //! | A wish with no result | In any way, or not at all | It is asked again. A computer that has the bot and does not make it ([`computer::NotMade::IsThere`]) ends the wish, and what it has is then in the rows of "nothing" |
 //! | A wish that is off | `Held` or `Undoing`, or not at all | `take back`, and the wish is forgotten, also when the computer refuses |
 //! | A wish that is off | `Kept`, `Changing` or `Leaving` | The wish is forgotten, and the rows of "nothing" hold |
+//! | The bot, paused | `Held`, `Kept` or `Changing` | It is stopped, after a `keep` where the computer stops none without it |
+//! | The bot, paused | `Leaving` | Nothing. The other rows of the bot hold |
+//! | The bot, with a change that waits | In any way, or not at all | Nothing: that change asks by itself, and its end says how the bot is to be |
+//! | The bot, with a change that came to nothing | In any way, or not at all | It is had again as before the change, and paused if it is |
+//! | A bot that was removed | In any way, or not at all | `forget`, after what the computer wants before it. Once the computer said it is gone, only if it has the bot all the same |
 //! | Nothing | `Held` or `Undoing` | `take back` |
 //! | Nothing | `Kept` or `Leaving` | `stop`, and a line on the standard error. **Nobody deletes it**: an old copy of the store may have come back |
 //! | Nothing | `Changing` | `keep`, and then `stop` and its line: the computer stops none with a change still open |
@@ -132,6 +137,37 @@
 //! `Kept`: something of the bot stays, as while a session of it runs, or it cannot go back. **Nothing keeps
 //! the wish for that.** What the computer still has is then in the rows of "nothing", so the next meeting asks
 //! again, and until one succeeds the bot has its folder there.
+//!
+//! ## Edited, paused, resumed and removed
+//!
+//! What only the service holds changes in the one transaction of the command: a name, a job, a role, a look,
+//! whether the bot asks first, and which model it has. The last two are refused as `botWorking` while the bot
+//! is at a turn. **What the computer holds too goes in four steps, as a new bot does**, and so does a removal:
+//!
+//! 1. The service writes the change, with the command. A bot has one at a time: another that needs the
+//!    computer is `busy` meanwhile, and `computerUnreachable` while the last one is being taken back.
+//! 2. It asks the computer for the part that can be undone, for up to the same 20 seconds: to change what the
+//!    bot may publish, or, for a removal, to stop the bot.
+//! 3. It writes the change, its events and the answer in one transaction. **This is the moment it happened.**
+//! 4. It tells the computer that this is for good: to keep the change, or to let the bot go.
+//!
+//! No answer in that time is `computerUnreachable`: nothing changed, and the computer is asked to have the bot
+//! as before until it does. A kill at any step ends in one of the two: the bot is as it was, or it is gone. A
+//! device that is removed has its open change end so too.
+//!
+//! **A pause does not wait for the computer.** From its commit on nothing is delivered to the bot, no request
+//! of it can be approved, and its engine is told to stop what it does ([`Engine::runs`](engine::Engine::runs),
+//! [`Engine::pauses`](engine::Engine::pauses)). The computer is told to stop the bot after, whenever it is in
+//! reach. What the owner wrote stays in the store in its order, up to 256 messages (`waitingFull`). What the
+//! engine had taken and not begun waits there, and [`Body::Resumed`](engine::Body::Resumed) goes to it before
+//! anything else once the bot is resumed. An approval that had not reached the bot is dropped. An answer in words
+//! waits too: the engine hands it to the bot even when nobody waits for it any more
+//! ([`Engine::deliver`](engine::Engine::deliver)). The bots of the file are paused and resumed in the same way,
+//! and no computer is asked about them.
+//!
+//! **A removed bot** has its rows still: its conversation is read as before, and nothing can be written in it.
+//! What waited for it is dropped, its open requests end as `taskCancelled`, and nothing its engine reports is
+//! taken any more. Its name is free, and its id is never used again. Its folder stays where it is.
 //!
 //! What the two have is compared by the bot's id alone. The generation goes with every question, and every bot
 //! is in its first, because none moves to another folder yet. No test holds what happens when the two have
@@ -151,13 +187,14 @@
 //! elsewhere by the next start. Only on the way to the page there is none, because one refuses the start.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
-//! can and this service does its part: `makeBots`, and `existingFolders` and `asksFirst` with it. Whether a
+//! can and this service does its part: `makeBots`, and `existingFolders`, `asksFirst`, `editBots`, `pauseBots`
+//! and `removeBots` with it. Whether a
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
 //! ([`Engine::runs`](engine::Engine::runs)). `spaces` asks nothing of the computer, and comes with `makeBots` all
 //! the same: without it no bot can be put in another space. The others are not there:
 //!
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `editBots`, `changeFolder`, `pauseBots`, `removeBots` and `channels`: their commands are `notOffered`.
+//! - `changeFolder` and `channels`: their commands are `notOffered`, and so is an `editBot` with a `folder`.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The
@@ -430,7 +467,7 @@
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a space `notFound`. A post, a new name, a new bot, a new space and the start of an update are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new space and the start of an update are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
@@ -446,7 +483,9 @@
 //! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for a space that is not there, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
 //! | A folder in which the program does not run | `folderRefused` with `cannotWork`. The computer's own words stay on it |
 //! | A dismissal of several notices | All or none. One that names nothing, a bot twice, or one that the device left itself is `invalid` |
-//! | A bot that was removed | No command removes one yet. The store can hold one (`removed_at`), and what is done for it is what the spaces need: the state has it among `removedBots`, it holds no space, and its conversation is read. One the store does not have is known by the notices it left, and is `notFound` without any |
+//! | A bot that was removed | Its conversation and its notices are read as before. Every command that changes a bot or writes to it is `notFound`, and one more removal is `alreadyApplied`. It is told of in its own space, and in the first one once that is gone. It keeps no space from being removed. One the store does not have is known by the notices it left, and is `notFound` without any |
+//! | A paused bot | It shows as `paused`, whatever its engine reports. The text of a turn that ends late is still taken |
+//! | A role, when the job changes | The role goes with it when the two were the same text, and stays when it was another |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
 //! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
@@ -894,8 +933,8 @@
 //!
 //! - It has no adapter to a real engine: [`engine`] is the port it uses, and [`run`] is where the program that
 //!   has one starts.
-//! - It does not change or remove a bot while it runs. A bot of the file takes the file and a restart.
-//! - It never tells the engine that a bot made from the app is paused, moved or gone: no command does that yet.
+//! - It does not edit or remove a bot of the file while it runs: that takes the file and a restart.
+//! - It does not move a bot to another folder.
 //! - A message to one bot of a channel is not told to the others.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
@@ -907,6 +946,7 @@ mod admit;
 mod ask;
 mod bots;
 mod called;
+mod changing;
 mod clock;
 mod commands;
 pub mod computer;
@@ -934,6 +974,7 @@ mod places;
 mod private;
 mod program;
 mod queue;
+mod removed;
 mod reports;
 mod roll;
 mod running;

@@ -9,11 +9,6 @@ use rusqlite::OptionalExtension;
 
 type Sql<T> = rusqlite::Result<T>;
 
-/// The channels that are the own conversation of a removed bot. It left every other.
-pub(crate) const OF_REMOVED_BOTS: &str =
-    "SELECT channel_id FROM channel_bots JOIN bots USING (bot_id)
-     WHERE removed_at IS NOT NULL";
-
 /// Every space, the one made first first.
 pub(crate) fn all(tx: &Tx<'_>) -> Sql<Vec<Space>> {
     tx.sql
@@ -96,12 +91,9 @@ pub(crate) fn rename(tx: &mut Tx<'_>, rename: &RenameSpace) -> Sql<Reply> {
 /// Whether a bot or a channel is in the space, but for the removed bots and their conversations. A store can
 /// be filled with a bot that is in no channel ([`Seed`](crate::Seed)), so the channels do not say it all.
 fn is_in_use(tx: &Tx<'_>, space: &SpaceId) -> Sql<bool> {
-    let used = format!(
-        "SELECT EXISTS (SELECT 1 FROM bots WHERE space_id = ?1 AND removed_at IS NULL)
-             OR EXISTS (SELECT 1 FROM channels
-                        WHERE space_id = ?1 AND channel_id NOT IN ({OF_REMOVED_BOTS}))"
-    );
-    tx.sql.query_row(&used, [&space.0], |r| r.get(0))
+    let used = "SELECT EXISTS (SELECT 1 FROM live_bots WHERE space_id = ?1)
+                    OR EXISTS (SELECT 1 FROM live_channels WHERE space_id = ?1)";
+    tx.sql.query_row(used, [&space.0], |r| r.get(0))
 }
 
 pub(crate) fn remove(tx: &mut Tx<'_>, remove: &RemoveSpace) -> Sql<Reply> {

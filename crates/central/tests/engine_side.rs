@@ -1164,7 +1164,7 @@ async fn an_engine_that_is_down_or_hangs_gets_every_delivery_later_in_order() {
         .iter()
         .map(|d| match &d.body {
             Body::Message { text, .. } => text.as_str(),
-            Body::Answer { .. } => "an answer",
+            _ => "no message",
         })
         .collect();
     assert_eq!(texts, ["1", "2", "3"]);
@@ -1204,6 +1204,7 @@ async fn an_answer_goes_before_the_messages_that_wait() {
         .map(|d| match &d.body {
             Body::Message { text, .. } => text.as_str(),
             Body::Answer { request, .. } => request.as_str(),
+            Body::Resumed => "resumed",
         })
         .collect();
     assert_eq!(bodies, ["r1", "r2", "1", "more", "more"]);

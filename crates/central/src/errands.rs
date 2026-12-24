@@ -1,14 +1,14 @@
 //! The tasks that ask the computer, so that the core never waits for it. Each answer comes back to the core
 //! as a job.
 
-use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Make};
+use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Make, NotChanged, State};
 use crate::core::{Job, Lane, Shared};
 use crate::making::say;
-use client_contract::{BotId, ReadFolders};
+use client_contract::{BotId, Publishes, ReadFolders};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
@@ -31,8 +31,62 @@ pub(crate) enum Errand {
         /// It is on the way to other places, which is closed first: until then it is not stopped.
         changing: bool,
     },
+    /// The owner edits or removes a bot, and hears of it once the computer did its part. Asked until what
+    /// came of it is written, as [`Make`](Self::Make).
+    Change(BotAt, Change),
+    /// The computer is to have a bot of the space, or one that was removed from it, as the space does.
+    Step(BotAt, Step),
     /// Something the owner's terminal is told of a bot.
     Say(BotId, &'static str),
+}
+
+/// What an edit or a removal takes of the computer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Change {
+    /// The bot publishes this by itself. The computer holds the change until it is told to keep it.
+    Publishes(Publishes),
+    /// The bot is stopped, and can come back.
+    Stops,
+}
+
+/// How the computer is to have a bot. Each ends the same from every state the computer may have it in, so it
+/// can be asked again, and the last one asked for holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Step {
+    /// Stopped: it is paused.
+    Rest,
+    /// Running, with what was changed.
+    Wake,
+    /// As before the change of this number, which came to nothing.
+    Undo { change: i64, paused: bool },
+    /// Gone for good: it was removed.
+    Forget,
+}
+
+impl Errand {
+    /// The bot it is about, when it asks the computer for something of one.
+    fn bot(&self) -> Option<&BotId> {
+        match self {
+            Self::Make(make) => Some(&make.at.bot),
+            Self::Keep(at)
+            | Self::BringBack(at)
+            | Self::TakeBack(at)
+            | Self::Stop { at, .. }
+            | Self::Change(at, _)
+            | Self::Step(at, _) => Some(&at.bot),
+            Self::Folders(..) | Self::Say(..) => None,
+        }
+    }
+}
+
+/// What the computer is asked about one bot now. There is one such errand at a time: a newer one says what the
+/// space wants since, so it ends the one before it.
+struct About {
+    asks: JoinHandle<()>,
+    /// It goes on when the computer goes out of reach, because a client waits for its answer.
+    lasts: bool,
+    /// Held by whoever asks. An errand that was ended lets go of it once it asks nothing any more.
+    turn: Arc<Mutex<()>>,
 }
 
 /// Runs the errands, and compares what each side has whenever the computer comes within reach, until the
@@ -50,64 +104,71 @@ pub(crate) async fn run(
     let mut told = false;
     // Those of the folders a client waits for. Each ends in its time.
     let mut asking = JoinSet::new();
-    // The one of each wish. It ends once what came of the wish is written, or with the wish.
-    let mut making = HashMap::<BotId, JoinHandle<()>>::new();
-    // Those of one meeting. The next one starts them over, by what each side has then.
-    let mut settling = JoinSet::new();
+    let mut about = HashMap::<BotId, About>::new();
+    let mut meeting = JoinSet::new();
     loop {
         tokio::select! {
             errand = errands.recv() => {
                 let (shared, computer) = (shared.clone(), computer.clone());
                 match errand {
                     None => break,
-                    Some(Errand::Make(make)) => {
-                        making.retain(|_, asks| !asks.is_finished());
-                        let bot = make.at.bot.clone();
-                        making.insert(bot, tokio::spawn(ask_make(shared, computer, *make)));
-                    }
-                    Some(Errand::TakeBack(at)) => {
-                        let asks = making.remove(&at.bot);
-                        if let Some(asks) = &asks {
-                            asks.abort();
-                        }
-                        settling.spawn(async move {
-                            // Only once nobody asks for the bot: the computer would make it anew.
-                            if let Some(asks) = asks {
-                                asks.await.ok();
-                            }
-                            settle(shared, computer, Errand::TakeBack(at)).await;
-                        });
-                    }
                     Some(Errand::Folders(number, read)) => {
                         asking.spawn(ask_folders(shared, computer, number, read));
                     }
                     Some(Errand::Say(bot, what)) => say(&bot, what),
-                    Some(errand) => drop(settling.spawn(settle(shared, computer, errand))),
+                    Some(errand) => {
+                        let Some(bot) = errand.bot().cloned() else {
+                            continue;
+                        };
+                        about.retain(|_, one| {
+                            !one.asks.is_finished() || Arc::strong_count(&one.turn) > 1
+                        });
+                        let turn = about.remove(&bot).map(|before| {
+                            before.asks.abort();
+                            before.turn
+                        });
+                        let turn = turn.unwrap_or_default();
+                        let lasts = matches!(errand, Errand::Make(_) | Errand::Change(..));
+                        let own = turn.clone();
+                        let asks = tokio::spawn(async move {
+                            let _turn = own.lock().await;
+                            match errand {
+                                Errand::Make(make) => ask_make(shared, computer, *make).await,
+                                Errand::Change(at, change) => {
+                                    ask_change(shared, computer, at, change).await;
+                                }
+                                errand => settle(shared, computer, errand).await,
+                            }
+                        });
+                        about.insert(bot, About { asks, lasts, turn });
+                    }
                 }
             }
             changed = near.changed(), if is_there => {
                 is_there = changed.is_ok();
                 let near = is_there && *near.borrow_and_update();
-                settling.abort_all();
+                meeting.abort_all();
+                // What was asked in one meeting ends with it: the next one starts over, by what each has then.
+                about.values().filter(|one| !one.lasts).for_each(|one| one.asks.abort());
                 if near != told && shared.queue.push(Lane::House, Job::Near(near)).is_err() {
                     break;
                 }
                 told = near;
                 if near {
-                    settling.spawn(meet(shared.clone(), computer.clone()));
+                    meeting.spawn(meet(shared.clone(), computer.clone()));
                 }
             }
             Some(_) = asking.join_next() => {}
-            Some(_) = settling.join_next() => {}
+            Some(_) = meeting.join_next() => {}
             _ = stopped.wait_for(|stop| *stop) => break,
         }
     }
     asking.shutdown().await;
-    for asks in making.into_values() {
-        asks.abort();
-        asks.await.ok();
+    meeting.shutdown().await;
+    for one in about.into_values() {
+        one.asks.abort();
+        one.asks.await.ok();
     }
-    settling.shutdown().await;
 }
 
 /// The computer's answer, however often it takes to ask, or `None` once it is `until`.
@@ -141,18 +202,24 @@ async fn within<'a, T>(
     timeout_at(until, answer).await.ok()
 }
 
-/// Asks for a bot until the core wrote what came of it, so that no wish is left with nobody at work on it.
-/// While the store fails it asks again, each time after a longer wait, because the answer may be another by
-/// then. Once the computer's time is over it says so, and the core ends the wish.
-async fn ask_make(shared: Arc<Shared>, computer: Arc<dyn Computer>, make: Make) {
+/// Asks until the core wrote what came of it, so that nothing a client waits for is left with nobody at work
+/// on it. While the store fails it asks again, each time after a longer wait, because the answer may be
+/// another by then. Once the computer's time is over it says so, and the core ends what was asked for.
+async fn until_written<'a, T>(
+    shared: &Shared,
+    computer: &'a dyn Computer,
+    ask: impl Fn() -> Asked<'a, T>,
+    job: impl Fn(Option<T>, oneshot::Sender<bool>) -> Job,
+) {
     let until = Instant::now() + shared.timing.computer;
     let mut wait = shared.timing.retry;
     loop {
-        let came = within(&shared, &*computer, until, || computer.make(make.clone())).await;
+        let came = within(shared, computer, until, &ask).await;
         let (answer, written) = oneshot::channel();
-        let job = Job::Made(make.at.bot.clone(), came, answer);
         // Refused only when the service is stopping. The next one asks again.
-        if shared.queue.push(Lane::House, job).is_err() || written.await.unwrap_or(false) {
+        if shared.queue.push(Lane::House, job(came, answer)).is_err()
+            || written.await.unwrap_or(false)
+        {
             return;
         }
         let now = Instant::now();
@@ -162,6 +229,101 @@ async fn ask_make(shared: Arc<Shared>, computer: Arc<dyn Computer>, make: Make) 
             .min(shared.timing.retry * 64)
             .max(Duration::from_millis(1));
     }
+}
+
+async fn ask_make(shared: Arc<Shared>, computer: Arc<dyn Computer>, make: Make) {
+    let ask = || computer.make(make.clone());
+    let job = |came, answer| Job::Made(make.at.bot.clone(), came, answer);
+    until_written(&shared, &*computer, ask, job).await;
+}
+
+async fn ask_change(shared: Arc<Shared>, computer: Arc<dyn Computer>, at: BotAt, change: Change) {
+    let ask = || -> Asked<'_, _> { Box::pin(changed(&*computer, &at, &change)) };
+    let job = |came, answer| Job::Changed(at.bot.clone(), came, answer);
+    until_written(&shared, &*computer, ask, job).await;
+}
+
+/// Has the computer do its part of a change, from whichever state it has the bot in. Asked again, it goes on
+/// where it stopped.
+async fn changed(
+    computer: &dyn Computer,
+    at: &BotAt,
+    change: &Change,
+) -> Result<Result<(), NotChanged>, Away> {
+    match change {
+        Change::Publishes(publishes) => {
+            let ask = || computer.change(at.clone(), publishes.clone());
+            match ask().await? {
+                // It is not kept yet, or it is stopped.
+                Err(NotChanged::Cannot) => {
+                    wake(computer, at).await?.ok();
+                    ask().await
+                }
+                answer => Ok(answer),
+            }
+        }
+        Change::Stops => {
+            let stopped = rest(computer, at).await?.is_ok()
+                // One that is not there runs nowhere.
+                || matches!(state(computer, at).await?, None | Some(State::Undoing));
+            Ok(if stopped {
+                Ok(())
+            } else {
+                Err(NotChanged::Cannot)
+            })
+        }
+    }
+}
+
+type Done = Result<Result<(), Cannot>, Away>;
+
+/// Stops the bot. What was to be kept is kept first: until then it cannot be stopped.
+async fn rest(computer: &dyn Computer, at: &BotAt) -> Done {
+    if computer.stop(at.clone()).await?.is_ok() {
+        return Ok(Ok(()));
+    }
+    computer.keep(at.clone()).await?.ok();
+    computer.stop(at.clone()).await
+}
+
+/// Has the bot run. It is brought back only once the computer refuses to keep it: one it was not told to keep
+/// yet would go for good.
+async fn wake(computer: &dyn Computer, at: &BotAt) -> Done {
+    if computer.keep(at.clone()).await?.is_ok() {
+        return Ok(Ok(()));
+    }
+    computer.take_back(at.clone()).await
+}
+
+/// Has the bot as it was before a change that came to nothing.
+async fn undo(computer: &dyn Computer, at: &BotAt, paused: bool) -> Done {
+    match state(computer, at).await? {
+        None | Some(State::Undoing) => return Ok(Ok(())),
+        // It was made just now, and taken back it would go for good.
+        Some(State::Held) => computer.keep(at.clone()).await?.ok(),
+        Some(_) => None,
+    };
+    // Also of one that is kept as it was: a change that was given up may still come to it before this does.
+    let back = computer.take_back(at.clone()).await?;
+    if paused {
+        return rest(computer, at).await;
+    }
+    Ok(back)
+}
+
+/// Lets go of a bot that was removed, for good.
+async fn let_go(computer: &dyn Computer, at: &BotAt) -> Done {
+    if computer.forget(at.clone()).await?.is_ok() {
+        return Ok(Ok(()));
+    }
+    rest(computer, at).await?.ok();
+    computer.forget(at.clone()).await
+}
+
+async fn state(computer: &dyn Computer, at: &BotAt) -> Result<Option<State>, Away> {
+    let bots = computer.list().await?;
+    let own = bots.iter().find(|has| has.at.bot == at.bot);
+    Ok(own.map(|has| has.state))
 }
 
 async fn ask_folders(
@@ -218,20 +380,22 @@ async fn settle(shared: Arc<Shared>, computer: Arc<dyn Computer>, errand: Errand
     let Some(what) = settled(&shared, &computer, &errand).await else {
         return;
     };
-    let (Errand::Keep(at) | Errand::BringBack(at) | Errand::TakeBack(at) | Errand::Stop { at, .. }) =
-        &errand
-    else {
+    let Some(bot) = errand.bot() else {
         return;
     };
     if let Some(what) = what {
-        say(&at.bot, what);
+        say(bot, what);
     }
-    if matches!(errand, Errand::TakeBack(_)) {
+    let job = match errand {
         // Also when it will not. What it has is then a bot the service has nothing of: the next meeting asks
         // again, by the state it is in, and nobody deletes one that was kept.
-        let job = Job::TakenBack(at.bot.clone());
-        shared.queue.push(Lane::House, job).ok();
-    }
+        Errand::TakeBack(_) => Job::TakenBack(bot.clone()),
+        // The same: the next meeting asks for what the space has.
+        Errand::Step(_, Step::Undo { change, .. }) => Job::Undone(change),
+        Errand::Step(_, Step::Forget) if what.is_none() => Job::LetGo(bot.clone()),
+        _ => return,
+    };
+    shared.queue.push(Lane::House, job).ok();
 }
 
 /// Asks what the errand asks, and gives what the owner's terminal is to hear of the answer, which is
@@ -274,7 +438,27 @@ async fn settled(
                  back. The computer refuses to stop it, so it may still work"
             })
         }
-        Errand::Make(_) | Errand::Folders(..) | Errand::Say(..) => None,
+        Errand::Step(at, step) => {
+            let asked = until_told(shared, &near, || {
+                let (computer, at, step) = (computer.clone(), at.clone(), *step);
+                Box::pin(async move {
+                    match step {
+                        Step::Rest => rest(&*computer, &at).await,
+                        Step::Wake => wake(&*computer, &at).await,
+                        Step::Undo { paused, .. } => undo(&*computer, &at, paused).await,
+                        Step::Forget => let_go(&*computer, &at).await,
+                    }
+                })
+            });
+            let what = match step {
+                Step::Rest => "the computer refuses to stop it. It is paused, and gets no message",
+                Step::Wake => "the computer refuses to start it again, so it cannot work",
+                Step::Undo { .. } => "the computer refuses to undo a change that came to nothing",
+                Step::Forget => "it was removed, and the computer refuses to let go of what it had",
+            };
+            refused(asked.await?.is_ok(), what)
+        }
+        Errand::Make(_) | Errand::Folders(..) | Errand::Change(..) | Errand::Say(..) => None,
     })
 }
 
@@ -324,6 +508,12 @@ mod tests {
         }
         fn stop(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
             self.to("stop")
+        }
+        fn change(&self, _: BotAt, _: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+            Box::pin(ready(Ok(Err(NotChanged::Cannot))))
+        }
+        fn forget(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
+            self.to("forget")
         }
     }
 

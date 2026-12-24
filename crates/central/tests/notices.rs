@@ -218,31 +218,29 @@ async fn a_notice_outlives_the_device_that_left_it() {
     assert_eq!(all(&mut web, &bot).await, []);
 }
 
-/// No command of this service removes a bot yet, so the test takes it out of the store by hand.
+/// A removal does not dismiss a notice, or whoever put the bot there could hide it.
 #[tokio::test]
 async fn a_notice_outlives_its_bot() {
-    let (mut world, phone, bot, notice) = with_one().await;
-    drop(phone);
-    world.stop().await;
-    let sql = rusqlite::Connection::open(world.path()).expect("the store");
-    sql.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         DELETE FROM channel_bots; DELETE FROM channels; DELETE FROM bots;",
-    )
-    .expect("the bot goes");
-    drop(sql);
-    assert_eq!(world.count("SELECT count(*) FROM app_bots"), 0);
-    // The computer still keeps it, and is told to stop it.
-    world.start().await;
-    let mut web = world.client("web").await;
-    assert!(web.state().await.bots.is_empty());
-    assert_eq!(all(&mut web, &bot).await, std::slice::from_ref(&notice));
+    let tower = Tower::whole();
+    let world = World::with_tower(&tower, Timing::default()).await;
     let mut phone = world.client("phone").await;
+    let bot = makes(&mut phone, "Pipa", "Projetos/notas", true).await;
+    let notice = shown(&mut phone, &bot).await.expect("a notice");
+    let gone = Command::RemoveBot(RemoveBot {
+        bot_id: bot.clone(),
+    });
+    assert_eq!(phone.ask(gone).await, ACCEPTED);
+    let mut web = world.client("web").await;
+    let state = web.state().await;
+    assert!(state.bots.is_empty());
+    let removed = state.removed_bots.expect("a list");
+    assert_eq!(removed[0].folder_notice.as_ref(), Some(&notice));
+    assert_eq!(all(&mut web, &bot).await, std::slice::from_ref(&notice));
     let dismiss = seen(&[(&bot, &notice.notice_id)]);
     assert_eq!(phone.ask(dismiss.clone()).await, rejected(Why::Invalid));
     assert_eq!(web.ask(dismiss.clone()).await, ACCEPTED);
-    // With its last notice gone, nothing is left that says there was such a bot.
-    assert_eq!(web.ask(dismiss).await, rejected(Why::NotFound));
+    assert_eq!(web.ask(dismiss).await, NOTHING);
+    assert_eq!(all(&mut web, &bot).await, []);
 }
 
 #[tokio::test]

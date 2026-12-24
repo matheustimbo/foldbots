@@ -1,10 +1,13 @@
 //! What each command does, and the memory of the commands a client sent.
 
+use crate::changing::{self, Goes};
+use crate::core::News;
 use crate::devices::{self, NoLink, Removal};
 use crate::engine::{self, Body, Key};
 use crate::limits::{Limits, Timing};
 use crate::making;
 use crate::notices;
+use crate::removed;
 use crate::roll::Authorised;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
 use crate::spaces;
@@ -149,6 +152,12 @@ pub(crate) fn answer(
                 None => rejected(CommandRejection::ComputerUnreachable),
             }
         }
+        (Some((_, outcome, _)), _) if outcome == CHANGING => {
+            match changing::of(tx, client, command_id)? {
+                Some(bot) => return later(Answer::WithBot(bot)),
+                None => rejected(CommandRejection::ComputerUnreachable),
+            }
+        }
         (Some((_, reason, _)), _) => rejected(named(&reason)?),
         // If the new version goes back, its store goes, and with it everything it took. The client sends it again
         // once the version stays or the one before runs. What is asked of the update itself has its own answer.
@@ -166,6 +175,17 @@ pub(crate) fn answer(
             }
             None => {
                 let bot = making::wish(tx, &sender.device, command_id, make)?;
+                return later(Answer::WithBot(bot));
+            }
+        },
+        (None, Command::EditBot(_) | Command::RemoveBot(_)) => match changing::goes(tx, command)? {
+            Goes::Now => apply(tx, &sender.device, (limits, timing), command_id, command)?,
+            Goes::Not(why) => rejected(why),
+            Goes::Asks(_) if !remember(tx, limits, client, command_id, &content, CHANGING)? => {
+                rejected(CommandRejection::Busy)
+            }
+            Goes::Asks(bot) => {
+                changing::ask(tx, &sender.device, command_id, &bot, command)?;
                 return later(Answer::WithBot(bot));
             }
         },
@@ -190,6 +210,9 @@ pub(crate) fn answer(
         command,
         Command::PostMessage(_)
             | Command::RenameBot(_)
+            | Command::EditBot(_)
+            | Command::PauseBot(_)
+            | Command::ResumeBot(_)
             | Command::MakeDeviceLink
             | Command::MakeSpace(_)
             | Command::RenameSpace(_)
@@ -258,10 +281,11 @@ fn remember(
     Ok(room > 0)
 }
 
-/// How the store writes that a command was applied, and that the computer is asked for its bot. Any other
-/// outcome is the contract's word for a refusal.
+/// How the store writes that a command was applied, and that the computer is asked for its bot, to make it or
+/// to change it. Any other outcome is the contract's word for a refusal.
 const ACCEPTED: &str = "accepted";
 const MAKING: &str = "making";
+const CHANGING: &str = "changing";
 
 fn outcome(reply: &Reply) -> Sql<String> {
     match reply {
@@ -402,15 +426,12 @@ fn apply(
             Err(why) => rejected(why),
         }),
         Command::ReadFolderNotices(read) => notices::read(tx, read),
-        // No bot of this service was ever removed.
-        Command::ReadRemovedBotNotices(ReadRemovedBotNotices { before: None }) => {
-            Ok(Reply::RemovedBotNoticesRead(RemovedBotNoticesRead {
-                position: Uint64(tx.position()?.unsigned_abs()),
-                notices: List::default(),
-                has_older: false,
-            }))
-        }
-        Command::ReadRemovedBotNotices(_) => Ok(rejected(CommandRejection::NotFound)),
+        Command::ReadRemovedBots(read) => removed::read(tx, read),
+        Command::ReadRemovedBotNotices(read) => removed::read_notices(tx, read),
+        Command::EditBot(edit) => changing::edit(tx, edit),
+        Command::PauseBot(pause) => changing::pause(tx, &pause.bot_id, true),
+        Command::ResumeBot(resume) => changing::pause(tx, &resume.bot_id, false),
+        Command::RemoveBot(remove) => changing::remove(tx, remove),
         Command::MakeSpace(make) if offers_spaces => spaces::make(tx, make),
         Command::RenameSpace(rename) if offers_spaces => spaces::rename(tx, rename),
         Command::RemoveSpace(remove) if offers_spaces => spaces::remove(tx, remove),
@@ -418,11 +439,6 @@ fn apply(
         Command::ReadFolders(_)
         | Command::MakeBot(_)
         | Command::ReadBotSettings(_)
-        | Command::EditBot(_)
-        | Command::PauseBot(_)
-        | Command::ResumeBot(_)
-        | Command::RemoveBot(_)
-        | Command::ReadRemovedBots(_)
         | Command::MakeChannel(_)
         | Command::EditChannel(_)
         | Command::RemoveChannel(_)
@@ -485,7 +501,7 @@ fn post_message(
     id: &CommandId,
     post: &PostMessage,
 ) -> Sql<Reply> {
-    if !tx.has_channel(&post.channel_id)? {
+    if !tx.is_open(&post.channel_id)? {
         return Ok(rejected(CommandRejection::NotFound));
     }
     // Nothing was ever uploaded to this service, so an attachment names nothing it holds.
@@ -567,6 +583,9 @@ fn post_message(
 }
 
 fn mark_read(tx: &mut Tx<'_>, mark: &MarkRead) -> Sql<Reply> {
+    if !tx.is_open(&mark.channel_id)? {
+        return Ok(rejected(CommandRejection::NotFound));
+    }
     let Some(ord) = tx.place(&mark.channel_id, &mark.up_to)? else {
         return Ok(rejected(CommandRejection::NotFound));
     };
@@ -608,6 +627,8 @@ fn rename_bot(tx: &mut Tx<'_>, rename: &RenameBot) -> Sql<Reply> {
                 ..bot
             },
         }))?;
+        let app = making::app_bot(tx, &rename.bot_id)?;
+        tx.news.extend(app.map(News::Runs));
     }
     Ok(accepted(false))
 }
