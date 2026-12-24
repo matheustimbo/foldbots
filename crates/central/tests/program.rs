@@ -175,27 +175,15 @@ async fn a_stop_early_in_the_start_is_heard_and_leaves_no_socket() {
 
 /// The instant that no timing hits for sure: the kernel already hands the signal to the program's handler, and
 /// the handler does not know yet what to do with it. The program is stopped there, and the signal sent.
-///
-/// Where the system lets nobody trace, it says so past the capture of the tests and proves nothing. In CI that
-/// is a failure.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_stop_in_the_instant_the_handler_is_set_is_heard() {
-    use std::io::Write;
-
     for signal in [Signal::TERM, Signal::INT] {
         let install = Install::new();
         let held = tokio::time::timeout(HANG, at_its_handler(&install, signal)).await;
-        let held = held.unwrap_or_else(|_| {
+        let mut child = held.unwrap_or_else(|_| {
             panic!("the program's first thread set no handler of {signal:?} within {HANG:?}")
         });
-        let Some(mut child) = held else {
-            let why = "ptrace is not allowed here: it needs /proc/sys/kernel/yama/ptrace_scope at 0 or 1, and a \
-                       sandbox that lets it through";
-            assert!(std::env::var_os("CI").is_none(), "{why}");
-            writeln!(std::io::stderr(), "skipped: {why}").expect("said");
-            return;
-        };
         let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
         let status = ended.unwrap_or_else(|_| panic!("{signal:?} was lost: it serves on"));
         assert!(status.expect("ended").success(), "{signal:?}");
@@ -205,10 +193,9 @@ async fn a_stop_in_the_instant_the_handler_is_set_is_heard() {
 }
 
 /// Starts the program, stops it as it comes back from setting its handler of `signal`, sends it that signal, and
-/// lets it go. `None` where nobody may trace. The calls of `ptrace` must all come from one thread, as those of a
-/// test of tokio's do.
+/// lets it go. The calls of `ptrace` must all come from one thread, as those of a test of tokio's do.
 #[cfg(target_os = "linux")]
-async fn at_its_handler(install: &Install, signal: Signal) -> Option<tokio::process::Child> {
+async fn at_its_handler(install: &Install, signal: Signal) -> tokio::process::Child {
     use nix::errno::Errno;
     use nix::libc;
     use nix::sys::ptrace::{self, Options};
@@ -229,7 +216,16 @@ async fn at_its_handler(install: &Install, signal: Signal) -> Option<tokio::proc
     let pid = nix::unistd::Pid::from_raw(child.id().expect("it runs") as i32);
     let options = Options::PTRACE_O_TRACESYSGOOD | Options::PTRACE_O_EXITKILL;
     match ptrace::seize(pid, options) {
-        Err(Errno::EPERM | Errno::ENOSYS) => return None,
+        Err(why @ (Errno::EPERM | Errno::ENOSYS)) => {
+            let scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope");
+            let scope = scope.unwrap_or_else(|_| "not there".into());
+            panic!(
+                "this test needs ptrace on its own child: {why}. kernel.yama.ptrace_scope is {}. With 2: sudo \
+                 sysctl kernel.yama.ptrace_scope=1. With 3 the same, and only after a restart without what sets \
+                 it to 3. In a container: docker run --cap-add=SYS_PTRACE, or a seccomp profile that allows ptrace",
+                scope.trim()
+            )
+        }
         seized => seized.expect("traced"),
     }
     // It never blocks, so whoever waits for this can give up.
@@ -282,7 +278,7 @@ async fn at_its_handler(install: &Install, signal: Signal) -> Option<tokio::proc
     )
     .expect("signalled");
     ptrace::detach(pid, None).expect("let go");
-    Some(child)
+    child
 }
 
 /// The locks this process holds on a file through SQLite, as the kernel lists them for each open
