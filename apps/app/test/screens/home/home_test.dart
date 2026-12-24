@@ -1,4 +1,5 @@
 import 'package:app/routes/route.dart';
+import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/home/talk_row.dart';
 import 'package:app/ui/still.dart';
 import 'package:app/words/words.dart';
@@ -158,7 +159,7 @@ void main() {
     Future<void> look(WidgetTester tester, String text) async {
       await tester.tap(find.bySemanticsLabel(t.home.openSearch));
       await tester.pumpAndSettle();
-      await tester.enterText(find.byType(EditableText), text);
+      await tester.enterText(find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)), text);
       await tester.pumpAndSettle();
     }
 
@@ -166,13 +167,19 @@ void main() {
       await showApp(tester, client: FakeClient(ordinary()));
       await look(tester, '@NI');
       expect(rows(tester), ['Nino']);
-      await tester.enterText(find.byType(EditableText), 'convi');
+      await tester.enterText(
+        find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)),
+        'convi',
+      );
       await tester.pumpAndSettle();
       expect(rows(tester), ['Bento']);
-      await tester.enterText(find.byType(EditableText), '#casa');
+      await tester.enterText(
+        find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)),
+        '#casa',
+      );
       await tester.pumpAndSettle();
       expect(rows(tester), ['Caju', 'casa']);
-      await tester.enterText(find.byType(EditableText), 'nada');
+      await tester.enterText(find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)), 'nada');
       await tester.pumpAndSettle();
       expect(find.text(t.home.noMatch('\u2068nada\u2069')), findsOneWidget);
     });
@@ -186,7 +193,7 @@ void main() {
       );
       await look(tester, 'nino');
       await press(tester, LogicalKeyboardKey.escape);
-      expect(find.byType(EditableText), findsNothing);
+      expect(find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)), findsNothing);
       expect(rows(tester), hasLength(6));
       expect(history.hash, TalkRoute(talkWith('Caju')).hash);
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'the search');
