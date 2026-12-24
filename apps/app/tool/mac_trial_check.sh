@@ -94,6 +94,7 @@ echo "$*|${FLUTTER_XCODE_CODE_SIGN_IDENTITY-none}|${FLUTTER_XCODE_DEVELOPMENT_TE
 [ ! -e "$LAB/build-fails" ] || { cat "$LAB/build-fails"; exit 1; }
 [ ! -e "$LAB/slow" ] || sleep 3
 [ ! -e "$LAB/opens-meanwhile" ] || { "$HOME/Applications/FoldBots.app/Contents/MacOS/FoldBots" >/dev/null 2>&1 & echo $! >"$LAB/opened"; sleep 1; }
+[ ! -e "$LAB/comes-meanwhile" ] || ditto "$LAB/comes-meanwhile" "$HOME/Applications/FoldBots.app"
 echo "signs with ${FLUTTER_XCODE_DEVELOPMENT_TEAM-}"
 if [ "$2" = ios ]; then mkdir -p build/ios/iphoneos; ditto "$LAB/made/Runner.app" build/ios/iphoneos/Runner.app; exit; fi
 # Over what is there, as Xcode does.
@@ -103,7 +104,7 @@ chmod +x "$lab/sdk/bin/flutter"
 
 fresh() {
   rm -rf "$home" "$repo/apps/app/build" "$repo/apps/app/macos/Local.xcconfig" "$lab/asked" "$lab/build-fails" "$lab/opens-meanwhile" "$lab/opened" "$lab/installed" \
-    "$lab/phone-refuses" "$lab/signal" "$lab/copy-differs" "$lab/slow"
+    "$lab/phone-refuses" "$lab/comes-meanwhile" "$lab/signal" "$lab/copy-differs" "$lab/slow"
   mkdir -p "$home"
   bundle "$made" new
 }
@@ -199,6 +200,13 @@ trial
 has old "another app"
 [ ! -e "$lab/asked" ] || fail "another app: it built first"
 echo "ok leaves alone what is not a trial of FoldBots"
+
+fresh; bundle "$lab/comes-meanwhile" other com.example.other
+trial
+[ "$status" != 0 ] || fail "another app put there during the build"
+has other "another app put there during the build"
+says "is not a trial" "another app put there during the build"
+echo "ok leaves alone another app that was put there during the build"
 
 team() { mkdir -p "$home/.config/foldbots"; printf '%s\n' "${1:-ABCDE12345}" >"$home/.config/foldbots/apple-team"; chmod "${2:-600}" "$home/.config/foldbots/apple-team"; }
 

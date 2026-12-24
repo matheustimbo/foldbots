@@ -44,6 +44,11 @@ is_trial() {
     { signed_by "" "$1" || { [ -n "$apple_team" ] && signed_by "$apple_team" "$1"; }; }
 }
 
+refuse_other() {
+  { [ ! -e "$to" ] && [ ! -L "$to" ]; } || is_trial "$to" ||
+    stop "$to is not a trial of FoldBots that this Mac's settings made. Move it away and run this again."
+}
+
 # What is moved away while an app is replaced, and which one it was. It is in the same folder, so that each move is a rename.
 aside="$folder/.foldbots-trial"
 clean_up() {
@@ -63,9 +68,7 @@ take_lock
 # A run that was killed between the moves left the app there.
 clean_up
 
-if [ -e "$to" ] || [ -L "$to" ]; then
-  is_trial "$to" || stop "$to is not a trial of FoldBots that this Mac's settings made. Move it away and run this again."
-fi
+refuse_other
 refuse_running
 if grep -rqE 'CODE_SIGN_IDENTITY[^=]*= *"?[^"[:space:]-]' macos --include=project.pbxproj --include='*.xcconfig'; then
   stop "the project in macos/ names a certificate to sign with (CODE_SIGN_IDENTITY). Take it out and run this again."
@@ -86,6 +89,8 @@ new="$aside/new.app"
 quietly "the build could not be copied" ditto "$built" "$new"
 [ -z "$(find "$new" -name '*.provisionprofile' -print -quit)" ] || stop "the build has a provisioning profile. It was not installed"
 check_signed "$apple_team" "$new"
+# The build takes a minute or more, in which another app may have come there.
+refuse_other
 refuse_running
 # Whether the login that the app there kept is for this one too: the same program, or the same team.
 same=yes
