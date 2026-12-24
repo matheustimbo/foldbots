@@ -1455,6 +1455,25 @@ update_lets_the_app_make_bots_in_a_test_from_before() {
   is 0
 }
 
+# The updater has nothing of the owner's environment, and the version it makes knows their programs all the same.
+updater_lets_the_app_make_bots_in_a_test_from_before() {
+  # shellcheck disable=SC2016 # It is the shell's.
+  echo 'PATH="$HOME/flutter/bin:$PATH"' >"$at/home/.bashrc"
+  talked
+  as_before_the_app "$test/v/1"
+  publish 2
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  takes_bots 2 || die "the app still makes no bots"
+  forbids 2 "$at/home/flutter/bin" || die "it did not ask the shell"
+  page_says "{\"version\":\"2\",$all_of_it"
+  run stop
+  is 0
+}
+
 # With no shell that answers and nothing known from before, it cannot say which folders hold programs.
 update_makes_no_bots_in_the_app_where_no_shell_answers() {
   talked
