@@ -1,6 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:app/platform/device_native.dart';
+import 'package:app/platform/kept_file.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -12,28 +16,134 @@ void main() {
   });
   tearDown(() => folder.deleteSync(recursive: true));
 
-  test('keeps what it was told until the next time, in a folder it makes', () {
-    NativeDevice(file)
-      ..keep('foldbots.theme', 'blue')
-      ..keep('foldbots.dark', 'blue');
+  Future<Process> anotherCopy(List<String> does) => Process.start(
+    '${Platform.environment['FLUTTER_ROOT']}/bin/cache/dart-sdk/bin/dart',
+    ['test/platform/kept_writer.dart', ...does],
+  );
+
+  test('keeps what it was told until the next time, in a folder it makes', () async {
+    final device = NativeDevice(file)
+      ..keep('foldbots.theme', 'light')
+      ..keep('foldbots.dark', 'blue')
+      ..keep('foldbots.theme', 'blue');
+    expect(device.read('foldbots.theme'), 'blue', reason: 'at once');
+    await device.written;
     final next = NativeDevice(file);
     expect((next.read('foldbots.theme'), next.read('foldbots.dark'), next.read('other')), ('blue', 'blue', null));
   });
 
-  test('starts anew from a file that someone broke', () {
+  test('starts anew from a file that someone broke', () async {
     file
       ..createSync(recursive: true)
       ..writeAsStringSync('{"foldbots.theme": "bl');
     final device = NativeDevice(file);
     expect(device.read('foldbots.theme'), isNull);
     device.keep('foldbots.theme', 'light');
+    await device.written;
     expect(NativeDevice(file).read('foldbots.theme'), 'light');
   });
 
-  test('has it until the app closes where nothing can be kept', () {
+  test('two copies of the app open at once lose nothing of each other, and bring nothing back', () async {
+    final one = NativeDevice(file)..keep('foldbots.theme', 'light');
+    await one.written;
+    final other = NativeDevice(file);
+    one.keep('foldbots.newBot', 'a draft');
+    await one.written;
+    other.keep('foldbots.theme', 'blue');
+    await other.written;
+    String? kept(String key) => NativeDevice(file).read(key);
+    expect((kept('foldbots.newBot'), kept('foldbots.theme')), ('a draft', 'blue'));
+    one.forget('foldbots.newBot');
+    await one.written;
+    other.keep('foldbots.dark', 'blue');
+    await other.written;
+    expect((kept('foldbots.newBot'), kept('foldbots.dark')), (null, 'blue'));
+    one.keep('foldbots.newChannel', 'kept after the other copy opened');
+    await one.written;
+    other.forget('foldbots.newChannel');
+    await other.written;
+    expect(kept('foldbots.newChannel'), isNull);
+  });
+
+  // Two processes, and not two isolates: the lock is between processes.
+  test('two copies of the app that write at the same time lose nothing', () async {
+    const many = 300;
+    final copies = [
+      for (final name in ['one', 'other']) await anotherCopy(['write', file.path, name, '$many']),
+    ];
+    final said = [for (final copy in copies) StreamIterator(copy.stdout)];
+    final wrong = [for (final copy in copies) copy.stderr.transform(utf8.decoder).join()];
+    for (final (i, copy) in said.indexed) {
+      if (!await copy.moveNext()) fail('a copy did not start: ${await wrong[i]}');
+    }
+    for (final copy in copies) {
+      copy.stdin.writeln();
+    }
+    for (final (i, copy) in copies.indexed) {
+      expect(await copy.exitCode, 0, reason: await wrong[i]);
+    }
+    final kept = NativeDevice(file);
+    final lost = [
+      for (final name in ['one', 'other'])
+        for (var i = 0; i < many; i++)
+          if (kept.read('$name $i') == null) '$name $i',
+    ];
+    expect(lost, isEmpty);
+    expect(
+      file.parent.listSync().map((it) => it.uri.pathSegments.last),
+      unorderedEquals(['kept.json', 'kept.json.lock']),
+    );
+  });
+
+  testWidgets('a copy that stands still in the middle of a write holds no frame, and is not waited for long', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      final still = await anotherCopy(['hold', file.path]);
+      addTearDown(still.kill);
+      expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
+      final waited = Stopwatch()..start();
+      final device = NativeDevice(file)..keep('foldbots.theme', 'blue');
+      var isWritten = false;
+      unawaited(device.written.then((_) => isWritten = true));
+      var frames = 0;
+      while (!isWritten) {
+        await tester.pumpWidget(SizedBox(width: frames.toDouble()));
+        frames++;
+        if (frames == 10) device.keep('foldbots.theme', 'light');
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+      expect(frames, greaterThan(60));
+      expect(waited.elapsed, lessThan(KeptFile.patience * 1.9), reason: 'the other copy still stands there');
+      expect(NativeDevice(file).read('foldbots.theme'), 'light', reason: 'what was kept last');
+    });
+  });
+
+  test('writes later what could not be written at once, over what is there by then', () async {
+    final folderInTheWay = Directory(file.path)..createSync(recursive: true);
+    final device = NativeDevice(file)
+      ..keep('foldbots.newBot', 'a draft')
+      ..forget('foldbots.dark');
+    await device.written;
+    folderInTheWay.deleteSync();
+    file.writeAsStringSync('{"foldbots.dark": "blue", "foldbots.theme": "blue"}');
+    expect((device.read('foldbots.newBot'), device.read('foldbots.dark')), ('a draft', null));
+    device.keep('foldbots.other', 'x');
+    await device.written;
+    final next = NativeDevice(file);
+    expect(
+      [
+        for (final key in ['newBot', 'dark', 'theme', 'other']) next.read('foldbots.$key'),
+      ],
+      ['a draft', null, 'blue', 'x'],
+    );
+  });
+
+  test('has it until the app closes where nothing can be kept', () async {
     for (final device in [NativeDevice(null), NativeDevice(File('${folder.path}/kept.json/no/kept.json'))]) {
       File('${folder.path}/kept.json').writeAsStringSync('a file where a folder should be');
       device.keep('foldbots.theme', 'light');
+      await device.written;
       expect(device.read('foldbots.theme'), 'light');
     }
   });

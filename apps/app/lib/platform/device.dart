@@ -15,6 +15,9 @@ abstract interface class ThisDevice {
 
   void forget(String key);
 
+  /// Ends when what was kept until now would still be there after the app closed.
+  Future<void> get written;
+
   /// Calls [changed] when another tab of the browser kept something.
   void onKeptElsewhere(void Function() changed);
 

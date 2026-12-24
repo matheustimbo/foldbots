@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +6,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 
 import '../theme/tokens.g.dart';
 import 'device.dart';
+import 'kept_file.dart';
 
 /// Reads what was kept at once, before the first frame: one small file costs less than a plugin's round
 /// trip to the platform, and the first frame has the owner's theme.
@@ -38,51 +38,18 @@ String? folderOf(String system, {required Map<String, String> env, required Stri
 }
 
 final class NativeDevice implements ThisDevice {
-  NativeDevice(this._file) : _kept = _read(_file);
+  NativeDevice(File? file) : _kept = KeptFile(file);
 
-  final File? _file;
-  final Map<String, String> _kept;
-
-  static Map<String, String> _read(File? file) {
-    try {
-      final kept = jsonDecode(file!.readAsStringSync()) as Map<String, Object?>;
-      return {
-        for (final MapEntry(:key, :value) in kept.entries)
-          if (value is String) key: value,
-      };
-    } on Object {
-      return {}; // The first time, or a file someone broke: what the owner chooses next writes it anew.
-    }
-  }
+  final KeptFile _kept;
 
   @override
-  String? read(String key) => _kept[key];
-
+  String? read(String key) => _kept.read(key);
   @override
-  void keep(String key, String value) {
-    _kept[key] = value;
-    _write();
-  }
-
+  void keep(String key, String value) => _kept.change(key, value);
   @override
-  void forget(String key) {
-    if (_kept.remove(key) != null) _write();
-  }
-
-  void _write() {
-    final file = _file;
-    if (file == null) return;
-    try {
-      file.parent.createSync(recursive: true);
-      // Beside it first: an app closed halfway leaves the old file whole.
-      File('${file.path}.new')
-        ..writeAsStringSync(jsonEncode(_kept))
-        ..renameSync(file.path);
-    } on FileSystemException {
-      // Kept until the app closes.
-    }
-  }
-
+  void forget(String key) => _kept.change(key, null);
+  @override
+  Future<void> get written => _kept.written;
   @override
   void onKeptElsewhere(void Function() changed) {}
   @override

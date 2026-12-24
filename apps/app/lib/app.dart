@@ -1,3 +1,5 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'dart:ui' show ViewFocusEvent, ViewFocusState;
 
 import 'package:flutter/widgets.dart';
@@ -57,6 +59,13 @@ class _FoldBotsAppState extends State<FoldBotsApp> with WidgetsBindingObserver {
   void didChangeViewFocus(ViewFocusEvent event) {
     final now = FocusManager.instance.primaryFocus;
     if (event.state == ViewFocusState.focused && now is! FocusScopeNode) now?.requestFocus();
+  }
+
+  /// Closing the window of a computer waits for what was just kept.
+  @override
+  Future<AppExitResponse> didRequestAppExit() async {
+    await widget.device.written;
+    return AppExitResponse.exit;
   }
 
   @override

@@ -28,6 +28,8 @@ final class TestDevice implements ThisDevice {
   @override
   void forget(String key) => kept.remove(key);
   @override
+  Future<void> written = Future.value();
+  @override
   void onKeptElsewhere(void Function() changed) => keptElsewhere = changed;
   @override
   void showTheme(FoldTheme theme) => shown.add(theme);

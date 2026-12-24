@@ -41,6 +41,9 @@ final class _BrowserDevice implements ThisDevice {
   }
 
   @override
+  Future<void> get written => Future.value(); // The browser has it at once.
+
+  @override
   void onKeptElsewhere(void Function() changed) => _window.addEventListener('storage', ((JSAny _) => changed()).toJS);
 
   /// `web/theme.js` says the same before the first frame.
