@@ -118,13 +118,14 @@ describe("a row that is held", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("opens nothing once it is gone from the screen", async () => {
+  it("opens nothing once it is gone from the screen, and takes no press from what came after it", async () => {
     await open();
     fireEvent.pointerDown(row(KIKO), { pointerType: "touch", pointerId: 7 });
     await goes(talk(KIKO));
     expect(document.querySelector(".home")).toBeNull();
     await waits(HOLD_MS + 40);
-    await goes("#/");
+    fireEvent.click(button("Voltar ao início"));
+    await vi.waitFor(() => expect(document.querySelector(".home")).not.toBeNull());
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -257,6 +258,10 @@ describe("as many messages waiting as the service keeps", () => {
     await sees(FULL);
     act(() => service.loseComputer(false));
     await vi.waitFor(() => sees_not("mensagens esperando"));
+    // They went: when it is away again, there is room.
+    act(() => service.loseComputer(true));
+    await waits(100);
+    sees_not("mensagens esperando");
     await user.type(field(/^Mensagem/), "{Enter}");
     await vi.waitFor(() => expect(service.received("postMessage")).toHaveLength(2));
   });

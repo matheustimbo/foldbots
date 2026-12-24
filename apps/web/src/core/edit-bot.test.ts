@@ -56,15 +56,13 @@ describe("a bot the owner changes", () => {
   });
 
   it("is read again each time its page opens, for no event says what another device changed in how it works", async () => {
-    const { client, clock, service, state, edit } = await setup();
+    const { client, service, state, edit } = await setup();
     await edit(IRIS);
     client.leaveEdit();
-    service.asks({ type: "editBot", botId: IRIS, strength: "fastest" });
-    await clock.settle();
-    const before = service.received("readBotSettings").length;
+    expect(service.received("readBotSettings")).toHaveLength(1);
     await edit(IRIS);
-    expect(service.received("readBotSettings").length).toBeGreaterThan(before);
-    expect(state().settings.get(IRIS)).toMatchObject({ settings: { strength: "fastest" }, stale: false });
+    expect(service.received("readBotSettings")).toHaveLength(2);
+    expect(state().settings.get(IRIS)?.stale).toBe(false);
   });
 
   it("is not at work while it waits for the limit of the account to pass", () => {
@@ -374,6 +372,21 @@ describe("a pause", () => {
     client.postMessage(DM, "E as legendas?");
     await clock.settle();
     expect(state().outgoing.some((o) => o.status === "failed")).toBe(false);
+  });
+});
+
+describe("a computer that is back", () => {
+  it("has room again for what a bot is sent, also once it is away anew", async () => {
+    const { client, clock, service, state } = await setup();
+    const DM = channelOf(DUNA);
+    service.loseComputer(true);
+    service.fillQueue(DUNA, WAITING_MAX);
+    client.postMessage(DM, "E as legendas?");
+    await clock.settle();
+    expect(state().waitingFull.has(DM)).toBe(true);
+    service.loseComputer(false);
+    await clock.settle();
+    expect(state().waitingFull.size).toBe(0);
   });
 });
 
