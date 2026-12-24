@@ -155,7 +155,11 @@ async fn a_command_id_is_remembered_past_a_day_and_then_forgotten() {
         tick: Duration::from_millis(5),
         ..Timing::default()
     };
-    let world = World::with(seed(), Limits::default(), timing).await;
+    let limits = Limits {
+        hello_within: HANG,
+        ..Limits::default()
+    };
+    let world = World::with(seed(), limits, timing).await;
     let mut client = world.client("web").await;
     let post = with_id("post", post("ch_bento", "Once"));
     assert_eq!(client.ask_with(&post).await, ACCEPTED);
