@@ -13,7 +13,8 @@ cd "$root"
 source scripts/leftovers.sh
 
 node="$(command -v node)" || { echo "this needs node. Run it with: mise run first-bot-check" >&2; exit 1; }
-LAB="$(mktemp -d /var/tmp/foldbots-first-check.XXXXXX)"
+# Short, so that a case has room for the socket of a bot made in the app.
+LAB="$(mktemp -d /var/tmp/foldbots-check.XXXXXX)"
 guard first-bot-check
 
 # --- What a case has -------------------------------------------------------------------------------
@@ -176,6 +177,17 @@ setup_writes_a_private_folder_and_never_the_login() {
           tools: { bwrap: "/usr/bin/bwrap", gitfilter: `${one}/bin/foldbots-gitfilter`, entry: `${one}/bin/jail-entry`, git: "/usr/bin/git" },
         },
       }],
+      app: {
+        home: `${test}/app`, never: JSON.parse(require("fs").readFileSync(`${one}/node.json`)).app?.never,
+        models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" },
+        bot: {
+          provider: "claude-code", model_credential: "claude-login-in-jail", claude_config_dir: `${home}/.claude`,
+          launch: {
+            home, read_only: [`${test}/claude`], env: [["LANG", "C.UTF-8"]], provider: `${test}/claude/claude`, label: test,
+            tools: { bwrap: "/usr/bin/bwrap", gitfilter: `${one}/bin/foldbots-gitfilter`, entry: `${one}/bin/jail-entry`, git: "/usr/bin/git" },
+          },
+        },
+      },
       engine: { endpoint: `http://127.0.0.1:${engine}`, session: `${test}/keys/engine-node`, cli: `${one}/bin/t3`, base_dir: `${one}/engine`, model: "claude-opus-5-6" },
     })' "$test" "$at/home" "$engine" || die "the bot is given something else"
   ! grep -rqF MADE-UP-LOGIN "$test" || die "the login was copied"
@@ -188,6 +200,74 @@ setup_writes_a_private_folder_and_never_the_login() {
   network="$(sed -n 's/.*; network: \(.*\)\.$/\1/p' <<<"$said")"
   [ -n "$network" ] && [ "$network" != "$(readlink /proc/self/ns/net)" ] || die "it was asked with the network"
   [ -d "$test/bots/lia/project/.git" ] || die "no sample project"
+  # What the page's service reads and starts is in the test folder, so no bot made in the app has any of it.
+  forbids 1 "$test" || die "a bot made in the app may have the test folder"
+  [ "$(mode "$test/app")" = 700 ] || die "the folder of the bots made in the app is open"
+}
+
+# Whether version $1 keeps the bots made in the app out of folder $2.
+forbids() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'const [file, folder] = process.argv.slice(1); process.exit(JSON.parse(require("fs").readFileSync(file)).app?.never.includes(folder) ? 0 : 1)' "$test/v/$1/node.json" "$2"
+}
+takes_bots() { grep -q '"app": {' "$test/v/$1/node.json"; }
+
+# Each shell says it in its own way, and so does the terminal that `setup` is typed in. What a startup file
+# prints, starts or cannot do is no matter.
+setup_finds_the_programs_of_every_shell() {
+  local own="$at/home" one before
+  # shellcheck disable=SC2016 # They are the shells' own words.
+  printf '#!/bin/bash\nHOME=%q\n. "$HOME/.zshrc"\neval "$2"\n' "$own" >"$at/path/zsh"
+  chmod 755 "$at/path/zsh"
+  # shellcheck disable=SC2016 # They are the startup files' own words.
+  {
+    printf 'case $- in *i*) ;; *) return ;; esac\necho "Good morning"\nexec -a left-by-the-shell sleep 300 &\nPATH="$HOME/flutter/bin:$PATH"\n' >"$own/.bashrc"
+    printf 'PATH="$HOME/miniconda3/bin:$HOME:.:relative/bin::$PATH"\necho "${OWNERS_OWN-nothing}" >"$HOME/heard"\n' >"$own/.bash_profile"
+    printf 'PATH="$HOME/zig \\"0.16\\":$PATH"\n' >"$own/.zshrc"
+  }
+  code=0
+  said="$(as_owner SHELL="$at/path/zsh" PATH="$own/typed/bin:$at/path:$at/path/system:/usr/bin:/bin" "$script" setup 2>&1 </dev/null)" || code=$?
+  is 0
+  for one in flutter/bin miniconda3/bin 'zig "0.16"' typed/bin; do forbids 1 "$own/$one" || die "it does not know of $one"; done
+  # With the home itself no bot would have any folder.
+  for one in "$own" "$own/" . "" relative/bin; do ! forbids 1 "$one" || die "it forbids \"$one\""; done
+  [ "$(cat "$own/heard")" = nothing ] || die "a startup file got what is in the environment"
+  [ -z "$(naming left-by-the-shell)" ] || die "what a startup file began still runs"
+  # What the owner wrote there holds, and what was once found: another terminal may not know of it.
+  # Their editor leaves no end of line, and the next setup finds one more.
+  printf '%s' "$own/Private" >>"$test/never"
+  # shellcheck disable=SC2016 # It is the shell's.
+  printf 'PATH="$HOME/later/bin:$PATH"\n' >>"$own/.bashrc"
+  run setup
+  is 0
+  for one in 'zig "0.16"' typed/bin Private later/bin; do forbids 2 "$own/$one" || die "it forgot $one"; done
+  before="$(cat "$test/never")"
+  run setup
+  is 0
+  [ "$before" = "$(cat "$test/never")" ] || die "the list grew with nothing new to it"
+}
+
+# The bot of each socket has a path of its own there, and a longer one would keep the node from starting.
+setup_in_a_long_path_makes_no_bots_in_the_app() {
+  test="$at/$(printf 'a%.0s' {1..40})"
+  run setup
+  is 0
+  ! takes_bots 1 || die "the node would not start"
+  says "makes no bots in the app"
+  says "too long"
+  run status
+  says "too long"
+}
+
+setup_says_which_folders_the_app_does_not_show() {
+  mkdir -m 775 "$at/home/Shared" "$at/home/.hidden"
+  mkdir -m 755 "$at/home/Mine"
+  run setup
+  is 0
+  says "Shared"
+  says "chmod go-w"
+  hides Mine
+  hides .hidden
 }
 
 setup_works_on_a_copy_of_the_project() {
@@ -807,9 +887,10 @@ stop_ends_all_of_a_session() {
   run start
   is 0
   local one session=()
-  # The two parts of a session, by the home the launcher gives it. They outlive the engine.
-  for one in session stubborn; do
-    (exec setsid env -i HOME="$test/bots/lia/state" "$node" "$root/scripts/first-bot-stand-in.mjs" "$one" "$at/orders") &
+  # The two parts of a session, by the home the launcher gives it. They outlive the engine. One is of a bot
+  # made in the app.
+  for one in session:bots/lia stubborn:app/bots/01kd/g1; do
+    (exec setsid env -i HOME="$test/${one#*:}/state" "$node" "$root/scripts/first-bot-stand-in.mjs" "${one%:*}" "$at/orders") &
     session+=("$!")
   done
   until_true both_began
@@ -1166,8 +1247,12 @@ clean_asks_and_deletes_only_its_own() {
   echo mine >"$at/outside/file"
   ln -s "$at/outside" "$test/bots/lia/project/way-out"
   mkdir -m 000 "$test/bots/lia/state/closed"
+  mkdir -p "$at/home/FoldBots/texts"
+  echo mine >"$at/home/FoldBots/texts/letter"
   run clean --yes
   is 0
+  says "$at/home/FoldBots"
+  [ "$(cat "$at/home/FoldBots/texts/letter")" = mine ] || die "it deleted what a bot made in the app did"
   [ ! -e "$test" ] || die "it is still there"
   [ "$(cat "$at/outside/file")" = mine ] || die "it followed a link"
   run clean --yes
@@ -1333,6 +1418,63 @@ update_changes_the_version_and_keeps_the_conversation() {
   is 0
 }
 
+# Version $1 as it was made before the app made bots.
+as_before_the_app() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'const fs = require("fs"), file = process.argv[1], { app, ...rest } = JSON.parse(fs.readFileSync(file)); fs.writeFileSync(file, JSON.stringify(rest))' "$1/node.json"
+  rm -rf "$test/app" "$test/never"
+}
+
+update_lets_the_app_make_bots_in_a_test_from_before() {
+  # shellcheck disable=SC2016 # It is the shell's.
+  echo 'PATH="$HOME/flutter/bin:$PATH"' >"$at/home/.bashrc"
+  talked
+  as_before_the_app "$test/v/1"
+  publish 2
+  run update --yes
+  is 0
+  takes_bots 2 || die "the app still makes no bots"
+  forbids 2 "$at/home/flutter/bin" || die "it did not ask the shell"
+  forbids 2 "$test" || die "a bot made in the app may have the test folder"
+  page_says "{\"version\":\"2\",$all_of_it"
+  [ "$(cat "$test/bots/lia/project/hello.txt")" = mine ] || die "the bot's work is not there"
+  # What is of a bot made in the app is of every version, and an update says that one is at work.
+  mkdir -p "$test/app/bots/01kd/g1/state"
+  echo mine >"$test/app/bots/01kd/g1/state/kept"
+  (exec setsid env -i HOME="$test/app/bots/01kd/g1/state" "$node" "$root/scripts/first-bot-stand-in.mjs" session "$at/orders") &
+  until_true grep -qx session "$at/orders/session"
+  publish 3
+  run update --yes
+  is 0
+  says "The bot is at work"
+  [ "$(cat "$test/app/bots/01kd/g1/state/kept")" = mine ] || die "what is of a bot made in the app is gone"
+  run stop
+  is 0
+}
+
+# With no shell that answers and nothing known from before, it cannot say which folders hold programs.
+update_makes_no_bots_in_the_app_where_no_shell_answers() {
+  talked
+  as_before_the_app "$test/v/1"
+  echo 'exit 1' | tee "$at/home/.bashrc" >"$at/home/.bash_profile"
+  # Whoever runs this may have another shell than bash.
+  echo 'exit 1' | tee "$at/home/.zshrc" "$at/home/.zprofile" >"$at/home/.profile"
+  publish 2
+  run update --yes
+  is 0
+  ! takes_bots 2 || die "a bot may have a folder of programs, and nobody knows which"
+  page_says "{\"version\":\"2\",$all_of_it"
+  run status
+  says "makes no bots in the app"
+  # The terminal knows.
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  takes_bots 3 || die "setup did not cure it"
+}
+
 # A test as the script made it before there were versions: all of version 1 in the test folder itself.
 as_before_versions() {
   local part
@@ -1350,6 +1492,7 @@ update_takes_a_test_from_before_there_were_versions() {
   run stop
   is 0
   as_before_versions
+  as_before_the_app "$test"
   run start
   is 0
   page_says "{\"version\":\"1\",$all_of_it"
@@ -1373,6 +1516,7 @@ update_takes_a_test_from_before_there_were_versions() {
   before="$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")"
   run update --yes
   is 0
+  takes_bots "$(number)" || die "the app still makes no bots"
   page_says "{\"version\":\"2\",$all_of_it"
   [ "$before" = "$(whole "$test/central"; whole "$test/engine"; whole "$test/bin")" ] || die "the old version changed"
   # Without `current` it is not taken for a test that has no other version: the old data have the old devices.

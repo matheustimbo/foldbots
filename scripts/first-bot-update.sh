@@ -307,7 +307,7 @@ called_off() {
   exit 130
 }
 
-at_work() { grep -qazxF -e "HOME=$folder/bots/$BOT/state" /proc/[0-9]*/environ 2>/dev/null; }
+at_work() { grep -qazx -e "$bot_homes" /proc/[0-9]*/environ 2>/dev/null; }
 
 # $1 is what to ask. With no terminal, only --yes is a yes.
 confirm() {
