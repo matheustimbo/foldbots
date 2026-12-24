@@ -295,9 +295,10 @@ void main() {
           const PlacePick(FolderPath('Projetos/a'), isNew: false, git: true),
         ),
       );
-      final kept = encodeKept((draft: draft, asked: '{}'));
+      const asked = (text: '{}', clientId: ClientId('client-1'));
+      final kept = encodeKept((draft: draft, asked: asked));
       final back = decodeKept(kept);
-      expect(back.asked, '{}');
+      expect(back.asked, asked);
       expect(back.draft?.name, 'Nuno');
       expect(back.draft?.page, MakePage.guided);
       expect(back.draft?.at, MakeStep.name);
@@ -312,6 +313,30 @@ void main() {
       );
       expect(encodeKept(back), kept);
       expect(encodeKept((draft: null, asked: null)), isNull);
+    });
+    test('has the shape that the two apps share', () {
+      const asked = (text: 'T', clientId: ClientId('client-1'));
+      expect(
+        encodeKept((draft: null, asked: asked)),
+        '{"version":1,"draft":null,"asked":{"text":"T","clientId":"client-1"}}',
+      );
+      final channel = encodeKeptChannel(asked)!;
+      expect(
+        channel,
+        '{"version":1,"asked":{"text":"T","clientId":"client-1"}}',
+      );
+      expect(decodeKeptChannel(channel), asked);
+      expect(encodeKeptChannel(null), isNull);
+      // An app of before reads the text as a command, finds none, and sends nothing.
+      expect(
+        () => CommandEnvelope.fromText(channel),
+        throwsA(isA<ContractDecodeError>()),
+      );
+    });
+    test('is read as an app of before kept it', () {
+      const unknown = (text: 'T', clientId: null);
+      expect(decodeKept('{"version":1,"asked":{"text":"T"}}').asked, unknown);
+      expect(decodeKeptChannel('T'), unknown);
     });
     for (final text in [
       null,

@@ -582,6 +582,95 @@ final class ChannelDraft {
   );
 }
 
+/// What the owner asked of an update last, and what came of it.
+final class UpdateAsked {
+  const UpdateAsked({
+    required this.commandId,
+    required this.command,
+    required this.known,
+    required this.status,
+  });
+  final CommandId commandId;
+
+  /// A look for a newer version, a start, or a leave.
+  final Command command;
+
+  /// The updates that the service told of by then.
+  final List<UpdateRunId> known;
+  final Delivery status;
+
+  UpdateAsked now(Delivery status) => UpdateAsked(
+    commandId: commandId,
+    command: command,
+    known: known,
+    status: status,
+  );
+}
+
+/// What the client holds of the version that runs, and of a newer one.
+final class HeldUpdate {
+  const HeldUpdate({
+    this.now,
+    this.first,
+    this.since = 0,
+    this.lookedAt,
+    this.isLate = false,
+    this.asked,
+    this.seen = const [],
+    this.tells,
+    this.hasArrived = false,
+  });
+
+  /// As the service said it last. Null when it tells none: it is older than version 6. A lost
+  /// connection leaves it as it is.
+  final Update? now;
+
+  /// The version that ran when this app read its first state. A page that the service gives came with it.
+  final RunningVersionId? first;
+
+  /// When the phase began, by the client's clock, in ms.
+  final int since;
+
+  /// When the last look ended, by the same clock. Null when nobody looked.
+  final int? lookedAt;
+
+  /// The change of version takes longer than it should.
+  final bool isLate;
+  final UpdateAsked? asked;
+
+  /// The updates whose end, or that they were left, the owner saw here. The device keeps them.
+  final List<UpdateRunId> seen;
+
+  /// The update whose end the page that is open tells: a look that another device made meanwhile
+  /// does not take it away.
+  final UpdateRunId? tells;
+
+  /// This app loaded itself again because another version runs, and the owner was not told yet.
+  final bool hasArrived;
+
+  HeldUpdate copyWith({
+    (Update?,)? now,
+    RunningVersionId? first,
+    int? since,
+    (int?,)? lookedAt,
+    bool? isLate,
+    (UpdateAsked?,)? asked,
+    List<UpdateRunId>? seen,
+    (UpdateRunId?,)? tells,
+    bool? hasArrived,
+  }) => HeldUpdate(
+    now: now == null ? this.now : now.$1,
+    first: first ?? this.first,
+    since: since ?? this.since,
+    lookedAt: lookedAt == null ? this.lookedAt : lookedAt.$1,
+    isLate: isLate ?? this.isLate,
+    asked: asked == null ? this.asked : asked.$1,
+    seen: seen ?? this.seen,
+    tells: tells == null ? this.tells : tells.$1,
+    hasArrived: hasArrived ?? this.hasArrived,
+  );
+}
+
 /// Everything the client holds. [copyWith] takes what may be null as a record of one: `link: (null,)`.
 final class ClientState {
   const ClientState({
@@ -638,6 +727,7 @@ final class ClientState {
     this.botRemovals = const {},
     this.channelDraft,
     this.channelActs = const {},
+    this.update = const HeldUpdate(),
   });
 
   final ConnectionStatus status;
@@ -768,6 +858,9 @@ final class ClientState {
   /// By the channel each is about. Null: one that is being made.
   final Map<ChannelId?, ChannelAct> channelActs;
 
+  /// The version of FoldBots that runs, and a newer one.
+  final HeldUpdate update;
+
   ClientState copyWith({
     ConnectionStatus? status,
     (Entry?,)? entry,
@@ -822,6 +915,7 @@ final class ClientState {
     Map<BotId, ActStatus>? botRemovals,
     (ChannelDraft?,)? channelDraft,
     Map<ChannelId?, ChannelAct>? channelActs,
+    HeldUpdate? update,
   }) => ClientState(
     status: status ?? this.status,
     entry: entry == null ? this.entry : entry.$1,
@@ -880,5 +974,6 @@ final class ClientState {
     botRemovals: botRemovals ?? this.botRemovals,
     channelDraft: channelDraft == null ? this.channelDraft : channelDraft.$1,
     channelActs: channelActs ?? this.channelActs,
+    update: update ?? this.update,
   );
 }
