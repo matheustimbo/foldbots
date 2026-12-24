@@ -7,6 +7,7 @@ import 'package:app/screens/talk/message_row.dart';
 import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/talk_log.dart';
 import 'package:app/screens/talk/talk_screen.dart';
+import 'package:app/ui/press.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -143,6 +144,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(inField(tester), 'a');
       expect(isInField(tester), isTrue);
+    });
+
+    testWidgets('and goes there where the caret was left', (tester) async {
+      await openTalk(tester, bento(), size: side);
+      await write(tester, 'abcd');
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: 'abcd', selection: TextSelection(baseOffset: 1, extentOffset: 3)),
+      );
+      await tester.pump();
+      focusIn(tester, find.descendant(of: find.byType(TalkHeader), matching: find.byType(Press)).first);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyX, character: 'x');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyY, character: 'y');
+      await tester.pumpAndSettle();
+      expect(isInField(tester), isTrue);
+      expect(inField(tester), startsWith('ax'));
+      expect(inField(tester), endsWith('d'));
     });
 
     testWidgets('Enter on a computer sends, and the owner goes on writing', (tester) async {

@@ -134,13 +134,15 @@ class OutgoingMessage extends StatelessWidget {
 
 /// Words with a line under them, that do something here.
 class WordsLink extends StatelessWidget {
-  const WordsLink(this.says, {required this.onPress, required this.style, super.key});
+  const WordsLink(this.says, {required this.onPress, required this.style, this.onBegan, super.key});
+  final ValueChanged<Duration>? onBegan;
   final String says;
   final VoidCallback onPress;
   final TextStyle style;
 
   @override
   Widget build(BuildContext context) => Press(
+    onBegan: onBegan,
     onPress: onPress,
     child: ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 32),

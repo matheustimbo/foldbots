@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -40,10 +42,10 @@ class WordsField extends StatefulWidget {
   final int minLines;
 
   @override
-  State<WordsField> createState() => _WordsFieldState();
+  State<WordsField> createState() => WordsFieldState();
 }
 
-class _WordsFieldState extends State<WordsField> implements TextSelectionGestureDetectorBuilderDelegate {
+class WordsFieldState extends State<WordsField> implements TextSelectionGestureDetectorBuilderDelegate {
   late final _words = TextEditingController(text: widget.text);
   late final _gestures = TextSelectionGestureDetectorBuilder(delegate: this);
 
@@ -55,13 +57,24 @@ class _WordsFieldState extends State<WordsField> implements TextSelectionGesture
   bool get selectionEnabled => true;
 
   @override
-  void didUpdateWidget(WordsField old) {
-    super.didUpdateWidget(old);
+  void didUpdateWidget(WordsField oldWidget) {
+    super.didUpdateWidget(oldWidget);
     if (widget.text == _words.text) return;
     _words.value = TextEditingValue(
       text: widget.text,
       selection: TextSelection.collapsed(offset: widget.text.length),
     );
+  }
+
+  /// What the owner typed while the focus was elsewhere goes where the caret was left.
+  void type(String character) {
+    final (:text, :selection) = (text: _words.text, selection: _words.selection);
+    final at = selection.isValid ? selection : TextSelection.collapsed(offset: text.length);
+    _words.value = TextEditingValue(
+      text: text.replaceRange(at.start, at.end, character),
+      selection: TextSelection.collapsed(offset: at.start + character.length),
+    );
+    widget.onChanged(_words.text);
   }
 
   static bool get _isPhone =>
@@ -156,21 +169,36 @@ class _WordsFieldState extends State<WordsField> implements TextSelectionGesture
   }
 }
 
-/// What does not fit is not taken, and no letter is cut in two.
+/// What does not fit is not taken: it is cut from what comes in, and never from what was there. No letter is cut in two.
 class _AtMost extends TextInputFormatter {
-  _AtMost(this.max);
-  final int max;
+  _AtMost(this.most);
+  final int most;
 
   @override
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
-    if (newValue.text.length <= max) return newValue;
-    if (oldValue.text.length == max) return oldValue;
-    var text = newValue.text.substring(0, max);
-    final last = text.codeUnitAt(max - 1);
-    if (last >= 0xD800 && last < 0xDC00) text = text.substring(0, max - 1);
+    final (was, now) = (oldValue.text, newValue.text);
+    if (now.length <= most || now.length <= was.length) return newValue;
+    // What is the same before and after what came in.
+    final least = min(was.length, now.length);
+    var before = 0;
+    while (before < least && was.codeUnitAt(before) == now.codeUnitAt(before)) {
+      before++;
+    }
+    if (before > 0 && _opensPair(now.codeUnitAt(before - 1))) before--;
+    var after = 0;
+    while (after < least - before && was.codeUnitAt(was.length - 1 - after) == now.codeUnitAt(now.length - 1 - after)) {
+      after++;
+    }
+    if (after > 0 && _closesPair(now.codeUnitAt(now.length - after))) after--;
+    var end = before + max<int>(0, most - before - after);
+    if (end > before && _opensPair(now.codeUnitAt(end - 1))) end--;
+    if (end == before && before + after == was.length) return oldValue;
     return TextEditingValue(
-      text: text,
-      selection: TextSelection.collapsed(offset: newValue.selection.end.clamp(0, text.length)),
+      text: now.replaceRange(end, now.length - after, ''),
+      selection: TextSelection.collapsed(offset: end),
     );
   }
+
+  static bool _opensPair(int unit) => unit >= 0xD800 && unit < 0xDC00;
+  static bool _closesPair(int unit) => unit >= 0xDC00 && unit < 0xE000;
 }

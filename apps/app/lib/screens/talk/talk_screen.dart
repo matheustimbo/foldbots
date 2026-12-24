@@ -88,7 +88,7 @@ class _TalkScreenState extends State<TalkScreen> {
     final composer = _composer.currentState;
     if (composer == null) return KeyEventResult.ignored;
     _talk.field.requestFocus();
-    composer.edit('${_talk.draft.text}$character');
+    composer.type(character);
     return KeyEventResult.handled;
   }
 

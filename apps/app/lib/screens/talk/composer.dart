@@ -111,6 +111,11 @@ class ComposerState extends State<Composer> {
     }
   }
 
+  final _words = GlobalKey<WordsFieldState>();
+
+  /// A letter typed with the conversation in focus.
+  void type(String character) => _words.currentState?.type(character);
+
   void edit(String next) {
     // No keystroke brings this many: it was pasted.
     final added = next.length - _talk.draft.text.length;
@@ -247,6 +252,7 @@ class ComposerState extends State<Composer> {
                             ),
                           ),
                         WordsField(
+                          key: _words,
                           text: draft.text,
                           label: pointed == null
                               ? t.conversation.placeholder(name)

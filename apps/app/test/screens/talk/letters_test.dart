@@ -115,6 +115,24 @@ void main() {
       expect(isChecked(tester, 'bug'), isTrue);
     });
 
+    testWidgets('include what takes a choice back', (tester) async {
+      await showApp(
+        tester,
+        client: bento(requests: [labels()]),
+        at: '#/c/c1',
+        size: const Size(1000, 1400),
+      );
+      await steady(tester);
+      await tester.tap(find.text('Sim'));
+      await tester.pumpAndSettle();
+      // The letter grew by it, and moved.
+      await press(tester, t.request.clear);
+      expect(isChecked(tester, 'Sim'), isTrue);
+      await steady(tester);
+      await press(tester, t.request.clear);
+      expect(isChecked(tester, 'Sim'), isFalse);
+    });
+
     testWidgets('an answer the client does not take yet is said at the top, and no longer than it is true', (
       tester,
     ) async {

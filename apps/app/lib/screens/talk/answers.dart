@@ -519,10 +519,16 @@ class QuestionFields extends StatelessWidget {
             if (!multiple && !required_ && filled.chosen.isNotEmpty)
               Align(
                 alignment: Alignment.centerLeft,
-                child: WordsLink(
-                  t.request.clear,
-                  style: TextStyles.note,
-                  onPress: () => onChanged(FilledQuestion(ownWords: filled.ownWords)),
+                child: LockGate(
+                  lock: lock,
+                  child: WordsLink(
+                    t.request.clear,
+                    style: TextStyles.note,
+                    onBegan: lock.began,
+                    onPress: () {
+                      if (lock.takes()) onChanged(FilledQuestion(ownWords: filled.ownWords));
+                    },
+                  ),
                 ),
               ),
             if (ownWords)
