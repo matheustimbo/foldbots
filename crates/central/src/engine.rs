@@ -107,8 +107,9 @@ pub enum Body {
     },
     /// The owner answered a request the bot opened under this key.
     Answer { request: Key, answer: Answer },
-    /// The owner resumed the bot. The messages the engine held back while it was paused go on now, before
-    /// those that are handed over after this.
+    /// The bot may work again: the owner resumed it, or it was stopped for a removal that came to nothing. The
+    /// messages the engine held back meanwhile go on now, before those that are handed over after this. To a bot
+    /// that nothing was held back of it changes nothing.
     Resumed,
 }
 

@@ -899,9 +899,11 @@ async fn a_removal_the_computer_does_not_answer_changes_nothing() {
         tower.come();
         until_state(&tower, &bot_id, Some(State::Kept)).await;
         assert_eq!(client.state().await.bots, before);
-        assert_eq!(client.ask(post(&channel_id.0, "oi")).await, ACCEPTED);
+        // The computer may have stopped it in a turn, with messages that waited behind that one.
         world.hand.wait(1).await;
-        assert_eq!(handed(&world), ["oi"]);
+        assert_eq!(client.ask(post(&channel_id.0, "oi")).await, ACCEPTED);
+        world.hand.wait(2).await;
+        assert_eq!(handed(&world), ["resumed", "oi"]);
         // It was taken back on both sides, and the owner may ask again.
         assert_eq!(once_it_may(&mut client, remove(&bot_id)).await, ACCEPTED);
     }

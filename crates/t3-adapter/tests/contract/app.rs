@@ -206,9 +206,24 @@ impl Talk {
         raw["runs"].as_array().expect("runs").clone()
     }
 
+    /// The turn at `at` was cut. The node service takes the bot's instance away too, and T3 Code may end the turn
+    /// for that before it is told to stop it.
+    async fn until_stopped(&self, thread: &ThreadId, at: usize) {
+        soon(async {
+            loop {
+                let run = self.runs(thread).await[at]["status"].clone();
+                if run == "interrupted" || run == "failed" {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+    }
+
     /// The turn at `at` is over and those after it wait, held.
     async fn until_held(&self, thread: &ThreadId, at: usize) {
-        self.until_run(thread, at, "interrupted").await;
+        self.until_stopped(thread, at).await;
         let since = std::time::Instant::now();
         loop {
             let runs = self.runs(thread).await;
@@ -274,22 +289,26 @@ async fn a_paused_bot_stops_in_its_turn_and_a_removed_one_for_good() {
             .collect();
         assert!(began.is_sorted(), "{runs:#?}");
         owner.until_it(&pipa.id, BotActivity::Done).await;
+        let said = server.said();
+        assert!(!said.contains("its turn failed"), "{said}");
 
         // Removed in the middle of another turn.
+        let mut steps = begins("r");
+        steps.extend([grows("Again."), on_cue("never")]);
         talk.plays(&mut owner, &pipa, &steps).await;
-        owner.until_reads(&pipa.id, growing_like(&first)).await;
+        owner.until_reads(&pipa.id, growing_like("Again.")).await;
+        pipa.was_confined(&talk, "convites");
         let remove = Command::RemoveBot(RemoveBot {
             bot_id: Id(pipa.id.clone()),
         });
         assert_eq!(owner.client.ask(remove).await, ACCEPTED);
-        talk.until_run(&thread, 4, "interrupted").await;
-        pipa.was_confined(&talk, "convites");
+        talk.until_stopped(&thread, 4).await;
         let page = owner.client.page(&channel, None).await;
         let last = page.messages.iter().last().expect("the conversation");
         assert_eq!(last.failure, Some(FailureReason::Stopped));
 
-        // Whoever writes in its thread now gets no answer of it: nothing starts.
-        let heard = pipa.notes("received.jsonl");
+        // Its folder is the owner's. Whoever writes in its thread now gets no answer: nothing starts.
+        assert!(talk.lab.dir().join("home/FoldBots/convites").is_dir());
         let own = json!({
             "instanceId": instance_for(&BotId::new(&pipa.id)), "model": FAST
         });
@@ -303,7 +322,7 @@ async fn a_paused_bot_stops_in_its_turn_and_a_removed_one_for_good() {
             runs[5..].iter().all(|run| run["status"] != "completed"),
             "{runs:#?}"
         );
-        assert_eq!(pipa.notes("received.jsonl"), heard);
+        assert_eq!(pipa.notes("received.jsonl"), "");
         let state = owner.client.state().await;
         assert!(state.bots.iter().all(|bot| bot.bot_id.0 != pipa.id));
 

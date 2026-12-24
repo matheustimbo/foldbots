@@ -401,7 +401,13 @@ impl Connector {
     /// that follow one thread would each answer for it.
     fn puts(&self, bot: BotId, told: Option<AppBot>, place: Option<Place>) {
         let mut all = self.all();
-        let before = all.remove(&bot).inspect(|before| before.task.abort());
+        let before = all.remove(&bot).inspect(|before| {
+            before.task.abort();
+            // What is on its way to it as it was goes to it as it is.
+            if let Some((place, _)) = &before.at {
+                place.pause(true);
+            }
+        });
         let (link, reports, id) = (self.link.clone(), self.reports.clone(), bot.clone());
         let place = place.map(Arc::new);
         let (order, orders) = mpsc::unbounded_channel();

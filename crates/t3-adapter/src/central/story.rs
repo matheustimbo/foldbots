@@ -500,6 +500,14 @@ impl Story {
         self.gone = true;
     }
 
+    /// What ended just now was stopped by the owner, however T3 Code has it: it may say that the turn failed,
+    /// since the bot's instance goes with a pause. So it is no news, and the bot rests as after any other stop.
+    pub fn is_stopped(&mut self) {
+        self.rests = BotActivity::Idle;
+        self.notes
+            .retain(|note| !matches!(note, Note::Failed(_) | Note::Held));
+    }
+
     pub fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
     }

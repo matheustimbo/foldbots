@@ -437,9 +437,15 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
 }
 
 /// The computer took back what it did for this change.
-pub(crate) fn undone(tx: &Tx<'_>, change: i64) -> Sql<bool> {
-    let gone = "DELETE FROM changes WHERE ord = ?1 AND off";
-    Ok(tx.sql.execute(gone, [change])? > 0)
+pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
+    let gone = "DELETE FROM changes WHERE ord = ?1 AND off RETURNING *";
+    let gone = tx.sql.query_row(gone, [change], read_asked).optional()?;
+    let Some(gone) = gone else { return Ok(false) };
+    // The computer may have stopped it in a turn, and the engine then holds what waited behind that one.
+    if matches!(gone.what, Command::RemoveBot(_)) && !is_paused(tx, &gone.bot)? {
+        tx.deliver(&gone.bot, &Body::Resumed)?;
+    }
+    Ok(true)
 }
 
 /// The change is over on both sides.

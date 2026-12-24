@@ -765,6 +765,35 @@ mod tests {
         }
     }
 
+    /// The engine said it before it heard that the bot was removed, and its turn came after.
+    #[test]
+    fn nothing_is_taken_that_a_removed_bot_still_had_to_say() {
+        use crate::engine::{Key, Refused, Report};
+        let (_lab, mut store, facts) = a_space();
+        let mut tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        has(&tx, "b", "bot");
+        has(&tx, "gone", "removed");
+        for (bot, comes_to) in [("b", Ok(())), ("gone", Err(Refused::Unknown))] {
+            let bot = BotId(bot.into());
+            let channel = tx.channels_of(&bot).expect("read")[0].clone();
+            let wrote = Report::Wrote {
+                channel: channel.clone(),
+                message: Key::parse(&bot.0).expect("a key"),
+                offset: 0,
+                text: "late".into(),
+            };
+            let limits = crate::limits::Limits::default();
+            let took = crate::reports::take(&mut tx, &limits, &bot, &wrote);
+            assert_eq!(took.expect("no failure"), comes_to);
+            let written = "SELECT count(*) FROM messages WHERE channel_id = ?1";
+            let written: i64 = tx
+                .sql
+                .query_row(written, [&channel.0], |r| r.get(0))
+                .expect("a count");
+            assert_eq!(written, i64::from(comes_to.is_ok()));
+        }
+    }
+
     /// The computer said what it has, and then made one more. Nothing says that this one is missing.
     #[test]
     fn a_bot_made_after_the_computer_was_asked_is_not_missing() {

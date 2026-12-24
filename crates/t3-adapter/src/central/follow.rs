@@ -228,7 +228,7 @@ async fn read(
             item = stream.next() => thread.take(item, &mut stream, teller)?,
             _ = look.tick() => registered = link.is_registered(&client, place).await?,
             Some(order) = orders.recv() => thread.answer(order).await?,
-            Ok(()) = pauses.changed() => registered = link.is_registered(&client, place).await?,
+            Ok(()) = pauses.changed() => {}
         }
         thread.guard(registered, teller).await?;
         said_registered(place, registered);
@@ -369,7 +369,7 @@ impl<'a> Thread<'a> {
                     self.ended.insert(stands, (true, at));
                 }
             }
-            Err(trouble @ Trouble::Refused(_)) => trouble.tell(&self.place.away, self.place),
+            Err(trouble @ Trouble::Refused(_)) => trouble.tell(&self.place.delivering, self.place),
             Err(trouble) => return Err(trouble),
         }
         self.hushed = Some(Hushed { pause, run, at });
@@ -687,11 +687,11 @@ impl<'a> Thread<'a> {
     /// Tells the owner what is new, and asks what the bot asks.
     async fn pass_on(&mut self, registered: bool, teller: &mut Teller<'_>) -> Result<(), Trouble> {
         let paused = self.place.is_paused();
+        if paused {
+            self.story.is_stopped();
+        }
         for note in self.story.notes() {
-            // T3 Code holds what this program told it to hold.
-            if !(paused && matches!(note, Note::Held)) {
-                self.place.say(&words(&note));
-            }
+            self.place.say(&words(&note));
         }
         let about = self.about.as_ref();
         if about.is_some_and(|about| about.deleted_at.is_some()) {

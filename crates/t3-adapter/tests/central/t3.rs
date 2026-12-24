@@ -27,6 +27,9 @@ struct Shared {
     news: broadcast::Sender<News>,
 }
 
+/// Stands for the thread in the news that what was held is answered.
+const HELD: &str = "what was held";
+
 /// An event of a thread, and its place among all.
 #[derive(Clone)]
 struct News {
@@ -214,6 +217,13 @@ impl T3 {
             applied,
             after,
         });
+    }
+
+    /// Answers what was held and took effect, late.
+    pub fn answers_held(&self) {
+        let (thread, item) = (HELD.to_owned(), Value::Null);
+        let at = self.state().at;
+        self.shared.news.send(News { at, thread, item }).ok();
     }
 
     /// The commands of `kind` that took effect.
@@ -832,6 +842,7 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
     let mut news = shared.news.subscribe();
     // The request that follows each thread, and the last event it knows.
     let mut follows: Vec<(String, String, u64)> = Vec::new();
+    let mut held = Vec::new();
     loop {
         tokio::select! {
             frame = receive(&mut ws) => {
@@ -860,11 +871,19 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                     Some(Err(error)) => json!({ "_tag": "Exit", "requestId": id, "exit": {
                         "_tag": "Failure", "cause": [{ "_tag": "Fail", "error": error }]
                     }}),
-                    None => continue,
+                    None => {
+                        held.push(id);
+                        continue;
+                    }
                 };
                 send(&mut ws, frame).await;
             }
             Ok(news) = news.recv() => {
+                if news.thread == HELD {
+                    for id in held.drain(..) {
+                        send(&mut ws, success(&id, json!({ "sequence": 1 }))).await;
+                    }
+                }
                 for (id, thread, known) in &follows {
                     if *thread == news.thread && news.at > *known {
                         send(&mut ws, chunk(id, json!([news.item]))).await;

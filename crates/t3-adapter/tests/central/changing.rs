@@ -95,7 +95,9 @@ impl With {
     async fn until_still(&self) {
         let still = |run: &Value| match run["status"].as_str() {
             Some("queued") => run["queueHeld"] == true,
-            status => ["interrupted", "completed", "cancelled"].contains(&status.unwrap_or("")),
+            status => {
+                ["interrupted", "completed", "cancelled", "failed"].contains(&status.unwrap_or(""))
+            }
         };
         let all = |state: &t3::State| state.threads.values().all(|t| t.runs.iter().all(still));
         self.t3().until(all).await;
@@ -277,6 +279,34 @@ async fn a_bot_removed_in_its_turn_stops_for_good() {
     with.end().await;
 }
 
+/// The bot's instance goes with a pause, and T3 Code may say of its turn that it failed for that before it is
+/// told to stop. The owner knows why it ended: nothing says that something went wrong.
+#[tokio::test]
+async fn a_turn_that_fails_for_the_pause_is_no_failure() {
+    let mut with = With::pipa().await;
+    with.at_work("lia").await;
+    with.t3().hold(STOP, false);
+    with.asks(pause("lia")).await;
+    with.t3().until(|state| state.holds).await;
+    let class = json!({
+        "type": "error", "id": "i-failed", "runId": "run-1", "threadId": with.t3().thread(),
+        "status": "failed", "failure": { "class": "provider_error", "message": "gone" }
+    });
+    with.t3().tell("turn-item.updated", class);
+    with.t3().run(1, "failed");
+    with.until_still().await;
+    with.asks(resume("lia")).await;
+    with.t3()
+        .until(|state| state.done.iter().any(|c| c["type"] == RESUME))
+        .await;
+    for n in [2, 3] {
+        with.t3().run(n, "cancelled");
+    }
+    with.owner.until_it("lia", BotActivity::Idle).await;
+    let said = with.server.stop().await;
+    assert!(!said.contains("its turn failed"), "{said}");
+}
+
 /// T3 Code never answers the first stop, and did nothing of it. The bot stops all the same, paused and
 /// removed.
 #[tokio::test]
@@ -310,6 +340,31 @@ async fn a_bot_paused_while_t3_code_is_away_is_stopped_once_it_is_back() {
     with.asks(pause("lia")).await;
     with.two.lab.t3.again().await;
     with.until_still().await;
+    with.end().await;
+}
+
+/// T3 Code is slow with a message that goes to the bot as it was. It never gets there so: it goes to the bot
+/// as the owner has it now.
+#[tokio::test]
+async fn a_message_on_its_way_goes_to_the_bot_as_it_is_now() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.owner.write(&pipa, "one").await;
+    with.t3().until_asked(1).await;
+    with.t3().run(1, "completed");
+    with.owner.until_it(&pipa, BotActivity::Done).await;
+    // Something else is put right first, and T3 Code is slow to answer that.
+    with.t3().set("titleRenamed", json!(false));
+    with.t3().hold("thread.metadata.update", true);
+    with.owner.write(&pipa, "two").await;
+    with.t3().until(|state| state.holds).await;
+    let first = client_contract::Acts::AsksFirst;
+    with.asks(edit(&pipa, |edit| edit.acts = Some(first))).await;
+    with.t3().answers_held();
+    with.t3().until_asked(2).await;
+    let thread = with.t3().thread();
+    let mode = with.t3().state().threads[&thread].about["runtimeMode"].clone();
+    assert_eq!(mode, "approval-required");
     with.end().await;
 }
 
