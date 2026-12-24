@@ -14,6 +14,7 @@ mise run jail       # the sandbox against a hostile probe, with and without the 
 mise run client-contract-gen    # regenerate schema.json, fixtures, and the TypeScript and Dart packages
 mise run client-contract-check  # client contract: generator tests, up to date, type checks, round trip
 mise run central    # crates/central end to end: the contract's sequences, a client in Node, and a SIGKILL at every step
+mise run test-at-once central [door ...]  # one crate's tests, its test programs at once: for the loop of a change, not a gate
 mise run gitfilter  # mount tests of crates/gitfilter: every known route through a real FUSE mount
 mise run launch     # crates/launch end to end: a hostile provider in the jail over the filter's mount
 mise run node       # crates/service end to end: two bots at once, each with its jail, filter mount and exit
