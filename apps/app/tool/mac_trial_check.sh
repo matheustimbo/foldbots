@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The cases of tool/mac_trial.sh, on a Mac: what it refuses, keeps and replaces. The Flutter is a stand-in that makes a
+# The cases of tool/mac_trial.sh and tool/iphone_trial.sh, on a Mac: what they refuse, keep and replace. The Flutter is a stand-in that makes a
 # small signed bundle, and the checkout and the home are temporary ones: the owner's app, login keychain and certificates
-# have no part in it.
+# have no part in it, nor has any device. No team can sign here: the stand-in for codesign says the one that a bundle names.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname)" = Darwin ] || { echo "FAIL this needs a Mac: it signs and replaces a Mac app" >&2; exit 1; }
@@ -17,20 +17,38 @@ made="$lab/made/FoldBots.app"
 repo="$lab/repo"
 products="$repo/apps/app/build/macos/Build/Products/Profile"
 mkdir -p "$lab/sdk/bin/cache" "$lab/bin" "$repo/apps/app/tool" "$repo/apps/app/macos"
-cp tool/mac_trial.sh tool/flutter.sh "$repo/apps/app/tool/"
+cp tool/mac_trial.sh tool/iphone_trial.sh tool/apple.sh tool/flutter.sh "$repo/apps/app/tool/"
 cp ../../.fvmrc "$repo/"
 git -C "$repo" init -q
 git -C "$repo" -c user.name=lab -c user.email=lab@example.com -c commit.gpgsign=false commit -q --allow-empty -m lab
 printf '{"frameworkVersion": "%s"}\n' "$pinned" >"$lab/sdk/bin/cache/flutter.version.json"
 printf '#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n' >"$lab/main.c"
 cc -o "$lab/program" "$lab/main.c"
+cat >"$lab/bin/codesign" <<'SIGN'
+#!/usr/bin/env bash
+bundle="${*: -1}"
+for named in "$bundle/Contents/Resources/team" "$bundle/team"; do
+  case "$1" in -d*) [ ! -e "$named" ] || {
+    /usr/bin/codesign "$@" 2>&1 | sed -e 's/^Signature=adhoc$/Signature size=9000/' -e "s/^TeamIdentifier=.*/TeamIdentifier=$(cat "$named")/" >&2
+    exit 0
+  } ;; esac
+done
+exec /usr/bin/codesign "$@"
+SIGN
+cat >"$lab/bin/xcrun" <<'XCRUN'
+#!/usr/bin/env bash
+[ "$1 $2 $3" != "devicectl list devices" ] || { cp "$LAB/devices" "$5"; exit 0; }
+echo "$*" >>"$LAB/installed"
+XCRUN
+chmod +x "$lab/bin/codesign" "$lab/bin/xcrun"
 
-# bundle <folder> <what is in it> [<identifier>]
+# bundle <folder> <what is in it> [<identifier> [<team>]]
 bundle() {
   rm -rf "$1"
   mkdir -p "$1/Contents/MacOS" "$1/Contents/Resources"
   cp "$lab/program" "$1/Contents/MacOS/FoldBots"
   printf '%s' "$2" >"$1/Contents/Resources/version"
+  [ -z "${4-}" ] || printf '%s' "$4" >"$1/Contents/Resources/team"
   plutil -create xml1 "$1/Contents/Info.plist"
   plutil -insert CFBundleIdentifier -string "${3:-dev.foldbots.app}" "$1/Contents/Info.plist"
   plutil -insert CFBundleExecutable -string FoldBots "$1/Contents/Info.plist"
@@ -45,13 +63,15 @@ set -eu
 echo "$*|${FLUTTER_XCODE_CODE_SIGN_IDENTITY-none}|${FLUTTER_XCODE_DEVELOPMENT_TEAM-none}" >>"$LAB/asked"
 [ ! -e "$LAB/build-fails" ] || exit 1
 [ ! -e "$LAB/opens-meanwhile" ] || { "$HOME/Applications/FoldBots.app/Contents/MacOS/FoldBots" >/dev/null 2>&1 & echo $! >"$LAB/opened"; sleep 1; }
+echo "signs with ${FLUTTER_XCODE_DEVELOPMENT_TEAM-}"
+if [ "$2" = ios ]; then mkdir -p build/ios/iphoneos; ditto "$LAB/made/Runner.app" build/ios/iphoneos/Runner.app; exit; fi
 # Over what is there, as Xcode does.
 ditto "$LAB/made/FoldBots.app" build/macos/Build/Products/Profile/FoldBots.app
 SDK
 chmod +x "$lab/sdk/bin/flutter"
 
 fresh() {
-  rm -rf "$home" "$repo/apps/app/build" "$repo/apps/app/macos/Local.xcconfig" "$lab/asked" "$lab/build-fails" "$lab/opens-meanwhile" "$lab/opened" "$lab/bin/codesign"
+  rm -rf "$home" "$repo/apps/app/build" "$repo/apps/app/macos/Local.xcconfig" "$lab/asked" "$lab/build-fails" "$lab/opens-meanwhile" "$lab/opened" "$lab/installed"
   mkdir -p "$home"
   bundle "$made" new
 }
@@ -60,7 +80,7 @@ trial() {
   status=0
   HOME="$home" LAB="$lab" PATH="$lab/bin:$PATH" FOLDBOTS_FLUTTER="$lab/sdk" \
     FLUTTER_XCODE_DEVELOPMENT_TEAM=ABCDE12345 FLUTTER_XCODE_CODE_SIGN_IDENTITY="Apple Development" \
-    "$repo/apps/app/tool/mac_trial.sh" >"$lab/said" 2>&1 || status=$?
+    "$repo/apps/app/tool/${script:-mac_trial.sh}" "$@" >"$lab/said" 2>&1 || status=$?
 }
 fail() { echo "FAIL $1" >&2; sed 's/^/     /' "$lab/said" >&2; exit 1; }
 says() { grep -qF -- "$1" "$lab/said" || fail "$2: it does not say \"$1\""; }
@@ -126,14 +146,7 @@ kill "$running"; running=
 echo "ok refuses when the app was opened during the build"
 
 fresh; bundle "$app" old
-cat >"$lab/bin/codesign" <<'SIGN'
-#!/usr/bin/env bash
-case "$*" in
-  *-d*/Products/Profile/FoldBots.app*) printf 'Signature size=9000\nTeamIdentifier=ABCDE12345\n' >&2 ;;
-  *) exec /usr/bin/codesign "$@" ;;
-esac
-SIGN
-chmod +x "$lab/bin/codesign"
+bundle "$made" new dev.foldbots.app ABCDE12345
 trial
 [ "$status" != 0 ] || fail "a team"
 has old "a team"
@@ -152,3 +165,90 @@ trial
 has old "another app"
 [ ! -e "$lab/asked" ] || fail "another app: it built first"
 echo "ok leaves alone what is not a trial of FoldBots"
+
+team() { mkdir -p "$home/.config/foldbots"; printf '%s\n' "${1:-ABCDE12345}" >"$home/.config/foldbots/apple-team"; chmod "${2:-600}" "$home/.config/foldbots/apple-team"; }
+
+fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app ABCDE12345
+trial
+[ "$status" = 0 ] || fail "the owner's team"
+has new "the owner's team"
+[ "$(cat "$lab/asked")" = "build macos --profile|Apple Development|ABCDE12345" ] || fail "the owner's team: not asked for in the build"
+! grep -q ABCDE12345 "$lab/said" || fail "the owner's team: its id was said"
+says "dev.foldbots.app.trial" "the owner's team, the first time"
+trial
+[ "$status" = 0 ] || fail "the owner's team, again"
+bundle "$made" newer dev.foldbots.app ABCDE12345
+trial
+has newer "the owner's team, a newer version"
+! grep -q dev.foldbots.app.trial "$lab/said" || fail "the owner's team, a newer version: it says that the login may be lost"
+echo "ok signs with the team that this Mac names, never says its id, and warns only at the change of signature"
+
+for signed in "" ZZZZZ99999; do
+  fresh; team; bundle "$app" old; bundle "$made" new dev.foldbots.app "$signed"
+  trial
+  [ "$status" != 0 ] || fail "signed by another"
+  has old "signed by another"
+done
+echo "ok refuses a build that another team signed, or none"
+
+for wrong in "ABCDE12345 644" "short 600"; do
+  fresh; bundle "$app" old
+  # shellcheck disable=SC2086 # Two words: the line and the mode.
+  team $wrong
+  trial
+  [ "$status" != 0 ] || fail "a team's file: $wrong"
+  has old "a team's file: $wrong"
+  [ ! -e "$lab/asked" ] || fail "a team's file: it built first"
+done
+echo "ok refuses a team's file that others read or that names no team, and never goes on without"
+
+fresh; bundle "$app" old
+"$app/Contents/MacOS/FoldBots" & running=$!
+sleep 1
+trial --beside
+[ "$status" = 0 ] || fail "beside"
+[ "$(cat "$app/Contents/Resources/version")" = old ] || fail "beside: it changed the app that runs"
+[ "$(cat "$home/Applications/FoldBots new.app/Contents/Resources/version")" = new ] || fail "beside: the new one is not there"
+kill -0 "$running" || fail "beside: it ended the app"
+kill "$running"; wait "$running" 2>/dev/null || true; running=
+trial
+[ "$status" = 0 ] || fail "after beside"
+has new "after beside"
+echo "ok leaves a new one beside an app that runs, and takes it away once the app is replaced"
+
+script=iphone_trial.sh
+phone() { printf '{"identifier":"%s","hardwareProperties":{"reality":"physical","deviceType":"iPhone","marketingName":"%s"},"connectionProperties":{"pairingState":"%s"}}' "$@"; }
+devices() { (IFS=,; printf '{"result":{"devices":[%s]}}' "$*") >"$lab/devices"; }
+runner() {
+  bundle "$lab/flat" new
+  rm -rf "$lab/made/Runner.app"; mkdir -p "$lab/made/Runner.app"
+  cp "$lab/program" "$lab/made/Runner.app/FoldBots"
+  cp "$lab/flat/Contents/Info.plist" "$lab/made/Runner.app/"
+  printf '%s' "$1" >"$lab/made/Runner.app/team"
+  codesign --force --sign - "$lab/made/Runner.app" 2>/dev/null
+}
+
+fresh; team; runner ABCDE12345; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" unpaired)"
+trial
+[ "$status" = 0 ] || fail "iphone"
+grep -q -- "--device one .*/Runner.app" "$lab/installed" || fail "iphone: not installed on the paired one"
+[ "$(cat "$lab/asked")" = "build ios --release|none|ABCDE12345" ] || fail "iphone: not a release build of the team"
+! grep -q ABCDE12345 "$lab/said" || fail "iphone: the team's id was said"
+echo "ok puts a release build of the team on the one paired iPhone"
+
+fresh; team; devices "$(phone one "iPhone 17" paired)" "$(phone two "iPhone 11" paired)"
+trial
+[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "two iphones"
+says "iPhone 17, iPhone 11" "two iphones"
+trial "iPhone 11"
+[ "$status" = 0 ] || fail "two iphones, one named"
+grep -q -- "--device two " "$lab/installed" || fail "two iphones: not the named one"
+echo "ok never chooses among iPhones"
+
+fresh; team; runner ZZZZZ99999; devices "$(phone one "iPhone 17" paired)"
+trial
+[ "$status" != 0 ] && [ ! -e "$lab/installed" ] || fail "iphone, another team"
+fresh
+trial
+[ "$status" != 0 ] && [ ! -e "$lab/asked" ] || fail "iphone, no team"
+echo "ok puts nothing on an iPhone that the owner's team did not sign"
