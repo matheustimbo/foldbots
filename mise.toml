@@ -146,7 +146,8 @@ description = "Flutter app: format, lints with no warning, the generated tokens,
 run = "apps/app/tool/check.sh"
 
 [tasks.app-web]
-description = "Flutter app: the release build for the web, in WebAssembly with the JavaScript fallback, and its size budget"
+description = "Flutter app: the release build for the web, in WebAssembly with the JavaScript fallback, compressed for the service, and its size budget"
+tools = { node = "26.13.1" }
 run = "apps/app/tool/web.sh"
 
 [tasks.app-perf]
