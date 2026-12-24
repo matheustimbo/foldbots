@@ -32,6 +32,43 @@ void main() {
     expect((next.read('foldbots.theme'), next.read('foldbots.dark'), next.read('other')), ('blue', 'blue', null));
   });
 
+  test('has it in the file at once: an app killed right after loses nothing', () {
+    final device = NativeDevice(file)..keep('foldbots.newBot', 'a draft and its command');
+    expect(NativeDevice(file).read('foldbots.newBot'), 'a draft and its command');
+    device.forget('foldbots.newBot');
+    expect(NativeDevice(file).read('foldbots.newBot'), isNull);
+  });
+
+  group('what a copy that died halfway through a write left', () {
+    late File left;
+    setUp(() {
+      NativeDevice(file).keep('foldbots.theme', 'blue');
+      left = File('${file.path}.4242.new')..writeAsStringSync('{"foldbots.newBot": "a dr');
+    });
+
+    test('goes at the next start, and nothing else does', () {
+      final other = File('${file.parent.path}/another.new')..writeAsStringSync('x');
+      expect(NativeDevice(file).read('foldbots.theme'), 'blue');
+      expect((left.existsSync(), other.existsSync()), (false, true));
+    });
+
+    test('goes when something is forgotten, as when the device is removed', () {
+      left.deleteSync();
+      final device = NativeDevice(file);
+      left.writeAsStringSync('{"foldbots.newBot": "a dr');
+      device.forget('foldbots.newBot');
+      expect(left.existsSync(), isFalse);
+    });
+
+    test('stays while another copy writes, whose own it may be', () async {
+      final still = await anotherCopy(['hold', file.path]);
+      addTearDown(still.kill);
+      expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
+      NativeDevice(file);
+      expect(left.existsSync(), isTrue);
+    });
+  });
+
   test('starts anew from a file that someone broke', () async {
     file
       ..createSync(recursive: true)

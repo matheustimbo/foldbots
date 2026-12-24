@@ -10,7 +10,7 @@ To port a screen, read this page and the React screen.
 
 | Command | What it does |
 |---|---|
-| `mise run app-check` | Format, lints with no warning, the generated tokens, every test |
+| `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium |
 | `mise run app-web` | The release web build and its size budget |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |

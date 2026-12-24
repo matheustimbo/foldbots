@@ -3,9 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 /// The texts that the app keeps between two runs, in one small file. On a computer the app may be open twice, and both
-/// copies write to it. Only the first read is waited for: no frame waits for a write, nor for the other copy.
+/// copies write to it. A change is in the file before [change] returns, which takes a few milliseconds: an app killed
+/// right after has it. Only while the other copy is in the middle of a write is it written later, so that no frame waits.
 final class KeptFile {
-  KeptFile(this._file) : _kept = _textsIn(() => _file!.readAsStringSync()) ?? {};
+  KeptFile(this._file) : _kept = _textsIn(() => _file!.readAsStringSync()) ?? {} {
+    if (_file != null) _sweepAtStart(_file);
+  }
 
   /// How long a write waits for the other copy, which is done in a few milliseconds. One that stands still for longer
   /// is not waited for.
@@ -15,7 +18,7 @@ final class KeptFile {
   final File? _file;
   final Map<String, String> _kept;
 
-  /// What this copy of the app changed and has not begun to write. Null: forgotten.
+  /// What this copy of the app changed and is not in the file. Null: forgotten.
   var _unwritten = <String, String?>{};
 
   /// Whether the other copy stood still for [patience] and was not heard of since: then no write waits for it again.
@@ -27,73 +30,97 @@ final class KeptFile {
 
   String? read(String key) => _kept[key];
 
-  /// Changes [key] at once for [read], and then in the file. Null: forgets it.
+  /// Changes [key] for [read] and in the file. Null: forgets it.
   void change(String key, String? value) {
     _apply({key: value}, _kept);
     if (_file == null) return;
     _unwritten[key] = value;
-    _writing ??= _writeAll(_file).whenComplete(() => _writing = null);
+    if (_writing != null) return; // It goes with the write that waits for the other copy.
+    if (!_write(_file)) _writing = _writeLater(_file).whenComplete(() => _writing = null);
   }
 
-  /// One write at a time, so they land in their order. What changes during one goes with the next.
-  Future<void> _writeAll(File file) async {
-    while (_unwritten.isNotEmpty) {
-      final changes = _unwritten;
-      _unwritten = {};
+  /// Asks again and again: a lock that is waited for in the system cannot be given up.
+  Future<void> _writeLater(File file) async {
+    final waited = Stopwatch()..start();
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      _isOtherStill = waited.elapsed > patience;
+    } while (!_write(file));
+  }
+
+  /// Writes everything unwritten, unless the other copy is in the middle of a write: then false, at once. What the
+  /// system refuses to write is kept until the app closes, or until a later change can be written.
+  bool _write(File file) {
+    RandomAccessFile? lock;
+    try {
+      file.parent.createSync(recursive: true);
+      var isLocked = false;
       try {
-        await _write(file, changes);
-      } on FileSystemException {
-        final isAlone = _unwritten.isEmpty;
-        _unwritten = {...changes, ..._unwritten};
-        if (isAlone) return; // Kept until the app closes, or until the next change can be written.
+        lock = _lockOf(file).openSync(mode: FileMode.append);
+        lock.lockSync();
+        isLocked = true;
+        _isOtherStill = false;
+      } on FileSystemException catch (refused) {
+        if (lock != null && _isTaken(refused) && !_isOtherStill) return false;
+        // Without the lock, two changes in the same instant may lose one.
       }
+      // What is forgotten is in no other file either.
+      if (isLocked && _unwritten.containsValue(null)) _leftBy(file).forEach(_remove);
+      _merge(file);
+      _unwritten = {};
+    } on FileSystemException {
+      // Still unwritten.
+    } finally {
+      lock?.closeSync(); // Which gives the lock back too. The system does it for a copy that dies.
     }
+    return true;
   }
 
   /// Changes these keys alone in what the file says now: the other copy has written what this one never read.
-  Future<void> _write(File file, Map<String, String?> changes) async {
-    await file.parent.create(recursive: true);
-    final lock = await _lock(File('${file.path}.lock'));
+  void _merge(File file) {
+    final there = _textsIn(file.readAsStringSync);
+    if (there != null && _unwritten.entries.every((it) => there[it.key] == it.value)) return;
+    // Beside it first: an app closed halfway leaves the old file whole.
+    File('${file.path}.$pid.new')
+      ..writeAsStringSync(jsonEncode(_apply(_unwritten, there ?? {..._kept})))
+      ..renameSync(file.path);
+  }
+
+  /// Removes what a copy that died halfway through a write left, which may be a text that was forgotten since.
+  static void _sweepAtStart(File file) {
+    final left = _leftBy(file);
+    if (left.isEmpty) return;
+    RandomAccessFile? lock;
     try {
-      String? text;
-      try {
-        text = await file.readAsString();
-      } on FileSystemException {
-        // The first time.
-      }
-      final there = _textsIn(() => text!);
-      if (there != null && changes.entries.every((it) => there[it.key] == it.value)) return;
-      // Beside it first: an app closed halfway leaves the old file whole.
-      final whole = await File('${file.path}.$pid.new').writeAsString(jsonEncode(_apply(changes, there ?? {..._kept})));
-      await whole.rename(file.path);
+      lock = _lockOf(file).openSync(mode: FileMode.append);
+      lock.lockSync(); // Refused while the other copy writes: then one of them may be its own.
+      left.forEach(_remove);
+    } on FileSystemException {
+      // The next start does it.
     } finally {
-      await lock?.close(); // Which gives the lock back too.
+      lock?.closeSync();
     }
   }
 
-  /// Keeps the other copy from writing between this one's read and its write. The system gives the lock back when a copy
-  /// dies. Null where the system has none, or when the other copy stood still for [patience]: then two changes in the
-  /// same instant may lose one.
-  Future<RandomAccessFile?> _lock(File file) async {
-    RandomAccessFile? opened;
-    final waited = Stopwatch()..start();
+  static File _lockOf(File file) => File('${file.path}.lock');
+
+  /// The files that a write makes before it is done. Under the lock, no copy is making one.
+  static List<File> _leftBy(File file) {
     try {
-      opened = await file.open(mode: FileMode.append);
-      while (true) {
-        try {
-          await opened.lock(); // Asked again and again: one that waits in the system cannot be given up.
-          _isOtherStill = false;
-          return opened;
-        } on FileSystemException catch (refused) {
-          if (!_isTaken(refused)) rethrow;
-          _isOtherStill = _isOtherStill || waited.elapsed > patience;
-          if (_isOtherStill) rethrow;
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-      }
+      return [
+        for (final it in file.parent.listSync())
+          if (it is File && it.path.startsWith('${file.path}.') && it.path.endsWith('.new')) it,
+      ];
     } on FileSystemException {
-      await opened?.close();
-      return null;
+      return const [];
+    }
+  }
+
+  static void _remove(File file) {
+    try {
+      file.deleteSync();
+    } on FileSystemException {
+      // Another copy did, or the next start does.
     }
   }
 
