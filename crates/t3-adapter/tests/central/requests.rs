@@ -1688,18 +1688,15 @@ async fn an_answer_that_did_not_count_is_told() {
 #[tokio::test]
 async fn a_card_the_service_could_not_close_closes_later() {
     let lab = Lab::new().await;
-    // The service holds its store alone while it runs, so what stands in its way ends by itself.
+    // The service holds its store alone while it runs, so what stands in its way ends by what the
+    // service itself writes there: a message of the owner to the other bot.
     let store = rusqlite::Connection::open(lab.at("central/store/central.db")).expect("the store");
-    let blocked = Duration::from_secs(12);
-    let until = std::time::SystemTime::now() + blocked;
-    let since = until.duration_since(std::time::UNIX_EPOCH).expect("a time");
     store
-        .execute_batch(&format!(
+        .execute_batch(
             "CREATE TRIGGER held BEFORE UPDATE OF resolution ON requests
-             WHEN unixepoch('subsec') < {}
+             WHEN NOT EXISTS (SELECT 1 FROM messages WHERE bot_id IS NULL AND text = 'let it')
              BEGIN SELECT RAISE(ABORT, 'held for the test'); END",
-            since.as_secs_f64()
-        ))
+        )
         .expect("a trigger");
     drop(store);
     let (server, mut owner) = lab.at_work().await;
@@ -1707,11 +1704,11 @@ async fn a_card_the_service_could_not_close_closes_later() {
     let id = owner.asked("lia").await.request.request_id;
     let gone = over(record("r", "command"), json!({ "status": "cancelled" }));
     lab.t3.tell("runtime-request.updated", gone);
-    server.says("held for the test").await;
-    assert!(std::time::SystemTime::now() < until, "too slow to say");
+    // It tries again, and still cannot.
+    server.says_times("held for the test", 2).await;
     assert_eq!(owner.waiting("lia").await.len(), 1);
+    owner.write("teo", "let it").await;
     assert_eq!(owner.until_ended("lia", &id).await, Resolution::Withdrawn);
-    assert!(std::time::SystemTime::now() >= until);
     clean(server.stop().await);
 }
 

@@ -308,7 +308,12 @@ impl World {
     /// A stopped service over a space with no bots.
     pub fn empty() -> Self {
         let none = Seed::empty(text("Casa"), text("torre"));
-        let world = Self::over(none, Limits::default(), Timing::default());
+        // As in `new`: no test here means a client to be late for its `hello`.
+        let limits = Limits {
+            hello_within: HANG,
+            ..Limits::default()
+        };
+        let world = Self::over(none, limits, Timing::default());
         device::authorise(&world.path(), &GUESTS);
         world
     }

@@ -440,16 +440,16 @@ async fn a_service_that_cannot_be_asked_keeps_its_file_from_naming_another() {
 async fn a_line_to_copy_reaches_a_folder_whatever_its_name() {
     let (install, other, home) = (Install::new(), Install::new(), a_home());
     let home = home.path();
-    let folder = install
-        .store()
-        .with_file_name("ana's \"own\" $HOME; `files`");
+    // Short, and beside the usual one: its socket's path has to fit in an address wherever the
+    // temporary folder is.
+    let folder = install.config().with_file_name("a' \"$b;`c`");
     install.write_config(&config_of(&folder.join("central.db")), 0o600);
     let service = start_at(home, &install).await;
     let _other = start_at(home, &other).await;
     let_in(service.addr(), &folder.join("control.sock"), "phone").await;
     let which = complaint(&typed(home, &["devices"]).await);
     let mut lines = which.lines().map(str::trim_start);
-    let line = lines.find(|line| line.starts_with("foldbots-central") && line.contains("ana"));
+    let line = lines.find(|line| line.starts_with("foldbots-central") && line.contains("$b;"));
     let line = line.expect("a line to copy");
     let mut shell = tokio::process::Command::new("/bin/sh");
     let program = Path::new(env!("CARGO_BIN_EXE_foldbots-central")).parent();
