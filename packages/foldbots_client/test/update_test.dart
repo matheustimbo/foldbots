@@ -74,6 +74,7 @@ Future<_Run> _open(
   UpdateSeed Function(UpdateSeed seed)? but,
   int? version,
   Memory? seen,
+  Memory? newBot,
   bool arrived = false,
 }) async {
   final seed = updateOf(name, serviceStart);
@@ -82,6 +83,7 @@ Future<_Run> _open(
       update: but == null ? seed : but(seed),
       version: version,
       updatesSeen: seen,
+      newBot: newBot,
       arrived: arrived,
     ),
   );
@@ -886,8 +888,8 @@ void main() {
 
   group('an app that the service gives', () {
     /// The service came back on another version.
-    Future<_Run> changed() async {
-      final run = await _open(UpdateName.changing);
+    Future<_Run> changed({Memory? newBot}) async {
+      final run = await _open(UpdateName.changing, newBot: newBot);
       expect(run.client.mayLoadAgain(), LoadAgain.notNeeded);
       await run.cut();
       run.updater.next();
@@ -939,6 +941,23 @@ void main() {
       expect(run.client.mayLoadAgain(), LoadAgain.ready);
       run.client.changeDraft((draft, _) => draft.copyWith(name: 'Drake'));
       expect(run.client.mayLoadAgain(), LoadAgain.losesUnsent);
+    });
+
+    test('waits while the device keeps the bot of another copy, and not the '
+        'one filled in here', () async {
+      final kept = Memory();
+      final run = await changed(newBot: kept);
+      run.service.offer([AbilityKnown.makeBots, AbilityKnown.updates]);
+      run.service.dropConnections();
+      await run.pass(reconnectMaxMs);
+      run.client.openDraft();
+      run.client.changeDraft((draft, _) => draft.copyWith(name: 'Drake'));
+      expect(run.client.mayLoadAgain(), LoadAgain.ready);
+      final own = kept.kept;
+      kept.kept = own!.replaceFirst('Drake', 'Lia');
+      expect(run.client.mayLoadAgain(), LoadAgain.losesUnsent);
+      run.client.changeDraft((draft, _) => draft.copyWith(name: 'Drake R.'));
+      expect(run.client.mayLoadAgain(), LoadAgain.ready);
     });
 
     test('waits for a text on its way, and for an answer', () async {

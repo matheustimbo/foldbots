@@ -5,7 +5,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:foldbots_client/foldbots_client.dart';
-import 'package:foldbots_client/src/bots.dart' show encodeKept;
+import 'package:foldbots_client/src/bots.dart'
+    show decodeKept, encodeKept, newDraft;
 import 'package:foldbots_client/src/entry.dart';
 import 'package:test/test.dart';
 
@@ -225,6 +226,51 @@ void main() {
         expect(run.state.pending, isEmpty);
       });
     }
+
+    test('nor what another copy of the app asked for since this one '
+        'started', () async {
+      final (:newBot, :newChannel) = _askedBefore();
+      final (mine, myChannel) = (Memory(), Memory());
+      final door = FakeDoor();
+      final run = await _open(
+        link: door.link(),
+        door: door,
+        says: null,
+        newBot: mine,
+        newChannel: myChannel,
+      );
+      final draft = newDraft(
+        MakePage.quick,
+        mostly,
+        null,
+      ).copyWith(name: 'Lia', touched: true);
+      final (draft: _, :asked) = decodeKept(newBot.kept);
+      mine.kept = encodeKept((draft: draft, asked: asked));
+      myChannel.kept = newChannel.kept;
+      run.client.enter(_name);
+      await run.clock.advance(entrySaidMs);
+      expect(run.status, ConnectionStatus.live);
+      // What is only filled in goes when the owner presses, and stays.
+      expect(mine.kept, encodeKept((draft: draft, asked: null)));
+      expect(myChannel.kept, isNull);
+    });
+
+    test('is not kept by a device that was removed, whichever copy '
+        'asked', () async {
+      final (:newBot, :newChannel) = _askedBefore();
+      final (mine, myChannel) = (Memory(), Memory());
+      final run = await _open(
+        device: FakeDevice(FakeDoor(), isIn: true),
+        newBot: mine,
+        newChannel: myChannel,
+      );
+      mine.kept = newBot.kept;
+      myChannel.kept = newChannel.kept;
+      run.service.dropConnections(deviceRemoved.wire);
+      await run.clock.settle();
+      _expectBarred(run, _by(deviceRemoved), others: false);
+      expect((mine.kept, myChannel.kept), (null, null));
+    });
 
     test(
       'goes on to the one that this device is still in, link or not',

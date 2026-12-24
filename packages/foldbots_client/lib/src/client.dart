@@ -29,6 +29,7 @@ import 'transport.dart';
 import 'update.dart';
 
 part 'client_connection.dart';
+part 'client_kept.dart';
 part 'client_queue.dart';
 
 typedef Cancel = void Function();
@@ -39,6 +40,8 @@ typedef SetTimer = Cancel Function(void Function() run, int ms);
 /// A text that the device keeps between two runs of the app.
 final class KeptText {
   const KeptText({required this.read, required this.write, this.watch});
+
+  /// What is kept now, which another window may have written since: not a copy of the start.
   final String? Function() read;
 
   /// Null: nothing is kept any more.
@@ -153,7 +156,7 @@ class FoldClient {
     this.origin,
     KeptText? removed,
     KeptText? newBot,
-    this._newChannel,
+    KeptText? newChannel,
     this._updatesSeen,
     bool arrived = false,
     CommandId Function()? newCommandId,
@@ -161,7 +164,10 @@ class FoldClient {
     int Function()? now,
     double Function()? random,
     this._publishMs = publishEveryMs,
-  }) : _newBot = newBot,
+  }) : _newBot = newBot == null ? null : _SharedText(newBot, _holdsBot),
+       _newChannel = newChannel == null
+           ? null
+           : _SharedText(newChannel, _holdsChannel),
        _removed = removed,
        _newCommandId = newCommandId ?? _drawnId,
        _setTimer = setTimer ?? _defaultTimer,
@@ -182,8 +188,8 @@ class FoldClient {
         hasArrived: arrived,
       ),
     );
-    _restoreNewBot(newBot?.read());
-    _restore<MakeChannel>(_newChannel?.read());
+    _restoreNewBot(_newBot?.takeUp(_canReadBot));
+    _restore<MakeChannel>(_newChannel?.takeUp(_holdsChannel));
     _store = SliceStore(_state);
     slices = Slices(_store);
     removed?.watch?.call(() {
@@ -199,8 +205,8 @@ class FoldClient {
   final String? origin;
   final EntryOptions? _entry;
   final KeptText? _removed;
-  final KeptText? _newBot;
-  final KeptText? _newChannel;
+  final _SharedText? _newBot;
+  final _SharedText? _newChannel;
 
   /// The updates whose end the owner saw, so each is told once.
   final KeptText? _updatesSeen;
@@ -744,11 +750,11 @@ class FoldClient {
   bool get _holdsUnsent =>
       hasUnsentText(_state) || _unsent.any((check) => check());
 
-  /// What is filled in for a bot, which this device could not keep, or for a channel, or changed of a
+  /// What is filled in for a bot, which this device does not keep, or for a channel, or changed of a
   /// bot, which none keeps.
   bool get _losesDraft {
     final channel = _state.channelDraft;
-    return (_state.draft?.touched == true && _newBot?.read() == null) ||
+    return (_state.draft?.touched == true && _newBot?.holdsOwn != true) ||
         (channel != null && isChannelChanged(channel)) ||
         hasBotEdit(_state);
   }
@@ -939,15 +945,11 @@ class FoldClient {
 
   /// What was asked for before the app started again goes again, the same and under the same id.
   void _restore<C extends Command>(String? text) {
-    if (text == null) return;
-    try {
-      final envelope = CommandEnvelope.fromText(text);
-      if (envelope.command is! C) return;
-      _texts[envelope.commandId] = text;
-      _state = sent(_state, envelope);
-    } on ContractDecodeError {
-      // Written by another version of the app: what was asked for shows in the space, if it was made.
-    }
+    final envelope = _envelopeOf<C>(text);
+    // Written by another version of the app: what was asked for shows in the space, if it was made.
+    if (text == null || envelope == null) return;
+    _texts[envelope.commandId] = text;
+    _state = sent(_state, envelope);
   }
 
   /// The device keeps what is filled in, and the exact text of a bot that has no answer yet.
@@ -1305,13 +1307,11 @@ class FoldClient {
   void _keep(ClientState before) {
     final act = _state.channelActs[null];
     if (!identical(act, before.channelActs[null])) {
-      _newChannel?.write(
-        act?.status is Sending ? _texts[act?.commandId] : null,
-      );
+      _newChannel?.keep(act?.status is Sending ? _texts[act?.commandId] : null);
     }
     if (!identical(_state.draft, before.draft) ||
         !identical(_state.making, before.making)) {
-      _newBot?.write(_keptNewBot(_state));
+      _newBot?.keep(_keptNewBot(_state));
     }
     final removed = _state.removed;
     if (!identical(removed, before.removed) &&

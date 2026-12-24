@@ -37,6 +37,12 @@ client.start();
   the last service that let it in, and opens that one. The first service lists this device until the
   owner removes it there. What the app keeps for `removed`, `newBot`, `newChannel` and `updatesSeen` is of one service
   too: keep each under its origin, or a bot asked of the first is asked of the second.
+- **Two copies of the app** on one device, as two tabs or two windows, share what is kept. `KeptText.read`
+  has to give what is kept now, and not a copy of the start: by it a copy leaves alone what the other
+  wrote. A draft is of the copy that typed last. What a copy asked for stays until it is answered. While
+  it waits, what another copy asks for or fills in is in the memory of that copy alone, and
+  `mayLoadAgain` counts it. Pass `watch` for `removed`, or the list of one copy takes the place of the
+  other's.
 - **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door
   finds out that this device is no longer in, says so in `slices.door`, and lets go of what `newBot`
   and `newChannel` kept. An address can lead to another computer than before, as the end of a tunnel

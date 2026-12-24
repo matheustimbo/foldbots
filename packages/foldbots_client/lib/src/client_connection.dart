@@ -130,15 +130,19 @@ extension _Connecting on FoldClient {
   /// other. None of it goes to the service that the link lets this device into. What the owner filled
   /// in stays, because it goes only when they press.
   void _dropAsked() {
-    if (_state.pending.isEmpty) return;
-    _state.pending.keys.forEach(_forget);
-    _set(
-      _state.copyWith(
-        pending: const {},
-        making: (null,),
-        channelActs: const {},
-      ),
-    );
+    if (_state.pending.isNotEmpty) {
+      _state.pending.keys.forEach(_forget);
+      _set(
+        _state.copyWith(
+          pending: const {},
+          making: (null,),
+          channelActs: const {},
+        ),
+      );
+    }
+    // Another copy of the app may have asked since this one started.
+    _newBot?.dropAsked(_withoutAskedBot);
+    _newChannel?.dropAsked((_) => null);
   }
 
   /// Uses the link, once the owner named this device.
@@ -238,8 +242,8 @@ extension _Connecting on FoldClient {
     ]) {
       held.clear();
     }
-    _newBot?.write(null);
-    _newChannel?.write(null);
+    _newBot?.drop();
+    _newChannel?.drop();
     if (_state.removed.isNotEmpty) _removed?.write(null);
     // `_set` would take a request that is gone for one that was answered.
     _state = shutOut(why, lostText: lostText, others: others);
