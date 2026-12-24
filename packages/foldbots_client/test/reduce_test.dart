@@ -178,15 +178,13 @@ void main() {
         'reconnect_mid_stream.json',
         'request_place.json',
         'silent_peer.json',
-        ...ofUpdates,
+        'update_at_the_computer.json',
+        'update_changes_while_away.json',
+        'update_fails_and_nothing_changed.json',
+        'update_goes_back.json',
+        'update_offer_gone.json',
+        'update_two_devices.json',
       ]);
-    });
-
-    test('are compared without the update only where there is one', () {
-      expect({
-        for (final MapEntry(key: name, value: sequence) in all.entries)
-          if ((sequence['expected']! as Json)['update'] != null) name,
-      }, ofUpdates);
     });
 
     for (final MapEntry(key: name, value: sequence) in all.entries) {
@@ -198,6 +196,9 @@ void main() {
         for (final step in stepsOf(sequence)) {
           final text = jsonEncode(step['envelope']);
           switch (step['step']) {
+            case 'holds':
+              final (held, says) = heldBy(step, state);
+              expect(held, says);
             case 'send':
               state = sent(state, CommandEnvelope.fromText(text));
             case 'disconnect':
@@ -214,7 +215,7 @@ void main() {
           }
           notes.take(state);
         }
-        final expected = expectedOf(name, sequence);
+        final expected = sequence['expected']! as Json;
         expect({
           ...recorded(state),
           'ignored': ignored,

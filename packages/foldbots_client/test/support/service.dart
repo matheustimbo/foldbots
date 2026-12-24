@@ -10,13 +10,14 @@ import 'package:foldbots_client/src/collections.dart';
 import 'package:foldbots_client/src/history.dart';
 
 import 'computer.dart';
+import 'updater.dart';
 
 part 'service_bots.dart';
 
 const owner = PersonId('person-owner');
 
 /// The client every connection belongs to.
-const thisClient = ClientId('client-this-device');
+const thisClient = ClientId('client-this-device'); // `here` in updater.dart
 
 /// Messages in a page: the contract's most.
 const pageSize = 16;
@@ -53,16 +54,22 @@ final class FakeService implements Transport {
     Seed seed, {
     int Function()? clock,
     void Function(void Function() run, int ms)? schedule,
-    this.version = 5,
+    int? version,
     Five five = const Five(),
-  }) : _clock = clock ?? (() => 0),
+    UpdateSeed? update,
+    this.clientId = thisClient,
+  }) : _time = clock ?? (() => 0),
        _schedule = schedule ?? ((_, _) {}),
        _bots = seed.bots,
        _channels = seed.channels,
        _messages = seed.messages,
        _requests = seed.requests,
        _away = seed.away,
-       _abilities = five.abilities,
+       version = version ?? (update == null ? 5 : 6),
+       _abilities = [
+         ...five.abilities,
+         if (update != null) AbilityKnown.updates,
+       ],
        _computer = FakeComputer(five.folders, five.moreFolders),
        _notices = {...five.notices},
        _removedBots = five.removedBots,
@@ -73,7 +80,7 @@ final class FakeService implements Transport {
         seed.devices ??
         [
           Device(
-            clientId: thisClient,
+            clientId: clientId,
             name: 'This one',
             addedAt: _at,
             lastSeenAt: _at,
@@ -82,9 +89,32 @@ final class FakeService implements Transport {
           ),
         ];
     seed.requests.forEach(_place);
+    if (update != null) {
+      updater = FakeUpdater(
+        update,
+        now: () => serviceStart.millisecondsSinceEpoch + _clock(),
+        isComputerAway: () => _isComputerAway,
+        tell: (update) => emit(UpdateChanged(update: update)),
+        stop: (stopped) {
+          _refusesConnections = stopped;
+          if (stopped) dropConnections();
+        },
+      );
+    }
   }
 
-  final int Function() _clock;
+  /// What the computer does about versions, and what the other devices ask of it. Null: the service
+  /// tells nothing of an update.
+  FakeUpdater? updater;
+
+  /// Who the device that connects is here: each service draws its own.
+  final ClientId clientId;
+
+  final int Function() _time;
+
+  /// How long the device slept, with its clock standing still.
+  int slept = 0;
+  int _clock() => _time() + slept;
   final void Function(void Function() run, int ms) _schedule;
 
   /// The contract version it speaks. As an older service, it says nothing that one does not know.
@@ -192,6 +222,12 @@ final class FakeService implements Transport {
     for (final (open, envelope) in waiting) {
       _handle(open, envelope);
     }
+  }
+
+  /// Those that wait were lost on the way: the service does none of them. The next ones do not wait.
+  void loseHeld() {
+    _held.clear();
+    _waiting = [];
   }
 
   /// It remembers no command for ever: after this, one that is sent again is a new one.
@@ -474,7 +510,7 @@ final class FakeService implements Transport {
         return Welcome(
           contractVersion: version,
           oldestContractVersion: _oldestVersion,
-          clientId: thisClient,
+          clientId: clientId,
         );
       case CommandPing() when version >= 3:
         return _accepted;

@@ -25,23 +25,12 @@ Map<String, Json> sequences() {
 
 Json _read(File file) => jsonDecode(file.readAsStringSync()) as Json;
 
-/// The sequences of an update. The client holds nothing of one yet, and sends none of its commands:
-/// that is the next piece of work. Until then these are compared in all but `update`, and are not
-/// replayed over a socket.
-const ofUpdates = {
-  'update_at_the_computer.json',
-  'update_changes_while_away.json',
-  'update_fails_and_nothing_changed.json',
-  'update_goes_back.json',
-  'update_offer_gone.json',
-  'update_two_devices.json',
-};
-
-/// What the sequence [name] records in the end, as far as this client holds it.
-Json expectedOf(String name, Json sequence) => {
-  ...sequence['expected']! as Json,
-  if (ofUpdates.contains(name)) 'update': null,
-};
+/// What a step that `holds` says of the state, and the same parts of [state].
+(Json, Json) heldBy(Json step, ClientState state) {
+  final says = step['state']! as Json;
+  final all = recorded(state);
+  return ({for (final key in says.keys) key: all[key]}, says);
+}
 
 /// [sequence]'s steps, in order.
 List<Json> stepsOf(Json sequence) =>
@@ -97,8 +86,7 @@ Json recorded(ClientState state) => {
         },
       )
       .toList(),
-  // See [ofUpdates].
-  'update': null,
+  'update': _updateOf(state),
   'notices': {
     for (final HeldNotice(:bot, :notice, :behind) in folderNotices(state))
       bot.botId.value: {
@@ -109,6 +97,56 @@ Json recorded(ClientState state) => {
       },
   },
 };
+
+Json? _updateOf(ClientState state) {
+  final now = state.update.now;
+  if (now == null) return null;
+  Json? deviceOf(UpdateDevice? by) => by == null
+      ? null
+      : {
+          'name': by.deviceName,
+          'own': whoOf(by, state.clientId) == Someone.here,
+        };
+  Json? runOf(UpdateRun? run) => run == null
+      ? null
+      : {'runId': run.runId.value, 'by': deviceOf(run.by), 'at': run.at.value};
+  final Update(:look, :offer, :last, :left) = now;
+  final notice = shownUpdateNotice(state.update, state.clientId);
+  return {
+    'version': now.running.versionId.value,
+    'newPage': runsAnotherVersion(state.update),
+    'phase': now.phase.toJson(),
+    'since': now.since.value,
+    'run': runOf(now.run),
+    'look': look == null
+        ? null
+        : look.failed
+        ? 'failed'
+        : 'answered',
+    'offer': offer == null
+        ? null
+        : {
+            'offerId': offer.offerId.value,
+            'needsComputer': offer.needsComputer?.toJson(),
+          },
+    'last': last == null
+        ? null
+        : {
+            'run': runOf(last.run),
+            'ended': [last.result.toJson(), ?last.problem?.toJson()].join(' '),
+          },
+    'left': left == null
+        ? null
+        : {'run': runOf(left.run), 'by': deviceOf(left.by)},
+    'notice': notice == null
+        ? null
+        : {
+            'noticeId': notice.noticeId.value,
+            'device': notice.deviceName,
+            'waiting': notice.waiting,
+          },
+  };
+}
 
 List<Json>? _pageOf(ClientState state, ChannelId id) => state
     .histories[id]

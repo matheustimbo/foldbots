@@ -74,7 +74,7 @@ extension _Connecting on FoldClient {
   /// Null once the connection is not the current one.
   Future<_Next?> _knock(EntryOptions entry, bool Function() isCurrent) async {
     final credential = entry.credential;
-    final session = judgeSession(
+    Future<Verdict> ask() async => judgeSession(
       await _ask(
         entry.door,
         DoorPath.session,
@@ -82,6 +82,13 @@ extension _Connecting on FoldClient {
         token: credential.token,
       ),
     );
+    var session = await ask();
+    if (!isCurrent()) return null;
+    // Another instance of the app may have paired again since this one read the token.
+    if (session is VerdictRefused && await credential.readAgain()) {
+      if (!isCurrent()) return null;
+      session = await ask();
+    }
     if (!isCurrent()) return null;
     // The credential would be good for this run alone, and the link spent.
     if (session is VerdictRefused && !credential.isKept) {
@@ -111,6 +118,7 @@ extension _Connecting on FoldClient {
         }
         return _Goes.open;
       case VerdictRefused(:final why):
+        _dropAsked();
         // Let in, and not in: another tab's older credential came last, and this one asks again, by
         // the same link. Or the device keeps none, or was removed at once.
         final isUnpaired = why == EntryRefusalKnown.notPaired;
@@ -122,6 +130,26 @@ extension _Connecting on FoldClient {
         }
         return _pair(entry, held, isCurrent);
     }
+  }
+
+  /// This device is not in, so what an earlier run of the app asked for is of another time, or of
+  /// another service at the same address: the end of a tunnel can lead to one computer after the
+  /// other. None of it goes to the service that the link lets this device into. What the owner filled
+  /// in stays, because it goes only when they press.
+  void _dropAsked() {
+    if (_state.pending.isNotEmpty) {
+      _state.pending.keys.forEach(_forget);
+      _set(
+        _state.copyWith(
+          pending: const {},
+          making: (null,),
+          channelActs: const {},
+        ),
+      );
+    }
+    // Another copy of the app may have asked since this one started.
+    _newBot?.dropAsked(_withoutAskedBot);
+    _newChannel?.dropAsked((_) => null);
   }
 
   /// Uses the link, once the owner named this device.
@@ -205,23 +233,25 @@ extension _Connecting on FoldClient {
 
   /// This device is not authorised, or no longer: drops all this client holds of the space, and stops.
   void _shutOut(Barred why, {bool? others}) {
-    final lostText = hasUnsentText(_state) || _unsent.any((check) => check());
+    final lostText = _holdsUnsent;
     stop();
     if (!canPass(why)) _link = null;
     for (final held in <Map<Object?, Object?>>[
       _texts,
+      _askedAs,
       _busyTries,
       _shownChannels,
       _shownRequests,
       _shownFolders,
       _shownNotices,
+      _shownUpdate,
       _marked,
       _toMark,
     ]) {
       held.clear();
     }
-    _newBot?.write(null);
-    _newChannel?.write(null);
+    _newBot?.drop();
+    _newChannel?.drop();
     if (_state.removed.isNotEmpty) _removed?.write(null);
     // `_set` would take a request that is gone for one that was answered.
     _state = shutOut(why, lostText: lostText, others: others);
@@ -320,7 +350,9 @@ extension _Connecting on FoldClient {
       case EventEnvelope():
         final before = _state.owed;
         _set(received(_state, frame, _now()), soon: true);
-        if (!identical(_state.owed, before)) _pump();
+        if (!identical(_state.owed, before) || frame.event is UpdateChanged) {
+          _pump();
+        }
       case ReplyEnvelope():
         _replied(frame);
     }
@@ -345,7 +377,17 @@ extension _Connecting on FoldClient {
       _busy(commandId, command);
       return;
     }
-    _set(received(_state, frame, _now()));
+    var asked = _state;
+    if (command is CommandReadState && reply is StateRead) {
+      // Here and not at the `Welcome`: until now the owner saw the space of before, and asked there. Only
+      // the hello, this read and a ping go before it.
+      asked = _withoutOthers(_state.clientId);
+      _seenAs = _state.clientId;
+    }
+    final next = received(asked, frame, _now());
+    // What is not to go on this connection leaves as the state turns live: a listener that hears of it
+    // may ask for more, and all that waits goes with that.
+    _set(reply is StateRead ? _withoutLate(_withoutUnreadable(next)) : next);
     _forget(commandId);
     if (command is Hello) {
       if (_state.status == ConnectionStatus.outdated) {
@@ -365,31 +407,72 @@ extension _Connecting on FoldClient {
         return;
       }
       _connectionTimer ??= _timer(() => _stable = true, stableMs);
-      if ((_state.serviceVersion ?? 0) < abilitiesSince) _dropUnreadable();
     }
     _pump();
+  }
+
+  /// The state without what was asked of another service, which the address of this one led to before.
+  /// A device keeps its `clientId` at a service, also when it is paired again, and each draws its own.
+  /// It ends as what was never sent does: the draft stays, and so does the text of a message.
+  ClientState _withoutOthers(ClientId? now) {
+    final seen = _seenAs;
+    if (seen != null && seen != now) {
+      _marked.clear();
+      _toMark.clear();
+    }
+    var state = _state;
+    for (final MapEntry(key: commandId, value: command)
+        in _state.pending.entries.toList()) {
+      final asked = _askedAs[commandId] ?? seen;
+      final isOfNow = command is CommandReadState || command is CommandPing;
+      if (isOfNow || asked == null || asked == now) continue;
+      state = refused(state, commandId, const Failed(Unheard.noAnswer));
+      _forget(commandId);
+    }
+    return state;
   }
 
   /// The service would close the connection over a command it cannot read. One of version 5 that
   /// offers less is asked again: it can have made the bot or the channel before, and then gives the
   /// answer it kept.
-  void _dropUnreadable() {
+  ClientState _withoutUnreadable(ClientState read) {
+    if ((read.serviceVersion ?? 0) >= abilitiesSince) return read;
+    var state = read;
     for (final MapEntry(key: asked, value: command)
-        in _state.pending.entries.toList()) {
+        in read.pending.entries.toList()) {
       if (command is! MakeBot &&
           command is! MakeChannel &&
           command is! EditChannel) {
         continue;
       }
-      _set(
-        refused(
-          _state,
-          asked,
-          const Failed(Rejected(CommandRejectionKnown.notOffered)),
-        ),
+      state = refused(
+        state,
+        asked,
+        const Failed(Rejected(CommandRejectionKnown.notOffered)),
       );
       _forget(asked);
     }
+    return state;
+  }
+
+  /// What was asked of an update on an older connection, and is not to go on this one.
+  ClientState _withoutLate(ClientState read) {
+    var state = read;
+    // It would close the connection over a command it cannot read.
+    final isOld = (read.serviceVersion ?? 0) < updatesSince;
+    final isLate = serviceNow() - _startedAt > startLastsMs;
+    for (final MapEntry(key: commandId, value: command)
+        in read.pending.entries.toList()) {
+      final goes = switch (command) {
+        StartUpdate() => !isOld && !isLate,
+        LeaveUpdate() || DismissUpdateNotice() => !isOld,
+        _ => true,
+      };
+      if (goes) continue;
+      state = refused(state, commandId, const Failed(Unheard.noAnswer));
+      _forget(commandId);
+    }
+    return state;
   }
 
   /// Between half and all of [ms], so clients that lost the service together do not return together.
@@ -460,6 +543,9 @@ extension _Connecting on FoldClient {
       timers.clear();
     }
     final before = _state.pending;
+    if (_shownUpdate.isNotEmpty && _reading((c) => c is CommandLookForUpdate)) {
+      _looks = true;
+    }
     _set(disconnected(_state, closed: reason, clock: _now()));
     for (final commandId in before.keys) {
       if (!_state.pending.containsKey(commandId)) _forget(commandId);
@@ -484,6 +570,7 @@ extension DrivenClient on FoldClient {
     _connection = connection;
     _running = true;
     _welcomed = true;
+    _seenAs = state.clientId;
     _set(state);
     _pump();
   }

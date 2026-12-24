@@ -110,9 +110,6 @@ void main() {
         '$name: the client sends each command of it, and ends in its '
         'recorded state',
         () => _replays(name, sequence),
-        skip: ofUpdates.contains(name)
-            ? 'waits for the next piece of work: the client sends no command of an update yet'
-            : null,
       );
     }
   });
@@ -387,13 +384,25 @@ void main() {
 }
 
 /// Commands of the sequences this client cannot make: it checks them itself before sending. It
-/// removes no device that already left, and no bot that did.
+/// removes no device that already left, and no bot that did. It asks for nothing of an update that the
+/// state already says no to: a look within a minute, an offer that is gone, a notice of its own.
 const _neverMade = {
   'answer-1 approve_with_token',
   'answer-3 approve_with_token',
   'unknown-1 lost_piece',
   'remove-2 device_chain',
   'remove-1 bot_removed_while_read',
+  'look-2 update_changes_while_away',
+  'look-1 update_at_the_computer',
+  'start-1 update_at_the_computer',
+  'leave-2 update_fails_and_nothing_changed',
+  'leave-3 update_fails_and_nothing_changed',
+  'leave-4 update_fails_and_nothing_changed',
+  'start-1 update_goes_back',
+  'leave-1 update_offer_gone',
+  'look-1 update_two_devices',
+  'dismiss-2 update_two_devices',
+  'dismiss-3 update_two_devices',
 };
 
 Future<void> _replays(String file, Json sequence) async {
@@ -438,7 +447,8 @@ Future<void> _replays(String file, Json sequence) async {
   for (final step in steps) {
     switch (step['step']) {
       case 'holds':
-        continue; // for the contract's own replay
+        final (held, says) = heldBy(step, client.state);
+        expect(held, says);
       case 'silence':
         final before = client.state.status;
         await clock.advance(step['ms']! as int);
@@ -573,6 +583,14 @@ void _act(FoldClient client, Command command) {
       client.readOlderRemoved();
     case final EditBot edited:
       _editBot(client, edited);
+    case CommandLookForUpdate():
+      client.lookForUpdate();
+    case StartUpdate(:final offerId):
+      client.startUpdate(offerId);
+    case LeaveUpdate(:final runId):
+      client.leaveUpdate(runId);
+    case DismissUpdateNotice(:final noticeId):
+      client.dismissUpdateNotice(noticeId);
     default:
   }
 }
