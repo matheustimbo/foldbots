@@ -8,8 +8,20 @@ import 'words.dart';
 
 String activityText(BotActivity activity) => activity is BotActivityKnown ? t.activity(activity) : t.unknownActivity;
 
+/// What a bot does now, at the top of its own page.
+String situationText(Bot bot) => isWithoutFolder(bot) ? t.noFolder.situation : activityText(bot.activity);
+
 String refusalText(CommandRejection refusal) =>
     refusal is CommandRejectionKnown ? t.refusal(refusal) : t.unknownRefusal;
+
+/// Why something the owner asked for did not happen.
+String whyNot(Reason reason) => switch (reason) {
+  Rejected(:final rejection) => refusalText(rejection),
+  Unheard.undecodable => t.refusalUndecodable,
+  Unheard.unknownReply => t.refusalUnknownReply,
+  // Of an answer that was lost a page may know more to say.
+  Unheard.noAnswer || Unheard.neverKnown => t.devices.noAnswer,
+};
 
 /// Why the service keeps closing the connection, when the owner can do something about it.
 String? closedText(CloseReason? reason) =>
