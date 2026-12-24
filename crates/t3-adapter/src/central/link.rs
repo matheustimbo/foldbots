@@ -242,7 +242,7 @@ impl Place {
         thread.runtime_mode == self.mode.as_str()
     }
 
-    /// Whether the owner's file says that the bot asks before it acts.
+    /// Whether the owner has the bot ask before it acts.
     pub fn asks_first(&self) -> bool {
         matches!(self.mode, RuntimeMode::ApprovalRequired)
     }
@@ -689,7 +689,7 @@ impl Link {
             .await
     }
 
-    /// Puts the thread in the mode the owner's file gives the bot.
+    /// Puts the thread in the mode the owner gave the bot.
     pub async fn put_mode(
         &self,
         client: &T3Client,

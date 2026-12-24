@@ -24,8 +24,8 @@ pub struct Held {
     /// The links this client made, and how each ended.
     pub links: BTreeMap<String, String>,
     pub commands: BTreeMap<String, String>,
-    /// Whether a service told of the bots that were removed. This one has none.
-    removed: Option<()>,
+    /// The bots that were removed, when a service told of them.
+    removed: Option<Vec<RemovedBot>>,
     /// The notice shown of each bot.
     pub notices: BTreeMap<String, FolderNotice>,
     /// Every notice of a bot, as it was last read.
@@ -153,8 +153,7 @@ impl Held {
                 self.requests = s.requests.iter().map(|r| (r.clone(), None)).collect();
                 let shown = |b: &Bot| Some((b.bot_id.0.clone(), b.folder_notice.clone()?));
                 self.notices = s.bots.iter().filter_map(shown).collect();
-                let removed = s.removed_bots.as_ref();
-                self.removed = removed.map(|bots| assert!(bots.is_empty(), "{bots:?}"));
+                self.removed = s.removed_bots.as_ref().map(|bots| bots.to_vec());
                 self.computer = s.computer.clone();
                 self.updates(s.update.as_deref());
                 self.space_full = s.space_full;
@@ -210,7 +209,7 @@ impl Held {
             Reply::CommandRejected(r) => {
                 format!("rejected {}", wire(&r.reason).as_str().expect("a word"))
             }
-            Reply::Unknown(_) => "answered".into(),
+            Reply::SpaceMade(_) | Reply::Unknown(_) => "answered".into(),
             other => panic!("not a reply this service gives: {other:?}"),
         };
         self.commands.insert(id.to_owned(), outcome);
@@ -452,6 +451,8 @@ impl Held {
             Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
             Event::UpdateChanged(e) => self.updates(Some(&e.update)),
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
+            // The recorded states hold no list of spaces.
+            Event::SpacesChanged(_) => {}
             Event::DevicesChanged(e) => self.devices = Some(e.devices.to_vec()),
             Event::DeviceLinkEnded(e) => {
                 if let Some(how) = self.links.get_mut(&e.link_id.0) {
@@ -528,7 +529,11 @@ impl Held {
                 .map(|(since, dismissed)| json!({ "since": since, "dismissed": dismissed })),
             "devices": self.devices,
             "links": self.links,
-            "removedBots": self.removed.map(|()| json!([])),
+            // No sequence this service plays removes one.
+            "removedBots": self.removed.as_ref().map(|bots| {
+                assert!(bots.is_empty(), "{bots:?}");
+                json!([])
+            }),
             "notices": notices,
             "made": self.made,
             "update": self.recorded_update(),

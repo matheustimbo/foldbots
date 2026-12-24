@@ -3,11 +3,13 @@
 
 use crate::commands::{refused, rejected, settle};
 use crate::computer::{BotAt, Made, Make, NotMade, Standing, State};
+use crate::engine::AppBot;
 use crate::errands::Errand;
 use crate::names;
 use crate::notices;
 use crate::roll::Authorised;
 use crate::space::{Tx, fits, is_one_line, json, named, new_id, parse, random, signed, word};
+use crate::spaces;
 use client_contract::bounds::{BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
 use rusqlite::{OptionalExtension, Row, params};
@@ -161,7 +163,7 @@ pub(crate) fn wrong_with(tx: &Tx<'_>, make: &MakeBot) -> Sql<Option<Reply>> {
         CommandRejection::NotOffered
     } else if blank {
         CommandRejection::Invalid
-    } else if make.space_id != tx.facts.space {
+    } else if !spaces::exists(tx, &make.space_id)? {
         CommandRejection::NotFound
     } else if let Some(by) = has_name(tx, &make.name, None)? {
         return Ok(Some(name_taken(by)));
@@ -352,10 +354,13 @@ fn why(tx: &Tx<'_>, not: NotMade) -> Sql<Reply> {
     })
 }
 
-/// Adds the bot the computer made, with its conversation. Refuses it when the owner's file took its name or
-/// its place meanwhile.
+/// Adds the bot the computer made, with its conversation. Refuses it when its space was removed, or the
+/// owner's file took its name or its place meanwhile.
 fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, Reply>> {
     let Wish { at, make, .. } = wish;
+    if !spaces::exists(tx, &make.space_id)? {
+        return Ok(Err(rejected(CommandRejection::NotFound)));
+    }
     if let Some(by) = has_name(tx, &make.name, Some(&at.bot))? {
         return Ok(Err(name_taken(by)));
     }
@@ -379,13 +384,13 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
         role: &role,
         job: Some(&make.job),
         look: &make.look,
+        space: &make.space_id,
     })?;
     tx.sql.execute(
-        "INSERT INTO app_bots (bot_id, space_id, generation, folder, acts, publishes, strength)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO app_bots (bot_id, generation, folder, acts, publishes, strength)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             at.bot.0,
-            make.space_id.0,
             signed(at.generation),
             folder.0,
             word(&make.acts)?,
@@ -398,7 +403,8 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
     }
     let shown = tx.channel(&channel)?;
     tx.emit(Event::ChannelChanged(ChannelChanged { channel: shown }))?;
-    tx.joined.push((at.bot.clone(), vec![channel.clone()]));
+    let joined = app_bot(tx, &at.bot)?;
+    tx.joined.extend(joined);
     // The fourth step, once this is on the disk.
     tx.errands.push(Errand::Keep(at.clone()));
     Ok(Ok(Reply::BotMade(BotMade {
@@ -408,34 +414,36 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
     })))
 }
 
-/// What a new bot of the space is, wherever it came from.
+/// What a new bot is, wherever it came from.
 pub(crate) struct NewBot<'a> {
     pub id: &'a BotId,
     pub name: &'a str,
     pub role: &'a str,
     pub job: Option<&'a str>,
     pub look: &'a Look,
+    pub space: &'a SpaceId,
 }
 
 impl Tx<'_> {
-    /// Adds a bot, `idle`, with a conversation of its own. No event says so.
+    /// Adds a bot, `idle`, with a conversation of its own in the same space. No event says so.
     pub fn add_bot(&self, bot: &NewBot<'_>) -> Sql<ChannelId> {
         self.sql.execute(
-            "INSERT INTO bots (bot_id, name, role, job, look, pinned, activity)
-             VALUES (?1, ?2, ?3, ?4, ?5, FALSE, ?6)",
+            "INSERT INTO bots (bot_id, name, role, job, look, pinned, activity, space_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, FALSE, ?6, ?7)",
             params![
                 bot.id.0,
                 bot.name,
                 bot.role,
                 bot.job,
                 json(bot.look)?,
-                json(&BotActivity::Idle)?
+                json(&BotActivity::Idle)?,
+                bot.space.0
             ],
         )?;
         let channel = ChannelId(new_id("ch"));
         self.sql.execute(
-            "INSERT INTO channels (channel_id) VALUES (?1)",
-            [&channel.0],
+            "INSERT INTO channels (channel_id, space_id) VALUES (?1, ?2)",
+            [&channel.0, &bot.space.0],
         )?;
         self.sql.execute(
             "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES (?1, 0, ?2)",
@@ -453,10 +461,33 @@ pub(crate) fn forget(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
 
 /// Whether the bot was made from the app.
 pub(crate) fn is_app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
-    Ok(app_bot(tx, bot)?.is_some())
+    Ok(kept(tx, bot)?.is_some())
 }
 
-fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
+/// The bot, as the engine is to run it, when it was made from the app.
+pub(crate) fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<AppBot>> {
+    let app = "SELECT name, folder, generation, strength, acts
+                 FROM app_bots JOIN bots USING (bot_id) WHERE bot_id = ?1";
+    let read = |r: &Row<'_>| {
+        Ok(AppBot {
+            bot: bot.clone(),
+            name: r.get("name")?,
+            channels: vec![],
+            folder: FolderPath(r.get("folder")?),
+            generation: r.get::<_, i64>("generation")?.unsigned_abs(),
+            strength: named(&r.get::<_, String>("strength")?)?,
+            acts: named(&r.get::<_, String>("acts")?)?,
+            paused: false,
+        })
+    };
+    let Some(app) = tx.sql.query_row(app, [&bot.0], read).optional()? else {
+        return Ok(None);
+    };
+    let channels = tx.channels_of(bot)?;
+    Ok(Some(AppBot { channels, ..app }))
+}
+
+fn kept(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
     tx.sql
         .query_row(
             "SELECT bot_id, generation FROM app_bots WHERE bot_id = ?1",
@@ -516,7 +547,7 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
         }
     }
     for Standing { at, state } in standing {
-        if let Some(own) = app_bot(tx, &at.bot)? {
+        if let Some(own) = kept(tx, &at.bot)? {
             tx.errands.extend(match state {
                 State::Kept => None,
                 State::Held | State::Changing => Some(Errand::Keep(own)),
@@ -586,10 +617,11 @@ mod tests {
             role: "Convites",
             job: None,
             look: &look,
+            space: &spaces::first(tx).expect("a space"),
         };
         let row = match what {
             "bot" => {
-                "INSERT INTO app_bots VALUES (?1, 'sp', 1, 'a', 'directly', 'asksToSend', 'fastest')"
+                "INSERT INTO app_bots VALUES (?1, 1, 'a', 'directly', 'asksToSend', 'fastest')"
             }
             "wish" | "off" => {
                 "INSERT INTO wishes (bot_id, generation, client_id, device_name, command_id, command)

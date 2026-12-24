@@ -34,9 +34,7 @@
 use client_contract::{
     Ability, BotId, FolderChoice, FolderPath, FolderProblem, FoldersRead, Publishes, ReadFolders,
 };
-use std::fmt;
 use std::future::{Future, ready};
-use std::path::PathBuf;
 use std::pin::Pin;
 use tokio::sync::watch;
 
@@ -91,8 +89,10 @@ pub struct Make {
     pub publishes: Publishes,
 }
 
-/// A bot the computer made, or had made already.
-#[derive(Clone, PartialEq)]
+/// A bot the computer made, or had made already. Where its folder and its program are is for the engine
+/// alone, which finds them by itself ([`engine::AppBot`](crate::engine::AppBot)): this service never has a
+/// real path of either.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Made {
     /// The folder it got, from the owner's home on. It is all a client is told.
     ///
@@ -100,17 +100,6 @@ pub struct Made {
     /// the contract does, and cannot tell `home/ana/Projetos` from a folder of the home: a real path that
     /// lost its first `/` goes to every client. So it is with the names in [`FoldersRead`].
     pub folder: FolderPath,
-    /// Where that folder is. It never goes in a frame.
-    pub project: PathBuf,
-    /// What runs the bot. Nor does this.
-    pub program: PathBuf,
-}
-
-/// Shows none of the paths, which are the owner's.
-impl fmt::Debug for Made {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Made(paths not shown)")
-    }
 }
 
 /// Why the computer did not make a bot.
