@@ -134,9 +134,9 @@ mode() { stat -c %a "$1"; }
 pid() { cat "$test/pids/$1"; }
 runs() { kill -0 "$1" 2>/dev/null; }
 
-# Waits two minutes at most, or $patience seconds, until the rest is true. It is so long for a computer
+# Waits five minutes at most, or $patience seconds, until the rest is true. It is so long for a computer
 # that is very busy.
-patience=120
+patience=300
 until_true() {
   local until=$((SECONDS + patience))
   until "$@"; do
@@ -636,6 +636,86 @@ status_shows_no_secret_and_nothing_that_drives_the_terminal() {
   ! LC_ALL=C grep -qP '[\x00-\x08\x0b-\x1f\x7f]|\xc2[\x80-\x9f]' <<<"$said" || die "a control came through"
 }
 
+# A program that ends as one does on a busy computer, and slowly enough to see it: when it is told to, its
+# environment goes at once, and another thread has its port for three seconds more.
+slow_to_end() {
+  cc -pthread -x c -o "$1" - <<'END'
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static volatile int told;
+static void *rest(void *none) {
+  while (!told) usleep(10000);
+  sleep(3);
+  _exit(0);
+}
+int main(int count, char **given) {
+  sigset_t term;
+  pthread_t other;
+  int door = socket(AF_INET, SOCK_STREAM, 0), one = 1, heard;
+  struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(atoi(given[1])), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  if (bind(door, (struct sockaddr *)&at, sizeof at) || listen(door, 16)) return 1;
+  sigemptyset(&term);
+  sigaddset(&term, SIGTERM);
+  sigprocmask(SIG_BLOCK, &term, 0);
+  pthread_create(&other, 0, rest, 0);
+  sigwait(&term, &heard);
+  told = 1;
+  syscall(SYS_exit, 0);
+}
+END
+}
+has_a_door() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+stop_and_start_wait_for_what_still_has_a_port() {
+  run setup
+  is 0
+  slow_to_end "$at/slow"
+  local how slow
+  for how in "a piece, stop" "no piece, stop" "a piece, restart-server" "a piece that ends by itself, start"; do
+    run start
+    is 0
+    kill "$(cat "$test/pids/server")"
+    no_door() { ! has_a_door "$page"; }
+    until_true no_door
+    (exec setsid env -i "FOLDBOTS_FIRST_BOT=$test" "$at/slow" "$page") &
+    slow=$!
+    until_true has_a_door "$page"
+    if [ "$how" = "no piece, stop" ]; then rm "$test/pids/server"; else echo "$slow" >"$test/pids/server"; fi
+    case "$how" in
+      *stop)
+        run stop
+        is 0
+        ! has_a_door "$page" || die "$how: it says that nothing is left, and the page's port is taken"
+        ;;
+      *restart-server)
+        run restart-server
+        is 0
+        run stop
+        is 0
+        ;;
+      *start)
+        local others
+        others="$(cat "$test/pids/engine" "$test/pids/node")"
+        # shellcheck disable=SC2086 # PIDs, one per word.
+        kill $others "$slow"
+        no_piece() { [ -z "$(pieces)" ]; }
+        until_true no_piece
+        has_a_door "$page" || die "the case is another one"
+        run start
+        is 0
+        run stop
+        is 0
+        ;;
+    esac
+    wait "$slow" 2>/dev/null || true
+  done
+}
+
 stop_ends_no_process_of_someone_else() {
   run setup
   is 0
@@ -744,6 +824,12 @@ stop_unmounts_in_a_folder_with_a_space_in_its_name() {
   # The kernel writes a space as \040.
   local kernels="$at/a\\040test/run/mounted"
   grep -qF -- " $kernels " /proc/self/mountinfo || die "the case made no mount"
+  # Another program has a view of the disk of its own, with a copy of the mount in it, for a moment.
+  unshare -Urm sleep 3 &
+  local other=$!
+  apart() { [ "$(readlink "/proc/$other/ns/mnt")" != "$(readlink /proc/self/ns/mnt)" ]; }
+  until_true apart
+  grep -qF -- " $kernels " "/proc/$other/mountinfo" || die "the case is another one"
   run stop
   if grep -qF -- " $kernels " /proc/self/mountinfo; then
     fusermount3 -uz -- "$test/run/mounted"
@@ -837,7 +923,7 @@ start_cut_short_leaves_nothing() {
       ;;
     esac
   done
-  patience=120
+  patience=300
   # An error that nothing in it looks for: here the log of the node cannot be put aside.
   rm -f "$test/logs/node.log.before"
   mkdir -p "$test/logs/node.log.before/in-the-way"
@@ -1989,7 +2075,7 @@ stop_ends_the_fetch_of_a_killed_update() {
     over() { ! runs "$one"; }
     patience=40
     until_true over
-    patience=120
+    patience=300
     code=0
     wait "$one" || code=$?
     said="$(cat "$at/stopped")"
@@ -2118,6 +2204,32 @@ start_finds_the_version_when_current_is_lost() {
     run stop
     is 0
   done
+}
+
+# The file that says that a version is whole is lost, and with it which one was in use. What was said is there.
+update_and_setup_keep_what_was_said_in_a_version_that_does_not_look_whole() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run stop
+  is 0
+  rm "$test/v/2/version"
+  publish 3
+  run update --yes
+  is 0
+  grep -qx "a later message" "$test/v/2/central/said" || die "update deleted what was said"
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  run stop
+  is 0
+  rm "$test"/v/*/version "$test/current"
+  echo "the last message" >>"$test/v/3/central/said"
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  grep -qx "the last message" "$test/v/3/central/said" || die "setup deleted what was said"
+  grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what was said"
 }
 
 # Nobody knows which version runs, and it cannot be written down again.

@@ -5,78 +5,18 @@
 
 mod support;
 
-use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::process::ExitCode;
 
 use broker::{EngineError, EngineVersion};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::Signal;
 use serde_json::json;
+use support::process::*;
 use support::*;
-
-/// Names the configuration to the child that is the service. Only this test sets it.
-const CONFIG: &str = "FOLDBOTS_REPORT_CONFIG";
 
 /// The program of a registration no start of this lab made.
 const ELSEWHERE: &str = "/srv/old-run/gone/provider";
-
-/// The service's process, killed if the test ends first.
-struct Service(Child);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-impl Service {
-    /// This binary again, as the service of `lab`'s configuration in the test `name`, and the lines
-    /// it says.
-    fn of(lab: &Lab, name: &str) -> (Service, Receiver<String>) {
-        let mut child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env_clear()
-            .env(CONFIG, lab.root.join("node.json"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        let (say, lines) = channel();
-        std::thread::spawn(move || {
-            for line in stderr.lines().map_while(Result::ok) {
-                let _ = say.send(line);
-            }
-        });
-        (Service(child), lines)
-    }
-
-    fn signal(&self, signal: Signal) {
-        kill_process(Pid::from_child(&self.0), signal).unwrap();
-    }
-}
-
-/// The lines up to and with the first that holds `text`.
-fn until(lines: &Receiver<String>, text: &str) -> Vec<String> {
-    let mut seen = Vec::new();
-    loop {
-        match lines.recv_timeout(Duration::from_secs(20)) {
-            Ok(line) => {
-                let found = line.contains(text);
-                seen.push(line);
-                if found {
-                    return seen;
-                }
-            }
-            Err(e) => panic!("no line with {text:?} ({e}): {seen:#?}"),
-        }
-    }
-}
 
 #[test]
 fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
