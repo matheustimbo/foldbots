@@ -88,12 +88,34 @@ List<String> kindsIn(Iterable<String> texts) => [
 /// All of a wait, and never past it.
 double mostly() => 1 - pow(2, -52).toDouble();
 
+/// What an app that starts again finds as it left it.
+final class Memory {
+  String? kept;
+  KeptText get text => KeptText(read: () => kept, write: (text) => kept = text);
+}
+
 final class Setup {
-  Setup._(this.service, this.clock, this.wire, this.client);
+  Setup._(this.service, this.clock, this.wire, this._make);
   final FakeService service;
   final Clock clock;
   final Wire wire;
-  final FoldClient client;
+  final FoldClient Function() _make;
+
+  /// The one that runs now.
+  late FoldClient client = _make();
+
+  /// The app starts again: another client, on what the first one kept.
+  Future<void> load() async {
+    client.stop();
+    client = _make();
+    await _start();
+  }
+
+  Future<void> _start() async {
+    addTearDown(client.stop);
+    client.start();
+    await clock.settle();
+  }
 
   ClientState get state => client.state;
   List<List<String>> get kinds => wire.sent.map(kindsIn).toList();
@@ -101,6 +123,12 @@ final class Setup {
       shownHistory(state, id)?.messages;
   List<String>? texts([ChannelId id = bentoTalk]) =>
       messages(id)?.map((m) => m.text).toList();
+
+  /// Under how many ids the commands of a kind came.
+  int idsOf<C extends Command>() => {
+    for (final CommandEnvelope(:command, :commandId) in service.commands)
+      if (command is C) commandId,
+  }.length;
 }
 
 /// [takes]: how long a frame takes to arrive.
@@ -108,8 +136,11 @@ Future<Setup> setUpClient({
   Seed? seed,
   double Function() random = mostly,
   int version = 5,
+  Five five = const Five(),
   int Function(String? reply)? takes,
   KeptText? removed,
+  Memory? newBot,
+  Memory? newChannel,
 }) async {
   final clock = Clock();
   final service = FakeService(
@@ -117,17 +148,23 @@ Future<Setup> setUpClient({
     clock: clock.now,
     schedule: clock.setTimer,
     version: version,
+    five: five,
   );
   final wire = Wire(takes == null ? service : Slow(service, clock, takes));
-  final client = FoldClient(
+  final setup = Setup._(
+    service,
+    clock,
     wire,
-    setTimer: clock.setTimer,
-    now: clock.now,
-    random: random,
-    removed: removed,
+    () => FoldClient(
+      wire,
+      setTimer: clock.setTimer,
+      now: clock.now,
+      random: random,
+      removed: removed,
+      newBot: newBot?.text,
+      newChannel: newChannel?.text,
+    ),
   );
-  addTearDown(client.stop);
-  client.start();
-  await clock.settle();
-  return Setup._(service, clock, wire, client);
+  await setup._start();
+  return setup;
 }

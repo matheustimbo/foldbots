@@ -98,6 +98,11 @@ void main() {
     await tester.tap(find.text('Coral'));
     await tester.pumpAndSettle();
     expect(history.length, 1);
+    // From the conversation, Escape goes to its row first.
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(EmptySide), findsNothing);
+    expect(FocusManager.instance.primaryFocus?.debugLabel, 'a row of the list');
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.byType(EmptySide), findsOneWidget);

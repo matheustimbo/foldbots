@@ -19,13 +19,7 @@ export 'src/channels.dart'
 export 'src/client.dart' hide DrivenClient;
 export 'src/credential.dart';
 export 'src/devices.dart'
-    hide
-        afterLinkAsked,
-        LinkAnswer,
-        keptNotes,
-        letInBy,
-        readRemoved,
-        writeRemoved;
+    hide afterLinkAsked, LinkAnswer, keptNotes, readRemoved, writeRemoved;
 export 'src/edit_bot.dart'
     hide
         AsAsked,
