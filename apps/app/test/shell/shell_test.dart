@@ -5,7 +5,6 @@ import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/empty_side.dart';
 import 'package:app/shell/places.dart';
-import 'package:app/ui/page_frame.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -59,12 +58,12 @@ void main() {
 
   testWidgets('a window that grows keeps the page that was open', (tester) async {
     await showApp(tester, client: client(), at: const TalkRoute(ChannelId('talk-Pipa')).hash);
-    final page = tester.state(find.byType(PageFrame));
+    final page = tester.element(find.byType(TalkScreen));
     expect(find.byType(HomeScreen), findsNothing, reason: 'the page hides the list');
     for (final size in [halves, side, three, phone]) {
       resize(tester, size);
       await tester.pumpAndSettle();
-      expect(tester.state(find.byType(PageFrame)), same(page), reason: '$size');
+      expect(tester.element(find.byType(TalkScreen)), same(page), reason: '$size');
     }
   });
 
