@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client/foldbots_client.dart';
 
+import '../routes/allowed.dart';
 import '../routes/route.dart';
 import '../routes/router.dart';
 import '../screens/home/home_screen.dart';
@@ -12,10 +12,11 @@ import '../screens/settings/settings_screen.dart';
 import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
-import '../ui/reactions.dart';
 import '../words/words.dart';
 import 'empty_side.dart';
 import 'layout.dart';
+import 'notices.dart';
+import 'over_pages.dart';
 import 'places.dart';
 
 enum _Part { list, page, panel }
@@ -95,64 +96,66 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final route = _router.value;
+  Widget build(BuildContext context) => OverPages(
+    child: Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: _key,
+      child: Select((state) => allowed(state, _router.value), builder: (context, route, _) => _body(context, route)),
+    ),
+  );
+
+  Widget _body(BuildContext context, AppRoute route) {
     final width = context.shellWidth;
     final page = pageOf(route);
     final inSettings = route.isSettings;
-    final list = _ListSide(inSettings: inSettings, placeHere: _placeHere, router: _router);
-    return PlaysReactions(
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: _key,
-        child: Select(
-          (state) => route is TalkRoute && talkIn(state, route.channelId) != null,
-          builder: (context, isTalk, _) {
-            final three = width == ShellWidth.three && isTalk;
-            return CustomMultiChildLayout(
-              delegate: _ShellLayout(width, hasPanel: three),
-              children: [
-                LayoutId(
-                  id: _Part.list,
-                  child: ValueListenableBuilder(
-                    valueListenable: _covered,
-                    child: list,
-                    builder: (context, covered, child) {
-                      final hidden = covered && !width.beside && page != null;
-                      // It keeps its place and what is open in it, and costs nothing while it is hidden.
-                      return Offstage(
-                        offstage: hidden,
-                        child: TickerMode(
-                          enabled: !hidden,
-                          child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                if (width.beside || page != null)
-                  LayoutId(
-                    id: _Part.page,
-                    child: FocusTraversalGroup(
-                      child: page == null
-                          ? inSettings
-                                ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
-                                : const EmptySide()
-                          : _SlidesIn(
-                              key: ValueKey(route),
-                              slides: !width.beside,
-                              onThere: () => _covered.value = true,
-                              child: page,
-                            ),
+    final talk = width == ShellWidth.three && route is TalkRoute ? route : null;
+    final aloud = !inSettings && (width.beside || page == null || route is TalkRoute);
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        CustomMultiChildLayout(
+          delegate: _ShellLayout(width, hasPanel: talk != null),
+          children: [
+            LayoutId(
+              id: _Part.list,
+              child: ValueListenableBuilder(
+                valueListenable: _covered,
+                child: _ListSide(inSettings: inSettings, placeHere: _placeHere, router: _router),
+                builder: (context, covered, child) {
+                  final hidden = covered && !width.beside && page != null;
+                  // It keeps its place and what is open in it, and costs nothing while it is hidden.
+                  return Offstage(
+                    offstage: hidden,
+                    child: TickerMode(
+                      enabled: !hidden,
+                      child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
                     ),
-                  ),
-                if (three && route is TalkRoute) LayoutId(id: _Part.panel, child: PanelScreen(route.channelId)),
-              ],
-            );
-          },
+                  );
+                },
+              ),
+            ),
+            if (width.beside || page != null)
+              LayoutId(
+                id: _Part.page,
+                child: FocusTraversalGroup(
+                  child: page == null
+                      ? inSettings
+                            ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
+                            : const EmptySide()
+                      : _SlidesIn(
+                          key: ValueKey(route),
+                          slides: !width.beside,
+                          onThere: () => _covered.value = true,
+                          child: page,
+                        ),
+                ),
+              ),
+            if (talk != null) LayoutId(id: _Part.panel, child: PanelScreen(talk.channelId)),
+          ],
         ),
-      ),
+        Positioned(left: 0, top: 0, child: NoticesAloud(shown: aloud)),
+      ],
     );
   }
 }

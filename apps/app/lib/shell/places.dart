@@ -250,6 +250,16 @@ class PlusButton extends StatelessWidget {
   );
 }
 
+/// The mark of the app: the bots' own.
+class Mark extends StatelessWidget {
+  const Mark({required this.size, super.key});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: const _PlacePainter(PlaceName.bots));
+}
+
 /// Paper cut-outs on a 32 grid: the paper, its light fold, the dark sheet behind, and what is drawn in
 /// ink.
 class _PlacePainter extends CustomPainter {
