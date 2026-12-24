@@ -187,6 +187,7 @@ setup_writes_a_private_folder_and_never_the_login() {
       }],
       app: {
         home: `${test}/app`, never: JSON.parse(require("fs").readFileSync(`${one}/node.json`)).app?.never,
+        not_searched: [],
         models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" },
         bot: {
           provider: "claude-code", model_credential: "claude-login-in-jail", claude_config_dir: `${home}/.claude`,
@@ -217,6 +218,11 @@ setup_writes_a_private_folder_and_never_the_login() {
 forbids() {
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e 'const [file, folder] = process.argv.slice(1); process.exit(JSON.parse(require("fs").readFileSync(file)).app?.never.includes(folder) ? 0 : 1)' "$test/v/$1/node.json" "$2"
+}
+# Where version $1 does not search for links, as JSON.
+not_searched() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1])).app?.not_searched))' "$test/v/$1/node.json"
 }
 takes_bots() { grep -q '"app": {' "$test/v/$1/node.json"; }
 
@@ -253,6 +259,27 @@ setup_finds_the_programs_of_every_shell() {
   run setup
   is 0
   [ "$before" = "$(cat "$test/never")" ] || die "the list grew with nothing new to it"
+}
+
+# The folders of the owner's agents, one of them a link to another disk. A test from before gets them with its
+# next update, which the new version's own script makes.
+update_leaves_the_folders_of_the_agents_out_of_the_search() {
+  versions
+  run setup
+  is 0
+  [ "$(not_searched 1)" = "[]" ] || die "it names a folder that is not there"
+  # As a version from before this has it.
+  sed -i '/^    "not_searched": /d' "$test/v/1/node.json"
+  mkdir -p "$at/home/.t3/worktrees" "$at/disk"
+  ln -s "$at/disk" "$at/home/.t3/artifacts"
+  run start
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  [ "$(not_searched 2)" = "[\"$at/home/.t3/artifacts\",\"$at/home/.t3/worktrees\"]" ] || die "the update names $(not_searched 2)"
+  run stop
+  is 0
 }
 
 # bash looks for programs in such a folder too, although the `~` is written as it is.
