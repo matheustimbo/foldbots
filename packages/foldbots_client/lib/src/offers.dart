@@ -5,6 +5,9 @@ import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 import 'read.dart';
 import 'state.dart';
 
+/// The first contract version with the updates.
+const _updatesSince = 6;
+
 /// What the command takes. Null: a service of version 5 does it whatever it names.
 List<AbilityKnown>? _needs(Command command) => switch (command) {
   MakeBot(:final folder, :final acts, :final publishes) => [
@@ -45,6 +48,18 @@ List<AbilityKnown> _ofWork(Acts? acts, Publishes? publishes) => [
 /// Whether the service does what the command asks. One of an older version ends the connection over
 /// a command that it cannot read.
 bool takes(ClientState state, Command command) {
+  final isOfUpdate = switch (command) {
+    CommandLookForUpdate() ||
+    StartUpdate() ||
+    LeaveUpdate() ||
+    DismissUpdateNotice() => true,
+    _ => false,
+  };
+  if (isOfUpdate) {
+    // A notice outlives the updater, so to dismiss it takes no ability.
+    return (state.serviceVersion ?? 0) >= _updatesSince &&
+        (command is DismissUpdateNotice || offers(state, AbilityKnown.updates));
+  }
   final abilities = _needs(command);
   if (abilities != null) return abilities.every((a) => offers(state, a));
   final isOf5 = switch (command) {

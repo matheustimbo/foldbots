@@ -178,7 +178,15 @@ void main() {
         'reconnect_mid_stream.json',
         'request_place.json',
         'silent_peer.json',
+        ...ofUpdates,
       ]);
+    });
+
+    test('are compared without the update only where there is one', () {
+      expect({
+        for (final MapEntry(key: name, value: sequence) in all.entries)
+          if ((sequence['expected']! as Json)['update'] != null) name,
+      }, ofUpdates);
     });
 
     for (final MapEntry(key: name, value: sequence) in all.entries) {
@@ -206,7 +214,7 @@ void main() {
           }
           notes.take(state);
         }
-        final expected = sequence['expected']! as Json;
+        final expected = expectedOf(name, sequence);
         expect({
           ...recorded(state),
           'ignored': ignored,

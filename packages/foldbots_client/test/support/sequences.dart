@@ -25,6 +25,24 @@ Map<String, Json> sequences() {
 
 Json _read(File file) => jsonDecode(file.readAsStringSync()) as Json;
 
+/// The sequences of an update. The client holds nothing of one yet, and sends none of its commands:
+/// that is the next piece of work. Until then these are compared in all but `update`, and are not
+/// replayed over a socket.
+const ofUpdates = {
+  'update_at_the_computer.json',
+  'update_changes_while_away.json',
+  'update_fails_and_nothing_changed.json',
+  'update_goes_back.json',
+  'update_offer_gone.json',
+  'update_two_devices.json',
+};
+
+/// What the sequence [name] records in the end, as far as this client holds it.
+Json expectedOf(String name, Json sequence) => {
+  ...sequence['expected']! as Json,
+  if (ofUpdates.contains(name)) 'update': null,
+};
+
 /// [sequence]'s steps, in order.
 List<Json> stepsOf(Json sequence) =>
     (sequence['steps']! as List<Object?>).cast<Json>();
@@ -79,6 +97,8 @@ Json recorded(ClientState state) => {
         },
       )
       .toList(),
+  // See [ofUpdates].
+  'update': null,
   'notices': {
     for (final HeldNotice(:bot, :notice, :behind) in folderNotices(state))
       bot.botId.value: {
