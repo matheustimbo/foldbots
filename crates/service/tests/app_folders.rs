@@ -254,6 +254,42 @@ fn never_a_folder_of_programs_nor_the_set_around_it() {
     });
 }
 
+/// The first bot's test keeps every version in one folder, each with a script that the owner runs outside any
+/// jail when they go back to it. `scripts/first-bot.sh` names that one folder in `never`.
+#[test]
+fn never_the_folder_of_a_first_test_nor_an_old_version_in_it() {
+    let (runtime, mut app) = (runtime(), App::new(&["a"]));
+    let test = app.folder("tries/foldbots-test");
+    for path in ["v/1", "v/2", "update/source/scripts"] {
+        app.folder(&format!("tries/foldbots-test/{path}"));
+    }
+    private(&test.join("app"));
+    app.file["app"]["home"] = json!(test.join("app"));
+    symlink(test.join("v/1"), app.lab.root.join("work/shortcut")).unwrap();
+    app.file["app"]["never"] = json!([]);
+    let mut node = told_nothing(&runtime, &app, &app.file, &[]);
+    runtime.block_on(async {
+        let open = shown(&mut node, "work/tries/foldbots-test/v/1").await;
+        assert_eq!(open, Some(FolderIs::Free), "the control");
+    });
+    drop(node);
+    app.file["app"]["never"] = json!([test]);
+    let mut node = told_nothing(&runtime, &app, &app.file, &[]);
+    for path in ["v/1", "v/2", "v", "update/source/scripts", "update"] {
+        let path = format!("work/tries/foldbots-test/{path}");
+        never(&runtime, &app, &mut node, &path);
+    }
+    // The folder itself, and with it `work/tries`, which holds it.
+    never(&runtime, &app, &mut node, "work/tries/foldbots-test");
+    runtime.block_on(async {
+        for path in ["work/shortcut", "work/shortcut/bin"] {
+            let taken = node.make(app.ask_in("d", Path::new(path))).await;
+            unfit(&taken);
+        }
+        assert_eq!(shown(&mut node, "work/shortcut").await, None);
+    });
+}
+
 #[test]
 fn never_the_places_of_a_bot_of_the_file_but_its_project_is_shown_closed() {
     let (runtime, app) = (runtime(), App::new(&["a"]));

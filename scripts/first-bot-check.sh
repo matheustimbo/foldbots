@@ -1542,6 +1542,8 @@ updater_lets_the_app_make_bots_in_a_test_from_before() {
   must_tell last_result updated
   takes_bots 2 || die "the app still makes no bots"
   forbids 2 "$at/home/flutter/bin" || die "it did not ask the shell"
+  # The script of the version before is in it, and `back` runs that one.
+  forbids 2 "$test" || die "a bot made in the app may have an old version"
   page_says "{\"version\":\"2\",$all_of_it"
   run stop
   is 0
