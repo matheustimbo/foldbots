@@ -7,6 +7,7 @@ import '../theme/theme.dart';
 import 'icon.dart';
 import 'notice.dart';
 import 'press.dart';
+import 'stays_beside.dart';
 
 /// A page over the list, or beside it: its header, what scrolls, and what stays at its foot.
 class PageFrame extends StatefulWidget {
@@ -81,7 +82,7 @@ class _PageFrameState extends State<PageFrame> {
 
   final _title = FocusNode(debugLabel: 'the title of the page', skipTraversal: true);
 
-  /// They keep what is in them as the page goes from one column to two.
+  /// They keep what is in them as the page goes from one column to two, or gets a top.
   final _topKey = GlobalKey();
   final _childKey = GlobalKey();
 
@@ -222,7 +223,7 @@ class _PageFrameState extends State<PageFrame> {
           Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: _column),
-              child: widget.child,
+              child: KeyedSubtree(key: _childKey, child: widget.child),
             ),
           ),
         ],
@@ -232,7 +233,7 @@ class _PageFrameState extends State<PageFrame> {
 
   Widget _withTop(double width, bool beside, EdgeInsets safe, {required bool two}) {
     final top = KeyedSubtree(key: _topKey, child: widget.top!);
-    final child = KeyedSubtree(key: _childKey, child: _focusable(widget.child));
+    final child = _focusable(KeyedSubtree(key: _childKey, child: widget.child));
     Widget centered(Widget child) => Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: _column),
@@ -254,19 +255,7 @@ class _PageFrameState extends State<PageFrame> {
         if (two)
           SliverPadding(
             padding: EdgeInsets.symmetric(horizontal: (width - _topColumn - _between - childWidth) / 2),
-            sliver: SliverCrossAxisGroup(
-              slivers: [
-                SliverConstrainedCrossAxis(
-                  maxExtent: _topColumn,
-                  sliver: PinnedHeaderSliver(child: top),
-                ),
-                const SliverConstrainedCrossAxis(maxExtent: _between, sliver: SliverToBoxAdapter()),
-                SliverConstrainedCrossAxis(
-                  maxExtent: childWidth,
-                  sliver: SliverToBoxAdapter(child: child),
-                ),
-              ],
-            ),
+            sliver: StaysBeside(stays: top, width: _topColumn, gap: _between, child: child),
           )
         else ...[
           if (widget.topStays)

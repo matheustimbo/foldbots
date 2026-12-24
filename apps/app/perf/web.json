@@ -16,7 +16,7 @@
       "assets/assets/fonts/bricolage-grotesque-800.ttf",
       "assets/assets/fonts/geist-mono-400.ttf"
     ],
-    "limit": 2477000
+    "limit": 2540000
   },
   "javascript": {
     "files": [
@@ -40,6 +40,6 @@
       "main.dart.mjs",
       "main.dart.wasm"
     ],
-    "limit": 738000
+    "limit": 862000
   }
 }

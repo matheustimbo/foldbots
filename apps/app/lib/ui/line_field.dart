@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -26,6 +28,7 @@ class LineField extends StatefulWidget {
     this.wrong,
     this.wrongLive = true,
     this.hint,
+    this.described,
     this.fixed = false,
     this.focusNode,
     this.autofocus = false,
@@ -33,6 +36,7 @@ class LineField extends StatefulWidget {
     this.height = 54,
     this.action,
     this.capitals,
+    this.corrects = true,
     super.key,
   }) : assert(label != null || aloud != null, 'A field has a name');
 
@@ -50,7 +54,7 @@ class LineField extends StatefulWidget {
   /// What stands before what is written, and is no part of it. A name after it starts small, and is the last field.
   final String? prefix;
 
-  /// How many letters fit. The rest of a text that is pasted is cut.
+  /// How many letters fit. A full field takes no more, and of a text that is pasted it takes what fits.
   final int? max;
 
   /// From this many letters on, how many there are is said.
@@ -64,6 +68,10 @@ class LineField extends StatefulWidget {
 
   /// Under a field with no [label].
   final String? hint;
+
+  /// What the page wrote of it elsewhere, such as over it. A screen reader says it with the field, in the place of [hint],
+  /// until something is [wrong].
+  final String? described;
 
   /// It can be read and not written.
   final bool fixed;
@@ -79,6 +87,9 @@ class LineField extends StatefulWidget {
 
   /// Whether a sentence starts with a capital. Null: yes, except after a [prefix].
   final bool? capitals;
+
+  /// The device corrects the words and suggests others. Not for a path, or what else is no word.
+  final bool corrects;
 
   @override
   State<LineField> createState() => _LineFieldState();
@@ -164,6 +175,10 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
       showSelectionHandles: phone && _handles,
       rendererIgnoresPointer: true,
       contextMenuBuilder: fieldMenu,
+      autocorrect: widget.corrects,
+      enableSuggestions: widget.corrects,
+      smartDashesType: widget.corrects ? null : SmartDashesType.disabled,
+      smartQuotesType: widget.corrects ? null : SmartQuotesType.disabled,
       textCapitalization: widget.capitals ?? prefix == null ? TextCapitalization.sentences : TextCapitalization.none,
       textInputAction: widget.action ?? (prefix == null ? TextInputAction.next : TextInputAction.done),
       inputFormatters: [if (max != null) _AtMost(max)],
@@ -177,7 +192,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
     final field = Semantics(
       container: true,
       label: [?widget.label ?? widget.aloud, if (widget.label != null && counted != '') counted].join(' '),
-      hint: widget.wrong ?? placeholder,
+      hint: widget.wrong ?? widget.described ?? widget.hint ?? placeholder,
       validationResult: widget.wrong == null ? SemanticsValidationResult.none : SemanticsValidationResult.invalid,
       onTap: _write,
       child: Stack(
@@ -295,22 +310,31 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
   }
 }
 
-/// Cuts what is over [max] letters, counted as the service counts them.
+/// Takes of what is written only what there is room for, and keeps all that was there. Letters are counted as the service
+/// counts them.
 class _AtMost extends TextInputFormatter {
   const _AtMost(this.max);
   final int max;
 
   @override
   TextEditingValue formatEditUpdate(TextEditingValue old, TextEditingValue now) {
-    if (codePoints(now.text) <= max) return now;
-    final text = String.fromCharCodes(now.text.runes.take(max));
-    int within(int offset) => offset.clamp(0, text.length);
+    final over = codePoints(now.text) - max;
+    if (over <= 0) return now;
+    // What was written ends at the cursor, and starts where the two texts part.
+    final end = now.selection.isValid ? now.selection.end : now.text.length;
+    final after = now.text.substring(end);
+    final before = old.text.endsWith(after) ? old.text.substring(0, old.text.length - after.length) : '';
+    var start = 0;
+    while (start < end && start < before.length && now.text.codeUnitAt(start) == before.codeUnitAt(start)) {
+      start++;
+    }
+    // Not in the middle of a letter of two units.
+    if (start > 0 && now.text.codeUnitAt(start - 1) & 0xFC00 == 0xD800) start--;
+    final written = now.text.substring(start, end).runes;
+    final kept = String.fromCharCodes(written.take(math.max(0, written.length - over)));
     return TextEditingValue(
-      text: text,
-      selection: TextSelection(
-        baseOffset: within(now.selection.baseOffset),
-        extentOffset: within(now.selection.extentOffset),
-      ),
+      text: now.text.substring(0, start) + kept + after,
+      selection: TextSelection.collapsed(offset: start + kept.length),
     );
   }
 }
