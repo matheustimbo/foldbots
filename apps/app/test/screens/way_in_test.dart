@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:app/app.dart';
 import 'package:app/platform/safe/safe_place.dart';
 import 'package:app/platform/service_native.dart';
+import 'package:app/platform/start_native.dart' as start_native;
 import 'package:app/routes/history_memory.dart';
 import 'package:app/screens/entry/with_link_native.dart';
 import 'package:app/screens/table.dart';
@@ -59,6 +62,18 @@ void main() {
     await tester.pumpAndSettle();
     return way;
   }
+
+  testWidgets('the first frame of the app waits for no safe place', (tester) async {
+    resize(tester, phone);
+    final place = MemoryPlace()..waits = Completer();
+    unawaited(start_native.start(device: TestDevice(), place: place));
+    await tester.pump();
+    expect(find.text(t.app.connecting), findsOneWidget);
+    expect(place.asked, ['read'], reason: 'it was asked, and did not answer yet');
+    place.waits!.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(LinkLetter), findsOneWidget);
+  });
 
   testWidgets('a pasted link says where it leads, and only a press goes on', (tester) async {
     copied(tester, ' $_good\n');

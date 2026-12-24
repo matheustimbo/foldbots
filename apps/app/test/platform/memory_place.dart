@@ -18,9 +18,13 @@ final class MemoryPlace implements SafePlace {
   /// Which of the three never answer.
   final hangs = <String>{};
 
+  /// Every answer waits for this.
+  Completer<void>? waits;
+
   Future<void> _ask(String what, SafeTrouble? fails) async {
     asked.add(what);
     if (hangs.contains(what)) await Completer<void>().future;
+    await waits?.future;
     if (breaks case final breaks?) throw breaks;
     if (fails != null) throw SafeFailure(fails, -1);
   }

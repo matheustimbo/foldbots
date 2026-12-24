@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:app/platform/safe/safe_place.dart';
 import 'package:app/platform/safe/safe_store.dart';
 import 'package:app/platform/service_native.dart';
@@ -298,6 +300,24 @@ void main() {
     expect(place.texts, isEmpty);
   });
 
+  test('the computer that is asked is the one that the page shows, whatever its name', () async {
+    for (final shown in ['machine.example-tailnet.ts.net', 'machine.example-tailnet.ts.net:8443', 'other.example']) {
+      final asked = <Uri>[];
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final way = made();
+        await way.start();
+        final link = readPairingLink('https://$shown/pair#${'C' * 22}')!;
+        expect(link.service.authority, shown);
+        await way.use(link);
+        expect(clientOn(way).origin, 'https://$shown');
+        await until(() => asked.isNotEmpty);
+        close(way);
+      }, _Nobody(asked));
+      expect(asked.map((it) => it.authority).toSet(), {shown});
+      expect(asked.map((it) => it.scheme).toSet(), {'https'});
+    }
+  });
+
   test('a second press of one link opens one client', () async {
     final way = made();
     await way.start();
@@ -306,4 +326,35 @@ void main() {
     await until(() => clientOn(way).state.entry is EntryNaming);
     expect(service.asked, ['/session']);
   });
+}
+
+/// A network with nobody on it, which notes who is asked for. Nothing leaves this computer.
+final class _Nobody extends HttpOverrides {
+  _Nobody(this.asked);
+  final List<Uri> asked;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => _NobodyClient(asked);
+}
+
+final class _NobodyClient implements HttpClient {
+  _NobodyClient(this._asked);
+  final List<Uri> _asked;
+
+  @override
+  Future<HttpClientRequest> openUrl(String method, Uri url) {
+    _asked.add(url);
+    return Future.error(const SocketException('nobody'));
+  }
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) => openUrl('POST', url);
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) => openUrl('GET', url);
+  @override
+  void close({bool force = false}) {}
+
+  /// How it is set up is nothing here.
+  @override
+  Object? noSuchMethod(Invocation it) => null;
 }
