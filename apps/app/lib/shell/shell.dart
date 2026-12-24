@@ -47,6 +47,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _router.addListener(_moved);
+    _router.hasOpen.addListener(_tellSystem);
     _tellSystem();
     WidgetsBinding.instance.addPostFrameCallback((_) => Part.prefetch(besideTheList));
   }
@@ -55,6 +56,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _router.removeListener(_moved);
+    _router.hasOpen.removeListener(_tellSystem);
     _placeHere.dispose();
     _covered.dispose();
     super.dispose();
@@ -67,7 +69,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   /// Android asks before it shows the app going away under the finger.
-  void _tellSystem() => unawaited(SystemNavigator.setFrameworkHandlesBack(_router.value != FixedRoute.home));
+  void _tellSystem() =>
+      unawaited(SystemNavigator.setFrameworkHandlesBack(_router.value != FixedRoute.home || _router.hasOpen.value));
 
   /// The device's back. False: the app has nowhere to go back to, and the system takes it away.
   @override

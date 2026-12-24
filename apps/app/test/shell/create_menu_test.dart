@@ -134,4 +134,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(rows, findsNothing);
   });
+
+  // Android takes the app away without asking when the app has nothing to go back to.
+  testWidgets('has the system ask the app for its back while the menu is open over the list', (tester) async {
+    final told = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.setFrameworkHandlesBack') told.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await showApp(tester, client: client());
+    expect(told.last, isFalse);
+    await open(tester);
+    expect(told.last, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(rows, findsNothing);
+    expect(told.last, isFalse);
+  });
 }

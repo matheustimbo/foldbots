@@ -62,8 +62,17 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
   /// leave the page.
   final List<VoidCallback> _open = [];
 
-  void opened(VoidCallback close) => _open.add(close);
-  void closed(VoidCallback close) => _open.remove(close);
+  void opened(VoidCallback close) => _changeOpen(() => _open.add(close));
+  void closed(VoidCallback close) => _changeOpen(() => _open.remove(close));
+
+  /// Whether anything is.
+  ValueListenable<bool> get hasOpen => _hasOpen;
+  final _hasOpen = ValueNotifier(false);
+
+  void _changeOpen(VoidCallback change) {
+    change();
+    _hasOpen.value = _open.isNotEmpty;
+  }
 
   /// Closes the newest of what is open over the page. False when nothing is.
   bool closeTop() {
