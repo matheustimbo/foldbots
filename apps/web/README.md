@@ -247,6 +247,9 @@ of all is made one question at a time. From the second on one page has every fie
 - **A request with no answer goes only to a service that this device is still in.** One address can lead to two computers, one after the
   other, as the end of a tunnel does. A device that is refused lets go of the bot or the channel it asked for, with a link or
   without, before it uses the link. The draft is still there when the link lets the device in, because it goes only by a press.
+- **The tabs of one browser share what is kept** (`kept.ts`). A tab erases only what it wrote itself or loaded with, and opening the page
+  writes nothing. A bot or a channel that another tab asked for and has no answer yet is never written over. Of two drafts, the last one
+  typed is kept. So of two requests in two tabs only the first is kept, and while it waits the other tab's draft is in its memory alone.
 - **Nothing is made up about folders.** The list is the service's, a page at a time, and a folder says why it cannot be used. The name of a new
   folder is a guess until the service answers with the one it made.
 - **What the service does not offer** shows as locked, with why. Without the ability to use a folder that exists, only a new one is offered.
