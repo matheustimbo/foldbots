@@ -2211,10 +2211,94 @@ update_and_setup_keep_what_was_said_in_a_version_that_does_not_look_whole() {
   rm "$test"/v/*/version "$test/current"
   echo "the last message" >>"$test/v/3/central/said"
   own_git -C "$at/checkout" pull -q
+  run start
+  is 1
+  says "it starts without what was said in $test/v/1, $test/v/2, $test/v/3."
   run setup
   is 0
+  says "What was said in $test/v/1, $test/v/2, $test/v/3 is not in this version"
   grep -qx "the last message" "$test/v/3/central/said" || die "setup deleted what was said"
   grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what was said"
+}
+
+# A test from before there were versions lost its `central.json`, and what was said is there. No command starts
+# another version in its place, and `setup` takes all of it along.
+a_lost_file_of_the_version_from_before_loses_no_conversation() {
+  talked
+  publish 2
+  own_git -C "$at/checkout" pull -q
+  run stop
+  is 0
+  as_before_versions
+  local how command
+  for how in "never updated" "gone back to"; do
+    if [ "$how" = "gone back to" ]; then
+      run update --yes
+      is 0
+      run back --yes
+      is 0
+      echo "a later message" >>"$test/central/said"
+      run stop
+      is 0
+    fi
+    cp "$test/central.json" "$at/central.json"
+    rm "$test/central.json"
+    for command in status start link "update --yes" "back --yes" stop; do
+      # shellcheck disable=SC2086 # The command and its flag.
+      run $command
+      if [ "$command" = stop ]; then
+        is 0
+      else
+        is 1
+        says "$test/central.json is lost"
+        says "starts with all of them: scripts/first-bot.sh setup"
+      fi
+      [ ! -e "$test/current" ] || die "$how: after $command version $(number) is the one that runs"
+      [ -z "$(pieces)" ] || die "$how: $command started something"
+    done
+    [ "$how" = "never updated" ] || break
+    mv "$at/central.json" "$test/central.json"
+  done
+  run setup
+  is 0
+  says "Every conversation of the version that lost its central.json is in the new one"
+  [ "$(cat "$test/central/said")" = "a message of the owner"$'\n'"a later message" ] || die "setup deleted what was said"
+  run start
+  is 0
+  page_says '{"version":"2","said":["a message of the owner","a later message"],"devices":[]}'
+  [ "$(cat "$test/v/$(number)/engine/thread")" = "a thread" ] || die "the engine's data did not come"
+  run stop
+  is 0
+}
+
+# The same, and what says that it ran last is lost too: another version is taken, and nothing is deleted.
+update_and_setup_keep_what_was_said_in_a_version_from_before_that_lost_more() {
+  from_before_versions
+  run back --yes
+  is 0
+  echo "a later message" >>"$test/central/said"
+  run stop
+  is 0
+  rm "$test/central.json" "$test/ran"
+  publish 3
+  run update --yes
+  is 0
+  grep -qx "a later message" "$test/central/said" || die "update deleted what was said"
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  grep -qx "a later message" "$test/central/said" || die "setup deleted what was said"
+  # Without T3 Code's half there is nothing that a version can go on with, and it says so.
+  rm -r "$test/v" "$test/current" "$test/engine"
+  run start
+  is 1
+  says "it starts without what was said in $test."
+  run setup
+  is 0
+  says "What was said in $test is not in this version"
+  grep -qx "a later message" "$test/central/said" || die "setup deleted what was said"
 }
 
 # Nobody knows which version runs, and it cannot be written down again.
