@@ -520,6 +520,33 @@ void main() {
       });
     }
 
+    testWidgets('a card that grows later by no removal of this page leaves the focus where it is', (tester) async {
+      await open(tester, set: 'twelve', me: 'note', size: const Size(390, 1600));
+      await remove(tester, 'officeCel');
+      client.removes();
+      await tester.pump();
+      await tester.pump();
+      expect(hasFocus(card), isTrue);
+      await press(tester, rowButton('kitchen'));
+      Focus.of(tester.element(find.descendant(of: rowButton('kitchen'), matching: find.byType(Text)).first))
+          .requestFocus();
+      await tester.pump();
+      expect(hasFocus(rowButton('kitchen')), isTrue);
+      // Another tab of this browser removed one, and its note is of all of them.
+      client.change(
+        (state) => state.copyWith(
+          removed: [
+            ...state.removed,
+            RemovedDevice(clientId: deviceId('gone'), name: 'Outro', letIn: [deviceId('tv')], looked: false),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(within(card, '2 aparelhos saíram'), findsOneWidget);
+      expect(hasFocus(rowButton('kitchen')), isTrue);
+    });
+
     testWidgets('a card that waited since before does not take the focus from the title', (tester) async {
       await open(
         tester,

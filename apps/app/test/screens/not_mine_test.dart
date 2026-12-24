@@ -71,7 +71,6 @@ void main() {
   final pipa = {'Pipa': notice('n1', 'convites', 5)};
   final both = {'Pipa': notice('n1', 'convites', 9), 'Bento': notice('n2', 'Áudios', 5)};
 
-  // First, as it opens two pages: the build's parts that one test had come only to that one.
   testWidgets('leads to the device that did it, open, for the owner to remove', (tester) async {
     await open(tester, pipa, set: 'blue');
     await press(tester, says('Remover o aparelho'));

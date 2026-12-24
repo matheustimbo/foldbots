@@ -228,7 +228,7 @@ Future<void> press(WidgetTester tester, Finder finder, {PointerDeviceKind kind =
   await tester.pump();
 }
 
-/// A page that opens slides in, and its part of the build comes first.
+/// A page that opens slides in.
 Future<void> arrived(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 400));

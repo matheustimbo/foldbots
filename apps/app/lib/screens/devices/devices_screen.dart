@@ -47,7 +47,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   /// The devices the owner removed here, until they leave the list. `more`: there were others to look at.
   final _leaving = <({ClientId clientId, String name, bool more})>[];
 
-  /// The card is there because of a removal of now, and takes the focus.
+  /// The card of the frame to come is there because of a removal made here, and takes the focus.
   bool _isCardNew = false;
 
   late AppRouter _router;
@@ -95,7 +95,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
     _leaving.removeWhere(gone.contains);
     if (layoutOf(state, _order)!.hasCard) {
       setState(() => _isCardNew = true);
-      _afterFrame(() => _scroll.jumpTo(0));
+      _afterFrame(() {
+        _scroll.jumpTo(0);
+        // It has the focus now. One that comes later by no removal of this page leaves it where it is.
+        _isCardNew = false;
+      });
       return;
     }
     final name = isolate(gone.last.name);

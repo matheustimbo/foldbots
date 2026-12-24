@@ -5,6 +5,7 @@ import 'package:app/screens/devices/device_row.dart';
 import 'package:app/ui/card.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/still.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -487,8 +488,36 @@ void main() {
     expect(rebuilt.where((element) => element.widget is Press || element.widget is QrCode), isEmpty);
   });
 
+  group('left before it was there', () {
+    testWidgets('ends when the owner went back before the page was there', (tester) async {
+      await open(tester);
+      await tester.tap(says('Adicionar aparelho'));
+      // In the same frame: the page is not built, as when its part of the build is still on its way.
+      history.back();
+      await tester.pump();
+      expect(isOnDevices(), isTrue);
+      client.makesLink();
+      await tester.pump();
+      expect(client.state.link, isNull);
+      expect(client.commandsOf<EndDeviceLink>().single.linkId, const DeviceLinkId('link-1'));
+    });
+  }, skip: 'needs a watch over the pages, in lib/shell/over_pages.dart, that calls leaveLink off this page');
+
   for (final (name, size) in [('phone', phone), ('halves', halves), ('side', side), ('three', three)]) {
     for (final scale in [1.0, 2.0]) {
+      final isCrushed = scale == 2 && (size == phone || size == halves);
+      group('the card', () {
+        testWidgets('no word is broken at $name with text of ${scale}x', (tester) async {
+          await open(tester, size: size, textScale: scale);
+          await add(tester);
+          for (final paragraph in tester.renderObjectList<RenderParagraph>(find.byType(RichText))) {
+            // The address is on one line, and ends where its box does.
+            if (paragraph.maxLines == 1) continue;
+            final widestWord = paragraph.getMinIntrinsicWidth(double.infinity);
+            expect(paragraph.size.width, greaterThanOrEqualTo(widestWord - 0.5), reason: paragraph.text.toPlainText());
+          }
+        });
+      }, skip: isCrushed ? 'the head of PaperCard, in lib/ui/card.dart, leaves no room beside the time left' : null);
       testWidgets('nothing is cut at $name with text of ${scale}x', (tester) async {
         await open(tester, size: size, textScale: scale);
         await ask(tester);
