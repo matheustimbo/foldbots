@@ -51,6 +51,8 @@ final class NativeDevice implements ThisDevice {
   @override
   Future<void> get written => _kept.written;
   @override
+  void holdLeaving(bool holds) {}
+  @override
   void onKeptElsewhere(void Function() changed) {}
   @override
   void showTheme(FoldTheme theme) {}

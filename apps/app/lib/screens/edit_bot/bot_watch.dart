@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../platform/device.dart';
 import '../../routes/allowed.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
@@ -26,6 +27,7 @@ class _BotWatchState extends State<BotWatch> {
   late final Shown _shown = ClientScope.of(context);
   late final Toaster _toaster = Toaster.of(context);
   late final BotPages _pages = BotPages.of(context);
+  late final ThisDevice _device = ThisDevice.of(context);
   FoldClient get _client => _shown.client;
 
   late AppRoute _here = allowed(_shown.state, _router.value);
@@ -36,6 +38,9 @@ class _BotWatchState extends State<BotWatch> {
 
   /// The bot that the address is of, as it was last seen, and whether the owner had changes to it.
   ({BotId botId, String name, bool isChanged})? _seen;
+
+  /// The browser asks before it leaves the page: the changes to a bot live in it.
+  bool _holds = false;
 
   bool _busy = false;
   bool _again = false;
@@ -55,6 +60,7 @@ class _BotWatchState extends State<BotWatch> {
   void dispose() {
     _router.removeListener(_sync);
     _shown.removeListener(_sync);
+    _hold(false);
     super.dispose();
   }
 
@@ -75,6 +81,7 @@ class _BotWatchState extends State<BotWatch> {
 
   void _look() {
     final state = _shown.state;
+    _hold(state.space != null && hasBotEdit(state));
     // The device is shut out, and this goes in a moment.
     if (state.space == null) return;
     final asked = _router.value;
@@ -89,6 +96,10 @@ class _BotWatchState extends State<BotWatch> {
     _paused(state);
     _removed(state);
     _gone(state, asked, to);
+  }
+
+  void _hold(bool holds) {
+    if (holds != _holds) _device.holdLeaving(_holds = holds);
   }
 
   /// The page opens on what was filled in, keeps it when the owner leaves, and goes to the bot once it is there.

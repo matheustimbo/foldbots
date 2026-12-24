@@ -30,6 +30,7 @@ void main() {
     Size size = phone,
     double textScale = 1,
     void Function(Served served)? first,
+    TestDevice? device,
   }) async {
     final served = Served(state ?? oficina());
     first?.call(served);
@@ -39,6 +40,7 @@ void main() {
       size: size,
       at: (at ?? page).hash,
       textScale: textScale,
+      device: device,
     );
     await settle(tester, served);
     return (served, history);
@@ -152,6 +154,30 @@ void main() {
       served.refuse<EditBot>(CommandRejectionKnown.computerUnreachable);
       await tester.pumpAndSettle();
       expect(isFocused(tester, button('Tentar de novo')), isTrue);
+    });
+
+    testWidgets('has the browser ask before it leaves, wherever the owner is, only while there are changes', (
+      tester,
+    ) async {
+      final device = TestDevice();
+      final (served, _) = await open(tester, device: device);
+      expect(device.holds, isFalse);
+      await rename(tester);
+      expect(device.holds, isTrue);
+      await tester.does(button('Descartar'));
+      await tester.armed();
+      await tester.does(button('Confirmar: descartar'));
+      expect(device.holds, isFalse);
+      await rename(tester);
+      expect(device.holds, isTrue);
+      // The device is shut out, and nothing of the space is left to lose.
+      served.client.put(
+        const ClientState(
+          entry: EntryBarred(BarredByService(EntryRefusalKnown.deviceRemoved), lostText: true, others: null),
+        ),
+      );
+      await tester.pump();
+      expect(device.holds, isFalse);
     });
 
     testWidgets('asks again about Descartar when more was typed since', (tester) async {

@@ -604,6 +604,8 @@ final class _Browser implements ThisDevice {
   @override
   Future<void> get written => Future.value();
   @override
+  void holdLeaving(bool holds) {}
+  @override
   void onKeptElsewhere(void Function() changed) {}
   @override
   void showTheme(FoldTheme theme) {}

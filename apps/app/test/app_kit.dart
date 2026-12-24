@@ -21,6 +21,9 @@ final class TestDevice implements ThisDevice {
   final List<String> opened = [];
   void Function()? keptElsewhere;
 
+  /// Whether the browser would ask before it leaves the page.
+  bool holds = false;
+
   @override
   String? read(String key) => kept[key];
   @override
@@ -29,6 +32,8 @@ final class TestDevice implements ThisDevice {
   void forget(String key) => kept.remove(key);
   @override
   Future<void> written = Future.value();
+  @override
+  void holdLeaving(bool holds) => this.holds = holds;
   @override
   void onKeptElsewhere(void Function() changed) => keptElsewhere = changed;
   @override

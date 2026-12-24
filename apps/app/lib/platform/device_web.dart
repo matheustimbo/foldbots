@@ -43,6 +43,13 @@ final class _BrowserDevice implements ThisDevice {
   @override
   Future<void> get written => Future.value(); // The browser has it at once.
 
+  static final _ask = ((_Event event) => event.preventDefault()).toJS;
+
+  @override
+  void holdLeaving(bool holds) => holds
+      ? _window.addEventListener('beforeunload', _ask) // The same one twice is there once.
+      : _window.removeEventListener('beforeunload', _ask);
+
   @override
   void onKeptElsewhere(void Function() changed) => _window.addEventListener('storage', ((JSAny _) => changed()).toJS);
 
@@ -81,8 +88,13 @@ extension type _Storage(JSObject _) implements JSObject {
 
 extension type _Window(JSObject _) implements JSObject {
   external void addEventListener(String type, JSFunction heard);
+  external void removeEventListener(String type, JSFunction heard);
   external _Location get location;
   external JSAny? open(String address, String target, String features);
+}
+
+extension type _Event(JSObject _) implements JSObject {
+  external void preventDefault();
 }
 
 extension type _Location(JSObject _) implements JSObject {

@@ -18,6 +18,10 @@ abstract interface class ThisDevice {
   /// Ends when what was kept until now would still be there after the app closed.
   Future<void> get written;
 
+  /// Whether a browser asks the owner before it loads the page again, closes it or leaves it: something lives in the
+  /// page alone. Elsewhere it does nothing.
+  void holdLeaving(bool holds);
+
   /// Calls [changed] when another tab of the browser kept something.
   void onKeptElsewhere(void Function() changed);
 
