@@ -86,5 +86,15 @@ milliseconds.
 A frame has 16.7 ms at 60 a second, and 8.3 at 120. An emulator is not a phone: no phone was measured. iOS has no profile
 build for a simulator, so it was not measured either. The limits of `frames.json` are about twice what Chrome gave.
 
+A conversation of 5,000 messages on the same Mac, in profile, at 120 a second. The middle, the 95th of 100 and the slowest
+frame. 8 of its 5,002 messages are built at a time.
+
+| What | Build | Raster |
+|---|---|---|
+| It opens | 0.1, 0.3 and 5.4 | 0.6, 2.3 and 9.8 |
+| Read upwards | 0.4, 0.9 and 1.5 | 0.5, 0.7 and 4.2 |
+| The bot writes a word each 33 ms, seen from higher up | 0.1, 0.2 and 1.2 | 0.5, 0.8 and 3.0 |
+| The same, seen at the end | 0.1, 0.2 and 0.6 | 0.5, 0.7 and 1.3 |
+
 **Icons are paths, and not letters of a font.** 300 icons that change colour at each frame, build and raster of the middle
 frame: in Chrome 0.4 and 1.4 as paths, 3.5 and 0.9 as letters; on macOS 0.4 and 0.5 as paths, 3.6 and 0.5 as letters.

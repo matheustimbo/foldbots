@@ -39,7 +39,8 @@ navigator either: the router says where the app is, and the shell puts the page 
 The client is `packages/foldbots_client`; its README says what it knows and does. `platform/service_web.dart` and
 `platform/service_native.dart` open it. The web takes the service's address from the page that the service gave.
 The other platforms have no pairing page yet: for a try, `--dart-define=FOLDBOTS_SERVICE=<address>` names the
-service. Without TLS they say nothing to another computer, so `ws://` works with `localhost` and no other name. From an Android
+service. Without TLS they say nothing to another computer, so `ws://` works with this computer's own
+names alone: `localhost`, `*.localhost`, `127.x.x.x` and `[::1]`. From an Android
 emulator the computer is another one: run `adb reverse tcp:<port> tcp:<port>` and name `localhost`, or use HTTPS.
 
 One device may be paired with one service and then with another. What the client keeps is under the name of its service:
