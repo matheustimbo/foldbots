@@ -469,11 +469,22 @@ ending() {
 }
 
 gone() { ! is_marked "$1" && ! ending "$1"; }
+
+# The processes that were written down in pids/$1, one in a line, but for a number that is another program's by
+# now: one with no mark, that began after it was written. `ps` counts whole seconds, so two more are given.
+noted() {
+  local pid age written
+  written="$(stat -c %Y -- "$folder/pids/$1" 2>/dev/null)" || return 0
+  while read -r pid; do
+    age="$(ps -o etimes= -p "$pid" 2>/dev/null)" || continue
+    if is_marked "$pid" || [ $(($(date +%s) - age)) -le $((written + 2)) ]; then say "$pid"; fi
+  done <"$folder/pids/$1"
+}
 none_marked() { [ -z "$(marked)" ]; }
 
 stop_piece() {
   local pid
-  pid="$(cat "$folder/pids/$1" 2>/dev/null || true)"
+  pid="$(noted "$1")"
   if [ -n "$pid" ]; then
     ! is_marked "$pid" || kill -TERM "$pid" 2>/dev/null || true
     within 15 gone "$pid" || ! is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true
@@ -493,8 +504,9 @@ all_over() {
 
 # Stops everything, looks, and says what is left. It fails if anything is.
 stop_all() {
-  local piece pid mount left=0 seen
-  seen="$(marked)"
+  local piece pid mount left=0 seen still=''
+  # What the last `stop` saw does not carry the mark any more.
+  seen="$(marked) $(noted ending)"
   for piece in server engine node; do stop_piece "$piece"; done
   # A bot's session ends with T3 Code, a moment later.
   if ! within 10 all_over; then
@@ -514,8 +526,10 @@ stop_all() {
     left=1
   done
   for pid in $(tr -s ' ' '\n' <<<"$seen" | sort -u); do
-    ! ending "$pid" || { say "Still ending: process $pid"; left=1; }
+    ! ending "$pid" || { say "Still ending: process $pid"; still+="$pid"$'\n' left=1; }
   done
+  rm -f -- "$folder/pids/ending"
+  [ -z "$still" ] || { printf '%s' "$still" >"$folder/pids/ending"; } 2>/dev/null || true
   while IFS= read -r mount; do
     say "Still mounted: $(plain "$mount" | shown)"
     left=1
@@ -1306,10 +1320,9 @@ print_link() {
 # What is looked at before anything starts.
 may_start() {
   local own="$folder/engine-home/.local/bin" piece pid
-  # A piece that ended by itself a moment ago may still have its port.
-  for piece in $PIECES; do
-    pid="$(cat "$folder/pids/$piece" 2>/dev/null || true)"
-    [ -z "$pid" ] || within 15 gone "$pid" || true
+  # A piece that ended by itself a moment ago may still have its port, and so may what `stop` saw still ending.
+  for piece in $PIECES ending; do
+    for pid in $(noted "$piece"); do within 15 gone "$pid" || true; done
   done
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||

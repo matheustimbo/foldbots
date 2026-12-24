@@ -635,7 +635,7 @@ status_shows_no_secret_and_nothing_that_drives_the_terminal() {
 }
 
 # A program that ends as one does on a busy computer, and slowly enough to see it: when it is told to, its
-# environment goes at once, and another thread has its port for three seconds more.
+# environment goes at once, and another thread has its port for three seconds more, or for as many as it is given.
 slow_to_end() {
   cc -pthread -x c -o "$1" - <<'END'
 #include <arpa/inet.h>
@@ -645,9 +645,10 @@ slow_to_end() {
 #include <sys/syscall.h>
 #include <unistd.h>
 static volatile int told;
+static int more = 3;
 static void *rest(void *none) {
   while (!told) usleep(10000);
-  sleep(3);
+  sleep(more);
   _exit(0);
 }
 int main(int count, char **given) {
@@ -655,6 +656,7 @@ int main(int count, char **given) {
   pthread_t other;
   int door = socket(AF_INET, SOCK_STREAM, 0), one = 1, heard;
   struct sockaddr_in at = {.sin_family = AF_INET, .sin_port = htons(atoi(given[1])), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  if (count > 2) more = atoi(given[2]);
   setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   if (bind(door, (struct sockaddr *)&at, sizeof at) || listen(door, 16)) return 1;
   sigemptyset(&term);
@@ -728,7 +730,74 @@ stop_ends_no_process_of_someone_else() {
   is 0
   runs "$stranger" || die "it ended a program that is not the test's"
   kill "$stranger"
+  # One with an empty environment, which looks like a piece that ends. `stop` waits for it, and no more.
+  env -i /usr/bin/sleep 300 &
+  stranger=$!
+  echo "$stranger" >"$test/pids/node"
+  run stop
+  is 0
+  runs "$stranger" || die "it killed a program that is not the test's"
+  kill "$stranger"
 }
+
+# What is another program's by now is not waited for: one that began after the number was written down, and one
+# of another user. To wait takes 60 seconds here, and 45 for `start`, since each of the three has that number.
+stop_and_start_do_not_wait_for_a_program_of_someone_else() {
+  run setup
+  is 0
+  env -i /usr/bin/sleep 300 &
+  local stranger=$! number command began
+  # `start` ends right after it waited.
+  mkdir -p "$test/engine-home/.local/bin"
+  touch "$test/engine-home/.local/bin/claude"
+  for number in "$stranger" 1; do
+    for command in stop start; do
+      tee "$test"/pids/{engine,node,server} <<<"$number" >/dev/null
+      [ "$number" = 1 ] || touch -d "1 minute ago" "$test"/pids/{engine,node,server}
+      began=$SECONDS
+      run "$command"
+      if [ "$command" = stop ]; then is 0; else is 1 && says "There are programs in"; fi
+      [ $((SECONDS - began)) -lt 40 ] || die "$command waited for process $number"
+    done
+  done
+  runs "$stranger" || die "it ended a program that is not the test's"
+  kill "$stranger"
+}
+
+# What does not finish ending is said, each time, and `start` waits for it. What is dead already, and only its
+# parent did not look yet, is not that.
+stop_says_each_time_what_still_ends() {
+  run setup
+  is 0
+  slow_to_end "$at/slow"
+  # shellcheck disable=SC2016 # It is the other shell's.
+  bash -c 'env -i "$1" /usr/bin/sleep 300 & echo $! >"$2"; exec sleep 300' _ "FOLDBOTS_FIRST_BOT=$test" "$at/dead" &
+  local parent=$! slow
+  until_true test -s "$at/dead"
+  until_true is_a_piece "$(cat "$at/dead")"
+  run stop
+  is 0
+  grep -q '^State:.Z' "/proc/$(cat "$at/dead")/status" || die "the case is another one"
+  kill "$parent"
+  (exec setsid env -i "FOLDBOTS_FIRST_BOT=$test" "$at/slow" "$page" 900) &
+  slow=$!
+  until_true answers "$page"
+  local _
+  for _ in first second; do
+    run stop
+    is 1
+    says "Still ending: process $slow"
+    hides "Stopped:"
+    answers "$page" || die "the case is another one"
+  done
+  (sleep 5 && kill -KILL "$slow") &
+  run start
+  is 0
+  wait "$slow" 2>/dev/null || true
+  run stop
+  is 0
+}
+is_a_piece() { grep -qzxF "FOLDBOTS_FIRST_BOT=$test" "/proc/$1/environ" 2>/dev/null; }
 
 # Each piece is told to end before anything is killed, and then what a bot's session left. This waits
 # as the script does, some 20 seconds.
