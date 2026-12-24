@@ -1847,6 +1847,22 @@ async fn an_order_that_cannot_be_given_is_tried_again() {
     assert_eq!(desk.orders(), []);
     desk.shuts(false);
     assert_eq!(words(&desk.until_ordered(1).await), [(1, "start")]);
+
+    // The same goes for the leave of one that the updater took.
+    desk.goes(UpdatePhase::Building);
+    let run = phase(&mut web, UpdatePhase::Building)
+        .await
+        .run
+        .expect("a run");
+    desk.shuts(true);
+    let asked = envelope(leave(&run.run_id));
+    web.send(&asked).await;
+    desk.until_heard(5).await;
+    assert_eq!(desk.orders().len(), 1);
+    desk.shuts(false);
+    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
+    let orders = [(1, "start"), (2, "leave")];
+    assert_eq!(words(&desk.orders()), orders);
 }
 
 /// The device was told that it began, so what the updater refuses then has an end.
