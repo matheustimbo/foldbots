@@ -5,7 +5,7 @@
 // (crates/central/src/web.rs) takes no other for a form of it, so one of an earlier build does no harm.
 // Usage: node tool/compress.mjs [folder of the build]
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -13,7 +13,7 @@ import { brotliCompress, constants, gzip } from "node:zlib";
 
 process.env.UV_THREADPOOL_SIZE ??= String(availableParallelism());
 const build = process.argv[2] ?? "build/web";
-const FORM = /\.[0-9a-f]{16}\.(br|gz)$/;
+const FORM = /\.[0-9a-f]{16}\.(br|gz)(\.part)?$/;
 /** What a browser asks for. The page is left out: the service writes in it. */
 const SENT = /(\.(js|mjs|wasm|json|css|ttf|otf|bin|frag|txt)|\/NOTICES)$/;
 /** Below this a form saves no packet. */
@@ -38,7 +38,11 @@ await Promise.all(
       total.plain += plain.length;
       for (const [ending, form] of Object.entries({ br, gz })) {
         total[ending] += form.length;
-        if (form.length < plain.length * 0.95) writeFileSync(`${file}.${hash}.${ending}`, form);
+        if (form.length >= plain.length * 0.95) continue;
+        // It gets its name once it is whole: the service goes by the name, and one cut short would pass for it.
+        const name = `${file}.${hash}.${ending}`;
+        writeFileSync(`${name}.part`, form);
+        renameSync(`${name}.part`, name);
       }
     }),
 );
