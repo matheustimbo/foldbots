@@ -13,8 +13,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # What the rest of the run is for. On main it asks whether a pull request's run passed whole on these very
+  # files: then there is nothing left to learn, and the jobs below are skipped. What it cannot find out
+  # runs them, and so does a failure of this job: `!cancelled()` is in each `if` for that.
+  plan:
+    name: What is left to run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tested: ${{ steps.tested.outputs.tested }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the pull request's commits
+          filter: blob:none
+      - id: tested
+        if: github.event_name == 'push'
+        run: scripts/ci-tested.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   check:
     name: Format, lint, and unit tests
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -42,6 +69,8 @@ jobs:
   # token, and the checkout keeps no credential.
   adapter-contract:
     name: Adapter contract against stable T3 Code
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     # A server that never gets ready costs each test 60 s, one after the other, and the failure
     # details print only once all of them end. With 39 tests this leaves room for that and a cold
@@ -107,6 +136,8 @@ jobs:
   # like the adapter's contract.
   jail:
     name: Jail against a hostile probe
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -139,6 +170,8 @@ jobs:
   # one, each built from a kernel.org tarball pinned by SHA-256, apart from the runner's git.
   gitferry-git:
     name: Git ferry on git ${{ matrix.git.version }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -206,6 +239,8 @@ jobs:
 
   central:
     name: Central service end to end
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -223,6 +258,8 @@ jobs:
 
   client-contract:
     name: Client contract in TypeScript and Dart
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -238,6 +275,8 @@ jobs:
 
   web:
     name: Web app checks
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # The web checks need no Rust: leave the [tools] toolchain out. The task installs the Node and
@@ -255,6 +294,8 @@ jobs:
 
   web-central:
     name: Web app against the central service
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -274,6 +315,8 @@ jobs:
 
   foldies:
     name: Foldies avatars in TypeScript
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -288,6 +331,8 @@ jobs:
 
   gitfilter:
     name: Git filter through a real FUSE mount
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -344,6 +389,8 @@ jobs:
   # installs what the gitfilter and jail jobs install.
   launch:
     name: Launcher end to end
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -394,6 +441,8 @@ jobs:
   # mount, so it installs what the launch job installs.
   node:
     name: Node service end to end
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -462,6 +511,8 @@ jobs:
 
   app:
     name: Flutter app and avatars, checks and web build
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     # The app's checks need no Rust: leave the [tools] toolchain out. Flutter comes below, by the
@@ -509,6 +560,8 @@ jobs:
 
   client-dart:
     name: Client in Dart, alone and against the central service
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.tested != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
