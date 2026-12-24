@@ -18,8 +18,8 @@ import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/time.dart' as time show waitsSince;
 import '../../words/words.dart';
+import '../edit_bot/bot_pages.dart';
 import 'open_talk.dart';
-import 'seams.dart';
 
 typedef _Top = ({Channel channel, Bot? bot, String name, RemovedBot? removed, Timestamp? waitsSince, bool canEdit});
 
@@ -140,7 +140,7 @@ class TalkHeader extends StatelessWidget {
                       size: 21,
                       stroke: 1.9,
                       width: 46,
-                      onPress: () => TalkSeams.editBot(context, bot.botId, back: talk.channelId),
+                      onPress: () => openBotEdit(context, bot.botId, back: talk.channelId),
                     ),
                 ],
               ),

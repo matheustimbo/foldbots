@@ -1,6 +1,9 @@
 import 'package:app/routes/route.dart';
+import 'package:app/screens/home/home_list.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/home/talk_row.dart';
+import 'package:app/screens/new_bot/first_bot.dart';
+import 'package:app/shell/empty_side.dart';
 import 'package:app/ui/still.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
@@ -316,8 +319,14 @@ void main() {
   testWidgets('an empty space, a full one, and older conversations to ask for', (tester) async {
     final client = FakeClient(space(const []).copyWith());
     await showApp(tester, client: client);
-    expect(find.text(t.newBot.emptySpace.says), findsOneWidget);
+    expect(find.byType(NoBotYet), findsOneWidget);
     expect(find.text(t.home.noneWaiting), findsNothing);
+    resize(tester, halves);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(EmptySide), matching: find.byType(NoBotYet)), findsOneWidget);
+    expect(find.byType(NoBotYet), findsOneWidget, reason: 'beside it, the list says it in a sentence');
+    expect(find.descendant(of: find.byType(HomeList), matching: find.text(t.newBot.emptySpace.says)), findsOneWidget);
+    resize(tester, phone);
     client.put(space([bot('Bento')]).copyWith(spaceFull: (true,), olderRemoved: true));
     await tester.pumpAndSettle();
     expect(find.text(t.home.noneWaiting), findsOneWidget);

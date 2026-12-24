@@ -196,6 +196,7 @@ class Arrived extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 20),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
               _Face(bot.look, FoldieState.done, first ? 96 : 76),
               Padding(

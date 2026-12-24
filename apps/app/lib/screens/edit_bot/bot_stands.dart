@@ -95,7 +95,7 @@ class NoFolder extends StatelessWidget {
       wrong: true,
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.only(top: 8),
           child: Text.rich(
             TextSpan(
               children: [
@@ -113,7 +113,7 @@ class NoFolder extends StatelessWidget {
         ),
         if (onChoose case final onChoose?)
           Padding(
-            padding: const EdgeInsets.only(top: 16),
+            padding: const EdgeInsets.only(top: 12),
             child: MainButton(words.choose, onPress: onChoose),
           ),
       ],
@@ -136,7 +136,7 @@ class Silent extends StatelessWidget {
       says: words.says(name),
       children: [
         Padding(
-          padding: const EdgeInsets.only(top: 6),
+          padding: const EdgeInsets.only(top: 8),
           child: Text(words.why, style: TextStyles.body),
         ),
         for (final (i, step) in words.steps(name).indexed)
@@ -149,7 +149,11 @@ class Silent extends StatelessWidget {
                 children: [
                   ConstrainedBox(
                     constraints: const BoxConstraints(minWidth: 21),
-                    child: Text('${i + 1}. ', style: TextStyles.body.copyWith(fontWeight: FontWeight.w600)),
+                    child: Text(
+                      '${i + 1}.\u00a0',
+                      style: TextStyles.body.copyWith(fontWeight: FontWeight.w600),
+                      textAlign: TextAlign.end,
+                    ),
                   ),
                   Expanded(child: Text(step, style: TextStyles.body)),
                 ],

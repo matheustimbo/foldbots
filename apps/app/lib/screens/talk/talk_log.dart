@@ -10,6 +10,10 @@ import '../../ui/selectable.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
+import '../channel/channel_arrived.dart';
+import '../edit_bot/bot_pages.dart';
+import '../edit_bot/bot_stands.dart';
+import '../new_bot/first_bot.dart';
 import 'boxes.dart';
 import 'composer.dart';
 import 'facts.dart';
@@ -17,7 +21,6 @@ import 'letter.dart';
 import 'log.dart';
 import 'message_row.dart';
 import 'open_talk.dart';
-import 'seams.dart';
 
 /// Everything a conversation has, as one scroll laid out from its end. Each part reads its own piece of the state: a
 /// text that a bot writes builds its own message again, and nothing else.
@@ -342,20 +345,21 @@ class _Arrival extends StatelessWidget {
       return ListenableBuilder(
         listenable: talk.draft,
         builder: (context, _) {
-          final seam = channel != null
-              ? TalkSeams.channelArrived(channel: channel)
+          final arrived = channel != null
+              ? ChannelArrived(channel)
               : bot == null
               ? null
-              : TalkSeams.arrived(
+              : Arrived(
                   bot: bot,
-                  isFirst: isFirst,
+                  first: isFirst,
+                  folder: BotPages.of(context).arrived[bot.botId],
                   text: talk.draft.text,
                   onTake: (request) {
                     talk.draft.write(request);
                     talk.field.requestFocus();
                   },
                 );
-          if (seam != null) return _centred(seam);
+          if (arrived != null) return _centred(arrived);
           return SliverToBoxAdapter(child: _Column(child: _Gapped([_Note(t.conversation.empty)])));
         },
       );
@@ -373,6 +377,7 @@ typedef _TailView = ({
   List<OutgoingText> outgoing,
   bool isWaited,
   Bot? lost,
+  FolderPath? folder,
   bool isStopped,
   Bot? bot,
   bool isRemoved,
@@ -398,6 +403,7 @@ class _Tail extends StatelessWidget {
       isWaited:
           history != null && !history.hasOlder && isFirstBot(state, bot) && isFirstRequest(state, history, outgoing),
       lost: lost && history != null ? bot : null,
+      folder: lost ? state.settings[bot.botId]?.settings?.folder : null,
       isStopped: bot?.activity == BotActivityKnown.error && !lost && requests.isEmpty && history != null,
       bot: bot,
       isRemoved: removedIn(state, talk.channelId) != null,
@@ -410,6 +416,7 @@ class _Tail extends StatelessWidget {
       listEquals(a.outgoing, b.outgoing) &&
       a.isWaited == b.isWaited &&
       identical(a.lost, b.lost) &&
+      a.folder == b.folder &&
       a.isStopped == b.isStopped &&
       a.bot?.botId == b.bot?.botId &&
       a.isRemoved == b.isRemoved &&
@@ -436,9 +443,9 @@ class _Tail extends StatelessWidget {
               ),
             ),
           ),
-        if (tail.lost case final bot?) ?_noFolder(context, bot),
+        if (tail.lost case final bot?) _noFolder(context, bot, tail.folder),
         if (tail.isStopped) const StoppedLetter(),
-        if (tail.bot case final bot? when talk.isSilent.value) ?TalkSeams.silent(bot: bot),
+        if (tail.bot case final bot? when talk.isSilent.value) Silent(bot),
         for (final request in tail.requests)
           talk.opened.value.contains(request.requestId)
               ? Letter(key: ValueKey(request.requestId), talk: talk, request: request, inChannel: inChannel)
@@ -452,13 +459,13 @@ class _Tail extends StatelessWidget {
     ),
   );
 
-  Widget? _noFolder(BuildContext context, Bot bot) {
+  Widget _noFolder(BuildContext context, Bot bot, FolderPath? folder) {
     final state = talk.state;
-    return TalkSeams.noFolder(
+    return NoFolder(
       bot: bot,
-      path: state.settings[bot.botId]?.settings?.folder,
+      path: folder,
       onChoose: mayMove(state, bot)
-          ? () => TalkSeams.editBot(context, bot.botId, back: talk.channelId, folder: true)
+          ? () => openBotEdit(context, bot.botId, back: talk.channelId, fold: EditFold.folder)
           : null,
     );
   }

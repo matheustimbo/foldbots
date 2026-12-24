@@ -18,12 +18,12 @@ import '../../ui/said.dart';
 import '../../ui/toast.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
+import '../edit_bot/bot_stands.dart';
 import 'composer.dart';
 import 'facts.dart';
 import 'log.dart';
 import 'memory.dart';
-import 'open_talk.dart';
-import 'seams.dart';
+import 'open_talk.dart' hide Held;
 import 'talk_header.dart';
 import 'talk_log.dart';
 
@@ -187,14 +187,11 @@ class _Writing extends StatelessWidget {
               Select(
                 (state) => heldBack(state, botOf(state, talk.channelId), talk.channelId),
                 builder: (context, held, _) {
-                  final seam = held == null
-                      ? null
-                      : TalkSeams.held(says: held.says, onResume: held.isPaused ? _resume : null);
-                  return seam == null
+                  return held == null
                       ? const SizedBox.shrink()
                       : Padding(
                           padding: EdgeInsets.only(bottom: gap),
-                          child: seam,
+                          child: Held(says: held.says, onResume: held.isPaused ? _resume : null),
                         );
                 },
               ),

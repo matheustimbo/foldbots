@@ -34,15 +34,29 @@ void main() {
     expect((asked, find.text('A página').evaluate().length), (1, 1));
   });
 
-  test('nothing but the table imports a screen that comes late', () {
+  test('the first load reaches no screen that comes late', () {
     final late = RegExp("import '([^']+)' deferred as").allMatches(File('lib/screens/table.dart').readAsStringSync());
     final names = {for (final each in late) each[1]!.split('/').last};
     expect(names, contains('talk_screen.dart'));
-    for (final file in Directory('lib').listSync(recursive: true).whereType<File>()) {
-      if (file.path.endsWith('screens/table.dart')) continue;
-      for (final each in RegExp("import '([^']+)'").allMatches(file.readAsStringSync())) {
-        expect(names, isNot(contains(each[1]!.split('/').last)), reason: file.path);
+    // From the start, by every import but the ones that come late.
+    final reached = <Uri>{};
+    void reach(Uri file, Uri from) {
+      if (!reached.add(file)) return;
+      expect(names, isNot(contains(file.pathSegments.last)), reason: '$from imports it');
+      final imports = RegExp(r'^(?:import|export)\s[^;]*;', multiLine: true);
+      for (final each in imports.allMatches(File.fromUri(file).readAsStringSync())) {
+        if (each[0]!.contains(' deferred as ')) continue;
+        for (final path in RegExp("'([^':]+)'").allMatches(each[0]!)) {
+          reach(file.resolve(path[1]!), file);
+        }
       }
     }
+
+    final start = File('lib/main.dart').absolute.uri;
+    reach(start, start);
+    expect(
+      reached.map((file) => file.pathSegments.last),
+      containsAll(['table.dart', 'home_list.dart', 'device_web.dart']),
+    );
   });
 }

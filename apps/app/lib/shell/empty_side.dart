@@ -5,6 +5,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import '../routes/router.dart';
+import '../screens/table.dart';
 import '../store/channels.dart';
 import '../store/groups.dart';
 import '../store/select.dart';
@@ -19,9 +20,20 @@ import 'layout.dart';
 /// With nobody waiting, this many bots stand there.
 const _free = 3;
 
-/// Beside the list, with no conversation open: who needs the owner stands there, and opens theirs.
+/// Beside the list, with no conversation open: who needs the owner stands there, and opens theirs. Before there is a bot,
+/// what leads to the first one does.
 class EmptySide extends StatelessWidget {
   const EmptySide({super.key});
+
+  @override
+  Widget build(BuildContext context) => Select(
+    hasNoBotYet,
+    builder: (context, none, _) => none ? SideGround(child: noBotYet(beside: true)) : const _WhoStands(),
+  );
+}
+
+class _WhoStands extends StatelessWidget {
+  const _WhoStands();
 
   @override
   Widget build(BuildContext context) => Semantics(

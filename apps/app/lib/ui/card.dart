@@ -89,32 +89,38 @@ class _PaperCardState extends State<PaperCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                CustomPaint(
-                  painter: DashedUnder(talk.border),
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 8, bottom: 12),
-                    // Each keeps its words together: what does not fit beside the title goes under it.
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 7,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          spacing: 7,
-                          children: [
-                            PicIcon(widget.icon, size: 17, stroke: 1.9, color: headColor),
-                            Flexible(
-                              child: Text(widget.head, style: TextStyles.noteStrong.copyWith(color: headColor)),
-                            ),
-                          ],
-                        ),
-                        if (widget.aside case final aside?)
-                          DefaultTextStyle.merge(
-                            style: TextStyles.note.copyWith(color: talk.support),
-                            child: aside,
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: CustomPaint(
+                    painter: DashedUnder(talk.border),
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      // Each keeps its words together: what does not fit beside the title goes under it.
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 7,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            spacing: 7,
+                            children: [
+                              PicIcon(widget.icon, size: 17, stroke: 1.9, color: headColor),
+                              Flexible(
+                                child: Text(
+                                  widget.head,
+                                  style: TextStyles.noteStrong.copyWith(color: headColor, height: 1.4),
+                                ),
+                              ),
+                            ],
                           ),
-                      ],
+                          if (widget.aside case final aside?)
+                            DefaultTextStyle.merge(
+                              style: TextStyles.note.copyWith(color: talk.support),
+                              child: aside,
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

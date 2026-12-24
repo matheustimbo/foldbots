@@ -19,6 +19,7 @@ import '../../ui/icon.dart';
 import '../../ui/notice.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
+import '../table.dart';
 import 'away.dart';
 import 'row_words.dart';
 import 'talk_row.dart';
@@ -316,7 +317,9 @@ class HomeListState extends State<HomeList> {
               children: [
                 if (_openBeside.value == null) const _SpaceFull(),
                 AwayStrip(onDismissed: widget.onLost),
-                if (noBots)
+                if (noBots && !context.shellWidth.beside)
+                  noBotYet()
+                else if (noBots)
                   _Says(hadBots == false ? t.newBot.first.noneYet : t.newBot.emptySpace.says)
                 else if (noneWaiting && wanted.isEmpty)
                   _Says(t.home.noneWaiting),

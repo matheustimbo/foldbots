@@ -87,7 +87,7 @@ void main() {
     await tester.pump(const Duration(seconds: 6));
     older.put(space(const []).copyWith(abilities: both));
     await tester.pumpAndSettle();
-    await tester.tap(find.bySemanticsLabel(t.create.bot.name));
+    await tester.tap(plus);
     await tester.pumpAndSettle();
     expect(history.hash, FixedRoute.newBot.hash);
   });

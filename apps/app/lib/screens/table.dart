@@ -13,6 +13,7 @@ import 'entry/naming.dart' deferred as naming;
 import 'entry/refused.dart' deferred as refused;
 import 'home/search_field.dart' deferred as search;
 import 'look/look_screen.dart' deferred as look;
+import 'new_bot/first_bot.dart' deferred as first_bot;
 import 'new_bot/new_bot_screen.dart' deferred as new_bot;
 import 'not_mine/not_mine_screen.dart' deferred as not_mine;
 import 'panel/panel_screen.dart' deferred as panel;
@@ -28,6 +29,7 @@ final _botFolder = Part(bot_folder.loadLibrary);
 final _channel = Part(channel.loadLibrary);
 final _devices = Part(devices.loadLibrary);
 final _editBot = Part(edit_bot.loadLibrary);
+final _firstBot = Part(first_bot.loadLibrary);
 final _look = Part(look.loadLibrary);
 final _naming = Part(naming.loadLibrary);
 final _newBot = Part(new_bot.loadLibrary);
@@ -43,7 +45,17 @@ final besideTheList = [_talk, _panel, _search, _settings];
 
 /// For the tests.
 final everyPart = [
-  ...besideTheList, _addDevice, _botFace, _botFolder, _channel, _devices, _editBot, _look, _naming, _newBot, //
+  ...besideTheList,
+  _addDevice,
+  _botFace,
+  _botFolder,
+  _channel,
+  _devices,
+  _editBot,
+  _firstBot,
+  _look,
+  _naming,
+  _newBot, //
   _notMine, _refused,
 ];
 
@@ -72,6 +84,11 @@ Widget settingsPage() => Deferred(_settings, () => settings.SettingsScreen(), me
 /// Beside the conversation, on the widest windows.
 Widget panelOf(ChannelId channelId) =>
     Deferred(_panel, () => panel.PanelScreen(channelId), meanwhile: const SizedBox.expand());
+
+/// Before there is a bot: the letter that leads to the first one. On a phone it is in the list, and with [beside] on the
+/// empty side.
+Widget noBotYet({bool beside = false}) =>
+    Deferred(_firstBot, () => first_bot.NoBotYet(beside: beside), meanwhile: const SizedBox());
 
 /// In the bar over the list. A field is an eighth of the program, which nobody needs to see the list.
 Widget searchField({required String label, required ValueChanged<String> onChanged}) => Deferred(
