@@ -734,6 +734,78 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
 }
 
+/// Whoever hears `busy` sends the same again by itself, maybe once the change began. So a leave never hears it:
+/// not when its device has too much in flight, nor when the store fails, nor when the device is slow to read.
+#[tokio::test]
+async fn a_leave_never_hears_that_the_service_is_busy() {
+    let limits = Limits {
+        commands_in_flight: 40,
+        busy_past_bytes: 4_000,
+        ..Limits::default()
+    };
+    let (mut world, desk) = World::with_desk(limits).await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    let busy = rejected(CommandRejection::Busy);
+    let unreachable = rejected(CommandRejection::ComputerUnreachable);
+    let reads: Vec<_> = (0..40).map(|_| envelope(Command::ReadState)).collect();
+    let asked = envelope(leave(&run));
+
+    world.gate.freeze();
+    for read in &reads {
+        web.send(read).await;
+    }
+    web.send(&asked).await;
+    assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    // The service writes to a client on this thread, which stands still until the core is through.
+    let last = envelope(leave(&UpdateRunId("update_none".into())));
+    world.gate.thaw();
+    for read in &reads {
+        web.reply_to(&read.command_id).await;
+    }
+    world.gate.freeze();
+    for read in &reads[..39] {
+        web.send(read).await;
+    }
+    web.send(&last).await;
+    soon(async {
+        while world.queued().1 < 39 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    world.gate.thaw();
+    while world.queued().1 > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut heard = vec![];
+    for read in &reads[..39] {
+        heard.push(web.reply_to(&read.command_id).await);
+    }
+    assert!(heard.contains(&busy), "the device was never behind");
+    let not_found = rejected(CommandRejection::NotFound);
+    assert_eq!(web.reply_to(&last.command_id).await, not_found);
+
+    world.stop().await;
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    let trigger = "CREATE TRIGGER fails BEFORE UPDATE ON update_run
+                   BEGIN SELECT RAISE(ABORT, 'no'); END;";
+    sql.execute_batch(trigger).expect("a trigger");
+    drop(sql);
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.ask_with(&asked).await, unreachable);
+    world.stop().await;
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    sql.execute_batch("DROP TRIGGER fails").expect("dropped");
+    drop(sql);
+    world.start().await;
+    // Nothing of it was done or remembered, so the same command does it now.
+    let mut web = world.client("web").await;
+    assert_eq!(web.ask_with(&asked).await, ACCEPTED);
+    assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
+}
+
 /// It was too late, and the first answer did not say so. The same command says it.
 #[tokio::test]
 async fn a_leave_that_heard_no_answer_hears_later_that_it_was_too_late() {

@@ -5,7 +5,7 @@ use crate::bots::Bots;
 use crate::called::Called;
 use crate::computer::{Computer, OutOfReach};
 use crate::control;
-use crate::core::{Around, Conn, Core, Job, Lane, OnStep, Shared, Step, busy, reply_frame};
+use crate::core::{Around, Conn, Core, Job, Lane, OnStep, Shared, Step, not_now, reply_frame};
 use crate::courier::{Reports, carry};
 use crate::devices::Asks;
 use crate::engine::Engine;
@@ -1045,14 +1045,15 @@ async fn read(
     }
 }
 
-/// Queues a command, or answers `busy` when as many as may be are in flight. A connection's first
+/// Queues a command, or says that it cannot be taken now, when as many as may be are in flight. A connection's first
 /// `hello` always has room: without it the connection is good for nothing.
 fn queue(conn: &Arc<Conn>, door: &Door, envelope: CommandEnvelope, first_hello: bool) {
     let shared = &door.shared;
     let taken = conn.in_flight.fetch_add(1, Ordering::Relaxed);
     if taken >= shared.limits.commands_in_flight && !first_hello {
         conn.in_flight.fetch_sub(1, Ordering::Relaxed);
-        let reply = reply_frame(&door.clock, &envelope.command_id, busy());
+        let reply = not_now(&envelope.command);
+        let reply = reply_frame(&door.clock, &envelope.command_id, reply);
         return conn.out.push(reply);
     }
     let job = Job::Command(conn.clone(), Box::new(envelope));

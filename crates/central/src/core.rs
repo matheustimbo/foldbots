@@ -584,10 +584,13 @@ impl Core {
 
     /// Whether the client has its answer. Otherwise it waits for the computer's.
     fn command(&mut self, conn: &Arc<Conn>, envelope: &CommandEnvelope) -> bool {
-        let busy = Answered {
-            reply: Answer::Now(Box::new(busy())),
+        let not_now = Answered {
+            reply: Answer::Now(Box::new(not_now(&envelope.command))),
             welcomed: false,
         };
+        // The answer to a leave is short, and it is worth more than what waits before it.
+        let is_leave = matches!(envelope.command, Command::LeaveUpdate(_));
+        let is_behind = conn.out.waiting() > self.shared.limits.busy_past_bytes;
         // Whoever reads the state or asks for something gets it by what the updater says now.
         let asks = matches!(
             envelope.command,
@@ -599,8 +602,8 @@ impl Core {
         if asks && self.conns.contains_key(&conn.id) {
             self.hear_updater();
         }
-        let answered = if conn.out.waiting() > self.shared.limits.busy_past_bytes {
-            busy
+        let answered = if is_behind && !is_leave {
+            not_now
         } else {
             let sender = Sender {
                 device: conn.seat.device.clone(),
@@ -617,10 +620,10 @@ impl Core {
                     }
                     tx.here()?;
                 }
-                let keep = answered.reply != Answer::Now(Box::new(self::busy()));
+                let keep = answered.reply != Answer::Now(Box::new(busy()));
                 Ok((answered, keep))
             })
-            .unwrap_or(busy)
+            .unwrap_or(not_now)
         };
         if answered.welcomed {
             self.conns.insert(conn.id, conn.clone());
@@ -640,7 +643,7 @@ impl Core {
                         .send(vec![Errand::Folders(self.last_read, read)]);
                     return self.wait(conn, envelope, On::Folders(self.last_read));
                 }
-                self::busy()
+                busy()
             }
             Answer::WithRun(run) => {
                 let wait = millis(self.shared.timing.updater_answers);
@@ -1042,6 +1045,15 @@ fn is_readable(read: &FoldersRead) -> bool {
 
 pub(crate) fn busy() -> Reply {
     rejected(CommandRejection::Busy)
+}
+
+/// What a client hears when the service cannot take its command now, and nothing of it was done. After `busy`
+/// a client sends the same again by itself, and a leave that comes back so can find that the change began.
+pub(crate) fn not_now(command: &Command) -> Reply {
+    match command {
+        Command::LeaveUpdate(_) => rejected(CommandRejection::ComputerUnreachable),
+        _ => busy(),
+    }
 }
 
 pub(crate) fn reply_frame(clock: &crate::Clock, id: &CommandId, reply: Reply) -> Utf8Bytes {
