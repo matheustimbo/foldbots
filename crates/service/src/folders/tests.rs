@@ -555,6 +555,105 @@ fn no_look_goes_into_a_bots_place_by_another_name() {
     }
 }
 
+/// Only a path inside a hidden folder of the home, that leads to no settings and through no bot's place, may
+/// be left out of the look.
+#[test]
+fn what_may_be_left_out_of_the_look() {
+    let home = Home::new();
+    for made in [
+        ".config/deep",
+        ".claude",
+        ".t3/worktrees",
+        ".bot/state/big",
+        "x",
+    ] {
+        home.dir(made);
+    }
+    let disk = home.root.join("disk");
+    for made in ["work", "real/ssh", "dots/vim", "bots"] {
+        std::fs::create_dir_all(disk.join(made)).unwrap();
+    }
+    home.link(".ssh", &disk.join("real/ssh"));
+    home.link(".vim", &disk.join("dots/vim"));
+    let bots = [home.at(".bot/state"), disk.join("bots")];
+    let at = |path: &Path| links::may_be_left_out(&home.home(), path, &bots);
+    let refused = |path: &str, why: &str| {
+        let no = at(&home.at(path)).expect_err(path);
+        assert!(no.contains(why), "{path}: {no}");
+    };
+    home.link(".t3/artifacts", &disk.join("work"));
+    for (path, end) in [
+        (".t3/worktrees", home.at(".t3/worktrees")),
+        (".t3/worktrees/", home.at(".t3/worktrees")),
+        (".t3/artifacts", disk.join("work")),
+        (".t3/not-there", home.at(".t3/not-there")),
+    ] {
+        assert_eq!(at(&home.at(path)), Ok(end), "{path}");
+    }
+    for path in [
+        "",
+        "Projetos/cartazes",
+        "bin/x",
+        ".t3",
+        ".t3/",
+        ".t3/../.config/deep",
+    ] {
+        refused(path, "not written as");
+    }
+    for path in ["/", ".t3/worktrees", disk.join("work").to_str().unwrap()] {
+        assert!(at(Path::new(path)).is_err(), "{path}");
+    }
+    let settings = "in a folder of settings";
+    for path in [
+        ".config/deep",
+        ".claude/projects",
+        ".local/share",
+        ".local/bin",
+        ".local/share/applications/x",
+        ".ssh/keys",
+    ] {
+        refused(path, settings);
+    }
+    for (name, to, why) in [
+        ("home", home.home(), "leads to the home"),
+        ("above", home.root.clone(), "leads to the home"),
+        ("first", home.at(".t3"), "not inside a hidden one"),
+        ("visible", home.at("Projetos"), "not inside a hidden one"),
+        ("settings", home.at(".config/deep"), settings),
+        ("ssh", disk.join("real/ssh"), settings),
+        ("holds-ssh", disk.join("real"), settings),
+        ("dots", disk.join("dots"), "what a hidden folder"),
+        ("through", home.at(".bot/state/big"), "where a bot writes"),
+        ("in-bots", disk.join("bots/x"), "where a bot writes"),
+    ] {
+        home.link(&format!(".t3/{name}"), &to);
+        refused(&format!(".t3/{name}"), why);
+    }
+    // A folder by another name is the same folder.
+    for (one, other, held) in [
+        ("x/../.config", ".config/deep", true),
+        (".config", "x/../.config/deep", true),
+        ("x/../.config/deep", ".config", false),
+    ] {
+        assert_eq!(links::holds(&home.at(one), &home.at(other)), held, "{one}");
+    }
+}
+
+/// A link into a folder left out closes all of it, and all of the one around it that is left out too: nobody
+/// looked where it goes on in there.
+#[test]
+fn a_link_into_a_folder_left_out_closes_the_outermost() {
+    let home = Home::new();
+    home.dir("work/big/sub/deep");
+    home.link(".config/x", &home.at("work/big/sub/deep"));
+    let but = But {
+        left_out: vec![home.at("work/big"), home.at("work/big/sub")],
+        ..But::default()
+    };
+    let seen = links::look(&home.home(), &but, BOUND, &Default::default());
+    assert_eq!(seen, Ok(BTreeSet::from([home.at("work/big")])));
+}
+
 /// Who asks does not wait longer than it says, and the look it began serves who asks next.
 #[test]
 fn a_look_for_links_goes_on_when_nobody_waits() {

@@ -17,8 +17,9 @@
 //! - `never` names folders no such bot may work in, below or above. It only forbids.
 //! - `not_searched` names folders that the look for where the home's hidden files lead does not go into,
 //!   for they are too big. No program of the owner's may read settings there: what a link in one leads to
-//!   is not known ([`crate::folders`]). A link into one closes it. The home, what holds it, a hidden folder
-//!   of its first level and the known folders of settings are refused.
+//!   is not known ([`crate::folders`]). A link into one closes it. Each is written as a path inside a hidden
+//!   folder of the home. One that leads to settings, or through a place where a bot writes, is searched all
+//!   the same, and the terminal says so.
 //! - `models` says which model each word of the app is. The node checks that both are there and
 //!   uses neither.
 //! - `bot` is the mould: an entry of `bots` without what the node makes for each. That is its places
@@ -249,10 +250,12 @@ impl App {
         }
         let owners_home = read.launch.home.canonicalize();
         let owners_home = owners_home.unwrap_or_else(|_| read.launch.home.clone());
-        for path in &file.not_searched {
-            may_be_left_out(&owners_home, path)
-                .map_err(|why| fail(format!("not_searched: {} {why}", path.display())))?;
-        }
+        // The owner may write the home by another name than it resolves to.
+        let not_searched = file.not_searched.into_iter().map(|path| {
+            let inside = path.strip_prefix(&read.launch.home);
+            inside.map_or_else(|_| path.clone(), |inside| owners_home.join(inside))
+        });
+        let not_searched = not_searched.collect();
         // Not kept among the paths known to be the owner's: the bots' own places are in it.
         let places: Vec<&Place> = owner.places.iter().collect();
         let home = owner
@@ -280,7 +283,7 @@ impl App {
             up_within: Duration::from_secs(3600),
             owner: owners_home,
             never: file.never,
-            not_searched: file.not_searched,
+            not_searched,
             mould,
         };
         let longest = app
@@ -341,13 +344,20 @@ impl App {
         &self.owner
     }
 
-    /// The folders no look for links goes into, as each resolves now. One that came to lead to settings
-    /// is looked in.
-    pub(crate) fn left_out(&self) -> Vec<PathBuf> {
-        let named = self.not_searched.iter();
-        named
-            .filter_map(|path| may_be_left_out(&self.owner, path).ok())
-            .collect()
+    /// The folders no look for links goes into, as each resolves now, where the bots write in `bots`. And
+    /// what there is to say of each other one that the file names: it is looked in.
+    pub(crate) fn left_out(&self, bots: &[PathBuf]) -> (Vec<PathBuf>, Vec<String>) {
+        let (mut left_out, mut others) = (Vec::new(), Vec::new());
+        for path in &self.not_searched {
+            match may_be_left_out(&self.owner, path, bots) {
+                Ok(end) => left_out.push(end),
+                Err(why) => others.push(format!(
+                    "not_searched: {} {why}. It is searched all the same",
+                    path.display()
+                )),
+            }
+        }
+        (left_out, others)
     }
 
     /// The folder of the socket the node is asked by, and of the bots' records.

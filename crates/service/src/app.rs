@@ -526,14 +526,18 @@ impl AppBots {
 
     /// What there is to know of the home's links, and no word of a bot's in it.
     fn links(&self, config: &Config) -> Links {
+        let bots = self.written_by_bots(config);
+        let (left_out, _) = self.app().left_out(&bots);
+        self.links.but(But { bots, left_out })
+    }
+
+    /// Where the bots write, as far as it is known that it is theirs.
+    fn written_by_bots(&self, config: &Config) -> Vec<PathBuf> {
         // What a record that is not read names is not among them: it only forbids, and would hide a link of
         // the owner's own.
         let claimed = self.known.values().filter_map(|known| known.claim.as_ref());
         let taken = claimed.map(|claim| claim.folder().to_owned()).collect();
-        self.links.but(But {
-            bots: config.written_by_bots(self.app(), taken),
-            left_out: self.app().left_out(),
-        })
+        config.written_by_bots(self.app(), taken)
     }
 
     /// Judges by what is known of the links so far, for a folder the node made itself, right in `FoldBots`.
@@ -541,6 +545,13 @@ impl AppBots {
     /// `FoldBots` itself. One that a look came to see by now closes it all the same.
     fn linked_so_far(&mut self) {
         self.linked = Arc::new(Ok(self.links.so_far()));
+    }
+
+    /// Whether `bot` was made and is not kept yet.
+    fn is_held(&self, bot: &str) -> bool {
+        let known = self.known.get(bot);
+        let record = known.and_then(|known| known.record.as_ref().ok());
+        record.is_some_and(|record| record.state == State::Held)
     }
 
     /// Whether the node made the folder of `bot` itself, right in `FoldBots`.
@@ -920,10 +931,23 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Learns where the hidden files of the home lead, for what this step judges. It ends by `until`.
     async fn look(&mut self, until: Instant) -> Result<(), No> {
+        self.say_what_is_searched();
         let app = self.app.as_mut().ok_or(No::NoApp)?;
         let found = look(&app.links(&self.config), until).await;
         app.linked = found.map_err(No::Refused)?.ok_or_else(late)?;
         Ok(())
+    }
+
+    /// Says which folders the owner's file leaves out of the look and that are searched all the same.
+    fn say_what_is_searched(&mut self) {
+        let Some(app) = &self.app else { return };
+        let (_, others) = app.app().left_out(&app.written_by_bots(&self.config));
+        for line in others {
+            let line = one_line(line.chars());
+            if !self.said.contains(&line) {
+                self.said.push(line);
+            }
+        }
     }
 
     /// [`Node::look`] for a folder the node makes itself, right in `FoldBots`: it waits a moment, and then
@@ -1316,7 +1340,11 @@ impl<E: Engine + Provision> Node<E> {
             }
             self.let_go();
         }
-        let looked = self.look_to_start(bot, limit.work).await;
+        let app = self.app.as_ref().ok_or(No::NoApp)?;
+        let looked = match app.is_held(bot) && app.made_in_foldbots(bot) {
+            true => self.look_for_new(limit.work).await,
+            false => self.look_to_start(bot, limit.work).await,
+        };
         if let Err(no) = looked {
             self.waits(bot, &no);
             return Err(no);
@@ -1336,15 +1364,10 @@ impl<E: Engine + Provision> Node<E> {
 
     /// Learns by `until` where the hidden files lead, as far as the start of `bot` needs it.
     async fn look_to_start(&mut self, bot: &str, until: Instant) -> Result<(), No> {
-        let app = self.app.as_ref().ok_or(No::NoApp)?;
-        let made = app.made_in_foldbots(bot);
-        let record = app
-            .known
-            .get(bot)
-            .and_then(|known| known.record.as_ref().ok());
-        if made && record.is_some_and(|record| record.state == State::Held) {
-            return self.look_for_new(until).await;
-        }
+        let made = self
+            .app
+            .as_ref()
+            .is_some_and(|app| app.made_in_foldbots(bot));
         self.look(until).await?;
         match self.knows_links() {
             // The owner may have made a link to it since, so a look that goes on is waited for.
@@ -1374,6 +1397,7 @@ impl<E: Engine + Provision> Node<E> {
     /// Brings up the bots from the app that their records say run, once the file's bots do. When it is not
     /// known soon where the home's hidden files lead, they wait beside the node.
     pub(crate) async fn start_app(&mut self, room: Room) {
+        self.say_what_is_searched();
         let Some(app) = &self.app else { return };
         let (all, at_start) = (app.to_start.clone(), app.app().looks.at_start);
         for (up, bot) in all.iter().enumerate() {

@@ -246,79 +246,110 @@ async fn a_folder_left_out_makes_the_others_known() {
     node.make(large.app.ask("plain")).await.unwrap();
 }
 
-/// A link into a folder that is left out closes all of it, for nobody looked where it goes on in there.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_link_into_a_folder_left_out_closes_it() {
+/// What the entry of `large` leads to is searched, so `plugins`, which a link in there leads to, is closed.
+/// And it is told.
+async fn is_still_looked_in(large: &Large, node: &mut Node<LabEngine>, what: &str) {
+    let taken = node.make(large.app.ask("plugins")).await;
+    assert!(unfit(&taken).contains("a hidden file"), "{what}: {taken:?}");
+    let said = node.said().join("\n");
+    let told = said.contains("not_searched") && said.contains("is searched all the same");
+    assert!(told, "{what}: {said}");
+}
+
+/// A home whose `.t3/x`, an entry of the file, is a link to a small folder of the other disk, `dots`.
+fn with_dots() -> Large {
     let mut large = Large::new();
     std::fs::remove_file(large.at(".t3/artifacts")).unwrap();
-    for name in ["sub", "beside"] {
-        large.app.folder(&format!("big/{name}"));
-    }
-    large.app.file["app"]["not_searched"] = json!([large.at("work/big")]);
+    large.app.folder("plugins");
+    let dots = large.disk.join("dots");
+    std::fs::create_dir_all(dots.join("vim")).unwrap();
+    symlink(large.at("work/plugins"), dots.join("vim/pack")).unwrap();
+    large.link(".t3/x", &dots);
+    large.app.file["app"]["not_searched"] = json!([large.at(".t3/x")]);
+    large
+}
+
+/// An entry that holds what a hidden folder of the home leads to is searched, and the node starts and says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_holds_a_hidden_folder_is_searched() {
+    let large = with_dots();
+    large.link(".vim", &large.disk.join("dots/vim"));
     let mut node = large.start().await;
-    assert_eq!(is(&mut node, "work", "big").await, Some(FolderIs::Free));
+    is_still_looked_in(&large, &mut node, ".vim").await;
+}
+
+/// The script may write an entry that turns out to lead to settings. It never keeps the node from starting.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_will_not_do_does_not_stop_the_node() {
+    let mut large = with_dots();
+    large.link(".cache/pack", &large.at("work/plugins"));
+    large.link(".t3/artifacts", &large.at(".cache"));
+    large.app.file["app"]["not_searched"] = json!([large.at(".t3/artifacts")]);
+    let mut node = large.start().await;
+    is_still_looked_in(&large, &mut node, ".cache").await;
+    // Told once the node starts, also when no bot waits for a look.
     drop(node);
-    large.link(".config/x", &large.at("work/big/sub"));
     let mut node = large.start().await;
-    assert_eq!(is(&mut node, "work", "big").await, None);
-    for path in ["work/big", "work/big/sub", "work/big/beside"] {
-        let taken = node.make(large.app.ask_in("c", &large.at(path))).await;
-        assert!(unfit(&taken).contains("a hidden file"), "{path}: {taken:?}");
+    assert!(node.said().join("\n").contains("not_searched"));
+}
+
+/// A bot puts a link in the place of a folder on the way of an entry.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_that_passes_through_a_bots_place_is_searched() {
+    let mut large = with_dots();
+    large.link(".config/vim", &large.disk.join("dots/vim"));
+    let state = large.at(".bots/state");
+    private(&large.at(".bots"));
+    private(&state);
+    large.app.file["bots"][0]["launch"]["state"] = json!(state);
+    std::fs::remove_file(large.at(".t3/x")).unwrap();
+    large.link(".t3/x", &state.join("big"));
+    symlink(large.disk.join("dots"), state.join("big")).unwrap();
+    let mut node = large.start().await;
+    is_still_looked_in(&large, &mut node, "a bot's").await;
+}
+
+/// What a good look knew is known also after one that failed before it came as far, and after two.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_fails_takes_nothing_from_what_was_known() {
+    let large = Large::new();
+    std::fs::remove_file(large.at(".t3/artifacts")).unwrap();
+    std::fs::create_dir(large.at("FoldBots")).unwrap();
+    large.link(".zz/sub/x", &large.at("FoldBots"));
+    let mut config = large.config();
+    let looks = &mut config.app.as_mut().unwrap().looks;
+    looks.good_for = Duration::ZERO;
+    looks.dear = 0;
+    let mut node = large.start_as(config).await;
+    let made = node.make(large.app.ask_fresh("c", "Organa")).await;
+    assert!(
+        unfit(&made).contains("a hidden file"),
+        "the control: {made:?}"
+    );
+    // More than a look goes through, right where every look begins.
+    for number in 0..=MOST {
+        std::fs::write(large.at(&format!(".{number}")), "").unwrap();
+    }
+    for _ in 0..2 {
+        assert!(matches!(list(&mut node, None).await, Answer::No { .. }));
+        let made = node.make(large.app.ask_fresh("c", "Organa")).await;
+        assert!(unfit(&made).contains("a hidden file"), "{made:?}");
     }
 }
 
-/// What would leave the owner's settings out refuses the file.
-#[test]
-fn a_folder_that_holds_settings_is_not_left_out() {
-    let mut large = Large::new();
-    for made in [".config/deep", ".claude", ".t3/worktrees", "real/ssh"] {
-        std::fs::create_dir_all(large.at(made)).unwrap();
-    }
-    large.link(".ssh", &large.at("real/ssh"));
-    large.link(".t3/settings", &large.at(".config"));
-    large.link(".t3/home", &large.at(""));
-    let root = large
-        .at("")
-        .to_str()
-        .unwrap()
-        .trim_end_matches('/')
-        .to_owned();
-    let (above, _) = root.rsplit_once('/').unwrap();
-    for refused in [
-        "/",
-        above,
-        &root,
-        &format!("{root}/"),
-        &format!("{root}/.t3/home"),
-        &format!("{root}/.t3/../.config"),
-        &format!("{root}/.config"),
-        &format!("{root}/.config/deep"),
-        &format!("{root}/.claude"),
-        &format!("{root}/.ssh"),
-        &format!("{root}/real/ssh"),
-        &format!("{root}/real"),
-        &format!("{root}/.local"),
-        &format!("{root}/.local/share"),
-        &format!("{root}/.local/bin"),
-        &format!("{root}/bin"),
-        &format!("{root}/.t3"),
-        &format!("{root}/.t3/settings"),
-        ".t3/worktrees",
-    ] {
-        large.app.file["app"]["not_searched"] = json!([refused]);
-        let error = large.app.lab.try_config(&large.app.file);
-        let error = error.expect_err(refused).to_string();
-        assert!(error.contains("not_searched"), "{refused}: {error}");
-    }
-    for taken in [
-        ".t3/worktrees",
-        ".t3/artifacts",
-        ".t3/not-there",
-        ".cache/big",
-    ] {
-        large.app.file["app"]["not_searched"] = json!([large.at(taken)]);
-        large.app.lab.try_config(&large.app.file).expect(taken);
-    }
+/// A bot that was made and not kept waits at a start of the node as any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_not_kept_yet_waits_for_the_look_at_a_start() {
+    let large = Large::new();
+    let mut node = large.start().await;
+    node.make(large.app.ask_fresh("c", "Organa")).await.unwrap();
+    drop(node);
+    let mut config = large.config();
+    config.app.as_mut().unwrap().looks.at_start = Duration::from_secs(2);
+    let (_, open) = held(&mut config);
+    let node = large.start_as(config).await;
+    assert!(why(&node, "c").contains("still looks"));
+    open.store(true, Ordering::Relaxed);
 }
 
 /// A folder left out that leads to settings later is looked in again.

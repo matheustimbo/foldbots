@@ -27,7 +27,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -72,37 +72,70 @@ const OLDEST: Duration = Duration::from_secs(3600);
 /// How long a list waits for a look that is made again, before it shows what the last one knew.
 const LIST_WAITS: Duration = Duration::from_secs(2);
 
-/// Where `path` leads, if a look at `home` may leave that out. Else why not.
-pub(crate) fn may_be_left_out(home: &Path, path: &Path) -> Result<PathBuf, &'static str> {
-    if !path.is_absolute() {
-        return Err("is not an absolute path");
-    }
-    let (_, end) = follow(path);
-    let named = match (path.parent(), path.file_name()) {
-        (Some(holder), Some(name)) => follow(holder).1.join(name),
-        _ => end.clone(),
+/// Where `path` leads, if a look at `home` may leave that out. Else why not. There is one shape: a path inside
+/// a hidden folder of the home, such as `~/.agents/work`, which may lead to another disk.
+///
+/// - No place of `bots`, where a bot writes, is on its way: the bot would say where it leads.
+/// - Where it leads is out of the home, or has that shape too.
+/// - It neither is nor holds what a hidden folder of the home leads to, and is, holds and is in nothing of
+///   [`SETTINGS`], by whatever name.
+pub(crate) fn may_be_left_out(
+    home: &Path,
+    path: &Path,
+    bots: &[PathBuf],
+) -> Result<PathBuf, &'static str> {
+    let in_a_hidden_one = |rest: &Path| {
+        let mut parts = rest.components();
+        let first = parts.next();
+        let first = first.is_some_and(|first| hidden(&first.as_os_str().to_string_lossy()));
+        let plain = |part| matches!(part, Component::Normal(_));
+        first && parts.next().is_some_and(plain) && parts.all(plain)
     };
-    for at in [&named, &end] {
-        if home.starts_with(at) {
-            return Err("is the home, or holds it");
+    if !path.strip_prefix(home).is_ok_and(in_a_hidden_one) {
+        return Err("is not written as a path inside a hidden folder of the home");
+    }
+    let (links, end) = follow(path);
+    let bots = Places::of(bots);
+    let is_a_bots = |at: &PathBuf| bots.outermost(at).is_some();
+    if links.iter().any(is_a_bots) || is_a_bots(&end) {
+        return Err("leads through a place where a bot writes");
+    }
+    if home.starts_with(&end) || holds(&end, home) {
+        return Err("leads to the home, or to what holds it");
+    }
+    if end
+        .strip_prefix(home)
+        .is_ok_and(|rest| !in_a_hidden_one(rest))
+    {
+        return Err("leads to a folder of the home that is not inside a hidden one");
+    }
+    let settings = SETTINGS.map(|name| home.join(name));
+    let leads = settings.iter().map(|at| follow(at).1);
+    if leads
+        .chain(settings.iter().cloned())
+        .any(|at| holds(&end, &at) || holds(&at, &end) || holds(&at, path))
+    {
+        return Err("is, holds or is in a folder of settings or programs of the owner's");
+    }
+    let unread = "cannot be told from the home's hidden folders, which are not read";
+    for entry in std::fs::read_dir(home).map_err(|_| unread)? {
+        let entry = entry.map_err(|_| unread)?;
+        if !hidden(&entry.file_name().to_string_lossy()) {
+            continue;
         }
-        let mut inside = at.strip_prefix(home).into_iter().flatten();
-        if let (Some(first), None) = (inside.next(), inside.next())
-            && hidden(&first.to_string_lossy())
-        {
-            return Err("is a hidden folder of the home, which may hold settings: name one in it");
-        }
-        for settings in SETTINGS.map(|name| home.join(name)) {
-            let leads = follow(&settings).1;
-            if [settings, leads]
-                .iter()
-                .any(|settings| settings.starts_with(at) || at.starts_with(settings))
-            {
-                return Err("is, holds or is in a folder of settings or programs of the owner's");
-            }
+        let leads = follow(&entry.path()).1;
+        if leads.is_dir() && holds(&end, &leads) {
+            return Err("is or holds what a hidden folder of the home leads to");
         }
     }
     Ok(end)
+}
+
+/// Whether `at` is `path` or holds it, by its path or by what it is: a folder may have two names.
+pub(super) fn holds(at: &Path, path: &Path) -> bool {
+    let id = id_of(at);
+    path.ancestors()
+        .any(|above| above == at || (id.is_some() && id == id_of(above)))
 }
 
 /// When the node looks for the links, and how long it waits for that.
@@ -171,7 +204,7 @@ struct Seen {
     last: Option<Last>,
     /// Of the look that goes on, or of the last one.
     met: Arc<Met>,
-    /// What the one before it came to see, also when it failed.
+    /// What the last one that ended well found, and all that those which failed since came to see.
     before: BTreeSet<PathBuf>,
 }
 
@@ -207,8 +240,8 @@ impl Links {
         last.ended.elapsed() < least.max(dear)
     }
 
-    /// What is known by now, whether a look ended well or not: what the last one came to see, and what the
-    /// one that goes on did. It says which folders are closed, and never that another is not.
+    /// What is known by now, whether a look ended well or not: what the last good one found, what those that
+    /// failed since came to see, and what the one that goes on did. It says which folders are closed, and never that another is not.
     pub fn so_far(&self) -> BTreeSet<PathBuf> {
         let now = lock(&self.seen.0);
         let met = lock(&now.met);
@@ -309,7 +342,11 @@ impl Links {
             let (seen, ended) = &*links.seen;
             let mut now = lock(seen);
             now.looking = false;
-            now.before = std::mem::take(&mut *lock(&meets));
+            let met = std::mem::take(&mut *lock(&meets));
+            match found {
+                Ok(_) => now.before = met,
+                Err(_) => now.before.extend(met),
+            }
             now.last = Some(Last {
                 ended: Instant::now(),
                 took: began.elapsed(),
@@ -404,12 +441,12 @@ impl Places<'_> {
             || id.is_some_and(|id| self.ids.contains(&id))
     }
 
-    /// The one of them that `path`, there or not, is or is in.
-    fn around<'p>(&self, path: &'p Path) -> Option<&'p Path> {
+    /// The one of them that `path`, there or not, is or is in. Of several, the one that holds the others.
+    fn outermost<'p>(&self, path: &'p Path) -> Option<&'p Path> {
         if self.paths.is_empty() {
             return None;
         }
-        path.ancestors().find(|at| self.has(at, id_of(at)))
+        path.ancestors().filter(|at| self.has(at, id_of(at))).last()
     }
 }
 
@@ -542,7 +579,7 @@ impl Look<'_> {
 
     /// Whether `path`, there or not, is in a place a bot writes.
     fn is_in_a_bots(&self, path: &Path) -> bool {
-        self.bots.around(path).is_some()
+        self.bots.outermost(path).is_some()
     }
 
     /// Marks where `link` leads and each folder on the way, and goes on in the folder at its end. One on
@@ -570,8 +607,8 @@ impl Look<'_> {
         let goes_on = folder
             && marked.contains(&end)
             && !self.is_in_a_bots(&end)
-            && self.left_out.around(&end).is_none();
-        let whole = |path: PathBuf| match self.left_out.around(&path) {
+            && self.left_out.outermost(&end).is_none();
+        let whole = |path: PathBuf| match self.left_out.outermost(&path) {
             Some(all) if self.matters(all) => all.to_owned(),
             _ => path,
         };

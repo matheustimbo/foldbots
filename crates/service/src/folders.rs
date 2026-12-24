@@ -32,9 +32,12 @@
 //!
 //! - **A link to a new folder from before it was there.** One that hung in the air, to the very name the new
 //!   folder gets, or one to `FoldBots` itself. While no look ended well, such a link closes the new folder
-//!   only when the look came to see it by then. Else the bot has the folder until its next start.
+//!   only when a look came to see it by then. Else the bot has the folder until it starts after a good look.
+//!   In a home where every look fails, that is never: the bot comes up at each start by what those looks saw,
+//!   and a link the owner made after the folder, where none came by, does not close it either.
 //! - **A link inside a folder left out of the look** (`not_searched`). What it leads to is not known to hold
-//!   settings, unless another link leads through that one.
+//!   settings, unless another link leads through that one. So too when a link leads into such a folder: that
+//!   folder is closed, and what its own links lead to is not.
 //! - **What a file holds.** Passwords in an ordinary file, or keys under a name that is not in [`SECRETS`].
 //! - **That a listed folder holds a copy of a home.** A list does not look inside the folders it shows,
 //!   which may hold millions of files. One that holds a copy is listed as any other, and refused when a
