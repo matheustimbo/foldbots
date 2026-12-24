@@ -11,8 +11,10 @@ final class _BrowserDevice implements ThisDevice {
 
   // A browser set to keep nothing throws at the name itself.
   @override
-  String? read(String key) {
-    if (_unkept[key] case final held?) return held;
+  String? read(String key) => _unkept[key] ?? stored(key);
+
+  @override
+  String? stored(String key) {
     try {
       return _storage.getItem(key);
     } on Object {
@@ -37,6 +39,26 @@ final class _BrowserDevice implements ThisDevice {
       _storage.removeItem(key);
     } on Object {
       // It kept nothing.
+    }
+  }
+
+  @override
+  void note(String key, String value) {
+    try {
+      _session.setItem(key, value);
+    } on Object {
+      // The page comes back without a word.
+    }
+  }
+
+  @override
+  String? takeNote(String key) {
+    try {
+      final note = _session.getItem(key);
+      _session.removeItem(key);
+      return note;
+    } on Object {
+      return null;
     }
   }
 
@@ -75,6 +97,8 @@ final class _BrowserDevice implements ThisDevice {
 
 @JS('localStorage')
 external _Storage get _storage;
+@JS('sessionStorage')
+external _Storage get _session;
 @JS('window')
 external _Window get _window;
 @JS('document')

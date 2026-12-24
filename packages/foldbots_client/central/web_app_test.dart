@@ -77,6 +77,9 @@ final class _Page {
   final came = <(String, int, String?)>[];
   final _paths = <String, String>{};
 
+  /// How often a page was loaded here, by this test or by itself.
+  int loads = 0;
+
   /// The tag that the parts that load late get in the place of the service's, as from a proxy.
   String? _tag;
 
@@ -98,6 +101,9 @@ final class _Page {
         if (entry['level'] == 'error' && !refused && !cut) {
           _errors.add('${entry['text']} (${entry['url']})');
         }
+      case 'Page.frameNavigated':
+        final frame = params['frame']! as Map<String, Object?>;
+        if (frame['parentId'] == null) loads++;
       case 'Network.requestWillBeSent':
         final request = params['request']! as Map<String, Object?>;
         final address = Uri.parse('${request['url']}');
@@ -140,8 +146,7 @@ final class _Page {
     if (address.hasAuthority) hosts.add(address.authority);
   }
 
-  /// Goes to an address, or loads the page again, until the app draws. Then turns the accessibility tree on,
-  /// as a screen reader does.
+  /// Goes to an address, or loads the page again, until the app draws and can be read.
   Future<void> load([String? address]) async {
     await _tab.evaluate('window.__drawn = false');
     if (address == null) {
@@ -149,6 +154,30 @@ final class _Page {
     } else {
       await _tab.go(address);
     }
+    await opensAgain();
+  }
+
+  /// The page loads itself again, with no press and nothing asked of the browser here. Until then it never says
+  /// [not].
+  Future<void> loadsItself({required String not}) async {
+    final before = loads;
+    await _until(() async {
+      if (loads > before) return true;
+      try {
+        final said = await text();
+        // Read of the page of before only if that one is still there.
+        if (loads == before) expect(said, isNot(contains(not)));
+      } on StateError {
+        // The page went while it was read.
+      }
+      return false;
+    }, () async => 'the page never loaded itself. It says:\n${await text()}');
+    await opensAgain();
+  }
+
+  /// Waits until the app of the page that came draws, and turns the accessibility tree on, as a screen reader does.
+  /// Each page begins without it, also one that loaded itself.
+  Future<void> opensAgain() async {
     await _tab.drawn();
     const button = "document.querySelector('flt-semantics-placeholder')";
     await _tab.until('$button !== null');
@@ -214,6 +243,15 @@ final class _Page {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     return await _tab.evaluate('document.activeElement.value') == words;
   }, () async => 'the field "$field" took no text. It says:\n${await text()}');
+
+  /// Until the field has these words, once the owner is in it.
+  Future<void> holds(String field, String words) => _until(() async {
+    final at = await _at('textbox', field);
+    if (at == null) return false;
+    await _click(at);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    return await _tab.evaluate('document.activeElement.value') == words;
+  }, () async => 'the field "$field" does not have "$words"');
 
   Future<void> enter() async {
     for (final type in ['keyDown', 'keyUp']) {
@@ -376,53 +414,117 @@ void main() {
     },
   );
 
-  test('a page that was open when a newer version came runs no part of it, and '
-      'is whole again once it loads', () async {
-    final web = await _build('newer');
-    final service = await Service.start('newer', web: web.path);
-    final page = await _Page.open(service);
-    await page.load(await service.link());
-    await page.press(
-      r'^(Entrar|Abrir o FoldBots)$',
-      () => page.shows('button', '^Release Bento'),
-    );
-    page.isClean();
+  group('a page that was open when a newer version came', () {
+    const updated = 'O FoldBots foi atualizado';
+    const arrived = 'Pronto. O FoldBots está na versão';
 
-    // The same names, and in each of the parts another program: the same one with a note at its end.
-    page.mayFail = true;
-    await service.end(ProcessSignal.sigterm);
-    final bootstrap = File('${web.path}/flutter_bootstrap.js');
-    var starts = await bootstrap.readAsString();
-    final parts = web.listSync().whereType<File>().where(
-      (file) => RegExp(r'/main\.dart_module\d+\.wasm$').hasMatch(file.path),
-    );
-    expect(parts, isNotEmpty);
-    for (final part in parts) {
-      final bytes = part.readAsBytesSync();
-      final newer = [...bytes, 0, 2, 1, 0x6e];
-      part.writeAsBytesSync(newer);
-      final was = '${sha256.convert(bytes)}';
-      expect(starts, contains(was));
-      starts = starts.replaceAll(was, '${sha256.convert(newer)}');
+    /// A page that is in, of a service that would say so if FoldBots was updated.
+    Future<(Service, _Page, Directory)> opened(String name) async {
+      final web = await _build(name);
+      final service = await Service.start(name, web: web.path, updates: true);
+      final page = await _Page.open(service);
+      await page.load(await service.link());
+      await page.press(
+        r'^(Entrar|Abrir o FoldBots)$',
+        () => page.shows('button', '^Release Bento'),
+      );
+      page.isClean();
+      return (service, page, web);
     }
-    await bootstrap.writeAsString(starts);
-    await service.run();
 
-    page.got.clear();
-    await page.goTo('#/ajustes/aparelhos');
-    // It got the part of the newer version, and asked for it again, as for one that did not come.
-    bool isPart((String, int) file) =>
-        file.$1.contains('_module') && file.$2 == 200;
-    await until(() {
-      final parts = page.got.where(isPart).map((file) => file.$1).toList();
-      expect(parts.toSet().length, lessThan(parts.length));
+    /// The service comes back with a newer build: the same names, and in each of the parts another program, the
+    /// same one with a note at its end. It does not say that another version runs.
+    Future<void> changes(Service service, _Page page, Directory web) async {
+      page.mayFail = true;
+      await service.end(ProcessSignal.sigterm);
+      final bootstrap = File('${web.path}/flutter_bootstrap.js');
+      var starts = await bootstrap.readAsString();
+      final parts = web.listSync().whereType<File>().where(
+        (file) => RegExp(r'/main\.dart_module\d+\.wasm$').hasMatch(file.path),
+      );
+      expect(parts, isNotEmpty);
+      for (final part in parts) {
+        final bytes = part.readAsBytesSync();
+        final newer = [...bytes, 0, 2, 1, 0x6e];
+        part.writeAsBytesSync(newer);
+        final was = '${sha256.convert(bytes)}';
+        expect(starts, contains(was));
+        starts = starts.replaceAll(was, '${sha256.convert(newer)}');
+      }
+      await bootstrap.writeAsString(starts);
+      await service.run();
+    }
+
+    /// The page wants a part. It got the one of the newer version, and asked for it again, as for one that did
+    /// not come.
+    Future<void> refusesPart(_Page page) async {
+      final loads = page.loads;
+      page.got.clear();
+      await page.goTo('#/ajustes/aparelhos');
+      bool isPart((String, int) file) =>
+          file.$1.contains('_module') && file.$2 == 200;
+      await until(() {
+        final parts = page.got.where(isPart).map((file) => file.$1).toList();
+        expect(parts.toSet().length, lessThan(parts.length));
+      });
+      expect(page.loads, loads, reason: 'it is the page of before that asked');
+      expect(await page.text(), isNot(contains('Adicionar aparelho')));
+    }
+
+    /// For longer than the page takes to load itself again.
+    Future<void> staysFor6s(_Page page, {required String not}) async {
+      final loads = page.loads;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        expect(page.loads, loads);
+        final said = await page.text();
+        for (final words in [not, updated, arrived]) {
+          expect(said, isNot(contains(words)));
+        }
+      }
+    }
+
+    test('runs no part of it, loads itself again once, and is whole', () async {
+      final (service, page, web) = await opened('newer');
+      await changes(service, page, web);
+      await refusesPart(page);
+      await page.loadsItself(not: 'Adicionar aparelho');
+      page.mayFail = false;
+      await page.says('Adicionar aparelho');
+      await staysFor6s(page, not: 'Sem conexão');
+      await page.says('Adicionar aparelho');
+      page.isClean();
     });
-    await page.says('Sem conexão. Tentando de novo…');
-    expect(await page.text(), isNot(contains('Adicionar aparelho')));
 
-    page.mayFail = false;
-    await page.load();
-    await page.says('Adicionar aparelho');
-    page.isClean();
+    test('keeps a text that was not sent until the owner lets it go', () async {
+      final (service, page, web) = await opened('unsent');
+      const field = r'^Mensagem para Nino$';
+      await page.press(r'^Nino', () => page.shows('textbox', field));
+      await page.write(field, 'Ainda não enviei');
+      await changes(service, page, web);
+      await refusesPart(page);
+      await page.says('Envie ou copie o que você escreveu');
+      await staysFor6s(page, not: 'Adicionar aparelho');
+
+      // It is still there, for who goes back to it.
+      await page.goTo('#/c/$_nino');
+      await page.holds(field, 'Ainda não enviei');
+      await refusesPart(page);
+      await page.press(
+        r'^Recarregar$',
+        () => page.shows('button', r'^Confirmar: recarregar$'),
+      );
+      await page.says('O texto que você escreveu vai se perder.');
+      final loads = page.loads;
+      await page.press(
+        r'^Confirmar: recarregar$',
+        () async => page.loads > loads,
+      );
+      await page.opensAgain();
+      page.mayFail = false;
+      await page.says('Adicionar aparelho');
+      expect(page.loads, loads + 1);
+      page.isClean();
+    });
   });
 }
