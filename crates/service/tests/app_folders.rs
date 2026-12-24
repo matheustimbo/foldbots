@@ -990,6 +990,99 @@ async fn a_look_that_fails_is_made_again_by_itself() {
     assert!(look.begun.load(Ordering::Relaxed) > 1);
 }
 
+/// Once a late look has failed, how a bot that waits stands is why, on the socket too: no more that the
+/// node is on its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_waits_for_a_look_that_failed_stands_by_why() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    app.kept("m", &app.folder("m"));
+    let folders: PathBuf = std::iter::repeat_n("d", 70).collect();
+    std::fs::create_dir_all(app.lab.root.join(".cache/deep").join(folders)).unwrap();
+    let mut config = app.config();
+    let mut look = HeldLook::of(&mut config);
+    let mut node = Node::start(config, LabEngine::default()).await.unwrap();
+    assert!(why(&node, "m").contains("still looks"), "the control");
+    look.ends(&mut node, |node| {
+        ["k", "m"]
+            .iter()
+            .all(|bot| why(node, bot).contains("holds folders more than 64 deep"))
+    })
+    .await;
+    let Answer::Bots { bots } = node.answer(Question::List, roomy()).await else {
+        panic!("no list");
+    };
+    for bot in bots {
+        assert_eq!(bot.stands, Some(node_protocol::No::NotStarted), "{bot:?}");
+    }
+}
+
+/// A bot that waited is judged by the look it waited for, not by the one before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_look_is_what_a_waiting_bot_is_judged_by() {
+    let app = App::new(&["a"]);
+    app.kept("k", &app.folder("k"));
+    app.kept("m", &app.folder("m"));
+    let mut config = app.config();
+    let mut look = HeldLook::after(1, &mut config);
+    let looks = &mut config.app.as_mut().unwrap().looks;
+    looks.good_for = Duration::from_secs(2);
+    looks.at_start = Duration::from_secs(10);
+    // The first look is old when the first bot is up.
+    let (engine, answers) = slow_for("k");
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        answers.store(true, Ordering::Relaxed);
+    });
+    let mut node = Node::start(config, engine).await.unwrap();
+    assert!(answers_with_nothing(&app, "k").await, "the first look");
+    assert!(why(&node, "m").contains("still looks"), "the control");
+    std::fs::create_dir(app.lab.root.join(".config")).unwrap();
+    symlink(app.folder("m"), app.lab.root.join(".config/x")).unwrap();
+    look.ends(&mut node, |node| !why_or_runs(node, "m").contains("still"))
+        .await;
+    let told = why_or_runs(&node, "m");
+    assert!(told.contains("a hidden file"), "{told}");
+    assert!(!app.socket("m").exists() && !app.lab.program("m").exists());
+}
+
+/// A bot of the file whose name a kept record has too loses nothing when that record's bot is not started.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_with_the_name_of_a_bot_of_the_file_takes_nothing_from_it() {
+    for late in [false, true] {
+        let app = App::new(&["a"]);
+        app.kept("a", &app.folder("other"));
+        app.kept("k", &app.folder("k"));
+        let engine = LabEngine::default();
+        let mut config = app.config();
+        let mut look = HeldLook::of(&mut config);
+        if !late {
+            config.app.as_mut().unwrap().looks.at_start = Duration::from_secs(60);
+            look.gate = None;
+        }
+        let mut node = Node::start(config, engine.clone()).await.unwrap();
+        look.ends(&mut node, |node| why_or_runs(node, "k") == "runs")
+            .await;
+        for _ in 0..5 {
+            node.go_on().await;
+        }
+        assert!(answers(&app, "a").await, "late: {late}");
+        assert!(app.lab.program("a").exists(), "late: {late}");
+        assert!(engine.registered().contains_key("a"), "late: {late}");
+        let asked = engine.seen.all();
+        assert!(!asked.contains(&"unregister a".into()), "{asked:?}");
+    }
+}
+
+/// Why `bot` does not run, or `runs`.
+fn why_or_runs(node: &Node<LabEngine>, bot: &str) -> String {
+    let listed = node.list().into_iter().find(|listed| listed.bot == bot);
+    match listed.expect("it is listed").runs {
+        Ok(()) => "runs".into(),
+        Err(no) => no.to_string(),
+    }
+}
+
 /// A sample in a project refuses it when it is taken, with where it is, and stops no bot that has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_that_is_kept_runs_whatever_its_folder_holds_by_now() {

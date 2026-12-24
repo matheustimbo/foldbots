@@ -1429,7 +1429,8 @@ impl<E: Engine + Provision> Node<E> {
             }
         }
         let Some(app) = &mut self.app else { return };
-        let Some(bot) = app.waiting().into_iter().next() else {
+        let waiting = app.waiting();
+        let Some(bot) = waiting.first().cloned() else {
             return;
         };
         let Some(found) = app.links(&self.config).ready() else {
@@ -1437,6 +1438,8 @@ impl<E: Engine + Provision> Node<E> {
         };
         app.linked = found;
         if let Err(no) = self.knows_links() {
+            // Each goes on waiting, and stands by that.
+            waiting.iter().for_each(|bot| self.waits(bot, &no));
             return self.say_who_waits(&no);
         }
         let start = self.start_of(&bot, Room::now(fds::room().left));
