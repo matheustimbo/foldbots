@@ -24,6 +24,8 @@ hmac = "0.13"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# The mask of the signals, by safe functions.
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 node-protocol = { path = "../node-protocol" }
 private-socket = { path = "../private-socket" }
 qrcodegen = "1.8"
@@ -40,6 +42,10 @@ uuid = { version = "1.29.3", features = ["v4"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 socket2 = { version = "0.6.7", features = ["all"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Stops the program at one system call, to send it a signal there.
+nix = { version = "0.32", default-features = false, features = ["ptrace", "signal"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
