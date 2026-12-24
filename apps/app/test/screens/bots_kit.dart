@@ -1,5 +1,7 @@
 import 'package:app/routes/route.dart';
 import 'package:app/routes/router.dart';
+// ignore: unused_import, for its loadLibrary
+import 'package:app/screens/new_bot/new_bot_screen.dart' deferred as pages;
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/semantics.dart';
@@ -104,6 +106,17 @@ final home = <String, List<FolderEntry>>{
   'Projetos/loja': [],
 };
 
+Bot botLike(Bot bot, {String? name, String? job, Look? look, bool? paused}) => Bot(
+  botId: bot.botId,
+  name: name ?? bot.name,
+  job: job ?? bot.job,
+  role: bot.role,
+  look: look ?? bot.look,
+  pinned: bot.pinned,
+  activity: bot.activity,
+  paused: paused ?? bot.paused,
+);
+
 /// A client whose service answers what is read. What the owner asks to be done, each test answers.
 final class Served {
   Served(ClientState state, {this.folders}) : client = FakeClient(state);
@@ -114,8 +127,12 @@ final class Served {
   final refused = <String, CommandRejected>{};
   final _answered = <CommandId>{};
 
+  /// It answers nothing for now.
+  bool silent = false;
+
   /// Answers every read so far. True when there was one.
   bool answer() {
+    if (silent) return false;
     var any = false;
     for (final CommandEnvelope(:commandId, :command) in [...client.sentCommands]) {
       if (_answered.contains(commandId)) continue;
@@ -170,15 +187,54 @@ final class Served {
       ..reply(client.idOf<MakeBot>(), BotMade(botId: made.botId, channelId: its.channelId, folder: FolderPath(folder)));
   }
 
+  /// The service saved what was asked for last: the bot is so, and the answer says it.
+  void saves() {
+    final EditBot(:botId, :name, :job, :look) = client.commandsOf<EditBot>().last;
+    final id = client.idOf<EditBot>();
+    changesBot(botId, (bot) => botLike(bot, name: name, job: job, look: look));
+    client.accept(id);
+  }
+
+  void changesBot(BotId botId, Bot Function(Bot bot) to) =>
+      client.event(BotChanged(bot: to(botById(client.state, botId)!)));
+
+  /// What Íris does now.
+  void does(BotActivity activity) => client.event(BotActivityChanged(botId: botNamed('Íris'), activity: activity));
+
+  /// Its bot left, whoever asked for it.
+  void removes(BotId botId) {
+    final bot = botById(client.state, botId)!;
+    client.event(
+      BotRemoved(
+        bot: RemovedBot(
+          botId: botId,
+          name: bot.name,
+          job: bot.job,
+          look: bot.look,
+          channelId: client.state.channels
+              .firstWhere((each) => each.name == null && each.botIds.contains(botId))
+              .channelId,
+          spaceId: const SpaceId('space-1'),
+          removedAt: minutesBefore(0),
+          lastMessage: null,
+        ),
+      ),
+    );
+  }
+
   void refuse<C extends Command>(CommandRejection reason, {FolderProblem? problem, String? bot}) => client.reply(
     client.idOf<C>(),
     CommandRejected(reason: reason, folderProblem: problem, botId: bot == null ? null : botNamed(bot)),
   );
 }
 
+/// For `setUpAll`: the fonts, and the part of the build with the pages that load late. The first test that asked for one
+/// would else hold the answer in its own clock, which stops with it, and no page would come in the tests after it.
+Future<void> loadPages() => [loadFonts(), pages.loadLibrary()].wait;
+
 /// Lets what was asked be read, until nothing more is.
 Future<void> settle(WidgetTester tester, Served served) async {
-  await tester.pumpAndSettle();
+  await tester.arrive();
   while (served.answer()) {
     await tester.pumpAndSettle();
   }
@@ -222,6 +278,9 @@ Finder button(Pattern name) => find.byElementPredicate(
 /// Whether a screen reader calls the only button of [name] off.
 bool isOff(WidgetTester tester, Pattern name) => tester.widget<Press>(button(name)).dim;
 
+/// Whether the row of [name] says that it is open.
+bool isOpen(WidgetTester tester, Pattern name) => tester.widget<Press>(button(name)).expanded ?? false;
+
 /// The field that a screen reader calls [name].
 Finder field(Pattern name) => find.byElementPredicate((element) {
   if (element.widget is! EditableText) return false;
@@ -246,17 +305,27 @@ bool isFocused(WidgetTester tester, Finder control) {
 extension Does on WidgetTester {
   AppRouter get router => widget<RouterScope>(find.byType(RouterScope)).router;
 
-  /// An address that is opened, as from a link.
-  Future<void> go(AppRoute to) async {
-    router.go(to, beside: false);
+  /// Until the page is there. One that loads late comes with the real clock: [loadPages].
+  Future<void> arrive() async {
+    await pumpAndSettle();
+    await runAsync(() => Future<void>.delayed(Duration.zero));
     await pumpAndSettle();
   }
 
+  /// An address that is opened, as from a link.
+  Future<void> go(AppRoute to) async {
+    router.go(to, beside: false);
+    await arrive();
+  }
+
   Future<void> does(Finder finder, [Served? served]) async {
-    await ensureVisible(finder);
-    await pump();
+    // What is in view already does not move: a question about it would be withdrawn.
+    if (finder.hitTestable().evaluate().isEmpty) {
+      await ensureVisible(finder);
+      await pump();
+    }
     await tap(finder);
-    served == null ? await pumpAndSettle() : await settle(this, served);
+    served == null ? await arrive() : await settle(this, served);
   }
 
   Future<void> write(Pattern name, String text) async {

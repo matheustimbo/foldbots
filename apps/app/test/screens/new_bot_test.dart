@@ -10,7 +10,7 @@ import 'bots_kit.dart';
 
 /// Making a bot, as the owner does it: `new-bot.test.tsx`.
 void main() {
-  setUpAll(loadFonts);
+  setUpAll(loadPages);
   final newBot = FixedRoute.newBot.hash;
 
   Future<(Served, MemoryHistory)> open(

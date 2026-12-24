@@ -9,6 +9,9 @@ import '../../ui/press.dart';
 
 const _radius = BorderRadius.all(Radius.circular(12));
 
+/// Of what acts inside a row that opened.
+const foldRadius = _radius;
+
 /// A smaller act, beside others like it.
 class SmallButton extends StatelessWidget {
   const SmallButton(
@@ -18,6 +21,7 @@ class SmallButton extends StatelessWidget {
     this.off = false,
     this.selected,
     this.sides = 16,
+    this.least = Sizes.touch,
     this.focusNode,
     super.key,
   });
@@ -31,6 +35,7 @@ class SmallButton extends StatelessWidget {
   /// It is the one that was taken, of a few.
   final bool? selected;
   final double sides;
+  final double least;
   final FocusNode? focusNode;
 
   @override
@@ -44,9 +49,21 @@ class SmallButton extends StatelessWidget {
       focusNode: focusNode,
       color: taken ? talk.strong : context.fold.color.plate,
       radius: _radius,
-      child: _Face(says: says, ink: taken ? talk.strongText : talk.answerText, pic: pic, sides: sides),
+      child: _Face(says: says, ink: taken ? talk.strongText : talk.answerText, pic: pic, sides: sides, least: least),
     );
   }
+}
+
+/// What a row that opened offers, one under the other.
+class FoldActions extends StatelessWidget {
+  const FoldActions({required this.children, super.key});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: 13),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 4, children: children),
+  );
 }
 
 /// An act inside a row that opened, as wide as it.
@@ -152,6 +169,16 @@ class SmallButtons extends StatelessWidget {
     alignment: centred ? WrapAlignment.center : WrapAlignment.start,
     children: children,
   );
+}
+
+/// A row of a sheet that does nothing now, and says why at a press: [child] is a `SheetRow` with no press of its own.
+class OffRow extends StatelessWidget {
+  const OffRow({required this.onPress, required this.child, super.key});
+  final VoidCallback onPress;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Press(onPress: onPress, dim: true, child: child);
 }
 
 /// Small print on a ground of its own.
