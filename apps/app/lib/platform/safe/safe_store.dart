@@ -29,6 +29,9 @@ final class SafeCredentialStore implements CredentialStore {
   final _unkept = <String>{};
 
   bool isKept(String service) => !_unkept.contains(service);
+
+  /// The place has a token of [service]: it was read there, or the place said that it kept it.
+  bool keepsLogin(String service) => _read[service]?.token != null && isKept(service);
   Future<void> _last = Future.value();
 
   /// Fails when this device has no safe place at all.

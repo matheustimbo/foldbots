@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
@@ -18,6 +19,25 @@ class Letters extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     spacing: 16,
     children: children,
+  );
+}
+
+/// The one thing to press under the letters: it is of the page, and of none of them.
+class UnderLetters extends StatelessWidget {
+  const UnderLetters(this.says, {required this.onPress, super.key});
+
+  /// Leaves the place of a link, or gives the link up.
+  UnderLetters.back({required this.onPress, super.key}) : says = t.newBot.back;
+  final String says;
+  final VoidCallback onPress;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    heightFactor: 1,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: Sizes.letterMax),
+      child: Answers(children: [AnswerButton(says, onPress: onPress)]),
+    ),
   );
 }
 
