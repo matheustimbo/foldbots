@@ -5,6 +5,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
+import '../../shell/notices.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
 import '../../store/groups.dart';
@@ -15,18 +16,34 @@ import '../../ui/press.dart';
 import '../../ui/said.dart';
 
 /// The list: `Home.tsx`.
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
   @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final _title = FocusNode(debugLabel: 'the name of the space', skipTraversal: true);
+
+  @override
+  void dispose() {
+    _title.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => Spine(
+    strip: NoticesStrip(onLast: _title.requestFocus),
     top: Row(
       children: [
         Expanded(
           child: Select(
             (state) => state.space?.name ?? '',
-            builder: (context, name, _) =>
-                Semantics(header: true, child: Said(name, style: TextStyles.space, lines: 1)),
+            builder: (context, name, _) => Focus(
+              focusNode: _title,
+              child: Semantics(header: true, child: Said(name, style: TextStyles.space, lines: 1)),
+            ),
           ),
         ),
         if (context.shellWidth.placesAside)

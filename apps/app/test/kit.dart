@@ -31,6 +31,7 @@ Bot bot(
   bool pinned = false,
   bool? paused,
   BotTrouble? trouble,
+  FolderNotice? folderNotice,
 }) => Bot(
   botId: botNamed(name),
   name: name,
@@ -41,7 +42,38 @@ Bot bot(
   activity: activity,
   paused: paused,
   trouble: trouble,
+  folderNotice: folderNotice,
 );
+
+/// Another device of the owner's, that came in ten minutes ago.
+Device device(String name, {String? by, bool noticed = false}) => Device(
+  clientId: ClientId('device-$name'),
+  name: name,
+  addedAt: minutesBefore(10),
+  lastSeenAt: minutesBefore(1),
+  way: DeviceWayKnown.network,
+  noticed: noticed,
+  addedBy: by == null ? null : ClientId('device-$by'),
+);
+
+/// That a device put a bot in a folder of the owner's.
+FolderNotice leftIn(
+  String folder, {
+  String id = 'n1',
+  String by = 'Telefone azul',
+  int waiting = 0,
+  int minutes = 10,
+}) => FolderNotice(
+  noticeId: FolderNoticeId(id),
+  clientId: ClientId('device-$by'),
+  deviceName: by,
+  folderName: FolderName(folder),
+  at: minutesBefore(minutes),
+  waiting: waiting,
+);
+
+/// A bot in a folder of the owner's, where another device put it.
+Bot inFolder(String name, {FolderNotice? notice}) => bot(name, folderNotice: notice ?? leftIn('fotos'));
 
 MessagePreview said(String text, {int minutes = 5, Author author = const PersonAuthor(personId: owner)}) =>
     MessagePreview(
