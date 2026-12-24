@@ -164,10 +164,8 @@ class FoldClient {
     int Function()? now,
     double Function()? random,
     this._publishMs = publishEveryMs,
-  }) : _newBot = newBot == null ? null : _SharedText(newBot, _holdsBot),
-       _newChannel = newChannel == null
-           ? null
-           : _SharedText(newChannel, _holdsChannel),
+  }) : _newBot = newBot == null ? null : _sharedBot(newBot),
+       _newChannel = newChannel == null ? null : _sharedChannel(newChannel),
        _removed = removed,
        _newCommandId = newCommandId ?? _drawnId,
        _setTimer = setTimer ?? _defaultTimer,
@@ -190,7 +188,7 @@ class FoldClient {
     );
     _restoreNewBot(_newBot?.takeUp(_canReadBot));
     _restore<MakeChannel>(
-      decodeKeptChannel(_newChannel?.takeUp(_holdsChannel)),
+      decodeKeptChannel(_newChannel?.takeUp(_newChannel.holdsAsked)),
     );
     _store = SliceStore(_state);
     slices = Slices(_store);
@@ -207,8 +205,8 @@ class FoldClient {
   final String? origin;
   final EntryOptions? _entry;
   final KeptText? _removed;
-  final _SharedText? _newBot;
-  final _SharedText? _newChannel;
+  final _SharedText<MakeBot>? _newBot;
+  final _SharedText<MakeChannel>? _newChannel;
 
   /// The updates whose end the owner saw, so each is told once.
   final KeptText? _updatesSeen;
@@ -914,6 +912,7 @@ class FoldClient {
         ),
         making: (null,),
       ),
+      byOwner: true,
     );
   }
 
@@ -1311,8 +1310,9 @@ class FoldClient {
 
   // The state
 
-  /// [soon]: the listeners hear of it with whatever else arrives in the next [publishEveryMs].
-  void _set(ClientState state, {bool soon = false}) {
+  /// [soon]: the listeners hear of it with whatever else arrives in the next [publishEveryMs]. [byOwner]:
+  /// the owner typed or pressed here, so what is kept of it takes the place of another copy's draft.
+  void _set(ClientState state, {bool soon = false, bool byOwner = false}) {
     final before = _state;
     if (identical(state, before)) return;
     if (!identical(state.requests, before.requests)) {
@@ -1325,7 +1325,7 @@ class FoldClient {
       }
     }
     _state = state;
-    _keep(before);
+    _keep(before, byOwner: byOwner);
     _setLinkTimer(before);
     _setChangeTimer(before);
     _setLostTimer();
@@ -1337,14 +1337,17 @@ class FoldClient {
   }
 
   /// What the device keeps of the state, when it changed.
-  void _keep(ClientState before) {
+  void _keep(ClientState before, {required bool byOwner}) {
     final act = _state.channelActs[null];
     if (!identical(act, before.channelActs[null])) {
-      _newChannel?.keep(encodeKeptChannel(_asked(act?.commandId, act?.status)));
+      _newChannel?.keep(
+        encodeKeptChannel(_asked(act?.commandId, act?.status)),
+        byOwner: byOwner,
+      );
     }
     if (!identical(_state.draft, before.draft) ||
         !identical(_state.making, before.making)) {
-      _newBot?.keep(_keptNewBot(_state));
+      _newBot?.keep(_keptNewBot(_state), byOwner: byOwner);
     }
     final removed = _state.removed;
     if (!identical(removed, before.removed) &&

@@ -25,6 +25,13 @@ final class KeptFile {
   bool _isOtherStill = false;
   Future<void>? _writing;
 
+  /// What the file has under [key] now, which another copy may have changed since this one read it. What waits for that
+  /// copy to end a write is as good as there.
+  String? stored(String key) {
+    if (_file == null || (_writing != null && _unwritten.containsKey(key))) return _kept[key];
+    return _textsIn(_file.readAsStringSync)?[key];
+  }
+
   /// Ends when every change until now is in the file, or could not be written.
   Future<void> get written => _writing ?? Future.value();
 

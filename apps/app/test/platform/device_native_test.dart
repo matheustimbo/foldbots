@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:app/platform/device_native.dart';
 import 'package:app/platform/kept_file.dart';
+import 'package:app/platform/kept_text.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -100,6 +101,24 @@ void main() {
     other.forget('foldbots.newChannel');
     await other.written;
     expect(kept('foldbots.newChannel'), isNull);
+  });
+
+  test('says what another copy of the app keeps now, and not what was there at the start', () async {
+    final one = keptText(NativeDevice(file), 'foldbots.newBot');
+    final other = keptText(NativeDevice(file), 'foldbots.newBot');
+    one.write('a draft');
+    expect(other.read(), 'a draft');
+    other.write('a newer one');
+    expect(one.read(), 'a newer one');
+    other.write(null);
+    expect(one.read(), isNull);
+
+    // What waits for another copy to end its write is as good as kept.
+    final still = await anotherCopy(['hold', file.path]);
+    addTearDown(still.kill);
+    expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
+    one.write('written later');
+    expect((one.read(), other.read()), ('written later', null));
   });
 
   // Two processes, and not two isolates: the lock is between processes.

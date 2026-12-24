@@ -28,7 +28,7 @@ extension _Queue on FoldClient {
         );
       }
     }
-    _set(state);
+    _set(state, byOwner: true); // no read makes a bot or a channel
     envelopes.forEach(_tell);
     _pump();
     return [for (final envelope in envelopes) envelope.commandId];

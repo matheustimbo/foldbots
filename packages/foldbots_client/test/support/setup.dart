@@ -92,7 +92,15 @@ double mostly() => 1 - pow(2, -52).toDouble();
 /// What an app that starts again finds as it left it.
 final class Memory {
   String? kept;
-  KeptText get text => KeptText(read: () => kept, write: (text) => kept = text);
+
+  /// The device does not take such a text, and keeps what it had.
+  bool Function(String? text) refuses = (_) => false;
+  KeptText get text => KeptText(
+    read: () => kept,
+    write: (text) {
+      if (!refuses(text)) kept = text;
+    },
+  );
 }
 
 final class Setup {
@@ -132,7 +140,7 @@ final class Setup {
   }.length;
 }
 
-/// [takes]: how long a frame takes to arrive.
+/// [takes]: how long a frame takes to arrive. [before]: what the service does from the start.
 Future<Setup> setUpClient({
   Seed? seed,
   double Function() random = mostly,
@@ -145,6 +153,7 @@ Future<Setup> setUpClient({
   UpdateSeed? update,
   Memory? updatesSeen,
   bool arrived = false,
+  void Function(FakeService service)? before,
 }) async {
   final clock = Clock();
   final service = FakeService(
@@ -155,6 +164,7 @@ Future<Setup> setUpClient({
     five: five,
     update: update,
   );
+  before?.call(service);
   final wire = Wire(takes == null ? service : Slow(service, clock, takes));
   final setup = Setup._(
     service,

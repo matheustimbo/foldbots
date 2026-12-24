@@ -3,7 +3,7 @@
 // which one it is.
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/src/bots.dart'
-    show decodeKept, decodeKeptChannel;
+    show decodeKept, decodeKeptChannel, encodeKept, encodeKeptChannel;
 import 'package:test/test.dart';
 
 import 'support/clock.dart';
@@ -16,15 +16,36 @@ final class _Address implements Transport {
   _Address(this.leadsTo);
   FakeService leadsTo;
 
+  /// Hears of each text as it goes.
+  void Function(String text)? sends;
+
   @override
-  Future<Connection> connect(TransportHandlers handlers, Abort abort) =>
-      leadsTo.connect(handlers, abort);
+  Future<Connection> connect(TransportHandlers handlers, Abort abort) async =>
+      _Heard(await leadsTo.connect(handlers, abort), this);
+}
+
+final class _Heard implements Connection {
+  _Heard(this._connection, this._address);
+  final Connection _connection;
+  final _Address _address;
+  @override
+  void send(String text) {
+    _address.sends?.call(text);
+    _connection.send(text);
+  }
+
+  @override
+  void close() => _connection.close();
 }
 
 final class _Run {
+  /// [beside]: another copy of the app on the same device.
+  _Run({_Run? beside})
+    : newBot = beside?.newBot ?? Memory(),
+      newChannel = beside?.newChannel ?? Memory();
   final clock = Clock();
-  final newBot = Memory();
-  final newChannel = Memory();
+  final Memory newBot;
+  final Memory newChannel;
   late final first = _service(thisClient);
   late final second = _service(const ClientId('client-of-another-service'));
   late final address = _Address(first);
@@ -104,6 +125,52 @@ final class _Run {
     expect(newChannel.kept, isNull);
     expect(client.takeBack(sent.textId), 'Oi');
   }
+
+  /// What an app of before left as it closed: a bot and a channel with no answer, and no word of the
+  /// service that they were asked of. [isBare]: the channel is the command alone.
+  Future<void> leaveOld({bool isBare = false}) async {
+    await start();
+    await ask();
+    client.stop();
+    first.loseHeld();
+    final (:draft, :asked) = decodeKept(newBot.kept);
+    newBot.kept = encodeKept((
+      draft: draft,
+      asked: (text: asked!.text, clientId: null),
+    ));
+    final text = decodeKeptChannel(newChannel.kept)!.text;
+    newChannel.kept = isBare
+        ? text
+        : encodeKeptChannel((text: text, clientId: null));
+    first.commands.clear();
+  }
+
+  /// The app starts, and what the service answers of its space is on its way.
+  Future<void> startUnread(FakeService service) async {
+    address.leadsTo = service..hold(CommandReadState);
+    await start();
+    expect(client.state.pending.values.whereType<MakeBot>(), hasLength(1));
+  }
+
+  Future<void> readSpace() async {
+    address.leadsTo.letGo();
+    await clock.advance(reconnectMaxMs);
+    expect(client.state.status, ConnectionStatus.live);
+  }
+
+  /// Neither was sent, and the owner sees so, with what they filled in.
+  void expectOldEnded() {
+    expect(_asked(address.leadsTo), isEmpty);
+    const ended = Failed(Unheard.noAnswer);
+    expect(client.state.making?.status, ended);
+    expect(client.state.draft?.name, 'Nuno');
+    expect(client.state.channelActs[null]?.status, ended);
+  }
+
+  (ClientId?, ClientId?) get keptAs => (
+    decodeKept(newBot.kept).asked?.clientId,
+    decodeKeptChannel(newChannel.kept)?.clientId,
+  );
 
   void askForBot() {
     client.openDraft();
@@ -263,4 +330,126 @@ void main() {
       }
     });
   }
+
+  group('a request that an app of before kept with no word of its service', () {
+    for (final isBare in [false, true]) {
+      test('is of the one that takes it, which is written before it goes, '
+          'and of no other: ${isBare ? 'bare' : 'with no id'}', () async {
+        final run = _Run();
+        await run.leaveOld(isBare: isBare);
+        run.first
+          ..hold(MakeBot)
+          ..hold(MakeChannel);
+        final asItWent = <Object>[];
+        run.address.sends = (text) {
+          if (text.contains('"makeBot"') || text.contains('"makeChannel"')) {
+            asItWent.add(run.keptAs);
+          }
+        };
+        await run.start();
+        expect(asItWent, List.filled(2, (thisClient, thisClient)));
+        expect(decodeKept(run.newBot.kept).draft?.name, 'Nuno');
+        run.client.stop(); // no answer came
+
+        run.address.leadsTo = run.second;
+        await run.start();
+        run.expectOldEnded();
+        expect(decodeKept(run.newBot.kept).draft?.name, 'Nuno');
+        expect(run.keptAs, (null, null));
+        expect(run.newChannel.kept, isNull);
+      });
+    }
+
+    test('does not go to another by a second copy that read it before, which '
+        'leaves what is kept', () async {
+      final one = _Run();
+      await one.leaveOld();
+      final other = _Run(beside: one);
+      await other.startUnread(other.second);
+      one.first
+        ..hold(MakeBot)
+        ..hold(MakeChannel);
+      await one.start();
+      expect(_asked(one.first), hasLength(2));
+      final kept = (one.newBot.kept, one.newChannel.kept);
+
+      await other.readSpace();
+      other.expectOldEnded();
+      expect((one.newBot.kept, one.newChannel.kept), kept);
+      expect(one.keptAs, (thisClient, thisClient));
+    });
+
+    test('goes by both copies to the same one, and whoever hears the answer '
+        'takes it away', () async {
+      final one = _Run();
+      await one.leaveOld();
+      final other = _Run(beside: one);
+      await other.startUnread(other.first);
+      one.first
+        ..hold(MakeBot)
+        ..hold(MakeChannel);
+      await one.start();
+      one.client.stop();
+      await other.readSpace();
+      expect(_asked(other.first), hasLength(2));
+      expect((one.newBot.kept, one.newChannel.kept), (null, null));
+    });
+
+    test('does not go once it is no longer kept', () async {
+      final run = _Run();
+      await run.leaveOld();
+      await run.startUnread(run.first);
+      run.newBot.kept = null;
+      run.newChannel.kept = null;
+      await run.readSpace();
+      run.expectOldEnded();
+      expect(run.keptAs, (null, null));
+    });
+
+    test('nor takes the place of a newer one', () async {
+      final run = _Run();
+      await run.leaveOld();
+      await run.startUnread(run.first);
+      final newer = _Run(beside: run);
+      run.newBot.kept = null;
+      run.newChannel.kept = null;
+      await newer.start();
+      await newer.ask();
+      final kept = (run.newBot.kept, run.newChannel.kept);
+      expect(newer.keptAs, (thisClient, thisClient));
+      await run.readSpace();
+      run.expectOldEnded();
+      expect((run.newBot.kept, run.newChannel.kept), kept);
+    });
+
+    test('does not go when its service cannot be written, and what was '
+        'filled in stays', () async {
+      final run = _Run();
+      await run.leaveOld();
+      bool refuses(String? text) => text?.contains('"clientId"') ?? false;
+      run.newBot.refuses = refuses;
+      run.newChannel.refuses = refuses;
+      await run.start();
+      run.expectOldEnded();
+      expect(decodeKept(run.newBot.kept).draft?.name, 'Nuno');
+      expect(decodeKept(run.newBot.kept).asked, isNull);
+      expect(run.newChannel.kept, isNull);
+    });
+  });
+
+  test('a bot that ends because another service answers leaves the draft that '
+      'another copy typed since', () async {
+    final run = _Run();
+    await run.start();
+    await run.ask();
+    final (:draft, asked: _) = decodeKept(run.newBot.kept);
+    final newer = run.newBot.kept = encodeKept((
+      draft: draft!.copyWith(name: 'Lia'),
+      asked: null,
+    ));
+    await run.move(run.second);
+    expect(run.client.state.making?.status, const Failed(Unheard.noAnswer));
+    expect(run.newBot.kept, newer);
+    expect(run.client.losesOnClosing, isTrue);
+  });
 }

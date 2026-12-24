@@ -16,7 +16,8 @@ const _five = Five(
 );
 
 /// A copy, with a service of its own behind it: only the store is shared.
-Future<Setup> _copy(Memory kept) => setUpClient(newBot: kept, five: _five);
+Future<Setup> _copy(Memory kept, {void Function(FakeService)? before}) =>
+    setUpClient(newBot: kept, five: _five, before: before);
 Future<Setup> _channelCopy(Memory kept) =>
     setUpClient(newChannel: kept, five: _five);
 
@@ -38,6 +39,22 @@ Future<void> _askChannel(Setup s, String name) async {
   _fillChannel(s, name);
   expect(s.client.saveChannel(), isTrue);
   await s.clock.settle();
+}
+
+/// The connection ends, and what waited goes again on the next one, with no answer yet.
+Future<void> _askAgain(Setup s, Type type) async {
+  s.service
+    ..loseHeld()
+    ..hold(type)
+    ..dropConnections();
+  await s.clock.advance(reconnectMaxMs);
+}
+
+/// What waits is refused.
+void _refuse(Setup s, Type type) {
+  s.service
+    ..refuseNext(CommandRejectionKnown.nameTaken, type)
+    ..letGo();
 }
 
 void _fillChannel(Setup s, String name) {
@@ -201,6 +218,134 @@ void main() {
       final next = await _channelCopy(kept);
       expect(next.service.received<MakeChannel>().single.name, 'abertura');
       expect(kept.kept, isNull);
+    });
+  });
+
+  group('only what the owner does here takes the place of what another copy '
+      'kept:', () {
+    /// Both copies asked for the same bot. The service refused it to the other, where the owner typed on.
+    Future<(Memory, Setup one, Setup other)> refusedThere() async {
+      final kept = Memory();
+      final one = await _copy(kept);
+      await _ask(one, 'Nuno');
+      final other = await _copy(kept, before: (s) => s.hold(MakeBot));
+      _refuse(other, MakeBot);
+      await other.clock.settle();
+      return (kept, one, other);
+    }
+
+    test('a refusal leaves the newer draft', () async {
+      final (kept, one, other) = await refusedThere();
+      _type(other, 'Lia');
+      final newer = kept.kept;
+      expect(newer, contains('Lia'));
+      _refuse(one, MakeBot);
+      await one.clock.settle();
+      expect(one.state.making?.status, isA<Failed>());
+      expect(one.state.draft?.name, 'Nuno');
+      expect(kept.kept, newer);
+      expect(one.client.losesOnClosing, isTrue);
+      expect(one.client.leaveDraft(), isFalse);
+
+      // Until they type here.
+      _type(one, 'Nuno Reis');
+      expect(kept.kept, allOf(contains('Nuno Reis'), isNot(contains('Lia'))));
+    });
+
+    test('so does an answer about the bot that the draft starts '
+        'from', () async {
+      final kept = Memory();
+      final one = await _copy(kept);
+      _type(one, 'Rita');
+      one.client.makeBot();
+      await one.clock.settle();
+      one.client.leaveMade();
+      final other = await _copy(kept);
+      one.service.hold(ReadBotSettings);
+      _type(one, 'Nuno');
+      await one.clock.settle();
+      expect(one.state.draft?.follows, isNotNull);
+      _type(other, 'Lia');
+      await other.clock.settle();
+      final newer = kept.kept;
+      one.service.letGo();
+      await one.clock.settle();
+      expect(one.state.draft?.follows, isNull);
+      expect(kept.kept, newer);
+    });
+
+    test('to press is to do something', () async {
+      final kept = Memory();
+      final (one, other) = (await _copy(kept), await _copy(kept));
+      _type(one, 'Nuno');
+      await one.clock.settle();
+      _type(other, 'Lia');
+      expect(kept.kept, contains('Lia'));
+      one.service.hold(MakeBot);
+      expect(one.client.makeBot(), isTrue);
+      expect(kept.kept, allOf(contains('Nuno'), isNot(contains('Lia'))));
+      one.client.stop();
+      final next = await _copy(kept);
+      expect(next.service.received<MakeBot>().single.name, 'Nuno');
+    });
+
+    test('a copy still takes away its own draft after a refusal', () async {
+      final kept = Memory();
+      final one = await _copy(kept);
+      await _ask(one, 'Nuno');
+      _refuse(one, MakeBot);
+      await one.clock.settle();
+      expect(kept.kept, contains('Nuno'));
+      expect(one.client.dropDraft(), isTrue);
+      expect(kept.kept, isNull);
+    });
+
+    test('and one that both copies came to keep, whichever drops '
+        'it', () async {
+      final (kept, one, other) = await refusedThere();
+      _refuse(one, MakeBot);
+      await one.clock.settle();
+      expect(kept.kept, contains('Nuno'));
+      expect(one.client.losesOnClosing, isFalse);
+      other.client.stop();
+      expect(one.client.dropDraft(), isTrue);
+      expect(kept.kept, isNull);
+      expect((await _copy(kept)).state.draft, isNull);
+    });
+
+    test('a bot asked for before never takes the place of a newer '
+        'one', () async {
+      final (kept, one, other) = await refusedThere();
+      await _ask(other, 'Lia');
+      final newer = kept.kept;
+      await _askAgain(one, MakeBot);
+      expect(one.state.making?.status, isA<Sending>());
+      expect(kept.kept, newer);
+      _refuse(one, MakeBot);
+      await one.clock.settle();
+      expect(one.state.making?.status, isA<Failed>());
+      expect(kept.kept, newer);
+      one.client.dropDraft();
+      expect(kept.kept, newer);
+    });
+
+    test('nor does a channel', () async {
+      final kept = Memory();
+      final one = await _channelCopy(kept);
+      await _askChannel(one, 'abertura');
+      final other = await _channelCopy(kept); // it asks too, and is answered
+      expect(kept.kept, isNull);
+      other.client.endChannelAct(null);
+      await _askChannel(other, 'vendas');
+      final newer = kept.kept;
+      expect(newer, contains('vendas'));
+      await _askAgain(one, MakeChannel);
+      expect(one.state.channelActs[null]?.status, isA<Sending>());
+      expect(kept.kept, newer);
+      _refuse(one, MakeChannel);
+      await one.clock.settle();
+      expect(one.state.channelActs[null]?.status, isA<Failed>());
+      expect(kept.kept, newer);
     });
   });
 }

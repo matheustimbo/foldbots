@@ -148,8 +148,8 @@ extension _Connecting on FoldClient {
       );
     }
     // Another copy of the app may have asked since this one started.
-    _newBot?.dropAsked(_withoutAskedBot);
-    _newChannel?.dropAsked((_) => null);
+    _newBot?.dropAsked();
+    _newChannel?.dropAsked();
   }
 
   /// Uses the link, once the owner named this device.
@@ -413,7 +413,8 @@ extension _Connecting on FoldClient {
 
   /// The state without what was asked of another service, which the address of this one led to before.
   /// A device keeps its `clientId` at a service, also when it is paired again, and each draws its own.
-  /// It ends as what was never sent does: the draft stays, and so does the text of a message.
+  /// It ends as what was never sent does: the draft stays, and so does the text of a message. What an app
+  /// of before kept with no `clientId` is of this service, once the device says so.
   ClientState _withoutOthers(ClientId? now) {
     final seen = _seenAs;
     if (seen != null && seen != now) {
@@ -425,7 +426,21 @@ extension _Connecting on FoldClient {
         in _state.pending.entries.toList()) {
       final asked = _askedAs[commandId] ?? seen;
       final isOfNow = command is CommandReadState || command is CommandPing;
-      if (isOfNow || asked == null || asked == now) continue;
+      if (isOfNow || asked == now) continue;
+      if (asked == null) {
+        // What this run asks for a bot or a channel comes after a state read, so this is a kept one.
+        final kept = switch (command) {
+          MakeBot() => _newBot,
+          MakeChannel() => _newChannel,
+          _ => null,
+        };
+        final text = _texts[commandId];
+        if (kept == null || text == null) continue;
+        if (now != null && kept.claim(text, now)) {
+          _askedAs[commandId] = now;
+          continue;
+        }
+      }
       state = refused(state, commandId, const Failed(Unheard.noAnswer));
       _forget(commandId);
     }
