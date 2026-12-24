@@ -40,7 +40,9 @@ builds() { carrying "$BUILD"; }
 end_softly() { kill -TERM $(carrying "$@") 2>/dev/null || true; }
 no_builds() { [ -z "$(builds)" ]; }
 end_builds() {
-  no_builds && return
+  # With its number: called by a trap, bash 5.2 takes a bare one for the code from before the signal, and the
+  # script would end there with no word.
+  no_builds && return 0
   end_softly "$BUILD"
   # shellcheck disable=SC2046
   within 5 no_builds || kill -KILL $(builds) 2>/dev/null || true
