@@ -7,21 +7,22 @@ import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../store/display.dart';
+import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/icon.dart';
+import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/press.dart';
+import '../../ui/time_left.dart';
 import '../../ui/toast.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import 'after_card.dart';
 import 'device_row.dart';
 import 'facts.dart';
-import 'open_device.dart';
 import 'removing.dart';
-import 'time_left.dart';
 
 /// The owner's devices: who may open the app, by when each was used or under who let it in. One opens in its place, and
 /// leaves from there. After a removal, a card shows who had come in by the one that left. `Devices.tsx`.
@@ -49,8 +50,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
   /// The card is there because of a removal of now, and takes the focus.
   bool _isCardNew = false;
 
-  late final AppRouter _router = RouterScope.of(context);
-  late final ValueNotifier<ClientId?> _open = openDeviceOf(_router);
+  late AppRouter _router;
+  late OpenDevice _open;
   late DeviceOrder _order = ThisDevice.of(context).read(_orderKey) == DeviceOrder.author.name
       ? DeviceOrder.author
       : DeviceOrder.use;
@@ -59,6 +60,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _router = RouterScope.of(context);
+    _open = OpenDevice.of(context);
     final shown = ClientScope.of(context);
     if (identical(shown, _shown)) return;
     _shown?.removeListener(_changed);
@@ -83,8 +86,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   void _changed() {
     final state = _shown!.state;
     final devices = state.devices;
-    if (devices == null) return _afterFrame(_router.upToParent);
-    if (_leaving.isEmpty) return;
+    if (devices == null || _leaving.isEmpty) return;
     final gone = [
       for (final each in _leaving)
         if (!devices.any((d) => d.clientId == each.clientId)) each,
@@ -164,7 +166,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       child: Select(
         (state) => layoutOf(state, _order),
         builder: (context, layout, _) {
-          // The page goes to the settings after this frame.
+          // The shell shows the settings in its place.
           if (layout == null) return ColoredBox(color: context.talk.background, child: const SizedBox.expand());
           final add = _AddButton(onPress: _add, inHeader: width.placesAside);
           return PageFrame(
@@ -343,48 +345,23 @@ class _AddButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final talk = context.talk;
-    const radius = BorderRadius.all(Radius.circular(12));
-    final button = Press(
-      onPress: onPress,
-      color: talk.strong,
-      radius: radius,
-      focusOutside: true,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: inHeader ? Sizes.touch : 50),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-          child: Center(
-            widthFactor: 1,
-            heightFactor: 1,
-            child: Select(
-              (state) => switch (state.link) {
-                LinkOpen(:final endsAt) => endsAt,
-                _ => null,
-              },
-              builder: (context, endsAt, _) => SecondsLeft(
-                until: endsAt,
-                builder: (context, seconds) => Row(
-                  mainAxisSize: MainAxisSize.min,
-                  spacing: 9,
-                  children: [
-                    seconds == null
-                        ? PicIcon(Pic.plus, size: 21, stroke: 2.4, color: talk.strongText)
-                        : TimeRing(seconds: seconds, color: talk.strongText),
-                    Flexible(
-                      child: Text(
-                        seconds == null ? t.devices.add : '${t.devices.seeLink} ${minutesLeft(seconds)}',
-                        style: TextStyles.strong.copyWith(
-                          color: talk.strongText,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+    final button = Select(
+      (state) => switch (state.link) {
+        LinkOpen(:final endsAt) => endsAt,
+        _ => null,
+      },
+      builder: (context, endsAt, _) => CountDown(
+        until: endsAt,
+        // Its width stays as the seconds go by.
+        builder: (context, left) => DefaultTextStyle.merge(
+          style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
+          child: MainButton(
+            left == null ? t.devices.add : '${t.devices.seeLink} ${minutesLeft(left.seconds)}',
+            onPress: onPress,
+            inHeader: inHeader,
+            before: left == null
+                ? PicIcon(Pic.plus, size: 21, stroke: 2.4, color: context.talk.strongText)
+                : TimeRing(left.part),
           ),
         ),
       ),

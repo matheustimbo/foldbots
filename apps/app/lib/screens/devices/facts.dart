@@ -3,7 +3,6 @@ import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../text/names.dart';
 import '../../ui/icon.dart';
-import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 
@@ -74,13 +73,6 @@ String _effectOf(Device device, List<Device> letIn, ClientId? me, {required bool
     if (isThisOneToo) others.isEmpty ? words.onlyThisOne : words.andThisOne,
   ].join(' ');
 }
-
-/// Stand-in for the client's own `letInBy`, which `foldbots_client.dart` hides: those that came in by [clientId], and not
-/// those that only stand under it since their own author left.
-List<Device> letInBy(List<Device> devices, ClientId clientId, List<RemovedDevice> removed) => [
-  for (final d in devices)
-    if (d.addedBy == clientId && authorOf(d, devices, removed) is! RemovedAuthor) d,
-];
 
 /// Whether a device came in that the owner did not say they know.
 bool isFresh(ClientState state, ClientId clientId) {
@@ -234,11 +226,3 @@ String cameInText(DeviceFactsOf device, DateTime now, {required bool drawn}) {
       ? t.devices.cameIn(cameIn(addedAt, now))
       : t.devices.by(isolate(author), dayAdded(addedAt, now));
 }
-
-/// Stand-in for a shared one, as `whyNot` of the React app's `words.ts`: why something came to nothing.
-String whyNot(Reason reason) => switch (reason) {
-  Rejected(:final rejection) => refusalText(rejection),
-  Unheard.undecodable => t.refusalUndecodable,
-  Unheard.unknownReply => t.refusalUnknownReply,
-  Unheard.noAnswer || Unheard.neverKnown => t.devices.noAnswer,
-};

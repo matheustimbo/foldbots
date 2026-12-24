@@ -9,10 +9,10 @@ import '../../ui/answer.dart';
 import '../../ui/card.dart';
 import '../../ui/press.dart';
 import '../../ui/still.dart';
+import '../../ui/time_left.dart';
+import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
-import '../devices/facts.dart';
-import '../devices/time_left.dart';
 import 'link_card.dart';
 import 'qr_code.dart';
 
@@ -53,7 +53,7 @@ class _OpenLinkState extends State<OpenLink> {
     return LayoutBuilder(
       builder: (context, room) => LinkCard(
         isWide: context.shellWidth.placesAside && LinkCard.fits(context, room.maxWidth),
-        aside: SecondsLeft(until: link.endsAt, builder: (context, seconds) => _Lasts(seconds!)),
+        aside: CountDown(until: link.endsAt, builder: (context, left) => _Lasts(left!)),
         says: hereOnly ? t.link.hereOnly.says : (rows == null ? t.link.noCode : t.link.point),
         code: rows == null ? null : (size) => QrCode(rows, size: size),
         then: Column(
@@ -77,9 +77,9 @@ class _OpenLinkState extends State<OpenLink> {
             const SizedBox(height: 12),
             Answers(children: [_cancelButton(isAsked: link.cancel is Sending)]),
             // Once, and not at each second.
-            SecondsLeft(
+            CountDown(
               until: link.endsAt,
-              builder: (context, seconds) => Aloud(seconds! <= 60 ? t.link.lastMinute : null),
+              builder: (context, left) => Aloud(left!.seconds <= 60 ? t.link.lastMinute : null),
             ),
           ],
         ),
@@ -113,17 +113,17 @@ class _OpenLinkState extends State<OpenLink> {
 }
 
 class _Lasts extends StatelessWidget {
-  const _Lasts(this.seconds);
-  final int seconds;
+  const _Lasts(this.left);
+  final TimeLeft left;
 
   @override
   Widget build(BuildContext context) => Row(
     mainAxisSize: MainAxisSize.min,
     spacing: 7,
     children: [
-      TimeRing(seconds: seconds, color: context.talk.support),
+      TimeRing(left.part),
       Text(
-        '${t.link.lasts} ${minutesLeft(seconds)}',
+        '${t.link.lasts} ${minutesLeft(left.seconds)}',
         style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]),
       ),
     ],

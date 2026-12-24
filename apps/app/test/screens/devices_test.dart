@@ -3,6 +3,7 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/devices/device_row.dart';
 import 'package:app/screens/devices/devices_screen.dart';
 import 'package:app/screens/devices/lines.dart';
+import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/ui/card.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/still.dart';
@@ -194,7 +195,8 @@ void main() {
     testWidgets('are nowhere with a service that tells of none: the settings are', (tester) async {
       await open(tester, and: (state) => state.copyWith(devices: (null,)));
       await tester.pumpAndSettle();
-      expect(history.hash, FixedRoute.settings.hash);
+      expect(find.byType(DevicesScreen), findsNothing);
+      expect(find.byType(SettingsScreen), findsOneWidget);
     });
 
     testWidgets('lead to a link for another device, which is made then', (tester) async {

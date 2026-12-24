@@ -4,6 +4,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../store/display.dart';
+import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../ui/answer.dart';
@@ -12,10 +13,10 @@ import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/still.dart';
 import '../../ui/toast.dart';
+import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import '../devices/facts.dart';
-import '../devices/open_device.dart';
 import 'open_link.dart';
 
 /// The link for another device: `AddDevice.tsx`. It is made where the owner asks for it, and this page shows it.
@@ -87,7 +88,7 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> {
 
   /// To the devices, with [open] open.
   void _back([ClientId? open]) {
-    openDeviceOf(_router).value = open;
+    OpenDevice.of(context).value = open;
     _router.up();
   }
 

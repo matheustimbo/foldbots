@@ -7,13 +7,14 @@ import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
+import '../../ui/plate.dart';
 import '../../ui/said.dart';
 import '../../ui/shared_width.dart';
 import '../../ui/still.dart';
+import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import 'facts.dart';
-import 'plate.dart';
 import 'removing.dart';
 
 /// After a removal: who had come in by the one that left, for the owner to remove or to keep.

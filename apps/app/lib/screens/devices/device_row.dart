@@ -6,13 +6,14 @@ import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
+import '../../ui/plate.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
+import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import 'facts.dart';
 import 'lines.dart';
-import 'plate.dart';
 import 'removing.dart';
 
 /// One device of the list, and what opens under it. It listens to the state by itself: what changes of one device builds
@@ -97,7 +98,7 @@ class _DeviceRowState extends State<DeviceRow> {
                               padding: const EdgeInsets.fromLTRB(3, 5, 15, 5),
                               child: ListenableBuilder(
                                 listenable: removing,
-                                builder: (context, _) => Plate(picOf(device.name), goes: removing.armed == clientId),
+                                builder: (context, _) => Plate(picOf(device.name), leaving: removing.armed == clientId),
                               ),
                             ),
                             Expanded(
