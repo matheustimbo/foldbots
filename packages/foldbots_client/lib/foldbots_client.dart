@@ -51,6 +51,7 @@ export 'src/history.dart' hide ChangedMessage;
 export 'src/notices.dart';
 export 'src/platform_io.dart'
     if (dart.library.js_interop) 'src/platform_web.dart';
+export 'src/qr.dart';
 export 'src/read.dart';
 export 'src/slices.dart';
 export 'src/state.dart';
