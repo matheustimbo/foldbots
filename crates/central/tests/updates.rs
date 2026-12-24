@@ -876,6 +876,34 @@ async fn a_leave_that_heard_no_answer_hears_later_that_it_was_too_late() {
     assert_eq!(web.ask_with(&asked).await, changing);
 }
 
+/// A device that is gone waits for nothing. The next that asks for the same is the first.
+#[tokio::test]
+async fn a_leave_whose_device_went_is_answered_to_nobody() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    phone.state().await;
+    let run = starts(&mut web).await;
+    desk.is_quick(false);
+    web.send(&envelope(leave(&run))).await;
+    desk.until_ordered(2).await;
+    web.drop_connection().await;
+    soon(async {
+        while world.connected() > 1 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    let asked = envelope(leave(&run));
+    phone.send(&asked).await;
+    desk.until_heard(3).await;
+    desk.reads();
+    assert_eq!(phone.reply_to(&asked.command_id).await, ACCEPTED);
+    let update = phase(&mut phone, UpdatePhase::Idle).await;
+    let by = update.left.expect("one").by.expect("a device");
+    assert_eq!(by.device_name.as_str(), "web");
+}
+
 // ---------- a yes that the updater did not read ----------
 
 /// Somebody who comes back after the updater went, before it read the order to begin.
@@ -1116,6 +1144,37 @@ async fn after_three_failures_an_offer_needs_the_computer_and_those_that_were_le
     let update = web.update().await;
     assert_eq!(needs(&update), None);
     starts(&mut web).await;
+}
+
+/// A success takes the count back, also when somebody brings the version of before back and tries again.
+#[tokio::test]
+async fn the_failures_before_a_success_do_not_count() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let fresh = |state: &mut central::updater::State| {
+        (state.offer, state.running) = (Some(offer("28")), running("23"));
+        (state.ended, state.left, state.looked) = (None, None, None);
+    };
+    for _ in 0..2 {
+        starts(&mut web).await;
+        desk.fails(UpdateProblem::NetworkLost);
+        desk.says(|state| state.offer = Some(offer("28")));
+        phase(&mut web, UpdatePhase::Idle).await;
+    }
+    starts(&mut web).await;
+    desk.updated();
+    phase(&mut web, UpdatePhase::Idle).await;
+    desk.says(fresh);
+    web.until(|update| update.offer.is_some()).await;
+    starts(&mut web).await;
+    desk.fails(UpdateProblem::NetworkLost);
+    desk.says(|state| state.offer = Some(offer("28")));
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(
+        update.last.as_ref().expect("one").result,
+        UpdateResult::Failed
+    );
+    assert_eq!(needs(&update), None);
 }
 
 /// The page has a warning for a branch that was written anew, and it must not be lost behind the other reason.
@@ -1418,6 +1477,25 @@ fn going_away() -> Closed {
 }
 
 /// No event says that an ability came or went, so whoever is connected reads the state again.
+/// The updater does one thing at a time, and would refuse it. No notice is left of a yes that began nothing.
+#[tokio::test]
+async fn no_update_begins_while_the_computer_looks() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let offer = web.update().await.offer.expect("one").offer_id;
+    let busy = rejected(CommandRejection::Busy);
+    // At the computer, and then for a device whose order nobody read yet.
+    desk.goes(UpdatePhase::Looking);
+    assert_eq!(web.ask(start(&offer)).await, busy);
+    desk.idles();
+    desk.is_quick(false);
+    assert_eq!(web.ask(Command::LookForUpdate).await, ACCEPTED);
+    assert_eq!(web.ask(start(&offer)).await, busy);
+    let update = web.update().await;
+    assert_eq!((update.run, update.notices.len()), (None, 0));
+    assert_eq!(words(&desk.orders()), [(1, "look")]);
+}
+
 /// A look that never ends is one that got no answer, whoever asked for it. If it ends after all, that is told.
 #[tokio::test]
 async fn a_look_that_the_updater_never_ends_fails_after_five_minutes() {
@@ -1566,6 +1644,22 @@ async fn what_cannot_be_read_changes_nothing_for_a_minute_and_then_nobody_is_the
     assert_eq!(update.run.expect("a run").run_id, run);
 }
 
+/// The same while nothing is under way: the file is read again until it can be, or until the minute is over.
+#[tokio::test]
+async fn what_cannot_be_read_is_read_again_while_nothing_is_under_way() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    web.state().await;
+    desk.garbles(true);
+    desk.until_heard(5).await;
+    world.pass(MINUTE);
+    assert_eq!(web.closed().await, going_away());
+    desk.garbles(false);
+    let mut web = world.client("web").await;
+    let state = web.state().await;
+    assert!(state.abilities.expect("there").contains(&Ability::Updates));
+}
+
 // ---------- the orders ----------
 
 #[tokio::test]
@@ -1621,6 +1715,26 @@ async fn an_updater_that_forgot_its_orders_is_not_given_the_same_one_again() {
     );
     starts(&mut web).await;
     assert_eq!(words(&desk.orders()), [(1, "start"), (2, "start")]);
+}
+
+/// It forgot them all, and says of none that it took it. Nobody left the update.
+#[tokio::test]
+async fn an_update_is_lost_when_the_updater_knows_no_order_any_more() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    desk.until_heard(3).await;
+    desk.says(|state| {
+        (state.order, state.answer, state.run) = (0, None, None);
+        state.phase = UpdatePhase::Idle;
+    });
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    let last = update.last.expect("an end");
+    assert_eq!(
+        (last.run.run_id, last.problem),
+        (run, Some(UpdateProblem::Interrupted))
+    );
+    assert_eq!(update.left, None);
 }
 
 /// The update stops the service that asked for it, so the wish and the notice are on the disk before anybody
