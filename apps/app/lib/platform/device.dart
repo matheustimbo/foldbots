@@ -27,13 +27,6 @@ abstract interface class ThisDevice {
   /// What was noted, once: it is gone then.
   String? takeNote(String key);
 
-  /// For a page that is loaded again, which finds it there. This tab alone has it, and only until it closes. What has no
-  /// pages keeps none.
-  void note(String key, String value);
-
-  /// What was noted, once: it is gone then.
-  String? takeNote(String key);
-
   /// Ends when what was kept until now would still be there after the app closed.
   Future<void> get written;
 

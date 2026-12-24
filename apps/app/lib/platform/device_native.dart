@@ -65,10 +65,6 @@ final class NativeDevice implements ThisDevice {
   @override
   String? takeNote(String key) => null;
   @override
-  void note(String key, String value) {}
-  @override
-  String? takeNote(String key) => null;
-  @override
   Future<void> get written => _kept.written;
   @override
   void holdLeaving(bool holds) {}
