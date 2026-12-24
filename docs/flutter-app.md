@@ -15,7 +15,7 @@ To port a screen, read this page and the React screen.
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
-| `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, and against none |
+| `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
 
 Flutter is the version in `.fvmrc`. The scripts take it from PATH, from fvm, or from `FOLDBOTS_FLUTTER`, and

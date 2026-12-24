@@ -4,7 +4,7 @@
 #
 #   tool/pair_loop.sh <program>     a debug or profile build of test/demo/pair_loop.dart. A release refuses
 #
-# On Linux with no session of its own, run it inside one: a bus, an unlocked keyring and a display (Xvfb).
+# On Linux run it in the lab, with a keyring that is not the owner's: tool/keyring.sh xvfb-run tool/pair_loop.sh <program>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tool/flutter.sh
