@@ -4,9 +4,9 @@
 # is installed here, which runs only inside the jail. Made up: the owner's home with its login, and the
 # model (scripts/first-bot-model.mjs), on loopback. apps/web/scripts/first-bot.mjs is the owner, in
 # headless Chromium. At the end nothing is left, and no secret is in what was printed or written.
-# Then the test is updated to a version of its own making, one commit after this one, and goes back.
-# It takes some eight minutes: more than two are the pause after which a session has to resume, and more
-# than two the build of that version.
+# Then the test is updated to a version of its own making, one commit after this one: asked for by the
+# file that docs/update-files.md tells of, and typed once more after it went back. It takes some ten
+# minutes: more than two are the pause after which a session has to resume, and some four the two builds.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -61,6 +61,8 @@ published read-tree FETCH_HEAD
 published --work-tree="$root" add -A
 marked="$(sed 's#</title>#&<meta name="rehearsal" content="the next version" />#' apps/web/index.html | published hash-object -w --stdin)"
 published update-index --cacheinfo "100644,$marked,apps/web/index.html"
+sentence="$(echo '["A sentence of the rehearsal."]' | published hash-object -w --stdin)"
+published update-index --add --cacheinfo "100644,$sentence,apps/web/changes.pt-BR.json"
 published update-ref refs/heads/main "$(published commit-tree -p FETCH_HEAD -m "The next version" "$(published write-tree)")"
 
 # Given to each command and not exported: what looks for leftovers would find itself by the lab's path.

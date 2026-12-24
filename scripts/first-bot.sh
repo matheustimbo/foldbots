@@ -2,8 +2,9 @@
 # The first bot, on its owner's own computer: puts together a separate T3 Code, the node service and
 # the central service in one test folder, starts and stops them, and deletes them.
 # docs/first-bot.md is the page the owner follows. scripts/first-bot-check.sh tests this script with
-# stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path. scripts/first-bot-update.sh is the
-# rest of it: `update` and `back`. Each version has a copy of both files.
+# stand-ins, and scripts/first-bot-rehearsal.sh runs the whole path. The rest of it is in two more files:
+# scripts/first-bot-update.sh is `update` and `back`, and scripts/first-bot-updater.sh the process that
+# brings an update when a file asks for it. Each version has a copy of the three.
 #
 # What it holds to:
 # - Everything it writes is in the test folder, mode 0700, and in this repository's build folders.
@@ -17,7 +18,8 @@
 # - No secret is printed, logged or put on a command line. T3 Code prints a pairing token when it
 #   starts, so what it prints passes `engine_words` first. The code of a link is printed once, to the
 #   terminal, because the owner opens it.
-# - Every process it starts carries MARK in its environment, and only those are ever ended.
+# - Every process it starts carries MARK in its environment, or a mark of the updater or of an update, and
+#   only those are ever ended.
 set +x
 set -euo pipefail
 umask 077
@@ -56,7 +58,7 @@ Each answer of setup may come as a flag or a variable, and then it is not asked:
 For the rehearsal and the tests alone: FOLDBOTS_TEST_HOME (the owner's home), FOLDBOTS_TEST_UPSTREAM
 (a model server on this computer), FOLDBOTS_TEST_BUILT (programs that are built already),
 FOLDBOTS_TEST_SOURCE (a repository on this computer, where update looks), FOLDBOTS_TEST_HOLD (a step of
-update that waits to be killed).
+update that waits to be killed), FOLDBOTS_TEST_KEEP (after how many seconds old versions go).
 END
 }
 
@@ -111,6 +113,8 @@ BOT=lia
 MARK="FOLDBOTS_FIRST_BOT=$folder"
 # The one file that says this script made the folder. It holds the answers of setup too.
 marker="$folder/made-by-first-bot"
+# The updater carries this one, so that what it runs can stop the test without ending itself.
+UPDATER="FOLDBOTS_UPDATER=$folder"
 PIECES="engine node server"
 
 title() {
@@ -118,6 +122,7 @@ title() {
     engine) echo "T3 Code" ;;
     node) echo "the node service" ;;
     server) echo "the page's service" ;;
+    updater) echo "the updater" ;;
   esac
 }
 
@@ -145,8 +150,19 @@ need_set_up() {
   local now
   need_folder
   now="$(current)" || exit 1
-  is_whole "$now" || fail "The setup of $folder did not end. Run it again: $ME setup"
+  is_whole "$now" || not_whole
   use_version "$now"
+}
+
+# Why nothing can go on, when no version is whole. A setup that did not end left nothing that anybody said.
+not_whole() {
+  local left
+  ! lost_its_file 0 ||
+    fail "$folder/central.json is lost, and without it this test cannot run. Every conversation is still there, and nothing was changed. Set the test up again, and it starts with all of them: $ME setup"
+  left="$(left_behind)"
+  [ -z "$left" ] ||
+    fail "Files of this test are lost, and without them it cannot run. Nothing was changed. You can set it up again, but it starts without what was said in $left. That stays there: only \`clean\` deletes it. To set it up: $ME setup"
+  fail "The setup of $folder did not end. Run it again: $ME setup"
 }
 
 # --- Versions ---------------------------------------------------------------------------------------
@@ -165,14 +181,14 @@ version='' here=''
 current() {
   local now=''
   [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
-  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
+  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return 0; fi
   now="$(last_that_ran)"
   # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
-  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
+  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return 0; fi
   [ -n "$now" ] || now="$(highest)"
   if [ -z "$now" ]; then
     # These two need no version, and then it is this script that acts.
-    case "$command" in stop | clean) say 0 && return ;; esac
+    case "$command" in stop | clean) say 0 && return 0 ;; esac
     fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
   fi
   say "$now"
@@ -190,7 +206,7 @@ last_that_ran() {
   for at in "$folder"/ran "$folder"/v/*/ran; do
     [ -e "$at" ] || continue
     if [ "$at" = "$folder/ran" ]; then one=0; else one="${at%/ran}" one="${one##*/}"; fi
-    is_whole "$one" || continue
+    is_whole "$one" || lost_its_file "$one" || continue
     if [ -z "$newest" ] || [ "$at" -nt "$newest" ]; then newest="$at" last="$one"; fi
   done
   say "$last"
@@ -208,9 +224,21 @@ highest() {
 
 folder_of() { if [ "$1" = 0 ]; then say "$folder"; else say "$folder/v/$1"; fi; }
 is_whole() { if [ "$1" = 0 ]; then [ -f "$folder/central.json" ]; else [ -f "$folder/v/$1/version" ]; fi; }
+has_words() { [ -n "$(ls -A -- "$(folder_of "$1")/central" 2>/dev/null)" ]; }
+# Whether version $1 is version 0 with all that was said in it, and only lost the file that says that it is
+# whole. It stays the one in use, and `setup` takes its data along: every program there is comes after it. Of
+# another version that lost its file nobody knows which programs come after it.
+lost_its_file() { [ "$1" = 0 ] && ! is_whole 0 && has_words 0 && [ -d "$folder/engine" ]; }
+# Where something was said that a setup does not take along, when it takes the data of version $1, or of none.
+left_behind() {
+  local at all=''
+  [ -n "${1-}" ] || is_whole 0 || ! has_words 0 || all=", $folder"
+  for at in "$folder"/v/*; do is_whole "${at##*/}" || ! has_words "${at##*/}" || all+=", $at"; done
+  say "${all:2}"
+}
 script_of() { if [ "$1" = 0 ]; then say "$self"; else say "$folder/v/$1/first-bot.sh"; fi; }
 
-# What was written down of the version in use: before, commit, date, changed, page_port, engine_port.
+# What was written down of the version in use: before, commit, date, made, changed, page_port, engine_port.
 fact() { if [ "$version" = 0 ]; then remembered "$1"; else sed -n "s/^$1=//p" "$here/version"; fi; }
 
 use_version() {
@@ -274,21 +302,28 @@ drop_halves() {
   for at in "$folder"/v/*; do
     number="${at##*/}"
     if [ "$number" = "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; then continue; fi
-    is_whole "$number" || rm -rf --one-file-system -- "${at:?}"
+    if is_whole "$number" && [ "$number" -lt "${version:-0}" ]; then continue; fi
+    rm -rf --one-file-system -- "${at:?}"
   done
 }
 
-# Deletes every version but those named, half ones too: see `drop_halves` for which.
-prune() {
-  local at part
-  drop_halves
+# Deletes the versions that nothing leads to any more: the whole ones that are older than the one in use, but
+# for the one that `back` goes to. A newer one is what a `back` left, with all that was said in it. It gets
+# old, and goes, with the next update that ends well.
+drop_old() {
+  local at number before part
+  before="$(fact before)"
   for at in "$folder"/v/*; do
-    case " $* " in *" ${at##*/} "*) continue ;; esac
-    ! is_whole "${at##*/}" || rm -rf --one-file-system -- "${at:?}"
+    number="${at##*/}"
+    if [ "$number" = "$version" ] || [ "$number" = "$before" ]; then continue; fi
+    if ! is_whole "$number" || [ "$number" -gt "$version" ]; then continue; fi
+    rm -rf --one-file-system -- "${at:?}"
   done
-  case " $* " in *" 0 "*) return ;; esac
-  # First what says that version 0 is there.
-  for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
+  [ "$version" != 0 ] && [ "$before" != 0 ] || return 0
+  # When what says that version 0 is there is lost, nobody knows whether another version has what was said in it.
+  is_whole 0 || ! has_words 0 || return 0
+  # First what says that version 0 is there, and then what was said, or a death in the middle keeps the rest.
+  for part in central.json central ran node.json policy.json bin web engine-program engine-tools engine; do
     rm -rf --one-file-system -- "${folder:?}/${part:?}"
   done
 }
@@ -307,20 +342,28 @@ hand_over() {
 
 # --- One at a time ----------------------------------------------------------------------------------
 
-# The lock holds who has it: the command and its process. It is let go when the last process that has it
+# The lock holds who has it: the command, its process, and `app` when the app asked for it. It is let go when the last process that has it
 # open ends, so nothing that outlives the command may have it: see `apart`.
 holds_lock() { [[ "$1" =~ ^[0-9]+$ ]] && [ "/proc/$1/fd/9" -ef "$folder/lock" ]; }
+
+for_app=
+
+# What to do when the lock is not to be had: $1 has it, and $2 says if the app asked for that.
+busy() {
+  [ "$1$2" != updateapp ] ||
+    fail "An update that was asked for in the app is at work. Nothing was done. See: $ME status. To end it: $ME stop"
+  fail "Another command is at work in this test: \`$1\`. Nothing was done. See: $ME status. To end it: $ME stop"
+}
 
 # Waits $1 seconds at most for the lock. When the command that took it was killed, something it had begun has
 # the lock now, and goes on to its end. But nobody waits for a fetch, which can wait long for a
 # server. And who types `stop` waits for nothing: a version that is being started stops what it started.
 wait_for_lock() {
-  local until=$((SECONDS + $1)) who
+  local until=$((SECONDS + $1))
   until flock -w 1 9; do
     [ "$SECONDS" -lt "$until" ] || return 1
-    # Read each time: another command can have had its turn meanwhile.
-    read -r _ who <"$folder/lock" || true
-    holds_lock "$who" || case "$command" in
+    # Asked each time: another command can have had its turn meanwhile.
+    somebody_works || case "$command" in
       stop | clean) end_softly "$FETCH" "$BUILD" ;;
       *) end_softly "$FETCH" ;;
     esac
@@ -328,40 +371,52 @@ wait_for_lock() {
 }
 
 take_lock() {
-  local what='' who='' patience now
+  local what='' who='' whose='' patience now
   while :; do
     need_folder
     exec 9>>"$folder/lock"
     if ! flock -n 9; then
-      read -r what who <"$folder/lock" || true
+      read -r what who whose <"$folder/lock" || true
       case "$command" in
         stop | clean)
           # A `start` ends when it is told to, and so do an update that only prepares and a `back` that asks.
           # What changes the version goes on to its end, some minutes at most.
           say "Waiting for \`${what:-another command}\` to end..."
-          case "$what" in start | update | back) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
+          case "$what" in start | update | look | back) ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true ;; esac
           wait_for_lock 1800 || fail "\`$what\` did not end in half an hour. Nothing was done. See: $ME status"
           ;;
         *)
-          # What a killed command had begun ends by itself.
-          if holds_lock "$who"; then patience=5; else patience=300; fi
-          wait_for_lock "$patience" ||
-            fail "Another command is at work in this test: \`${what:-unknown}\`. Nothing was done. See: $ME status. To end it: $ME stop"
+          # Nobody waits for a look: it changes nothing, and the network can make it long.
+          [ "$what" != look ] || ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true
+          # What a killed command had begun ends by itself, and so does the updater when it puts things right.
+          # A look was just told to end. On a slow computer that takes longer than the five seconds.
+          if [ "$what" = look ]; then patience=60; elif holds_lock "$who" && [ "$what $whose" != "start app" ]; then patience=5; else patience=300; fi
+          wait_for_lock "$patience" || busy "${what:-unknown}" "$whose"
           ;;
       esac
     fi
     # `clean` may have deleted the folder meanwhile, and the lock with it.
-    ! [ "$folder/lock" -ef "/proc/$$/fd/9" ] || break
+    ! [ "$folder/lock" -ef "/proc/$BASHPID/fd/9" ] || break
     exec 9>&-
   done
-  say "$command $$" >"$folder/lock"
+  say "$command $BASHPID $for_app" >"$folder/lock"
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
-  end_builds
+  end_all "$BUILD"
   # These two act on all that has the test's mark, whatever version it is of, and even on a disk that is full.
-  case "$command" in stop | clean) return ;; esac
+  case "$command" in stop | clean) return 0 ;; esac
   now="$(current)" || exit 1
   ! is_lost "$now" || { say_lost "$now" && set_current "$now"; } || exit 1
 }
+
+# Whether the command that wrote that it has the lock still does. If not, what it began may.
+somebody_works() {
+  local who=''
+  read -r _ who _ <"$folder/lock" || true
+  holds_lock "$who"
+}
+
+# Whether somebody has the lock.
+locked() { [ -e "$folder/lock" ] && ! (flock -n 8) 8<"$folder/lock"; }
 
 # For a command that acts on the version that runs, and by itself. That can change while it waits.
 in_turn() {
@@ -394,7 +449,23 @@ open_ancestor() {
 # Whether process $1 is one this script started, by its environment and not by its number alone. The
 # environment is empty for an instant when a process becomes another program, so a "no" about one that
 # starts right now is not yet an end: `ended` tells that.
-is_marked() { grep -qzxF -- "$MARK" "/proc/$1/environ" 2>/dev/null; }
+is_marked() { grep -qzxF -e "$MARK" -e "$UPDATER" "/proc/$1/environ" 2>/dev/null; }
+
+# Every process that has one of these lines in its environment, and the end of them all.
+carrying() { { grep -lazxF "${@/#/--regexp=}" /proc/[0-9]*/environ 2>/dev/null || true; } | cut -d/ -f3; }
+none_carries() { [ -z "$(carrying "$1")" ]; }
+# shellcheck disable=SC2046 # PIDs, one per word.
+end_softly() { kill -TERM $(carrying "$@") 2>/dev/null || true; }
+end_all() {
+  local seen=''
+  # With its number: called by a trap, bash 5.2 takes a bare one for the code from before the signal, and the
+  # script would end there with no word. The same holds for what else a trap calls.
+  ! all_over carrying "$1" || return 0
+  end_softly "$1"
+  # shellcheck disable=SC2046
+  within 5 all_over carrying "$1" || kill -KILL $(carrying "$1") 2>/dev/null || true
+  within 5 all_over carrying "$1" || true
+}
 
 piece_pid() {
   local pid
@@ -421,8 +492,8 @@ no_mounts() { [ -z "$(mounts)" ]; }
 plain() { printf '%b' "$1"; }
 
 # Runs a command with nothing of the caller's environment. It leads a session of its own, so it stays
-# when the terminal or the SSH connection that started it ends.
-apart() { exec setsid env -i "$MARK" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@" 9>&-; }
+# when the terminal or the SSH connection that started it ends. $mark is its mark, if it is not MARK.
+apart() { exec setsid env -i "${mark:-$MARK}" PATH=/usr/bin:/bin LANG=C.UTF-8 "$@" 9>&-; }
 
 # Waits $1 seconds at most, until the rest is true.
 within() {
@@ -445,11 +516,22 @@ ending() {
 }
 
 gone() { ! is_marked "$1" && ! ending "$1"; }
+
+# The processes that were written down in pids/$1, one in a line, but for a number that is another program's by
+# now: one with no mark, that began after it was written. `ps` counts whole seconds, so two more are given.
+noted() {
+  local pid age written
+  written="$(stat -c %Y -- "$folder/pids/$1" 2>/dev/null)" || return 0
+  while read -r pid; do
+    age="$(ps -o etimes= -p "$pid" 2>/dev/null)" || continue
+    if is_marked "$pid" || [ $(($(date +%s) - age)) -le $((written + 2)) ]; then say "$pid"; fi
+  done <"$folder/pids/$1"
+}
 none_marked() { [ -z "$(marked)" ]; }
 
 stop_piece() {
   local pid
-  pid="$(cat "$folder/pids/$1" 2>/dev/null || true)"
+  pid="$(noted "$1")"
   if [ -n "$pid" ]; then
     ! is_marked "$pid" || kill -TERM "$pid" 2>/dev/null || true
     within 15 gone "$pid" || ! is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true
@@ -458,10 +540,11 @@ stop_piece() {
   rm -f -- "$folder/pids/$1"
 }
 
-# Whether nothing of the test runs, and nothing that did still ends. $seen is what ran, as `stop_all` has it.
+# Whether the command given names no process, and none that it named before still ends. Those are in $seen,
+# which is the caller's.
 all_over() {
   local pid now
-  now="$(marked)"
+  now="$("$@")"
   seen+=" $now"
   [ -z "$now" ] || return 1
   for pid in $seen; do ! ending "$pid" || return 1; done
@@ -469,16 +552,17 @@ all_over() {
 
 # Stops everything, looks, and says what is left. It fails if anything is.
 stop_all() {
-  local piece pid mount left=0 seen
-  seen="$(marked)"
+  local piece pid mount left=0 seen still=''
+  # What the last `stop` saw does not carry the mark any more.
+  seen="$(marked) $(noted ending)"
   for piece in server engine node; do stop_piece "$piece"; done
   # A bot's session ends with T3 Code, a moment later.
-  if ! within 10 all_over; then
+  if ! within 10 all_over marked; then
     # shellcheck disable=SC2046 # PIDs, one per word.
     kill -TERM $(marked) 2>/dev/null || true
     # shellcheck disable=SC2046
-    within 10 all_over || kill -KILL $(marked) 2>/dev/null || true
-    within 5 all_over || true
+    within 10 all_over marked || kill -KILL $(marked) 2>/dev/null || true
+    within 5 all_over marked || true
   fi
   while IFS= read -r mount; do
     fusermount3 -uz -- "$(plain "$mount")" </dev/null 2>/dev/null || true
@@ -490,8 +574,10 @@ stop_all() {
     left=1
   done
   for pid in $(tr -s ' ' '\n' <<<"$seen" | sort -u); do
-    ! ending "$pid" || { say "Still ending: process $pid"; left=1; }
+    ! ending "$pid" || { say "Still ending: process $pid"; still+="$pid"$'\n' left=1; }
   done
+  rm -f -- "$folder/pids/ending"
+  [ -z "$still" ] || { printf '%s' "$still" >"$folder/pids/ending"; } 2>/dev/null || true
   while IFS= read -r mount; do
     say "Still mounted: $(plain "$mount" | shown)"
     left=1
@@ -508,6 +594,8 @@ bring_down() {
   trap - EXIT
   # What it began a moment ago does not carry the mark yet, and it is this script's own child.
   for pid in $(jobs -pr); do is_marked "$pid" || kill -KILL "$pid" 2>/dev/null || true; done
+  # That of another version's script is ended by whoever began the update.
+  [ "$command" != start ] || stop_piece updater
   if outcome="$(stop_all)"; then
     outcome="What had started is stopped."
   else
@@ -532,7 +620,7 @@ engine_words() {
 # The last lines of a log. None should hold a secret. What looks like one is cut all the same.
 last_lines() {
   local log="$folder/logs/$1.log" cut
-  [ -s "$log" ] || { say "    (its log is empty)"; return; }
+  [ -s "$log" ] || { say "    (its log is empty)"; return 0; }
   cut="$(grep -acxF -- "$CUT" "$log" || true)"
   { grep -avxF -- "$CUT" "$log" || true; } | tail -n "$2" | shown |
     sed -E 's/sk-ant-[A-Za-z0-9_-]+/(cut)/g; s/(#|token=|Bearer )[A-Za-z0-9._-]{16,}/\1(cut)/g; s/^/    /'
@@ -983,25 +1071,26 @@ END
 # Makes version $1, which comes after version $2, out of this script's own repository and by the answers in
 # hand. It is whole, and on the disk, before the file that says so is.
 make_version() {
-  local before="$2" commit='' date='' changed=''
+  local before="$2" commit='' date='' made='' changed='' file
   version="$1" here="$(folder_of "$1")"
   rm -rf -- "${here:?}"
   mkdir -p "$here"/{bin,central,engine}
   if [ -e "$root/.git" ] && commit="$(read_git "$root" rev-parse -q --verify HEAD)"; then
     date="$(read_git "$root" show -s --format=%cs HEAD)"
+    made="$(stamp "$(read_git "$root" show -s --format=%ct HEAD)")"
     [ -z "$(read_git "$root" -c core.fsmonitor=false status --porcelain --untracked-files=no | head -n 1)" ] || changed=yes
   fi
   build
   wrap_engine
   write_files
-  place "$self" "$here/first-bot.sh"
-  place "$(dirname -- "$self")/first-bot-update.sh" "$here/first-bot-update.sh"
+  for file in first-bot.sh first-bot-update.sh first-bot-updater.sh; do place "$(dirname -- "$self")/$file" "$here/$file"; done
   flush "$here"
   write "$here/version" <<END
 number=$version
 before=$before
 commit=$commit
 date=$date
+made=$made
 changed=$changed
 page_port=$page_port
 engine_port=$engine_port
@@ -1058,11 +1147,11 @@ END
 }
 
 setup() {
-  local again='' open found why before='' next
+  local again='' open found why before='' next left
   if is_ours; then
     again=yes
     take_lock
-    [ -z "$(marked)" ] || fail "The test is running. Stop it before you set it up again: $ME stop"
+    { none_marked && none_carries "$UPDATER"; } || fail "The test is running. Stop it before you set it up again: $ME stop"
   elif [ -e "$folder" ] && [ -n "$(ls -A -- "$folder" 2>&1)" ]; then
     fail "$folder is there already, and this script did not make it. Nothing in it was touched. Name another folder: FOLDBOTS_TEST=/a/whole/path $ME setup"
   fi
@@ -1081,7 +1170,7 @@ setup() {
     if is_whole "$before"; then
       version="$before" here="$(folder_of "$before")"
       refuse_older
-    else
+    elif ! lost_its_file "$before"; then
       before=
     fi
     project="${project:-$(remembered project)}"
@@ -1141,9 +1230,12 @@ setup() {
   note_source
   write_answers
   rm -f -- "$updates/trial"
+  # The versions that nothing leads to any more go when this one has run for a while: the updater deletes them.
   set_current "$next"
-  # shellcheck disable=SC2086 # None, or a number.
-  prune "$next" $before
+  ! lost_its_file "${before:-none}" || say "Every conversation of the version that lost its central.json is in the new one."
+  left="$(left_behind "$before")"
+  [ -z "$left" ] ||
+    say "What was said in $left is not in this version: a file is lost there, and without it this script cannot tell which programs can read it. It stays there: only \`clean\` deletes it."
   say ""
   say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
   say "Next: $ME start"
@@ -1177,6 +1269,8 @@ launch() {
   local piece="$1" log="$folder/logs/$1.log"
   shift
   [ ! -e "$log" ] || mv -fT -- "$log" "$log.before"
+  # Whoever waits for its words finds the log, also before there are any.
+  : >"$log"
   (apart "$@") </dev/null >"$log" 2>&1 &
   echo "$!" >"$folder/pids/$piece"
 }
@@ -1208,7 +1302,7 @@ start_engine() {
   # opens nothing, and the flags below say the rest.
   told='{"mode":"desktop","noBrowser":true,"port":'"$engine_port"',"host":"127.0.0.1","desktopBootstrapToken":"","shellEnvironmentPrepared":true,"tailscaleServeEnabled":false,"tailscaleServePort":443}'
   [ ! -e "$log" ] || mv -fT -- "$log" "$log.before"
-  rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json"
+  rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json" "$updates/outside"
   mkfifo "$words"
   (engine_words) <"$words" >"$log" 2>/dev/null &
   (cd "$folder/engine-home" && exec setsid "$here/bin/t3" serve --host 127.0.0.1 --port "$engine_port" \
@@ -1220,8 +1314,11 @@ start_engine() {
   # It says there which providers it found by itself. It must find none.
   within 60 test -s "$seen/claudeAgent.json" -a -s "$seen/codex.json" ||
     did_not_start engine "It did not say which programs it found, so this script cannot tell that it runs none of yours."
-  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" ||
+  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" || {
+    # So that the updater does not start it again by itself.
+    { mkdir -p "$updates" && : >"$updates/outside"; } || true
     did_not_start engine "It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it."
+  }
 }
 
 engine_answers_or_ended() {
@@ -1278,10 +1375,9 @@ print_link() {
 # What is looked at before anything starts.
 may_start() {
   local own="$folder/engine-home/.local/bin" piece pid
-  # A piece that ended by itself a moment ago may still have its port.
-  for piece in $PIECES; do
-    pid="$(cat "$folder/pids/$piece" 2>/dev/null || true)"
-    [ -z "$pid" ] || within 15 gone "$pid" || true
+  # A piece that ended by itself a moment ago may still have its port, and so may what `stop` saw still ending.
+  for piece in $PIECES ending; do
+    for pid in $(noted "$piece"); do within 15 gone "$pid" || true; done
   done
   check_ports
   [ -z "$(ls -A -- "$own" 2>/dev/null)" ] ||
@@ -1307,10 +1403,27 @@ start_pieces() {
   step listening
 }
 
+all_run() {
+  local piece
+  for piece in $PIECES; do piece_pid "$piece" >/dev/null || return 1; done
+}
+
 start() {
   need_set_up
-  if [ -n "$(marked)" ]; then
+  [ -e "$updates/from" ] || note_source
+  # Here the owner's PATH is there, and an update that the app asks for has none.
+  find_mise
+  read_state
+  # An update that was killed in its last steps leaves a part of a version.
+  if [ "${state[phase]}" = changing ] && ! all_run; then stop_all || fail "The lines above are what a killed update left. Stop it first: $ME stop"; fi
+  if ! none_marked; then
     need_all
+    if ! piece_pid updater >/dev/null; then
+      start_updater
+      say "The updater had ended, and runs again."
+    fi
+    # An update can have been cut off when all of this ran already.
+    mend || fail "A part of the test ended. Stop it all, and start again: $ME stop, and then $ME start"
     fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
   fi
   may_start
@@ -1322,6 +1435,8 @@ start() {
   make_link || did_not_start server "It runs, and made no link."
   still_up engine node server
   it_ran
+  settle
+  start_updater
   print_link
   trap - INT TERM HUP PIPE EXIT
 }
@@ -1362,7 +1477,8 @@ status() {
   local piece pid
   need_set_up
   show_version
-  for piece in $PIECES; do
+  show_update
+  for piece in $PIECES updater; do
     if pid="$(piece_pid "$piece")"; then
       say "$(title "$piece"): running, for $(ps -o etime= -p "$pid" | tr -d ' ')"
     elif [ -e "$folder/pids/$piece" ]; then
@@ -1377,6 +1493,13 @@ status() {
 stop() {
   finish_alone
   need_folder
+  # First, since it starts what an update left stopped.
+  end_all "$UPDATER"
+  rm -f -- "$folder/pids/updater"
+  none_carries "$UPDATER" || fail "The updater does not end. Run it once more: $ME stop"
+  # One that was killed while it prepared. A change that was cut off is what `start` puts right.
+  read_state
+  case "${state[phase]}" in looking | fetching | building) settle ;; esac
   if stop_all; then
     say "Stopped: no process and no mount of the test is left."
   else
@@ -1406,6 +1529,8 @@ clean() {
 
 # shellcheck source=scripts/first-bot-update.sh
 source "$(dirname -- "$self")/first-bot-update.sh"
+# shellcheck source=scripts/first-bot-updater.sh
+source "$(dirname -- "$self")/first-bot-updater.sh"
 
 case "$command" in
   link | status) hand_over ;;
@@ -1423,6 +1548,7 @@ case "$command" in
   clean) clean ;;
   version-make) version_make "$asked" ;;
   version-start) version_start "$asked" ;;
+  updater) updater ;;
   -h | --help | help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
