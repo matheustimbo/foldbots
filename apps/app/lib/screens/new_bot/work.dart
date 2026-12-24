@@ -16,7 +16,7 @@ typedef _Told = ({String name, String says});
 
 T? _known<T extends Object>(Object value) => value is T ? value : null;
 
-/// "Mais forte, age direto, pergunta só para enviar".
+/// "Opus 5.6, age direto, pergunta só para enviar".
 String workInShort(Work work) {
   final words = t.work;
   String name<T extends Object>(Object value, _Told Function(T) told) => switch (_known<T>(value)) {
