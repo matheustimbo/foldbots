@@ -24,8 +24,20 @@ in_chrome() {
   if [ -n "${FOLDBOTS_CHROMIUM:-}" ] || [ -x "$chromium" ]; then export CHROME_EXECUTABLE="$chromium"; fi
   flutter test --no-pub --platform chrome test/platform/device_web_test.dart
 }
+# In a CI run every file has an isolate of its own, as `flutter test` does it, and so has a run that names files or
+# options. Else they go in a few bundles, to be compiled fewer times: see tool/bundle_tests.dart.
+tests() {
+  if [ -n "${CI:-}" ] || [ "$#" -gt 0 ]; then
+    flutter test --no-pub --reporter failures-only "$@"
+    return
+  fi
+  local files=() listed file
+  listed="$(dart run tool/bundle_tests.dart)"
+  while IFS= read -r file; do files+=("$file"); done <<<"$listed"
+  flutter test --no-pub --reporter failures-only "${files[@]}"
+}
 at_once "analyze" flutter analyze --no-pub
 at_once "the theme's tokens are what design/ says" dart run tool/tokens.dart --check
-at_once "tests" flutter test --no-pub --reporter failures-only "$@"
+at_once "tests" tests "$@"
 at_once "tests in Chrome" in_chrome
 all_ended
