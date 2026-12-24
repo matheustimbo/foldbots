@@ -1,8 +1,8 @@
-// The face of the bot that is being made, part by part. What the owner chooses is there at once.
+// The face of a bot that is made or changed, part by part. What the owner chooses is there at once.
 import { useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import { drawnLook, tidy, type BotDraft } from "../core/bots.ts";
+import type { Look } from "@foldbots/client-contract";
+import { tidy } from "../core/bots.ts";
 import { t } from "../i18n/index.ts";
-import { useClient } from "./client-context.ts";
 import { BotOnTop, FACE_PARTS, FaceGrid, PaintGrid, TemperGrid, partTitle, type FacePart } from "./FaceParts.tsx";
 import { Icon } from "./Icon.tsx";
 import { Page } from "./Page.tsx";
@@ -16,15 +16,24 @@ const subscribe = (notify: () => void) => {
   return () => media.removeEventListener("change", notify);
 };
 
-export function BotFace({ draft, side, onBack, notice }: { draft: BotDraft; side: boolean; onBack: () => void; notice: ReactNode }) {
-  const client = useClient();
+export interface BotFaceProps {
+  bot: { readonly look: Look; readonly name: string; readonly job: string };
+  /** It is paused, and looks it. */
+  paused?: boolean;
+  side: boolean;
+  onLook: (look: Look) => void;
+  /** Another face, at random. */
+  onDraw: () => void;
+  onBack: () => void;
+  notice: ReactNode;
+}
+
+export function BotFace({ bot: { look, name, job }, paused = false, side, onLook, onDraw, onBack, notice }: BotFaceProps) {
   const [part, setPart] = useState<FacePart>("shape");
   const [drawn, setDrawn] = useState(0);
   const all = useSyncExternalStore(subscribe, () => window.matchMedia(ALL).matches);
-  const { look } = draft;
-  const onLook = (next: BotDraft["look"]) => client.changeDraft((d) => ({ ...d, look: next }));
   const draw = () => {
-    client.changeDraft((d, random) => ({ ...d, look: drawnLook(d.look, random) }));
+    onDraw();
     setDrawn(drawn + 1);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
@@ -41,7 +50,7 @@ export function BotFace({ draft, side, onBack, notice }: { draft: BotDraft; side
       {t.face.done}
     </button>
   );
-  const [called, does] = [displayName(tidy(draft.name)), displayName(tidy(draft.job))];
+  const [called, does] = [displayName(tidy(name)), displayName(tidy(job))];
   return (
     <Page
       title={t.face.title}
@@ -70,6 +79,7 @@ export function BotFace({ draft, side, onBack, notice }: { draft: BotDraft; side
         <BotOnTop
           look={look}
           size={96}
+          paused={paused}
           drawn={drawn}
           name={
             <p className="bot-called fb-text-title wraps">

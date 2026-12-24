@@ -149,7 +149,7 @@ export function madeBy({ bots, channels }: ClientState, { name, job, look }: Mak
   const channel = bot === undefined ? undefined : channels.find((c) => c.name === null && c.botIds.includes(bot.botId));
   return bot === undefined || channel === undefined ? null : { botId: bot.botId, channelId: channel.channelId };
 }
-const sameLook = (a: Look, b: Look): boolean => a.shape === b.shape && a.color === b.color && a.eyes === b.eyes && a.mouth === b.mouth && a.cheek === b.cheek && a.temperament === b.temperament;
+export const sameLook = (a: Look, b: Look): boolean => a.shape === b.shape && a.color === b.color && a.eyes === b.eyes && a.mouth === b.mouth && a.cheek === b.cheek && a.temperament === b.temperament;
 
 /** The bot's name in the app's sentences, or null for one that is missing or too long for them. */
 export const spokenInDraft = ({ name }: BotDraft): string | null => (!isGiven(name) || codePoints(tidy(name)) > SPOKEN_MAX ? null : tidy(name));

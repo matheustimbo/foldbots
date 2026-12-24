@@ -12,7 +12,7 @@ const FREE = 3;
 export function EmptySide({ state, size, onOpen }: { state: ClientState; /** Of each bot, in px. */ size: number; onOpen: (channelId: ChannelId) => void }) {
   const { waiting, working, talks } = groupsOf(state);
   // A bot that asks in two channels stands once.
-  const rows = waiting.length > 0 ? waiting : talks.flatMap(({ bot, channel }) => (bot === undefined ? [] : [{ bot, channel }])).slice(0, FREE);
+  const rows = waiting.length > 0 ? waiting : talks.flatMap(({ bot, channel, removed }) => (bot === undefined || removed === true ? [] : [{ bot, channel }])).slice(0, FREE);
   const standing = [...new Map([...rows].reverse().map((row) => [row.bot.botId, row] as const)).values()].reverse();
   const n = waiting.length === 0 ? 0 : standing.length;
   const names = (bots: readonly Bot[]) => namesOf(bots.map((bot) => isolate(calledBy(bot))));

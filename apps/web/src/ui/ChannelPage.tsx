@@ -14,7 +14,7 @@ import { ChannelFaces } from "./ChannelFaces.tsx";
 import { calledChannel, whyNotDone } from "./channels.ts";
 import { Icon } from "./Icon.tsx";
 import { Page } from "./Page.tsx";
-import { ARM_MS } from "./removing.ts";
+import { ARM_MS } from "./second-press.ts";
 import { useStill, type Still } from "./still.ts";
 import { BotName, Said, displayName, isolate, spokenName } from "./text.tsx";
 import { useToast } from "./toast.ts";

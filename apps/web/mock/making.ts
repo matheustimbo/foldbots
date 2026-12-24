@@ -1,5 +1,5 @@
 // What the pages that make a bot, and the notices of folders, stand on: the design's own examples, laid over a scenario.
-import { BotId, ClientId, FolderName, FolderNoticeId, MessageId, Timestamp, type Bot, type Channel, type Look } from "@foldbots/client-contract";
+import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, MessageId, Timestamp, type Bot, type Channel, type Look } from "@foldbots/client-contract";
 import { OWNER, type MockSeed } from "./service.ts";
 
 const BLUE = "Telefone azul";
@@ -10,8 +10,8 @@ const placed: readonly { readonly id: string; readonly name: string; readonly jo
   { id: "bot-beto", name: "Beto", job: "Portão", look: { shape: "tent", color: "grape", eyes: "block", mouth: "smile", cheek: "plain", temperament: "calm" }, folder: "Imagens/Portão" },
 ];
 
-/** The first `count` of them, with what was asked there and the notice of each. `moved`: it put the first one in as many folders after that. */
-export function withPlaced(seed: MockSeed, count: number, moved = 0, now: Date = new Date()): MockSeed {
+/** The first `count` of them, with what was asked there and the notice of each. `moved`: it put the first one in as many folders after that. `by`: the device that did. */
+export function withPlaced(seed: MockSeed, count: number, moved = 0, by = ClientId("client-blue"), now: Date = new Date()): MockSeed {
   const at = (minute: number) => Timestamp(new Date(now.getFullYear(), now.getMonth(), now.getDate(), 14, minute).toISOString());
   const bots = placed.slice(0, count);
   const channelId = (id: string) => `channel-${id}` as Channel["channelId"];
@@ -32,7 +32,7 @@ export function withPlaced(seed: MockSeed, count: number, moved = 0, now: Date =
         id,
         [folder, ...(i === 0 ? ["Recibos", "Jardim"].slice(0, moved) : [])].map((path, n) => ({
           noticeId: FolderNoticeId(`notice-${id}-${n}`),
-          clientId: ClientId("client-blue"),
+          clientId: by,
           deviceName: BLUE,
           folderName: FolderName(path.split("/").at(-1) ?? ""),
           at: at(20 + n),
@@ -50,6 +50,15 @@ export function filled(seed: MockSeed, with_: "bots" | "conversations"): MockSee
   if (with_ === "bots") return { ...seed, bots: [...seed.bots, ...Array.from({ length: 50 - seed.bots.length }, (_, i) => ({ ...bot, botId: BotId(`bot-more-${i}`), name: `Bot ${i + 1}`, activity: "idle" as const }))] };
   return { ...seed, channels: [...seed.channels, ...Array.from({ length: 100 - seed.channels.length }, (_, i) => ({ ...channel, channelId: `channel-more-${i}` as Channel["channelId"], name: `canal ${i + 1}`, unread: 0, readUpTo: null }))] };
 }
+
+/** The owner wrote to Coral this many minutes ago, who gave no sign since. */
+export function asked(seed: MockSeed, minutes: number): MockSeed {
+  const sentAt = Timestamp(new Date(Date.now() - minutes * 60_000).toISOString());
+  return { ...seed, messages: [...seed.messages, { messageId: MessageId("message-asked"), channelId: ChannelId("channel-bot-coral"), author: { kind: "person", personId: OWNER }, sentAt, text: "Rotule as issues de hoje.", attachments: [], state: "complete" }] };
+}
+
+/** Those of the bots called `ids` as `over` has them. */
+export const having = (seed: MockSeed, ids: readonly BotId[], over: Partial<Bot>): MockSeed => ({ ...seed, bots: seed.bots.map((bot) => (ids.includes(bot.botId) ? { ...bot, ...over } : bot)) });
 
 const LONG_NAME = "Bartolomeu Montenegro Cavalcanti Pereira";
 /** The first three bots of the list as an owner can call them at most. */
