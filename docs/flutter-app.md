@@ -16,6 +16,8 @@ To port a screen, read this page and the React screen.
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
+| `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it |
+| `tool/mac_trial_check.sh` | On a Mac: the cases of the one above, with a stand-in for Flutter and a home of its own |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
 
@@ -71,6 +73,13 @@ its own in the safe place and a folder of its own for that file: it never touche
 A release for macOS needs more than a team's signature to have its place: an application identifier or a keychain access
 group in its entitlements, and a provisioning profile that allows it. Neither is in the project yet, so a release there
 keeps nothing and says so.
+
+To try the Mac app with a real service, `git pull` and run `apps/app/tool/mac_trial.sh`. It makes a profile build with no
+team, signed ad hoc. The app that is there stays until the new one is built, and one that is running is not replaced: quit
+it first. The login keychain ties an item to the program that made it, and each ad hoc build with a change is another
+program. The app has the system ask nothing, so a login that the new build may not read shows as "Não deu para abrir",
+and trying again does not help. Quit the app, delete the item `dev.foldbots.app.trial` in Keychain Access, and use a new
+link. The script never touches the keychain.
 
 On Linux any program of the same user can read the token from a keyring that is unlocked. The keyring keeps it from other
 users and from whoever takes the disk, and from nobody else.
