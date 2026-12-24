@@ -233,8 +233,8 @@ are read and built again.
   not change costs an answer with no body.
 - **A page that is open when a newer version comes runs no part of it.** The build knows the SHA-256 of each part,
   the service's `ETag` has the one of what it sends, and `web/flutter_bootstrap.js` refuses a part where they
-  differ. A tag of another form is a proxy's own, and the part is taken. `Deferred` then says that there is no connection, until the page is loaded again. The JavaScript
-  fallback has no such check.
+  differ. `Deferred` then says that there is no connection, until the page is loaded again. A tag of another form
+  is a proxy's own, and the part is taken. The JavaScript fallback has no such check.
 - `tool/compress.mjs` writes the brotli and gzip forms of each file beside it, which `mise run app-web` runs after the
   build. A build without them works, and sends 3 times the bytes.
 - `crates/central` reads what the page needs from the build and puts it in the policy: `'wasm-unsafe-eval'`, the
