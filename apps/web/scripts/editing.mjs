@@ -143,7 +143,7 @@ export const editings = [
   }),
   editing("x-set-aside", FREE, "iris", async (page) => {
     await press(page, /^Modelo/);
-    await page.getByRole("radio", { name: /^Mais rápido/ }).check();
+    await page.getByRole("radio", { name: /^Sonnet 5\.6/ }).check();
     await job(page, "Revisão final");
     await service(page, () => globalThis.mock.service.emit({ type: "botActivityChanged", botId: "bot-iris", activity: "working" }));
     await says(page, /^O que você escolheu aqui fica de lado/);

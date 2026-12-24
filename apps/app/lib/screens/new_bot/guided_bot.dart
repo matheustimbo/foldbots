@@ -15,6 +15,7 @@ import '../../ui/folded.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
+import '../../ui/peek.dart';
 import '../../ui/picks.dart';
 import '../../ui/press.dart';
 import '../../ui/rows.dart';
@@ -97,15 +98,17 @@ class _GuidedBotState extends State<GuidedBot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (opens) {
-        final from = _from;
-        _from = null;
-        final node = switch (from) {
-          FixedRoute.botFace when at == MakeStep.look => _face,
-          FixedRoute.botFolder when at == MakeStep.folder && _folder.context != null => _folder,
-          _ when context.shellWidth.beside && _hasLine(at) && hasPointer() => _line,
-          _ => _question,
-        };
-        node.requestFocus();
+        onceHere(() {
+          final from = _from;
+          _from = null;
+          final node = switch (from) {
+            FixedRoute.botFace when at == MakeStep.look => _face,
+            FixedRoute.botFolder when at == MakeStep.folder && _folder.context != null => _folder,
+            _ when context.shellWidth.beside && _hasLine(at) && hasPointer() => _line,
+            _ => _question,
+          };
+          node.requestFocus();
+        });
       }
       _bringCard();
     });
