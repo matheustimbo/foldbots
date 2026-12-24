@@ -1,12 +1,10 @@
-// What a service does of a command, by its version and by the parts of version 5 that it names. The
-// contract's own cases say the same (`offers` in crates/client-contract/cases.json). Pure.
+// What a service does of a command, by its version and by the parts of version 5 and 6 that it names.
+// The contract's own cases say the same (`offers` in crates/client-contract/cases.json). Pure.
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'read.dart';
 import 'state.dart';
-
-/// The first contract version with the updates.
-const _updatesSince = 6;
+import 'update.dart' show updatesSince;
 
 /// What the command takes. Null: a service of version 5 does it whatever it names.
 List<AbilityKnown>? _needs(Command command) => switch (command) {
@@ -57,7 +55,7 @@ bool takes(ClientState state, Command command) {
   };
   if (isOfUpdate) {
     // A notice outlives the updater, so to dismiss it takes no ability.
-    return (state.serviceVersion ?? 0) >= _updatesSince &&
+    return (state.serviceVersion ?? 0) >= updatesSince &&
         (command is DismissUpdateNotice || offers(state, AbilityKnown.updates));
   }
   final abilities = _needs(command);

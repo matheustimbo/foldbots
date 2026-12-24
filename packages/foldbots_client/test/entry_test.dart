@@ -2,8 +2,11 @@
 // and frames cross the contract's codec. The port of apps/web/src/core/entry.test.ts. Each group
 // that turns on who keeps the credential runs for the app of a phone and for a browser.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/src/bots.dart'
+    show decodeKept, encodeKept, newDraft;
 import 'package:foldbots_client/src/entry.dart';
 import 'package:test/test.dart';
 
@@ -11,7 +14,7 @@ import 'support/clock.dart';
 import 'support/door.dart';
 import 'support/scenario.dart';
 import 'support/service.dart';
-import 'support/setup.dart' show mostly;
+import 'support/setup.dart' show Memory, mostly;
 import 'support/socket_server.dart';
 
 const _suggested = 'Este aparelho';
@@ -104,6 +107,8 @@ Future<_Run> _open({
   FakeService? service,
   String? says = _name,
   Future<T> Function<T>(Future<T> Function() run)? inTurn,
+  Memory? newBot,
+  Memory? newChannel,
 }) async {
   final on = device ?? FakeDevice(door ?? FakeDoor());
   final to = service ?? FakeService(awaySpace());
@@ -114,6 +119,8 @@ Future<_Run> _open({
     setTimer: clock.setTimer,
     now: clock.now,
     random: mostly,
+    newBot: newBot?.text,
+    newChannel: newChannel?.text,
     entry: EntryOptions(
       door: through ?? on,
       credential: await DeviceCredential.open(
@@ -163,7 +170,157 @@ BarredByService _by(EntryRefusal why) => BarredByService(why);
 DoorAnswer _refused(int status, EntryRefusalKnown why) =>
     (status: status, body: refusedBody(why.wire));
 
+/// What an app keeps of a bot and of a channel that were asked for and had no answer yet.
+({Memory newBot, Memory newChannel}) _askedBefore() {
+  String text(String id, Command command) => jsonEncode(
+    CommandEnvelope(
+      commandId: CommandId(id.padRight(22, '0')),
+      command: command,
+    ).toJson(),
+  );
+  const bot = MakeBot(
+    spaceId: theSpace,
+    name: 'Drake',
+    job: 'Reads the contracts',
+    look: firstLook,
+    folder: UseFolder(path: FolderPath('contracts')),
+    strength: StrengthKnown.strongest,
+    acts: ActsKnown.directly,
+    publishes: PublishesKnown.asksToSend,
+  );
+  const channel = MakeChannel(
+    spaceId: theSpace,
+    name: 'Launch',
+    botIds: [bento, coral],
+  );
+  return (
+    newBot: Memory()
+      ..kept = encodeKept((
+        draft: null,
+        asked: (text: text('command-bot', bot), clientId: null),
+      )),
+    newChannel: Memory()..kept = text('command-channel', channel),
+  );
+}
+
 void main() {
+  // Two computers can be behind one address, one after the other, as at the end of a tunnel: what is
+  // kept under that address is then of the first.
+  group('what was asked for of a service that this device is no longer in', () {
+    for (final isBrowser in [false, true]) {
+      test('is not sent to the one that a link lets it into, in '
+          '${isBrowser ? 'a browser' : 'an app'}', () async {
+        final (:newBot, :newChannel) = _askedBefore();
+        final door = FakeDoor();
+        final run = await _open(
+          device: FakeDevice(door, isBrowser: isBrowser),
+          link: door.link(),
+          newBot: newBot,
+          newChannel: newChannel,
+        );
+        await run.clock.advance(entrySaidMs);
+        expect(run.status, ConnectionStatus.live);
+        final sent = run.service.commands.map((c) => c.command);
+        expect(sent.whereType<MakeBot>(), isEmpty);
+        expect(sent.whereType<MakeChannel>(), isEmpty);
+        expect((newBot.kept, newChannel.kept), (null, null));
+        expect(run.state.making, isNull);
+        expect(run.state.channelActs, isEmpty);
+        expect(run.state.pending, isEmpty);
+      });
+    }
+
+    test('nor what another copy of the app asked for since this one '
+        'started', () async {
+      final (:newBot, :newChannel) = _askedBefore();
+      final (mine, myChannel) = (Memory(), Memory());
+      final door = FakeDoor();
+      final run = await _open(
+        link: door.link(),
+        door: door,
+        says: null,
+        newBot: mine,
+        newChannel: myChannel,
+      );
+      final draft = newDraft(
+        MakePage.quick,
+        mostly,
+        null,
+      ).copyWith(name: 'Lia', touched: true);
+      final (draft: _, :asked) = decodeKept(newBot.kept);
+      mine.kept = encodeKept((draft: draft, asked: asked));
+      myChannel.kept = newChannel.kept;
+      run.client.enter(_name);
+      await run.clock.advance(entrySaidMs);
+      expect(run.status, ConnectionStatus.live);
+      // What is only filled in goes when the owner presses, and stays.
+      expect(mine.kept, encodeKept((draft: draft, asked: null)));
+      expect(myChannel.kept, isNull);
+    });
+
+    test('is not kept by a device that was removed, whichever copy '
+        'asked', () async {
+      final (:newBot, :newChannel) = _askedBefore();
+      final (mine, myChannel) = (Memory(), Memory());
+      final run = await _open(
+        device: FakeDevice(FakeDoor(), isIn: true),
+        newBot: mine,
+        newChannel: myChannel,
+      );
+      mine.kept = newBot.kept;
+      myChannel.kept = newChannel.kept;
+      run.service.dropConnections(deviceRemoved.wire);
+      await run.clock.settle();
+      _expectBarred(run, _by(deviceRemoved), others: false);
+      expect((mine.kept, myChannel.kept), (null, null));
+    });
+
+    test('stays when another instance of the app paired again, and this one '
+        'held the token of before', () async {
+      final door = FakeDoor();
+      final device = FakeDevice(door, isIn: true);
+      final (newBot, newChannel) = (Memory(), Memory());
+      final stale = await _open(
+        device: device,
+        newBot: newBot,
+        newChannel: newChannel,
+      );
+      stale.lose();
+      await stale.clock.advance(reconnectFirstMs); // a try that never opened
+      door.leave(deviceExpired);
+      final again = await _open(device: device, link: door.link());
+      expect(again.status, ConnectionStatus.live);
+      final asked = _askedBefore();
+      newBot.kept = asked.newBot.kept;
+      newChannel.kept = asked.newChannel.kept;
+
+      stale.service.refuseConnections(refuse: false);
+      await stale.clock.advance(reconnectMaxMs);
+      expect(stale.status, ConnectionStatus.live);
+      expect(stale.state.entry, isNull);
+      expect(newBot.kept, asked.newBot.kept);
+      expect(newChannel.kept, asked.newChannel.kept);
+    });
+
+    test(
+      'goes on to the one that this device is still in, link or not',
+      () async {
+        for (final hasLink in [false, true]) {
+          final (:newBot, :newChannel) = _askedBefore();
+          final door = FakeDoor();
+          final run = await _open(
+            device: FakeDevice(door, isIn: true),
+            link: hasLink ? door.link() : null,
+            newBot: newBot,
+            newChannel: newChannel,
+          );
+          expect(run.service.received<MakeBot>(), hasLength(1));
+          expect(run.service.received<MakeChannel>(), hasLength(1));
+        }
+      },
+    );
+  });
+
   group('what an answer says of this device', () {
     Matcher refusedFor(EntryRefusal why) =>
         isA<VerdictRefused>().having((v) => v.why, 'why', why);

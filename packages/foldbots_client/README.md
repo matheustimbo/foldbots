@@ -35,8 +35,29 @@ client.start();
 - **A second pairing** takes nothing from the first: the credential of the first service stays, and the
   device is in there again without a link. The app has one space today, so it remembers the address of
   the last service that let it in, and opens that one. The first service lists this device until the
-  owner removes it there. What the app keeps for `removed`, `newBot` and `newChannel` is of one service
+  owner removes it there. What the app keeps for `removed`, `newBot`, `newChannel` and `updatesSeen` is of one service
   too: keep each under its origin, or a bot asked of the first is asked of the second.
+- **Two copies of the app** on one device, as two tabs or two windows, share what is kept. `KeptText.read`
+  has to give what is kept now, and not a copy of the start: by it a copy leaves alone what the other
+  wrote. A draft is of the copy that typed last. What a copy asked for stays until it is answered. From
+  then until its own next change after that answer, what another copy asks for or fills in is in the
+  memory of that copy alone: to close it loses it. `client.losesOnClosing` says so, as does
+  `leaveDraft()`, which returns false. Nothing tells of what the other copy does, so ask
+  `losesOnClosing` as the app closes, and warn. Pass `watch` for `removed`, or the list of one copy takes
+  the place of the other's.
+- **What is kept of a command** has the `clientId` that this device had at the service it was asked of,
+  because one address can lead to another service later, also while the app is open. That is the one of
+  the space on screen, and not of the last connection. What was asked under another `clientId` than the
+  service gives now ends as `Failed(Unheard.noAnswer)`, and is not sent. The draft of a bot stays, and so
+  does the text of a message, which `takeBack` gives. A note or a reply written for a request goes when
+  the state read does not have that request, as it does when a request ends.
+  The two apps share the shape. A bot is `{"version":1,"draft":…,"asked":{"text":…,"clientId":…}}`, and a
+  channel is `{"version":1,"asked":{"text":…,"clientId":…}}`, where `text` is the exact command. With no
+  `clientId`, or for a channel the bare command, it is of an app of before, and goes on.
+- **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door
+  finds out that this device is no longer in, says so in `slices.door`, and lets go of what `newBot`
+  and `newChannel` kept. An address can lead to another computer than before, as the end of a tunnel
+  does, and what was asked of the first is not for the second.
 - Nothing is sent without TLS to another computer. In a browser there is no such check here, and no
   token either: the login is a cookie of the page's own origin that no script reads, the key is kept
   for each service apart, and the browser lets a page that came over HTTPS reach another
@@ -66,6 +87,7 @@ wakes only the row of its message.
 | `bots`, `bot(id)`, `writer(id)`, `channels` | who is there |
 | `away`, `notices`, `devices`, `link`, `deviceRemoval(id)`, `aftermathOfRemoval` | notices and devices |
 | `draft`, `making`, `edit`, `settings(id)`, `saving(id)`, `pause(id)`, `botRemoval(id)`, `folders`, `channelDraft`, `channelAct(id)` | what the owner makes and changes |
+| `update`, `hasUpdates`, `presses`, `isChangingVersion`, `hasNewPage` | the version that runs, and a newer one: see [Updates](#updates) |
 | `select(key, read)` | a part that is not in this list |
 
 A slice has the members of Flutter's `ValueListenable`. This is the whole widget:
@@ -109,7 +131,7 @@ it, now, for code that runs once. Never change a list or a map of it.
 What is on screen has to be said, because the client reads only that. Each of these returns its release:
 
 ```dart
-final release = client.show(channelId); // also showRequest, showFolder, showNotices
+final release = client.show(channelId); // also showRequest, showFolder, showNotices, showUpdate
 // in dispose:
 release();
 ```
@@ -141,10 +163,56 @@ press is the `timeStamp` of the `PointerDownEvent` or the `KeyDownEvent`, on the
 the press, and pass `clock + (event.timeStamp - frame).inMilliseconds`. When the time is not known,
 leave `pressedAt` out: the client then waits for the whole second and its timer.
 
+## Updates
+
+A service of version 6 can bring its own newer version. Show the page of updates, and the way to it,
+only while `slices.hasUpdates` is true.
+
+- **The page.** Hold `client.showUpdate()` while it is on screen: the computer looks for a newer version
+  as it opens. `updatePage(held)`, on the value of `slices.update`, gives the one thing to say as an
+  `UpdatePage`. Pass `goesOn: true` once the owner read how the last update ended and goes on from it.
+  `slices.presses` has what they can ask for: `client.lookForUpdate()`, `startUpdate(offerId)` and
+  `leaveUpdate(runId)`. Name the offer and the run that the owner saw. One that is no longer there does
+  nothing. Before a start, `botsAtWork(bots)` says which bots would stop in the middle.
+- **What came of a press** is in `held.asked`. A `Failed` has a `Rejected` with `offerGone`,
+  `updateOpen`, `updateChanging` or `needsComputer`, or silence (`computerUnreachable`,
+  `Unheard.noAnswer`). Say it, then call `client.forgetUpdateAsked()`.
+- **Another device began an update:** an `UpdateBegunNotice` in `slices.notices`, with the name of the
+  device. It leaves with `client.dismissUpdateNotice(noticeId)`. An `UpdateEndedNotice` says that the
+  update of this device did not end well. It leaves once the owner saw the page of updates.
+- **The change of version** takes the service away for some minutes. While `slices.isChangingVersion` is
+  true, say that instead of "no connection". It stays true until the service is back, and the client
+  connects again by itself. `ChangingPage.isLate` says that it takes longer than it should.
+- **What the app keeps:** `updatesSeen`, a `KeptText`, holds the updates whose end the owner saw. Without
+  it each is told again on the next start.
+
+An app that the service gives, as the web build, is of the version before once the service is back. Then
+`slices.hasNewPage` is true, and the app has to load itself again. When it may is for the client to say,
+and to do it is for the app:
+
+```dart
+// Every second while slices.hasNewPage is true. What the owner writes is in no state, so this has to ask.
+ready = client.mayLoadAgain() == LoadAgain.ready ? ready + 1 : 0;
+if (ready == 2) {
+  noteArrival(); // in the session storage of the tab
+  reload();
+}
+```
+
+While it is `LoadAgain.losesUnsent`, tell the owner that a new version waits for them to send or give up
+what they wrote. Every field whose text the client does not have must be told of by
+`client.holdsUnsent`, or it is lost. Hold that for as long as the app has the text, and not only while
+the screen is open: a text that the app keeps in memory after its screen closed is lost too. On the
+next start take the note away and pass `arrived: true`: the
+page then says that the new version runs. `client.knowArrival()` ends that. An installed app does none
+of this: its own version comes another way.
+
 ## What will break later
 
 From here on this library changes by adding. These cannot grow without breaking who uses them:
 
+- `Notice`, `UpdatePage` and the other sealed classes: a kind more breaks each `switch` that names them
+  all, at compile time. That is on purpose, because it is one more thing to show.
 - `CredentialStore` and `Door` are interfaces: a method more, as one that forgets a token, breaks who
   implements them.
 - `DoorView`, `Conversation`, `RequestView`, `Abilities`, `HomeRow` and `EndedLine` are records: a field

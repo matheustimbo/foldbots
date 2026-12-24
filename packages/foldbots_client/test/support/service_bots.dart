@@ -266,6 +266,7 @@ extension Version5 on FakeService {
           ? ComputerStateKnown.unreachable
           : ComputerStateKnown.reachable,
       abilities: _abilities,
+      update: version >= 6 ? updater?.update : null,
     );
   }
 
@@ -286,6 +287,15 @@ extension Version5 on FakeService {
   }
 
   Reply _applyOf5(CommandId id, Command command) {
+    if (version >= 6) {
+      if (command is! DismissUpdateNotice && !_offers(AbilityKnown.updates)) {
+        if (command
+            case CommandLookForUpdate() || StartUpdate() || LeaveUpdate()) {
+          return _rejected(CommandRejectionKnown.notOffered);
+        }
+      }
+      if (updater?.answer(command) case final reply?) return reply;
+    }
     final notFound = _rejected(CommandRejectionKnown.notFound);
     final notOffered = _rejected(CommandRejectionKnown.notOffered);
     bool isBot(BotId botId) =>

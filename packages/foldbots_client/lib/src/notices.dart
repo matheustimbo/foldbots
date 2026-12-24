@@ -1,10 +1,12 @@
-// The notices that a device put a bot in a folder that already existed. Pure: the state in, what the
+// The notices of what a device did: put a bot in a folder that already existed, came in, or began an
+// update. Pure: the state in, what the
 // owner is to be told out.
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'collections.dart';
 import 'read.dart';
 import 'state.dart';
+import 'update.dart';
 
 /// The oldest notice of a bot that was not dismissed.
 final class HeldNotice {
@@ -97,6 +99,21 @@ final class DeviceNotice extends Notice {
   final Device device;
 }
 
+/// A device began an update.
+final class UpdateBegunNotice extends Notice {
+  const UpdateBegunNotice(this.notice, {required this.behind});
+  final UpdateNotice notice;
+
+  /// How many more are known to come behind it.
+  final int behind;
+}
+
+/// The update that this device began did not end well: the page of updates says why.
+final class UpdateEndedNotice extends Notice {
+  const UpdateEndedNotice(this.how);
+  final BadEnd how;
+}
+
 /// The bots that one device put in folders of theirs.
 final class FolderNotices extends Notice {
   const FolderNotices(this.held, {required this.own});
@@ -108,11 +125,13 @@ final class FolderNotices extends Notice {
   final bool own;
 }
 
-/// One queue. A device that came in goes first: it can be the owner's only alarm, and nothing may
-/// hold it back. Then the folders, those that one device left as one, at the place of its oldest.
-/// What this device cannot dismiss goes last, or it would hold back the rest until another device
-/// does. In each of the three, from the oldest to the newest.
+/// One queue. A device that came in, or that began an update, goes first: it can be the owner's only
+/// alarm, and nothing may hold it back. Then how the owner's own update ended, and the folders, those
+/// that one device left as one, at the place of its oldest. What this device cannot dismiss goes last,
+/// or it would hold back the rest until another device does. In each of them, from the oldest to the
+/// newest. While the service changes its version nothing can be answered, and there is none.
 List<Notice> noticeQueue(ClientState state) {
+  if (isChanging(state)) return const [];
   final sent = {
     for (final command in state.pending.values)
       if (command is NoticeBots)
@@ -123,16 +142,37 @@ List<Notice> noticeQueue(ClientState state) {
     if (sent.contains(held.notice.noticeId)) continue;
     (byDevice[held.notice.clientId] ??= []).add(held);
   }
-  final devices = sortedBy(
-    newcomers(state),
-    (a, b) => milliseconds(a.addedAt).compareTo(milliseconds(b.addedAt)),
-  );
+  final begun = _updateBegun(state);
+  final alarms = sortedBy(<({Timestamp at, Notice notice})>[
+    for (final device in newcomers(state))
+      (at: device.addedAt, notice: DeviceNotice(device)),
+    if (begun != null) (at: begun.notice.at, notice: begun),
+  ], (a, b) => milliseconds(a.at).compareTo(milliseconds(b.at)));
+  // Its only way out is the page that says why: with no such page it would stand there for ever,
+  // before the folders.
+  final how = canUpdate(state) ? ownEnd(state) : null;
   final own = byDevice.remove(state.clientId);
   return [
-    for (final device in devices) DeviceNotice(device),
+    for (final alarm in alarms) alarm.notice,
+    if (how != null) UpdateEndedNotice(how),
     for (final held in byDevice.values) FolderNotices(held, own: false),
     if (own != null) FolderNotices(own, own: true),
   ];
+}
+
+/// The notice of an update that this device shows, unless the owner just dismissed it here.
+UpdateBegunNotice? _updateBegun(ClientState state) {
+  final notice = shownUpdateNotice(state.update, state.clientId);
+  if (notice == null ||
+      state.pending.values.any(
+        (c) => c is DismissUpdateNotice && c.noticeId == notice.noticeId,
+      )) {
+    return null;
+  }
+  return UpdateBegunNotice(
+    notice,
+    behind: updateNoticesBehind(state.update, state.clientId),
+  );
 }
 
 /// The first notice of each of these bots that this device did not leave, as far as it was read.

@@ -137,7 +137,8 @@ void main() {
     );
   });
 
-  test('what is told of an update disturbs nothing', () {
+  test('what is told of an update wakes its own slice and disturbs no '
+      'other', () {
     final told = [
       for (final step in stepsOf(sequences()['update_goes_back.json']!))
         if (step['step'] == 'receive')
@@ -163,7 +164,6 @@ void main() {
       _wakes(slices.bots),
       _wakes(slices.channels),
       _wakes(slices.away),
-      _wakes(slices.notices),
       _wakes(slices.devices),
       _wakes(slices.clientId),
       _wakes(slices.aftermathOfRemoval),
@@ -174,11 +174,13 @@ void main() {
       _wakes(slices.folders),
       _wakes(slices.channelDraft),
     ];
+    final update = _wakes(slices.update);
     final before = client.state;
     told.forEach(client.event);
+    expect(update(), told.length);
     expect(client.state.position, before.position! + BigInt.from(told.length));
     expect(
-      {...recorded(client.state), 'position': null},
+      {...recorded(client.state), 'position': null, 'update': null},
       {...recorded(before), 'position': null},
     );
     expect(client.state.owed, before.owed);
