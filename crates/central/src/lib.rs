@@ -179,15 +179,33 @@
 //! under the same number if nobody answered it, and says how the update ended. An order that the updater took
 //! is never given again, also when `state` forgot it.
 //!
+//! **Which update `state` speaks of** is told by the number of the order that began it (`run_order` and the other
+//! keys like it), and for one that was typed at the computer by the time. One is under way only while `run_at` is
+//! there: a `changing` without it is the updater that starts a part of FoldBots again, or a `back`, and is told
+//! as `idle`. The device, and the time at which it said yes, are the store's. When an update that no device of
+//! this store asked for began, how each one ended, and when, are the file's.
+//!
 //! | What a client asks | What it hears |
 //! |---|---|
-//! | `lookForUpdate` | `commandAccepted`, and the phase `looking`. `alreadyApplied` while one runs and for a minute after one (`look_every`). One with no answer in a minute (`updater_silent`) failed, and so did one whose updater went |
-//! | `startUpdate` | `commandAccepted`, and the phase `fetching`, before the updater answered. It waits for that without a bound. When the updater does not take it, the update ends as `failed` and counts as none of the three failures. One that is too busy is asked again every 5 seconds for 2 minutes |
-//! | `startUpdate`, when several things are wrong | `updateOpen`, `offerGone`, `needsComputer`, `computerUnreachable`, then `busy`: a look runs, the device began 5 updates in the last hour, or all of them began 20 |
-//! | `leaveUpdate` | Nothing until the updater answered, because it alone knows whether the change began: then `commandAccepted` and `leaving`, or `updateChanging`. After a minute (`updater_answers`) `computerUnreachable`, and the order still holds: if the updater takes it later, the update is left. Never `busy`. For a run that is not the open one, `notFound`, or `alreadyApplied` when it was the last one left |
+//! | `lookForUpdate` | `commandAccepted`, and the phase `looking`. `alreadyApplied` while one runs and for a minute after one (`look_every`). One with no answer in a minute (`updater_silent`) failed, and so did one whose updater went, one that was refused or cut off, and one that did not end in 5 minutes (`look_ends_within`) |
+//! | `startUpdate` | `commandAccepted`, and the phase `fetching`, before the updater answered. When the updater refuses it, or did not read it in 10 minutes (`update_taken_within`), the update ends as `failed`: with `interrupted`, or with why it needs the computer. It counts as none of the three failures. One that is too busy is asked again every 5 seconds for 2 minutes |
+//! | `startUpdate`, when several things are wrong | `updateOpen`, `offerGone`, `needsComputer`, `computerUnreachable`, then `busy`: a look runs, the device began 5 updates in the last hour, or all of them began 20. The updates of a removed device do not count |
+//! | `leaveUpdate` | Nothing until the updater answered, because it alone knows whether the change began: then `commandAccepted` and `leaving`, or `updateChanging`. After a minute (`updater_answers`) `computerUnreachable`, and the order still holds: if the updater takes it later, the update is left, and the same command sent again hears so. Never `busy` |
+//! | `leaveUpdate`, when the updater did not read the order to begin | `commandAccepted` and `leaving` at once, also while the updater is away |
+//! | `leaveUpdate`, for another run than the open one | `notFound`, or `alreadyApplied` when it was the last one left |
 //! | `dismissUpdateNotice` | It takes away the one notice this device sees. Its own is `invalid`. For any other it is `alreadyApplied` |
-//! | Any of the first three, with nobody to ask | `computerUnreachable`. The state lists no `updates` then, and keeps what was known |
+//! | Any of the first three, with nobody to ask or no number left | `computerUnreachable`. The state lists no `updates` then, and keeps what was known |
 //!
+//! - **An order that nobody read begins nothing later.** The order to leave takes its place in `asked`, for a device
+//!   or, after the 10 minutes, for the service itself. The update is over a minute (`updater_silent`) after that
+//!   order is seen there, so one that the updater read just before is told as it goes. While `asked` cannot be
+//!   written and the order to begin stands in it, the update stays open. A service that starts and finds an older
+//!   wish does not give it again.
+//! - An order has a number greater than the last in the store, than `order`, and than the one in `asked`, but for one
+//!   there that the updater would ignore. When `order` is more than a million above the last in the store, no
+//!   number is given and none is kept: the state lists no `updates`, and the log says what to type.
+//! - While an update is in `changing`, a command that writes hears `busy`: if the new version goes back, its store
+//!   goes too. What the bots write in those moments, and a device that pairs, are still taken and can be lost.
 //! - The updater is heard once a second while something is under way. Otherwise every 10 seconds the service looks
 //!   whether `state` is another file, or an old one, and reads it only then. A client that reads the state or
 //!   sends one of the first three commands has it read too, and so does a stop in the middle of an update: the
@@ -201,7 +219,8 @@
 //!   MACs. A sentence that holds something like a path, an address, a commit or a line of a log is left
 //!   out, and counts in `moreChanges`.
 //! - A phase begins at least a second after the one before, and nothing begins before the end it came after. The
-//!   updater's times are of whole seconds, so a time can be a second or two ahead of the clock.
+//!   updater's times are of whole seconds, so a time can be a second or two ahead of the clock. One that was still
+//!   to come when it was heard is told as of then.
 //! - The notice stays until another device dismisses it, also when its own device is removed, and for 30 days
 //!   (`update_notice_life`). A state holds two: the oldest, and the oldest of another device than that one's.
 //! - Three updates to one offer that failed or went back make it `needsComputer`. Those that were left do not

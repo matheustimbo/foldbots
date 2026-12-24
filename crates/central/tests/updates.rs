@@ -1654,7 +1654,11 @@ async fn what_cannot_be_read_is_read_again_while_nothing_is_under_way() {
     desk.until_heard(5).await;
     world.pass(MINUTE);
     assert_eq!(web.closed().await, going_away());
+    let mut web = world.client("web").await;
+    let state = web.state().await;
+    assert!(!state.abilities.expect("there").contains(&Ability::Updates));
     desk.garbles(false);
+    assert_eq!(web.closed().await, going_away());
     let mut web = world.client("web").await;
     let state = web.state().await;
     assert!(state.abilities.expect("there").contains(&Ability::Updates));

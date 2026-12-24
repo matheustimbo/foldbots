@@ -1129,8 +1129,9 @@ async fn a_service_with_no_computer_offers_nothing_of_version_five() {
     assert_eq!(client.state().await.position, before);
 }
 
-/// Nobody is told version 6 yet. A device whose client is built from it hears 5, reads a state with no
-/// update and no ability to make one, and has an answer to every command of it, on a connection that stays.
+/// A service without an updater speaks version 5. A device whose client is built from 6 hears so, reads a state
+/// with no update and no ability to make one, and has an answer to every command of it, on a connection that
+/// stays.
 #[tokio::test]
 async fn a_client_of_version_six_hears_that_nothing_of_it_works() {
     let world = World::new().await;
