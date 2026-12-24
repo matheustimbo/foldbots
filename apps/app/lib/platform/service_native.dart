@@ -261,6 +261,7 @@ final class WayIn extends ChangeNotifier {
     if (_noted == (from: home, to: to) && _store.keepsLogin(to)) return;
     _turnBack();
     if (_noted case (:final from, to: _)) {
+      await _hasLogin(home); // An app that was killed opened the other, and did not read this one yet.
       await _leave(from);
       // There is one place for the note, and this one still has a login to erase.
       if (_noted != null && _store.keepsLogin(home)) throw const SafeFailure(SafeTrouble.shut);

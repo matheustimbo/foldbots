@@ -308,6 +308,19 @@ void main() {
       await goesBack(next);
     });
 
+    test('killed, and a third link is used: the login of the other does not stay behind', () async {
+      close(await letIn());
+      final third = await PairService.open();
+      addTearDown(third.close);
+      final next = made();
+      await next.start();
+      expect(clientOn(next)!.origin, other.origin);
+      await useLink(next, third.link());
+      expect(place.texts.keys, unorderedEquals([first.origin, third.origin]));
+      expect(hasToken(place, first.origin), isTrue);
+      await goesBack(next);
+    });
+
     test('killed, it moves as soon as the space comes', () async {
       close(await letIn());
       other.service.refuseConnections(refuse: false);
