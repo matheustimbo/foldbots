@@ -1225,6 +1225,8 @@ async fn a_thread_in_another_folder_gets_nothing_until_it_is_back() {
     };
     root("teo-project");
     owner.write("lia", "three").await;
+    // Said again, so this message was looked at too, and then time to send it all the same.
+    server.says_times(elsewhere, 2).await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(lab.t3.done("message.dispatch").len(), 2);
     root("lia-project");
