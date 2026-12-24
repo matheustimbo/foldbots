@@ -9,7 +9,8 @@
 // `?placed=<1 to 3>` has as many bots that another device put in folders of the owner's, and `&moved=<1 or 2>` the first
 // one in as many more. `?filled=<bots|conversations>` has
 // as many as there can be, and `?long` calls bots by the longest names. `?version=<n>` is the contract version of the
-// service, and `?abilities=<one>,<another>` what it does of version 5 and on: without it, all that has a page about bots.
+// service, and `?abilities=<one>,<another>` what it does of version 5 and on: without it, all that has a page about bots,
+// and updates when `?update` is there.
 // Each of the next takes bots by the names of their ids, as `?paused=nilo,vega`: `?paused`, `?removed`, `?folderGone`,
 // `?inFile` for those written in a file, `?idle`, and `?waiting` for those with as many messages waiting as there can be.
 // `?computerAway` has the computer off, and `?asked=<minutes>` a bot that did not answer the owner since then.
@@ -17,7 +18,7 @@
 // each part of one takes: without it `mock.service.updater` moves it on. The version that came runs after the page loads again.
 // The page's console has the service as `mock`, and `request` makes a request for it:
 // `mock.service.ask(mock.request(...))`.
-import { BotId, decodeAbility, decodeCommandRejection } from "@foldbots/client-contract";
+import { BotId, decodeAbility, decodeCommandRejection, type Ability } from "@foldbots/client-contract";
 import type { Door } from "../src/core/entry.ts";
 import type { BrowserKey } from "../src/core/key.ts";
 import type { Transport } from "../src/core/transport.ts";
@@ -115,6 +116,11 @@ function keepVersion({ updater }: MockService, { running }: UpdateSeed): void {
   });
 }
 
+/** What the service does of version 5 and on. One that is asked for an update is one that updates, unless its abilities are named. */
+export function abilitiesOf(params: URLSearchParams): readonly Ability[] {
+  return params.get("abilities")?.split(",").map((ability) => decodeAbility(ability)) ?? [...BOT_ABILITIES, ...(params.has("update") ? [decodeAbility("updates")] : [])];
+}
+
 export function mockService(params: URLSearchParams, { key, kept }: BrowserKey): { transport: Transport; door: Door; own: BrowserKey; origin: string } {
   const named = scenario(scenarioNames.find((n) => n === params.get("scenario")) ?? "away");
   const full = params.get("filled");
@@ -124,7 +130,7 @@ export function mockService(params: URLSearchParams, { key, kept }: BrowserKey):
   const stood = having(having(placed, those("idle"), { activity: "idle" }), those("inFile"), { madeInFile: true });
   const seed = params.has("asked") ? asked(stood, Number(params.get("asked"))) : stood;
   const version = [2, 3, 4, 5, 6].find((v) => String(v) === params.get("version")) as MockOptions["version"];
-  const abilities = params.get("abilities")?.split(",").map((ability) => decodeAbility(ability)) ?? BOT_ABILITIES;
+  const abilities = abilitiesOf(params);
   const away = seed.away && params.has("brief") ? { ...seed.away, counts: [{ kind: "failures", count: 1 } as const] } : seed.away;
   const set = params.get("devices");
   const me = params.get("this") ?? (window.innerWidth < NOTEBOOK ? "cel" : "note");
