@@ -12,32 +12,78 @@ import 'safe_place.dart';
 /// - The library is opened as the app runs, and not linked: without it the app starts, and says that it has no safe
 ///   place. Nothing is ever written anywhere else.
 /// - Each call is made in an isolate of its own: it waits for the keyring, and for the owner to unlock it.
-/// - An item is looked for before it is read. A keyring that the owner did not unlock gives no text and no error, and
-///   that must not pass for a device that keeps nothing.
+/// - An item is looked for before it is read, and one that is not found is not believed at once: a keyring that is locked
+///   may give no text and no error, or say that it has nothing. [Keyring] has the owner open it first, and one that stays
+///   locked did not open: it never passes for a device that keeps nothing.
 /// - Of an error only that there was one is told. Its text is dropped, for it may name the item.
 final class SecretServicePlace implements SafePlace {
   const SecretServicePlace({this.library = 'libsecret-1.so.0'});
   final String library;
 
   @override
-  Future<String?> read(String service) => _with(library, (secrets) => secrets.read(service));
+  Future<String?> read(String service) => _with(library, (keyring) => keyring.read(service));
   @override
-  Future<void> write(String service, String text) => _with(library, (secrets) => secrets.write(service, text));
+  Future<void> write(String service, String text) => _with(library, (keyring) => keyring.write(service, text));
   @override
-  Future<void> forget(String service) => _with(library, (secrets) => secrets.forget(service));
+  Future<void> forget(String service) => _with(library, (keyring) => keyring.forget(service));
 
-  static Future<T> _with<T>(String library, T Function(_Secrets secrets) run) => Isolate.run(() {
+  static Future<T> _with<T>(String library, T Function(Keyring keyring) run) => Isolate.run(() {
     try {
-      return run(_Secrets(library, trial: isTrial));
+      return run(Keyring(_Secrets(library, trial: isTrial)));
     } on ArgumentError {
       throw const SafeFailure(SafeTrouble.noPlace); // No such library, or one that is too old.
     }
   });
 }
 
+/// What is asked of the Secret Service, one call for each. What fails throws a [SafeFailure].
+abstract interface class KeyringCalls {
+  /// Whether it lists an item of [service], open or not. It asks the owner nothing.
+  bool finds(String service);
+
+  /// Whether the default collection is there and locked.
+  bool get isDefaultLocked;
+
+  /// Has the owner asked for its password. Whether it is open now.
+  bool unlockDefault();
+
+  /// These have the owner asked too. Null, or false: it was not done.
+  String? lookup(String service);
+  bool store(String service, String text);
+  bool clear(String service);
+}
+
+/// The order in which it is asked, so that a locked keyring is never taken for an empty one.
+final class Keyring {
+  const Keyring(this._calls);
+  final KeyringCalls _calls;
+
+  static const _shut = SafeFailure(SafeTrouble.shut);
+
+  /// False only when the default collection is open, and so hides nothing.
+  bool _has(String service) {
+    if (_calls.finds(service)) return true;
+    if (!_calls.isDefaultLocked) return false;
+    if (!_calls.unlockDefault()) throw _shut;
+    return _calls.finds(service);
+  }
+
+  String? read(String service) => _has(service) ? _calls.lookup(service) ?? (throw _shut) : null;
+
+  void write(String service, String text) {
+    _calls.finds(service); // With no keyring at all it says so, where a write would only fail.
+    if (!_calls.store(service, text)) throw _shut;
+  }
+
+  void forget(String service) {
+    if (!_has(service)) return;
+    if (!_calls.clear(service) || _calls.finds(service)) throw _shut;
+  }
+}
+
 typedef _P = Pointer<Void>;
 
-final class _Secrets {
+final class _Secrets implements KeyringCalls {
   factory _Secrets(String library, {required bool trial}) {
     if (sizeOf<IntPtr>() != 8) throw const SafeFailure(SafeTrouble.noPlace);
     return _Secrets._(DynamicLibrary.open(library), DynamicLibrary.open('libglib-2.0.so.0'), trial: trial);
@@ -79,6 +125,28 @@ final class _Secrets {
         'secret_password_clearv_sync',
       );
 
+  /// `secret_service_get_sync`: the one that this isolate's calls share.
+  late final _P _service = _orShut(
+    (error) => _secret.lookupFunction<_P Function(Int32, _P, Pointer<_P>), _P Function(int, _P, Pointer<_P>)>(
+      'secret_service_get_sync',
+    )(0, nullptr, error),
+  );
+
+  /// The default collection, or null when there is none yet.
+  late final _P _default = _orShut(
+    (error) =>
+        _secret.lookupFunction<_P Function(_P, _P, Int32, _P, Pointer<_P>), _P Function(_P, _P, int, _P, Pointer<_P>)>(
+          'secret_collection_for_alias_sync',
+        )(_service, _text('default'), 0, nullptr, error),
+  );
+
+  T _orShut<T>(T Function(Pointer<_P> error) call) {
+    final error = _noError();
+    final answer = call(error);
+    if (error.value != nullptr) throw const SafeFailure(SafeTrouble.shut);
+    return answer;
+  }
+
   /// Writes over the text before it frees it.
   late final _free = _secret.lookupFunction<Void Function(_P), void Function(_P)>('secret_password_free');
 
@@ -104,20 +172,38 @@ final class _Secrets {
 
   Pointer<_P> _noError() => _alloc(1, sizeOf<_P>()).cast();
 
-  /// Whether the keyring has it, open or not. With no keyring to ask, there is no safe place.
-  bool _has(_P attributes) {
+  /// With no keyring to ask, there is no safe place.
+  @override
+  bool finds(String service) {
     final error = _noError();
-    final found = _search(_schema, attributes, _searchAll, nullptr, error);
+    final found = _search(_schema, _of(service), _searchAll, nullptr, error);
     if (error.value != nullptr) throw const SafeFailure(SafeTrouble.noPlace);
     return found != nullptr;
   }
 
-  String? read(String service) {
-    final attributes = _of(service);
-    if (!_has(attributes)) return null;
-    final error = _noError();
-    final found = _lookup(_schema, attributes, nullptr, error);
-    if (error.value != nullptr || found == nullptr) throw const SafeFailure(SafeTrouble.shut);
+  @override
+  bool get isDefaultLocked =>
+      _default != nullptr &&
+      _secret.lookupFunction<Int32 Function(_P), int Function(_P)>('secret_collection_get_locked')(_default) != 0;
+
+  /// By how many it opened, and not by asking the collection again, which hears of it later.
+  @override
+  bool unlockDefault() {
+    final list = _glib.lookupFunction<_P Function(_P, _P), _P Function(_P, _P)>('g_list_append')(nullptr, _default);
+    final opened = _orShut(
+      (error) =>
+          _secret.lookupFunction<
+            Int32 Function(_P, _P, _P, Pointer<_P>, Pointer<_P>),
+            int Function(_P, _P, _P, Pointer<_P>, Pointer<_P>)
+          >('secret_service_unlock_sync')(_service, list, nullptr, nullptr, error),
+    );
+    return opened > 0;
+  }
+
+  @override
+  String? lookup(String service) {
+    final found = _orShut((error) => _lookup(_schema, _of(service), nullptr, error));
+    if (found == nullptr) return null;
     try {
       final bytes = found.cast<Uint8>();
       var length = 0;
@@ -126,28 +212,27 @@ final class _Secrets {
       }
       return utf8.decode(bytes.asTypedList(length));
     } on FormatException {
-      throw const SafeFailure(SafeTrouble.shut);
+      return null;
     } finally {
       _free(found);
     }
   }
 
-  void write(String service, String text) {
-    final attributes = _of(service);
-    _has(attributes);
-    final error = _noError();
+  @override
+  bool store(String service, String text) {
     final secret = _text(text);
-    // A null collection is the default one.
-    final done = _store(_schema, attributes, nullptr, _text('FoldBots'), secret, nullptr, error);
-    _free(secret);
-    if (done == 0 || error.value != nullptr) throw const SafeFailure(SafeTrouble.shut);
+    try {
+      // A null collection is the default one.
+      return _orShut((error) => _store(_schema, _of(service), nullptr, _text('FoldBots'), secret, nullptr, error)) != 0;
+    } finally {
+      _free(secret);
+    }
   }
 
-  void forget(String service) {
-    final attributes = _of(service);
-    if (!_has(attributes)) return;
-    final error = _noError();
-    _clear(_schema, attributes, nullptr, error);
-    if (error.value != nullptr || _has(attributes)) throw const SafeFailure(SafeTrouble.shut);
+  /// Whether nothing failed: libsecret says apart whether there was something to clear.
+  @override
+  bool clear(String service) {
+    _orShut((error) => _clear(_schema, _of(service), nullptr, error));
+    return true;
   }
 }
