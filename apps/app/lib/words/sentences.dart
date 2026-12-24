@@ -56,3 +56,37 @@ String awayText(AwayNotice away) {
   if (others > 0) parts.add(t.away.others(others));
   return parts.join(', ');
 }
+
+/// What the owner answered, in their words when they wrote any. Null when there is nothing to show of it.
+String? replyText(RequestReply reply) => switch (reply) {
+  Replies(:final replies) => switch ([
+    for (final QuestionReply(:chosen, :ownWords) in replies) [...chosen.map(inFull), ?ownWords].join(', '),
+  ].where((said) => said.isNotEmpty).join('\n')) {
+    '' => null,
+    final said => said,
+  },
+  DenialNote(:final note) => '${t.ended.answer(RequestAnswerKnown.deny)}\n$note',
+  OnceApproval() => t.ended.answer(RequestAnswerKnown.approveOnce),
+  SessionApproval() => t.ended.answer(RequestAnswerKnown.approveForSession),
+  RequestReplyDeny() => t.ended.answer(RequestAnswerKnown.deny),
+  RequestReplyCancelTask() => t.ended.answer(RequestAnswerKnown.cancelTask),
+  RequestReplyDismiss() => t.ended.answer(RequestAnswerKnown.dismiss),
+  RequestReplyUnknown() => null,
+};
+
+/// How a request ended: the head of its letter, and the answer, when the owner gave one. A null [resolution]: it ended
+/// while this device had no connection. [me]: this device.
+({String head, bool answered, String? words}) endedText(Resolution? resolution, ClientId? me) {
+  ({String head, bool answered, String? words}) by(String head, RequestAnswer answer) =>
+      (head: head, answered: true, words: answer is RequestAnswerKnown ? t.ended.answer(answer) : null);
+  ({String head, bool answered, String? words}) unanswered(String head) => (head: head, answered: false, words: null);
+  return switch (resolution) {
+    null => unanswered(t.ended.missed),
+    ClientAnswer(:final clientId, :final answer) => by(clientId == me ? t.ended.here : t.ended.elsewhere, answer),
+    EngineAnswer(:final answer) => by(t.ended.outside, answer),
+    ResolutionExpired() => unanswered(t.ended.expired),
+    ResolutionWithdrawn() => unanswered(t.ended.withdrawn),
+    ResolutionTaskCancelled() => unanswered(t.ended.taskCancelled),
+    ResolutionUnknown() => unanswered(t.ended.unknown),
+  };
+}
