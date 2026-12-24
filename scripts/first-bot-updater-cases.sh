@@ -1468,6 +1468,51 @@ updater_does_not_try_without_end() {
   nothing_left || die "something still runs"
 }
 
+# The file that says that version 0 is there is lost. What was said in it, $1, has to stay when the updater
+# deletes the old versions.
+keeps_version_0() {
+  local said
+  said="$(cat "$test/central/said" "$test/engine/thread")"
+  [ "$said" = "$1" ] || die "the case is another one: $said"
+  until_true grep -q '^sweep ' "$test/lock"
+  until_true flock -n "$test/lock" true
+  [ "$said" = "$(cat "$test/central/said" "$test/engine/thread" 2>&1)" ] || die "the updater deleted what was said in version 0"
+  run stop
+  is 0
+}
+updater_keeps_version_0_with_its_file_lost_after_a_back() {
+  keep=20
+  from_before_versions
+  run back --yes
+  is 0
+  echo "said after back" >>"$test/central/said"
+  rm "$test/central.json"
+  publish 3
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  keeps_version_0 $'a message of the owner\nsaid after back\na thread'
+}
+updater_keeps_version_0_with_its_file_lost_after_a_setup() {
+  keep=20
+  talked
+  run stop
+  is 0
+  as_before_versions
+  run start
+  is 0
+  run stop
+  is 0
+  rm "$test/central.json"
+  run setup
+  is 0
+  run start
+  is 0
+  keeps_version_0 $'a message of the owner\na thread'
+}
+
 # T3 Code runs what it finds outside the walls. The updater brings the test up again once, and not again and
 # again: nobody may be there to see it.
 updater_does_not_run_a_program_of_the_owner_again_and_again() {

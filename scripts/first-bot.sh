@@ -297,7 +297,9 @@ drop_old() {
     rm -rf --one-file-system -- "${at:?}"
   done
   [ "$version" != 0 ] && [ "$before" != 0 ] || return 0
-  # First what says that version 0 is there.
+  # When what says that version 0 is there is lost, no update and no setup took its data over.
+  is_whole 0 || return 0
+  # That goes first.
   for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
     rm -rf --one-file-system -- "${folder:?}/${part:?}"
   done
