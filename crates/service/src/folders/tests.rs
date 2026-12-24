@@ -563,7 +563,7 @@ fn what_may_be_left_out_of_the_look() {
     for made in [
         ".config/deep",
         ".claude",
-        ".t3/worktrees",
+        ".agents/worktrees",
         ".bot/state/big",
         "x",
     ] {
@@ -581,12 +581,12 @@ fn what_may_be_left_out_of_the_look() {
         let no = at(&home.at(path)).expect_err(path);
         assert!(no.contains(why), "{path}: {no}");
     };
-    home.link(".t3/artifacts", &disk.join("work"));
+    home.link(".agents/artifacts", &disk.join("work"));
     for (path, end) in [
-        (".t3/worktrees", home.at(".t3/worktrees")),
-        (".t3/worktrees/", home.at(".t3/worktrees")),
-        (".t3/artifacts", disk.join("work")),
-        (".t3/not-there", home.at(".t3/not-there")),
+        (".agents/worktrees", home.at(".agents/worktrees")),
+        (".agents/worktrees/", home.at(".agents/worktrees")),
+        (".agents/artifacts", disk.join("work")),
+        (".agents/not-there", home.at(".agents/not-there")),
     ] {
         assert_eq!(at(&home.at(path)), Ok(end), "{path}");
     }
@@ -594,13 +594,17 @@ fn what_may_be_left_out_of_the_look() {
         "",
         "Projetos/cartazes",
         "bin/x",
-        ".t3",
-        ".t3/",
-        ".t3/../.config/deep",
+        ".agents",
+        ".agents/",
+        ".agents/../.config/deep",
     ] {
         refused(path, "not written as");
     }
-    for path in ["/", ".t3/worktrees", disk.join("work").to_str().unwrap()] {
+    for path in [
+        "/",
+        ".agents/worktrees",
+        disk.join("work").to_str().unwrap(),
+    ] {
         assert!(at(Path::new(path)).is_err(), "{path}");
     }
     let settings = "in a folder of settings";
@@ -617,7 +621,7 @@ fn what_may_be_left_out_of_the_look() {
     for (name, to, why) in [
         ("home", home.home(), "leads to the home"),
         ("above", home.root.clone(), "leads to the home"),
-        ("first", home.at(".t3"), "not inside a hidden one"),
+        ("first", home.at(".agents"), "not inside a hidden one"),
         ("visible", home.at("Projetos"), "not inside a hidden one"),
         ("settings", home.at(".config/deep"), settings),
         ("ssh", disk.join("real/ssh"), settings),
@@ -626,8 +630,8 @@ fn what_may_be_left_out_of_the_look() {
         ("through", home.at(".bot/state/big"), "where a bot writes"),
         ("in-bots", disk.join("bots/x"), "where a bot writes"),
     ] {
-        home.link(&format!(".t3/{name}"), &to);
-        refused(&format!(".t3/{name}"), why);
+        home.link(&format!(".agents/{name}"), &to);
+        refused(&format!(".agents/{name}"), why);
     }
     // A folder by another name is the same folder.
     for (one, other, held) in [

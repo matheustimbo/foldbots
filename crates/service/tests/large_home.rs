@@ -24,7 +24,7 @@ use support::*;
 /// What a look in these tests goes through at most. The home without its big folder has far fewer.
 const MOST: usize = 200;
 
-/// A home with a hidden link, `.t3/artifacts`, to a folder of another disk with more than [`MOST`] files.
+/// A home with a hidden link, `.agents/artifacts`, to a folder of another disk with more than [`MOST`] files.
 struct Large {
     app: App,
     disk: PathBuf,
@@ -41,14 +41,14 @@ impl Large {
             std::fs::write(disk.join(format!("many/{number}")), "").unwrap();
         }
         let large = Large { app, disk };
-        large.link(".t3/artifacts", &large.disk);
+        large.link(".agents/artifacts", &large.disk);
         large
     }
 
     /// With the big folder left out of the look by the owner's file.
     fn left_out() -> Large {
         let mut large = Large::new();
-        large.app.file["app"]["not_searched"] = json!([large.at(".t3/artifacts")]);
+        large.app.file["app"]["not_searched"] = json!([large.at(".agents/artifacts")]);
         large
     }
 
@@ -256,16 +256,16 @@ async fn is_still_looked_in(large: &Large, node: &mut Node<LabEngine>, what: &st
     assert!(told, "{what}: {said}");
 }
 
-/// A home whose `.t3/x`, an entry of the file, is a link to a small folder of the other disk, `dots`.
+/// A home whose `.agents/x`, an entry of the file, is a link to a small folder of the other disk, `dots`.
 fn with_dots() -> Large {
     let mut large = Large::new();
-    std::fs::remove_file(large.at(".t3/artifacts")).unwrap();
+    std::fs::remove_file(large.at(".agents/artifacts")).unwrap();
     large.app.folder("plugins");
     let dots = large.disk.join("dots");
     std::fs::create_dir_all(dots.join("vim")).unwrap();
     symlink(large.at("work/plugins"), dots.join("vim/pack")).unwrap();
-    large.link(".t3/x", &dots);
-    large.app.file["app"]["not_searched"] = json!([large.at(".t3/x")]);
+    large.link(".agents/x", &dots);
+    large.app.file["app"]["not_searched"] = json!([large.at(".agents/x")]);
     large
 }
 
@@ -283,8 +283,8 @@ async fn an_entry_that_holds_a_hidden_folder_is_searched() {
 async fn an_entry_that_will_not_do_does_not_stop_the_node() {
     let mut large = with_dots();
     large.link(".cache/pack", &large.at("work/plugins"));
-    large.link(".t3/artifacts", &large.at(".cache"));
-    large.app.file["app"]["not_searched"] = json!([large.at(".t3/artifacts")]);
+    large.link(".agents/artifacts", &large.at(".cache"));
+    large.app.file["app"]["not_searched"] = json!([large.at(".agents/artifacts")]);
     let mut node = large.start().await;
     is_still_looked_in(&large, &mut node, ".cache").await;
     // Told once the node starts, also when no bot waits for a look.
@@ -302,8 +302,8 @@ async fn an_entry_that_passes_through_a_bots_place_is_searched() {
     private(&large.at(".bots"));
     private(&state);
     large.app.file["bots"][0]["launch"]["state"] = json!(state);
-    std::fs::remove_file(large.at(".t3/x")).unwrap();
-    large.link(".t3/x", &state.join("big"));
+    std::fs::remove_file(large.at(".agents/x")).unwrap();
+    large.link(".agents/x", &state.join("big"));
     symlink(large.disk.join("dots"), state.join("big")).unwrap();
     let mut node = large.start().await;
     is_still_looked_in(&large, &mut node, "a bot's").await;
@@ -313,7 +313,7 @@ async fn an_entry_that_passes_through_a_bots_place_is_searched() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_look_that_fails_takes_nothing_from_what_was_known() {
     let large = Large::new();
-    std::fs::remove_file(large.at(".t3/artifacts")).unwrap();
+    std::fs::remove_file(large.at(".agents/artifacts")).unwrap();
     std::fs::create_dir(large.at("FoldBots")).unwrap();
     large.link(".zz/sub/x", &large.at("FoldBots"));
     let mut config = large.config();
@@ -399,8 +399,8 @@ async fn a_folder_left_out_that_comes_to_lead_to_settings_is_looked_in() {
     let large = Large::left_out();
     large.link(".config/x", &large.app.folder("dotfiles"));
     let config = large.config();
-    std::fs::remove_file(large.at(".t3/artifacts")).unwrap();
-    large.link(".t3/artifacts", &large.at(".config"));
+    std::fs::remove_file(large.at(".agents/artifacts")).unwrap();
+    large.link(".agents/artifacts", &large.at(".config"));
     let mut node = large.start_as(config).await;
     assert_eq!(is(&mut node, "work", "dotfiles").await, None);
 }
