@@ -33,8 +33,42 @@ signed_by() {
   done
 }
 
-# What comes through, with no team in it: Flutter and Xcode say it as they build.
-without_team() { if [ -n "$apple_team" ]; then sed "s/$apple_team/<team>/g"; else cat; fi; }
+# check_signed <team or nothing> <bundle>: stops unless that is who signed it, with its seal whole.
+check_signed() {
+  signed_by "$1" "$2" || stop "the build is not signed by the team that this Mac names, or by none when it names none. It was not installed"
+  quietly "the signature of the build is not whole. It was not installed" codesign --verify --deep --strict "$2"
+}
 
-# Flutter hands the variables of this name to Xcode as settings. None of the environment gets there.
-unset "${!FLUTTER_XCODE_@}"
+# quietly <what went wrong> <command...>: what Flutter, Xcode and the iPhone say may name the owner's certificate, profile
+# and devices. It goes to a file that only the owner reads, and one line says that it failed.
+log="$HOME/Library/Logs/FoldBots/$(basename "$0" .sh).log"
+quietly() {
+  local wrong="$1"
+  shift
+  "$@" >>"$log" 2>&1 </dev/null || stop "$wrong. What was said is in $log, with names and ids of yours: read it before you show it"
+}
+
+# One run at a time, of either script and from any checkout: they share the build's folder and the owner's applications.
+# It is given back however the script ends, but for a kill -9. clean_up is the script's own.
+lock="$HOME/Applications/.foldbots-trial.lock"
+has_lock=
+clean_up() { :; }
+at_exit() {
+  [ -n "$has_lock" ] || return 0
+  clean_up
+  rmdir "$lock"
+}
+take_lock() {
+  mkdir -p "$HOME/Applications" "$(dirname "$log")"
+  trap at_exit EXIT
+  trap 'exit 1' INT TERM HUP
+  mkdir "$lock" 2>/dev/null ||
+    stop "another run is going. If there is none, one was killed: rmdir '$lock' and run this again, which puts back an app that it had moved away"
+  has_lock=yes
+  rm -f "$log"
+  (umask 077 && : >"$log")
+}
+
+# Flutter hands the variables of this name to Xcode as settings, and Xcode itself reads the file of the other. Nothing of
+# the environment gets there.
+unset "${!FLUTTER_XCODE_@}" XCODE_XCCONFIG_FILE

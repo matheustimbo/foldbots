@@ -101,10 +101,13 @@ Your Apple team signs both when `~/.config/foldbots/apple-team` has its id, in o
 the project, and the scripts never guess one, say it, or install what another team signed. With no such file the Mac app is
 signed ad hoc, and there is no iPhone app.
 
+One run goes at a time. After one that was killed the next says which lock to take away, and then puts back an app that was
+being replaced. What a build or the iPhone says may name your certificate and your devices, so it goes to
+`~/Library/Logs/FoldBots/`, which only you read, and the scripts say only that it failed.
+
 The login keychain gives an item to the program that made it, and tells programs apart by their signature. One that a
 development certificate signed is known by its identifier, its team and the name on the certificate, so the next version
-reads the same login. An ad hoc
-build is known by its hash, so each one with a change is another program, and so is the first with a team. The app has the
+reads the same login. An ad hoc build is known by its hash, so each one with a change is another program, and so is the first with a team. The app has the
 system ask nothing: a login that a build may not read shows as "Não deu para abrir", and trying again does not help. Quit
 the app, delete the item `dev.foldbots.app.trial` in Keychain Access, and use a new link. The scripts never read or change
 what the keychain keeps for the app; `codesign` uses the key of the certificate, for which macOS may ask.
