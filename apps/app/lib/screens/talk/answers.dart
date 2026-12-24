@@ -5,6 +5,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/confirm.dart';
+import '../../ui/keyboard.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../ui/shared_width.dart';
@@ -366,18 +367,20 @@ class _OwnWordsState extends State<OwnWords> {
         child: child,
       );
     },
-    child: ConstrainedBox(
-      constraints: BoxConstraints(minHeight: 48, maxHeight: MediaQuery.heightOf(context) * 0.3),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: WordsField(
-          text: widget.text,
-          label: widget.label,
-          placeholder: widget.placeholder,
-          minLines: widget.minLines,
-          max: noteMax,
-          onChanged: widget.onChanged,
-          focusNode: _focus,
+    child: FieldGround(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: 48, maxHeight: MediaQuery.heightOf(context) * 0.3),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: WordsField(
+            text: widget.text,
+            label: widget.label,
+            placeholder: widget.placeholder,
+            minLines: widget.minLines,
+            max: noteMax,
+            onChanged: widget.onChanged,
+            focusNode: _focus,
+          ),
         ),
       ),
     ),
