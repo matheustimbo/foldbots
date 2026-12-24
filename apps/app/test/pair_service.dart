@@ -29,6 +29,10 @@ final class PairService {
   /// A new link, for one use.
   String link([String? code]) => '$origin/pair#${door.link(code).code}';
 
+  /// The same service under another address, as after the computer that runs it got another name.
+  String get movedOrigin => 'http://127.0.0.1:${_server.port}';
+  String movedLink([String? code]) => '$movedOrigin/pair#${door.link(code).code}';
+
   /// Another device removes the one that came in.
   void remove() {
     door.leave(deviceRemoved);
@@ -65,13 +69,18 @@ final class PairService {
 
   Future<void> _socket(HttpRequest request) async {
     final socket = await WebSocketTransformer.upgrade(request, protocolSelector: (_) => subprotocol);
-    final connection = await service.connect(
-      TransportHandlers(
-        frame: socket.add,
-        closed: (reason) => unawaited(socket.close(reason.isEmpty ? null : 1000, reason)),
-      ),
-      Abort(),
-    );
+    final Connection connection;
+    try {
+      connection = await service.connect(
+        TransportHandlers(
+          frame: socket.add,
+          closed: (reason) => unawaited(socket.close(reason.isEmpty ? null : 1000, reason)),
+        ),
+        Abort(),
+      );
+    } on StateError {
+      return unawaited(socket.close()); // It refuses connections.
+    }
     socket.listen((text) => connection.send(text as String), onDone: connection.close);
   }
 }

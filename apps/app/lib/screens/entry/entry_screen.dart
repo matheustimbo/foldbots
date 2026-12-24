@@ -61,8 +61,12 @@ class _EntryScreenState extends State<EntryScreen> {
     builder: (context, at, _) {
       final (entry, status, closed) = at;
       return switch (entry) {
-        EntryNaming(:final name) => DoorPage(child: namingLetter(name: name, entering: false)),
-        EntryPairing(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
+        EntryNaming(:final name) => DoorPage(
+          child: withWayBack(context, namingLetter(name: name, entering: false), entering: false),
+        ),
+        EntryPairing(:final name) => DoorPage(
+          child: withWayBack(context, namingLetter(name: name, entering: true), entering: true),
+        ),
         EntryAlreadyIn() => DoorPage(child: alreadyInLetter()),
         EntryBarred() => DoorPage(child: withLink(context, refusedLetter(entry), barred: entry)),
         EntryPaired() || null when status == ConnectionStatus.outdated => SplashText(
@@ -70,7 +74,9 @@ class _EntryScreenState extends State<EntryScreen> {
           reload: ThisDevice.of(context).reload,
         ),
         EntryPaired() || null when closedText(closed) != null => SplashText(closedText(closed)!),
-        EntryPaired(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
+        EntryPaired(:final name) => DoorPage(
+          child: withWayBack(context, namingLetter(name: name, entering: true), entering: true),
+        ),
         null when status == ConnectionStatus.offline || isWritingLink(context) => DoorPage(
           child: withLink(context, const NoContact()),
         ),

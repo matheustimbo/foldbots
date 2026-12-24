@@ -53,6 +53,17 @@ One device may be paired with one service and then with another. What the client
 the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
 address of the page keeps them apart.
 
+A device that was in and gets no answer has a button for another link. The page that it opens is over the app, which goes on
+trying behind it, and to open or leave it changes nothing. When a link leads to another address:
+
+- The address and the login of before stay until the new link let the device in and its login is in the safe place. Until
+  then the way back is on the page. Then the old login is erased. The old service lists the old device until the owner
+  removes it there.
+- `foldbots.moving` in `kept.json` names both addresses from before the link is used. An app that was killed goes on from it:
+  to the new service if its login was kept, and back to the old one if not.
+- What the owner filled in for a bot or a channel comes along. What was asked and had no answer comes as not done, and is
+  sent to nobody: no service says that it is the same one as before.
+
 ### The safe place
 
 Outside the web, the device's key and its token are one text for each service, in the safe place of the system

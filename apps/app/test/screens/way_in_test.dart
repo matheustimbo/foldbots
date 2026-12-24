@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:app/app.dart';
 import 'package:app/platform/safe/safe_place.dart';
@@ -21,6 +22,7 @@ import 'package:foldbots_client/testing.dart';
 
 import '../app_kit.dart';
 import '../platform/memory_place.dart';
+import '../platform/nobody.dart';
 
 /// How an app with no page to tell it the address takes a link, as the owner reads it.
 const _n = nativeWords;
@@ -47,7 +49,20 @@ void main() {
     ),
   );
 
-  Future<WayIn> start(WidgetTester tester, MemoryPlace place, {TestDevice? device, double textScale = 1}) async {
+  /// While the app tries to connect something always moves.
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  Future<WayIn> start(
+    WidgetTester tester,
+    MemoryPlace place, {
+    TestDevice? device,
+    double textScale = 1,
+    bool settles = true,
+  }) async {
     resize(tester, phone);
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearAllTestValues);
@@ -59,7 +74,7 @@ void main() {
     expect(find.text(t.app.connecting), findsOneWidget, reason: 'the first frame waits for nothing');
     expect(place.asked, isEmpty);
     await way.start();
-    await tester.pumpAndSettle();
+    settles ? await tester.pumpAndSettle() : await settle(tester);
     return way;
   }
 
@@ -256,6 +271,140 @@ void main() {
       await tester.pump();
       expect(find.byType(LinkLetter), findsNothing);
     });
+  });
+
+  group('a device that was in, with no connection', () {
+    const origin = 'https://machine.example-tailnet.ts.net';
+    const other = 'https://other.example-tailnet.ts.net';
+    final login = '{"key":"${'k' * 64}","token":"${'t' * 43}"}';
+
+    late HttpOverrides? before;
+    setUp(() {
+      before = HttpOverrides.current;
+      HttpOverrides.global = Nobody([]);
+    });
+    tearDown(() => HttpOverrides.global = before);
+
+    Future<(WayIn, TestDevice, MemoryPlace)> away(WidgetTester tester, {double textScale = 1}) async {
+      final device = TestDevice({WayIn.serviceKey: origin});
+      final place = MemoryPlace()..texts[origin] = login;
+      final way = await start(tester, place, device: device, textScale: textScale, settles: false);
+      return (way, device, place);
+    }
+
+    String written(WidgetTester tester) => tester.widget<EditableText>(find.byType(EditableText)).controller.text;
+
+    testWidgets('opens the place of a link by the button, and goes back with nothing changed', (tester) async {
+      final (way, device, place) = await away(tester);
+      expect(find.text(t.entry.noContact.head), findsOneWidget);
+      expect(find.byType(LinkLetter), findsNothing);
+      final client = (way.now as WayOpen).client;
+      final (kept, texts) = ({...device.kept}, {...place.texts});
+      await tester.tap(find.text(_n.anotherLink));
+      await settle(tester);
+      expect(find.byType(LinkLetter), findsOneWidget);
+      await tester.enterText(find.byType(EditableText), 'half a link');
+      await tester.pump(const Duration(minutes: 2));
+      expect(written(tester), 'half a link', reason: 'the app tried again behind it');
+      await tester.tap(find.text(t.newBot.back));
+      await settle(tester);
+      expect(find.byType(LinkLetter), findsNothing);
+      expect((way.now as WayOpen).client, same(client));
+      expect([device.kept, place.texts], [kept, texts]);
+
+      way.askForLink();
+      await settle(tester);
+      expect(written(tester), 'half a link');
+    });
+
+    testWidgets("goes back by Escape and by the device's back, which then leaves the app again", (tester) async {
+      final (way, _, _) = await away(tester);
+      way.askForLink();
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(way.asksForLink, isFalse);
+      way.askForLink();
+      await settle(tester);
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await settle(tester);
+      expect(way.asksForLink, isFalse);
+      expect(await tester.binding.handlePopRoute(), isFalse);
+    });
+
+    testWidgets('can go back from a link that leads nowhere', (tester) async {
+      final (way, device, place) = await away(tester);
+      await tester.tap(find.text(_n.anotherLink));
+      await settle(tester);
+      await tester.enterText(find.byType(EditableText), '$other/pair#$_code');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await settle(tester);
+      expect((way.now as WayOpen).client.origin, other);
+      expect(find.text(_n.anotherLink), findsNothing);
+      await tester.ensureVisible(find.text(t.newBot.back));
+      await tester.tap(find.text(t.newBot.back));
+      await settle(tester);
+      expect((way.now as WayOpen).client.origin, origin);
+      expect(find.text(_n.anotherLink), findsOneWidget);
+      expect(place.texts, {origin: login});
+      expect(device.kept, {WayIn.serviceKey: origin});
+    });
+
+    testWidgets('can go back when the safe place does not take the new link', (tester) async {
+      final (way, _, place) = await away(tester);
+      place.writeFails = SafeTrouble.shut;
+      await way.use(readPairingLink('$other/pair#$_code')!);
+      await settle(tester);
+      expect(find.text(_n.shutSays), findsOneWidget);
+      await tester.tap(find.text(t.newBot.back));
+      await settle(tester);
+      expect((way.now as WayOpen).client.origin, origin);
+    });
+
+    testWidgets('has nothing cut at twice the size of the text', (tester) async {
+      final (way, _, _) = await away(tester, textScale: 2);
+      expect(tester.takeException(), isNull);
+      way.askForLink();
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  testWidgets('a new device has no button for another link, and nowhere to go back to', (tester) async {
+    final way = await start(tester, MemoryPlace());
+    expect(find.text(t.newBot.back), findsNothing);
+    await way.use(readPairingLink(_good)!);
+    await settle(tester);
+    expect(find.byType(LinkLetter), findsOneWidget);
+    expect(find.text(_n.anotherLink), findsNothing);
+    expect(find.text(t.newBot.back), findsNothing);
+  });
+
+  testWidgets('the name of the device can be given up, until it is entering', (tester) async {
+    resize(tester, phone);
+    await tester.runAsync(() => everyPart.map((part) => part.fetch()).wait);
+    var backs = 0;
+    final client = FakeClient(
+      const ClientState(status: ConnectionStatus.offline, entry: EntryNaming('FoldBots no iPhone')),
+    );
+    await tester.pumpWidget(
+      WayScope(
+        use: used.add,
+        typed: TypedLink(),
+        wasIn: false,
+        canGoBack: () => true,
+        goBack: () => backs++,
+        child: FoldBotsApp(client: client, history: MemoryHistory('#/'), device: TestDevice()),
+      ),
+    );
+    await tester.pump();
+    await tester.enterText(find.byType(EditableText), 'iPhone da Lia');
+    await tester.tap(find.text(t.newBot.back));
+    expect(backs, 1);
+    client.put(client.state.copyWith(entry: (const EntryPairing('iPhone da Lia'),)));
+    await tester.pump();
+    expect(find.text(t.newBot.back), findsNothing, reason: 'the link may be used by now');
+    expect(tester.widget<EditableText>(find.byType(EditableText)).controller.text, 'iPhone da Lia');
   });
 
   group('the door of the app', () {

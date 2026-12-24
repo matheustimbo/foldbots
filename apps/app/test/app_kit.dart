@@ -14,7 +14,7 @@ import 'package:foldbots_client/testing.dart';
 export 'kit.dart';
 
 /// A device that keeps things in memory, and notes the themes it was told of.
-final class TestDevice implements ThisDevice {
+base class TestDevice implements ThisDevice {
   TestDevice([Map<String, String>? kept]) : kept = {...?kept};
   final Map<String, String> kept;
   final List<FoldTheme> shown = [];
