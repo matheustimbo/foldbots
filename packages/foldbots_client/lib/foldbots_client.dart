@@ -8,7 +8,10 @@ export 'src/address.dart';
 export 'src/bots.dart'
     hide
         decodeKept,
+        decodeKeptChannel,
         encodeKept,
+        encodeKeptChannel,
+        KeptAsked,
         KeptDraft,
         Random,
         madeBy,
@@ -54,3 +57,14 @@ export 'src/status.dart';
 export 'src/store.dart' show Slice;
 export 'src/text.dart' show codePoints, textMax;
 export 'src/transport.dart';
+export 'src/update.dart'
+    hide
+        endToTell,
+        lookedJustNow,
+        readSeen,
+        runsOf,
+        withAsked,
+        withSeen,
+        withUpdate,
+        withUpdateRefused,
+        writeSeen;

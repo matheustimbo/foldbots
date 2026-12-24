@@ -362,7 +362,11 @@ MakeBot? makeCommand(ClientState state, BotDraft asked, String? role) {
 
 /// What the device keeps of the page that makes a bot: what is filled in, and the exact text of
 /// one that was asked for and has no answer yet, which goes again under the same id.
-typedef KeptDraft = ({BotDraft? draft, String? asked});
+typedef KeptDraft = ({BotDraft? draft, KeptAsked? asked});
+
+/// [clientId]: who this device was to the service that it was asked of. Each service draws its own, so
+/// it says whether the one that answers now is that one. Null: an app that did not write it kept this.
+typedef KeptAsked = ({String text, ClientId? clientId});
 
 const _keptVersion = 1;
 
@@ -400,9 +404,25 @@ String? encodeKept(KeptDraft kept) {
             'touched': draft.touched,
             'follows': draft.follows?.value,
           },
-    'asked': asked == null ? null : {'text': asked},
+    'asked': asked == null ? null : _encodeAsked(asked),
   });
 }
+
+Map<String, Object?> _encodeAsked(KeptAsked asked) => {
+  'text': asked.text,
+  'clientId': ?asked.clientId?.value,
+};
+
+/// A channel that was asked for and has no answer yet. An app of before reads no command in it, and so
+/// sends none.
+String? encodeKeptChannel(KeptAsked? asked) => asked == null
+    ? null
+    : jsonEncode({'version': _keptVersion, 'asked': _encodeAsked(asked)});
+
+/// What [encodeKeptChannel] wrote, or the bare text of the command, as an app of before kept it.
+KeptAsked? decodeKeptChannel(String? text) => text == null
+    ? null
+    : decodeKept(text).asked ?? (text: text, clientId: null);
 
 /// What the device kept, or nothing when this version of the app cannot read it.
 KeptDraft decodeKept(String? text) {
@@ -420,7 +440,11 @@ KeptDraft decodeKept(String? text) {
         _ => throw const FormatException('not a draft'),
       },
       asked: switch (kept['asked']) {
-        {'text': final String text} => text,
+        {'text': final String text, 'clientId': final String clientId} => (
+          text: text,
+          clientId: ClientId(clientId),
+        ),
+        {'text': final String text} => (text: text, clientId: null),
         _ => null,
       },
     );

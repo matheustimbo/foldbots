@@ -31,13 +31,19 @@ String _needed(String name) =>
 final class Service {
   Service._(this._folder, this.wire);
 
-  /// With [web], it serves the page in that folder too.
-  static Future<Service> start(String name, {String? web}) async {
+  /// With [web], it serves the page in that folder too. [updates]: it has an updater, which the test plays.
+  static Future<Service> start(
+    String name, {
+    String? web,
+    bool updates = false,
+  }) async {
     final folder = Directory('${_needed('FOLDBOTS_LAB')}/$name');
     await folder.create();
     await Process.run('chmod', ['700', folder.path]);
     final wire = await Wire.lay();
     final service = Service._(folder.path, wire);
+    final updater = service.updater;
+    if (updates) await updater.begin();
     addTearDown(() async {
       await service.end(ProcessSignal.sigkill);
       await wire.close();
@@ -50,6 +56,7 @@ final class Service {
         'space': 'Casa',
         'machine': 'torre',
         'web': ?web,
+        if (updates) 'update': {'folder': updater.folder},
       }),
     );
     await Process.run('chmod', ['600', config.path]);
@@ -58,6 +65,7 @@ final class Service {
   }
 
   final String _folder;
+  late final updater = Updater._('$_folder/update');
 
   /// The one address the apps know, whatever port the service gets when it starts again.
   final Wire wire;
@@ -119,6 +127,74 @@ final class Service {
       '^${RegExp.escape(name)}.*\n +id (\\S+)\$',
       multiLine: true,
     ).firstMatch(all)!.group(1)!;
+  }
+}
+
+/// The updater of the computer, which a test plays: the two files of docs/update-files.md.
+final class Updater {
+  Updater._(this.folder);
+  final String folder;
+  final _state = <String, String>{};
+
+  static String _at(DateTime at) =>
+      '${at.toUtc().toIso8601String().substring(0, 19)}Z';
+  static String get now => _at(DateTime.now());
+
+  /// The commits of the version that runs, and of a newer one.
+  static final runs = 'a' * 40;
+  static final offered = 'b' * 40;
+
+  Future<void> begin() async {
+    await Directory(folder).create();
+    await Process.run('chmod', ['700', folder]);
+    await says({
+      'phase': 'idle',
+      'order': '0',
+      'running': '1',
+      'running_commit': runs,
+      'running_made': now,
+      'looked': now,
+      'offer': offered,
+      'offer_made': now,
+      'change1': 'Um bot em pausa volta mais rápido.',
+      'more_changes': '0',
+    });
+  }
+
+  /// Changes some lines of what it says. Null takes one away.
+  Future<void> says(Map<String, String?> lines) async {
+    for (final MapEntry(:key, :value) in {'since': now, ...lines}.entries) {
+      value == null ? _state.remove(key) : _state[key] = value;
+    }
+    final file = File('$folder/state.new');
+    await file.writeAsString(
+      [
+        'format=1',
+        for (final e in _state.entries) '${e.key}=${e.value}',
+        '',
+      ].join('\n'),
+    );
+    await Process.run('chmod', ['600', file.path]);
+    await file.rename('$folder/state');
+  }
+
+  /// Waits for an order of the service, and gives its lines.
+  Future<Map<String, String>> order(String word) async {
+    final asked = File('$folder/asked');
+    var lines = <String, String>{};
+    final waited = Stopwatch()..start();
+    while (lines['word'] != word) {
+      if (waited.elapsed > _within) throw StateError('no order to $word');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (!asked.existsSync()) continue;
+      lines = {
+        for (final line in asked.readAsLinesSync())
+          line.substring(0, line.indexOf('=')): line.substring(
+            line.indexOf('=') + 1,
+          ),
+      };
+    }
+    return lines;
   }
 }
 
