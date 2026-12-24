@@ -607,6 +607,7 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
     assert_eq!(web.ask_with(&said).await, ACCEPTED);
     // No update is under way while the updater puts things right, and nobody waits for one that is gone.
     desk.repairs();
+    assert_eq!(web.update().await.phase, UpdatePhase::Idle);
     assert_eq!(web.ask(post("ch_bento", "Depois")).await, ACCEPTED);
     desk.idles();
     starts(&mut web).await;
@@ -815,10 +816,12 @@ async fn a_leave_never_hears_that_the_service_is_busy() {
         web.reply_to(&read.command_id).await;
     }
     world.gate.freeze();
-    for read in &reads[..39] {
+    for read in &reads[..38] {
         web.send(read).await;
     }
     web.send(&last).await;
+    // The core is through with the leave once it has this one.
+    web.send(&envelope(Command::Ping)).await;
     soon(async {
         while world.queued().1 < 39 {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -830,7 +833,7 @@ async fn a_leave_never_hears_that_the_service_is_busy() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let mut heard = vec![];
-    for read in &reads[..39] {
+    for read in &reads[..38] {
         heard.push(web.reply_to(&read.command_id).await);
     }
     assert!(heard.contains(&busy), "the device was never behind");
