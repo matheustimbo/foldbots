@@ -27,6 +27,7 @@ mise run client-dart  # packages/foldbots_client: format, analyzer, tests, and w
 mise run client-central  # packages/foldbots_client and crates/central together: the Dart client against the real service
 mise run app-check  # Flutter app: format, lints, generated tokens, every test (Flutter as .fvmrc pins it)
 mise run app-web    # Flutter app: release web build and its size budget
+mise run app-perf   # Flutter app: start and frames of a long list in Chrome, against its limits (local only)
 mise run foldies    # packages/foldies: install from the lockfile, type check, unit tests, gallery build
 mise run foldies-gallery  # the Foldies gallery on 127.0.0.1:5199
 FOLDIES_CHROMIUM=/usr/bin/chromium mise run foldies-capture -- <dir>  # screenshots of every state, and reduced motion
