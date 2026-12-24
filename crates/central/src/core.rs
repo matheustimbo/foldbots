@@ -824,7 +824,9 @@ impl Core {
         }
     }
 
-    /// Answers those that asked to leave an update and whose answer is known, or whose time is over.
+    /// Answers those that asked to leave an update and whose answer is known, or whose time is over. The order
+    /// stands after that time too, so the same command sent again hears what came of it: only an answer of the
+    /// updater is remembered.
     fn answer_leaves(&mut self) {
         let now = self.store.clock.steady();
         let mut first = true;
@@ -833,18 +835,17 @@ impl Core {
             let is_over = now >= leaves.until;
             let unreachable = || rejected(CommandRejection::ComputerUnreachable);
             let reply = self.run_tx(|tx, limits| {
-                let known = updates::left(tx, &leaves.run)?;
-                let reply = match known.or_else(|| is_over.then(unreachable)) {
+                let known = match updates::left(tx, &leaves.run)? {
                     Some(reply) if reply == commands::accepted(false) && !first => {
                         Some(commands::accepted(true))
                     }
-                    reply => reply,
+                    known => known,
                 };
-                if let Some(reply) = &reply {
+                if let Some(reply) = &known {
                     commands::keep(tx, &client, limits, &leaves.envelope, reply)?;
                 }
-                let keep = reply.is_some();
-                Ok((reply, keep))
+                let keep = known.is_some();
+                Ok((known.or_else(|| is_over.then(unreachable)), keep))
             });
             // Never `busy`, on which a client asks again by itself, maybe after the change.
             let Some(reply) = reply.unwrap_or_else(|_| Some(unreachable())) else {

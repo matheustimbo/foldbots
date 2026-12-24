@@ -716,13 +716,41 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     world.pass(Duration::from_secs(1));
     let unreachable = rejected(CommandRejection::ComputerUnreachable);
     assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    // The order stands. The same command, and another for the same, go on waiting for what comes of it.
+    let too = envelope(leave(&run));
+    web.send(&asked).await;
+    web.send(&too).await;
+    desk.until_heard(3).await;
+    assert_eq!(web.update().await.phase, UpdatePhase::Fetching);
+    assert!(!web.held.commands.contains_key(&too.command_id.0));
     // The updater is not taken to be gone for that.
     let state = web.state().await;
     assert!(state.abilities.expect("there").contains(&Ability::Updates));
     desk.reads();
-    phase(&mut web, UpdatePhase::Leaving).await;
+    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
+    assert_eq!(web.reply_to(&too.command_id).await, ALREADY);
     let after = phase(&mut web, UpdatePhase::Idle).await;
     assert_eq!(after.left.expect("one").run.run_id, run);
+    assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
+}
+
+/// It was too late, and the first answer did not say so. The same command says it.
+#[tokio::test]
+async fn a_leave_that_heard_no_answer_hears_later_that_it_was_too_late() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    desk.is_quick(false);
+    let asked = envelope(leave(&run));
+    web.send(&asked).await;
+    desk.until_ordered(2).await;
+    world.pass(MINUTE);
+    let unreachable = rejected(CommandRejection::ComputerUnreachable);
+    assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    desk.goes(UpdatePhase::Changing);
+    desk.reads();
+    let changing = rejected(CommandRejection::UpdateChanging);
+    assert_eq!(web.ask_with(&asked).await, changing);
 }
 
 // ---------- a yes that the updater did not read ----------
