@@ -4,6 +4,7 @@ import { isBlank, type BotId, type BotRequestId, type ChannelId, type FolderPath
 import { createContext, useContext, useEffect } from "react";
 import type { FoldClient } from "../core/client.ts";
 import { isRenamed } from "../core/channels.ts";
+import { changesOf } from "../core/edit-bot.ts";
 import { hasUnsentText, type ClientState } from "../core/model.ts";
 import type { Draft } from "./draft.ts";
 import type { Filled } from "./Letter.tsx";
@@ -31,7 +32,7 @@ export const newMemory = (): Memory => ({ drafts: new Map(), filled: new Map(), 
 
 /**
  * Whether a page that is loaded again, or shut out, loses anything of the owner's that was not sent: a text in any field,
- * an answer half filled in, a bot being made that the browser could not keep, or what is changed of a channel. The one
+ * an answer half filled in, a bot being made that the browser could not keep, or what is changed of a channel or of a bot. The one
  * place that says so: a field whose text is in none of these tells of it by `useTyped`.
  */
 export function hasUnsent({ drafts, filled, typed }: Memory, client: FoldClient): boolean {
@@ -50,7 +51,8 @@ export function hasUnsent({ drafts, filled, typed }: Memory, client: FoldClient)
 
 /** All of what the owner wrote or chose and did not send, to copy before the page goes. Each text is a paragraph. */
 export function unsentText({ drafts, filled, typed }: Memory, state: ClientState): string {
-  const { outgoing, answers, requests, draft, channelDraft } = state;
+  const { outgoing, answers, requests, draft, channelDraft, edit } = state;
+  const edited = edit === null ? {} : changesOf(state, edit);
   const chosen = ({ chosen: labels, ownWords }: { readonly chosen: readonly string[]; readonly ownWords?: string }) => [...labels, ownWords ?? ""].join("\n");
   return [
     ...[...drafts.values()].map(({ text }) => text),
@@ -65,6 +67,8 @@ export function unsentText({ drafts, filled, typed }: Memory, state: ClientState
     }),
     ...(draft?.touched === true ? [draft.name, draft.job] : []),
     ...(channelDraft !== null && isRenamed(channelDraft) ? [channelDraft.name] : []),
+    edited.name ?? "",
+    edited.job ?? "",
     ...typed.values(),
   ]
     .map((text) => text.trim())

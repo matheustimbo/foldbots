@@ -330,6 +330,12 @@ export class MockService {
     for (const { open, envelope } of waiting) this.#handle(open, envelope);
   }
 
+  /** Those that wait were lost on the way: the service does none of them. The next ones do not wait. */
+  loseHeld(): void {
+    this.#held.clear();
+    this.#waiting = [];
+  }
+
   /** The computer the bots run on no longer answers the service, or does again. */
   loseComputer(away: boolean): void {
     this.#computerAway = away;

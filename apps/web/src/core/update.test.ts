@@ -127,7 +127,7 @@ describe("a look for a newer version", () => {
     await clock.settle();
     await cut();
     expect(awaitsAnswer(client.getState())).toBe(false);
-    service.letGo();
+    service.loseHeld();
     await back();
     expect(looks()).toBe(2);
   });
@@ -260,7 +260,7 @@ describe("an update", () => {
     client.startUpdate(OFFER);
     await clock.settle();
     await cut();
-    service.letGo();
+    service.loseHeld();
     await clock.advance(START_LASTS_MS);
     await back();
     expect(service.received("startUpdate")).toHaveLength(1);
