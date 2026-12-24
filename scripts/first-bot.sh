@@ -1274,7 +1274,7 @@ put_address() {
   printf '%s\n' "$text" >"$file.new" && sync -- "$file.new" && mv -fT -- "$file.new" "$file"
 }
 
-keep_address() { { grep -v '^outside_address=' "$marker" && say "outside_address=$1"; } | write "$marker"; }
+keep_address() { { grep -av '^outside_address=' "$marker" && say "outside_address=$1"; } | write "$marker"; }
 
 address() {
   local at="$asked"

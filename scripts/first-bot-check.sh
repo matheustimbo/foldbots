@@ -3375,6 +3375,8 @@ an_address_put_in_by_hand_can_be_dropped() {
   run setup
   is 0
   local line how
+  # The path of the project can hold a byte that is no text, and no answer may be lost for that.
+  LC_ALL=C sed -i 's/^project=.*/project=\xff/' "$test/made-by-first-bot"
   line="\"address\" : \"$OUTSIDE\""
   for how in "s#^  \"space\"#  $line,\n&#" "s#^{\$#{ $line,#" "s#^  \"engine\": {#  $line,&#" "s#^}\$#, $line\n}#"; do
     sed -i "$how" "$test/v/1/central.json"
@@ -3387,6 +3389,7 @@ an_address_put_in_by_hand_can_be_dropped() {
     # shellcheck disable=SC2016 # It is JavaScript.
     "$node" -e 'if (Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1]))).length !== 8) process.exit(1)' "$test/v/1/central.json" ||
       die "something else went with it"
+    [ "$(sed -n 's/^project=//p' "$test/made-by-first-bot")" = $'\xff' ] || die "an answer of setup is lost"
   done
 }
 

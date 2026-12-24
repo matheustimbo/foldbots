@@ -214,6 +214,8 @@ This restarts the page's service and nothing else, so a bot that is at work goes
 
 The address stays through `update`, the button in the app, `back` and `setup`. An address that you wrote in `central.json` yourself stays too. `scripts/first-bot.sh address` shows it.
 
+**After a `back` to a version from before `address`,** `start`, `link` and `back` print only this computer's link, and the script refuses `address` and `address none`. The address itself still works for a device that is in. The next `update` brings all of it back.
+
 To end it, type both. The script never runs `tailscale`, so the first one is yours:
 
 ```sh
