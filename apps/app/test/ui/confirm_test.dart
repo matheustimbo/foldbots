@@ -363,4 +363,15 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     // The binding fails a test that ends with a timer.
   });
+
+  testWidgets('a screen reader hears only the text that is seen', (tester) async {
+    final handle = tester.ensureSemantics();
+    await show(tester);
+    String label() => tester.getSemantics(find.bySemanticsLabel(RegExp('^Negar'))).label;
+    expect(label(), 'Negar');
+    await tester.tap(button);
+    await tester.pump();
+    expect(label(), 'Negar?');
+    handle.dispose();
+  });
 }

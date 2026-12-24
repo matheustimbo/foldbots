@@ -163,9 +163,13 @@ class _BothTexts extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget text(String text, {required bool shown}) => Visibility.maintain(
-      visible: shown,
-      child: Text(text, style: style, textAlign: TextAlign.center),
+    // The one that is not seen has its room, and a screen reader does not hear it.
+    Widget text(String text, {required bool shown}) => ExcludeSemantics(
+      excluding: !shown,
+      child: Visibility.maintain(
+        visible: shown,
+        child: Text(text, style: style, textAlign: TextAlign.center),
+      ),
     );
     return Stack(
       alignment: Alignment.center,

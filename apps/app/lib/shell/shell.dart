@@ -147,7 +147,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                 child: FocusTraversalGroup(
                   child: page == null
                       ? inSettings
-                            ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
+                            ? SideGround(
+                                child: Text(
+                                  t.settings.choose,
+                                  style: TextStyles.emptySide.copyWith(color: context.fold.color.hint),
+                                ),
+                              )
                             : const EmptySide()
                       : _SlidesIn(
                           key: ValueKey(route),
