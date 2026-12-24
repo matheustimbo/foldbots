@@ -133,6 +133,10 @@ pub(crate) fn answer(
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
     );
+    let of_the_update = matches!(
+        command,
+        Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_)
+    );
     let reply = match (before, command) {
         _ if early => rejected(CommandRejection::HelloFirst),
         (Some((digest, ..)), _) if digest != content => rejected(CommandRejection::IdReused),
@@ -145,6 +149,11 @@ pub(crate) fn answer(
             }
         }
         (Some((_, reason, _)), _) => rejected(named(&reason)?),
+        // If the new version goes back, its store goes, and with it everything it took. The client sends it again
+        // once the version stays or the one before runs. What is asked of the update itself has its own answer.
+        (None, _) if !read && !of_the_update && updates::is_changing(tx) => {
+            rejected(CommandRejection::Busy)
+        }
         (None, Command::ReadFolders(read)) if tx.facts.abilities.contains(&Ability::MakeBots) => {
             return later(Answer::WithFolders(read.clone()));
         }

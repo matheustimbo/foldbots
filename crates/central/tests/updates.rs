@@ -568,6 +568,57 @@ async fn an_older_store_that_comes_back_says_what_was_true_then() {
     assert_eq!(web.update().await.phase, UpdatePhase::Fetching);
 }
 
+/// The new version runs before anybody knows that it will stay. When it does not, its store is thrown away, so
+/// it takes nothing that would go with it: the client keeps it, and sends it again.
+#[tokio::test]
+async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let run = starts(&mut web).await;
+    let known = envelope(post("ch_bento", "Antes"));
+    assert_eq!(web.ask_with(&known).await, ACCEPTED);
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    world.stop().await;
+    let old = Copied::of(&world.path());
+    world.start().await;
+
+    let mut web = world.client("web").await;
+    let busy = rejected(CommandRejection::Busy);
+    let said = envelope(post("ch_bento", "Durante"));
+    assert_eq!(web.ask_with(&said).await, busy);
+    let offer = web.update().await.offer.expect("one").offer_id;
+    let mut phone = world.client("phone").await;
+    let notice = phone.update().await.notices[0].notice_id.clone();
+    assert_eq!(phone.ask(dismiss(&notice)).await, busy);
+    // What was taken before is, and what says how the update is goes on being said.
+    assert_eq!(web.ask_with(&known).await, ALREADY);
+    let changing = rejected(CommandRejection::UpdateChanging);
+    assert_eq!(web.ask(leave(&run)).await, changing);
+    let open = rejected(CommandRejection::UpdateOpen);
+    assert_eq!(web.ask(start(&offer)).await, open);
+    assert_eq!(web.ask(Command::LookForUpdate).await, open);
+
+    world.stop().await;
+    old.back(&world.path());
+    desk.goes_back();
+    world.start().await;
+    let mut web = world.client("web").await;
+    assert_eq!(web.ask_with(&said).await, ACCEPTED);
+    // No update is under way while the updater puts things right, and nobody waits for one that is gone.
+    desk.repairs();
+    assert_eq!(web.ask(post("ch_bento", "Depois")).await, ACCEPTED);
+    desk.idles();
+    starts(&mut web).await;
+    desk.goes(UpdatePhase::Changing);
+    phase(&mut web, UpdatePhase::Changing).await;
+    assert_eq!(web.ask(post("ch_bento", "Durante")).await, busy);
+    desk.comes(false);
+    assert_eq!(web.closed().await, going_away());
+    let mut web = world.client("web").await;
+    assert_eq!(web.ask(post("ch_bento", "Sem ninguém")).await, ACCEPTED);
+}
+
 // ---------- to leave ----------
 
 #[tokio::test]

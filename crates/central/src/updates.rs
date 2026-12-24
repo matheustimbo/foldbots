@@ -1083,6 +1083,13 @@ pub(crate) fn due(tx: &Tx<'_>) -> Sql<Option<Order>> {
         .map(|(number, word)| Order { number, word }))
 }
 
+/// Whether an update changes the version now, by an updater that is there to end it.
+pub(crate) fn is_changing(tx: &Tx<'_>) -> bool {
+    let changes = |state: &State| state.run.is_some() && state.phase == UpdatePhase::Changing;
+    tx.watch()
+        .is_some_and(|watch| watch.there && watch.state.as_ref().is_some_and(changes))
+}
+
 /// Whether the updater is to be heard again soon: something is under way, or it could not be read.
 pub(crate) fn is_open(tx: &Tx<'_>) -> Sql<bool> {
     let Some(watch) = tx.watch() else {
