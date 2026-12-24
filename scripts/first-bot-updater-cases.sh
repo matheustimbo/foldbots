@@ -848,6 +848,10 @@ updater_finds_the_version_when_current_is_lost() {
     # It looks at `current` every ten seconds.
     sleep 12
     runs "$one" || die "$how: the updater ended"
+    # This one it answers itself, and says which version runs.
+    asks $((number += 1)) leave "$(newest)"
+    answers "$number" taken
+    must_tell running 1
     # It has no lock while it waits, so it only reads.
     if [ "$how" = gone ]; then [ ! -e "$test/current" ]; else [ ! -s "$test/current" ]; fi || die "$how: the updater wrote \`current\` while it waited"
     looks $((number += 1))
@@ -856,8 +860,8 @@ updater_finds_the_version_when_current_is_lost() {
     [ "$(number)" = 1 ] || die "$how: the version is $(number)"
   done
   : >"$test/current"
-  asks 3 start "$(newest)"
-  answers 3 taken
+  asks 5 start "$(newest)"
+  answers 5 taken
   rests
   must_tell last_result updated
   [ "$(sed -n 's/^before=//p' "$test/v/3/version")" = 1 ] || die "it was made from another version"
@@ -1136,14 +1140,17 @@ updater_changes_the_version_while_somebody_only_looks() {
 
 # `back` to the version from before there were versions, typed while the updater waits.
 updater_waits_while_a_back_to_version_0_is_typed() {
-  local held
+  local held one
   held_at_the_version_from_before
-  updater_runs || die "no updater runs, so this proves nothing"
+  one="$(pid updater)"
+  runs "$one" || die "no updater runs, so this proves nothing"
   asks 1 look
   answers 1 busy
   must_tell phase changing
   must_tell run_at ""
   sleep 12
+  # When that `back` is killed, nobody else puts things right.
+  runs "$one" || die "the updater left in the middle of it"
   [ ! -e "$test/current" ] || die "the updater wrote that version $(number) runs"
   rm "$test/update/held"
   wait "$held" || die "back failed: $(cat "$at/said")"
@@ -1206,6 +1213,21 @@ updater_is_stopped_with_no_whole_version() {
   run start
   is 0
   page_says "{\"version\":\"1\",$all_of_it"
+  # The same, and the look was killed: now it is `stop` that writes the end of it.
+  rm "$at/silent.asked"
+  sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
+  asks 3 look
+  until_true test -e "$at/silent.asked"
+  all_gone
+  must_tell phase looking
+  : >"$test/current"
+  mv "$test/v/1/version" "$at/away"
+  run stop
+  is 0
+  must_tell phase idle
+  must_tell running 1
+  must_tell offer "$(newest)"
+  mv "$at/away" "$test/v/1/version"
   run stop
   is 0
   kill "$silent"
