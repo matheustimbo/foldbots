@@ -5,8 +5,10 @@ import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";
 import "./theme/new-bot.css";
+import "./theme/update.css";
 import "./theme/look.css";
 import "./theme/channel.css";
+import { UpdateRunId } from "@foldbots/client-contract";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { serviceAddress } from "./core/address.ts";
@@ -17,6 +19,7 @@ import { browserKey, keyInBrowser, type BrowserKey } from "./core/key.ts";
 import { webSocketTransport } from "./core/socket.ts";
 import type { Transport } from "./core/transport.ts";
 import { followDevice } from "./theme/theme.ts";
+import { takeArrival } from "./ui/arrival.ts";
 import { App, NoAddress, Starting } from "./ui/App.tsx";
 import { ClientContext } from "./ui/client-context.ts";
 import { deviceName } from "./ui/device.ts";
@@ -86,10 +89,31 @@ const keptAs = (key: string) => ({
 const newBot = keptAs("foldbots.newBot");
 const newChannel = keptAs("foldbots.newChannel");
 
+const UPDATES_SEEN = "foldbots.seenUpdates";
+/** The updates whose end the owner saw, so each is told once. A browser that keeps nothing tells it on each visit. */
+const update = {
+  arrived: takeArrival(),
+  read: (): readonly UpdateRunId[] => {
+    try {
+      const kept: unknown = JSON.parse(localStorage.getItem(UPDATES_SEEN) ?? "[]");
+      return Array.isArray(kept) ? kept.filter((id) => typeof id === "string").map((id) => UpdateRunId(id)) : [];
+    } catch {
+      return [];
+    }
+  },
+  write: (seen: readonly UpdateRunId[]) => {
+    try {
+      localStorage.setItem(UPDATES_SEEN, JSON.stringify(seen));
+    } catch {
+      // Kept for this visit only.
+    }
+  },
+};
+
 /** The link goes to the client alone, which forgets it: a name for it out here would hold it as long as the page. */
 async function newClient(link: Link | null): Promise<FoldClient | null> {
   const service = await pickService(await browserKey(keyInBrowser, () => window.localStorage.getItem("foldbots.key")));
-  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, newChannel, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
+  return service && new FoldClient(service.transport, { origin: service.origin, removed, newBot, newChannel, update, entry: { door: service.door, ...service.own, name: deviceName(navigator), link, inTurn: oneTabAtATime } });
 }
 
 // Before anything else: the code is not to stay in the address, nor in the history.

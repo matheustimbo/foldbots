@@ -1,9 +1,12 @@
 // What wakes a screen, and what does not.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/testing.dart';
 import 'package:test/test.dart';
+
+import 'support/sequences.dart';
 
 const _ada = ChannelId('c-ada');
 const _bia = ChannelId('c-bia');
@@ -132,6 +135,55 @@ void main() {
         'bot',
       ]),
     );
+  });
+
+  test('what is told of an update disturbs nothing', () {
+    final told = [
+      for (final step in stepsOf(sequences()['update_goes_back.json']!))
+        if (step['step'] == 'receive')
+          if (ServiceFrame.fromText(jsonEncode(step['envelope']))
+              case EventEnvelope(event: final UpdateChanged event))
+            event,
+    ];
+    expect(told, isNotEmpty);
+    final client = _twoTalks();
+    final screens = [_screen(client, _ada), _screen(client, _bia)];
+    final slices = client.slices;
+    // Every slice that is of no one thing.
+    final frame = [
+      _wakes(slices.door),
+      _wakes(slices.connection),
+      _wakes(slices.space),
+      _wakes(slices.spaces),
+      _wakes(slices.isSpaceFull),
+      _wakes(slices.isComputerAway),
+      _wakes(slices.abilities),
+      _wakes(slices.home),
+      _wakes(slices.waiting),
+      _wakes(slices.bots),
+      _wakes(slices.channels),
+      _wakes(slices.away),
+      _wakes(slices.notices),
+      _wakes(slices.devices),
+      _wakes(slices.clientId),
+      _wakes(slices.aftermathOfRemoval),
+      _wakes(slices.link),
+      _wakes(slices.draft),
+      _wakes(slices.making),
+      _wakes(slices.edit),
+      _wakes(slices.folders),
+      _wakes(slices.channelDraft),
+    ];
+    final before = client.state;
+    told.forEach(client.event);
+    expect(client.state.position, before.position! + BigInt.from(told.length));
+    expect(
+      {...recorded(client.state), 'position': null},
+      {...recorded(before), 'position': null},
+    );
+    expect(client.state.owed, before.owed);
+    expect(screens.expand(_awake), isEmpty);
+    expect(frame.map((count) => count()), everyElement(0));
   });
 
   test('a piece of an answer wakes its own message and nothing else', () {

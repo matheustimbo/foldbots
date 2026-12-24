@@ -53,6 +53,15 @@
 //!   it: its id, the last name of the folder, how many wait behind it, and in `behind` their folders,
 //!   the oldest first: null until `folderNoticesRead` brings them, and again once the notice or the
 //!   count is another. One that this client left is there only while others wait.
+//! - `update`: what the client holds of an [`Update`], kept while the connection is lost, and null while
+//!   no service said. The `version` that runs, and `newPage`, true when it is not the first one the
+//!   client read, so that its page came with another. The `phase`, and `since` when. The `run` under way:
+//!   its `runId`, `at` when it began, and `by` the device that began it, with whether that is this client's
+//!   `own`, or null for somebody at the computer. How the last `look` ended: `answered` or `failed`. The
+//!   `offer`, by its id, and why it `needsComputer`, or null. The `last` update that was not left: its run,
+//!   and how it `ended`, with its problem after a space. The last one when it was `left`: its run, and `by`
+//!   whom. The `notice` the client shows, the first that it did not leave itself: its id, the `device` that
+//!   began that update, and how many wait behind it.
 //! - `made`: what the answer to `makeBot`, `makeChannel`, or `makeSpace` says was made, by the id
 //!   of the command: the ids, with a space between them.
 //! - `commands`: the outcome of each command by its id: `answered` for a read, `accepted`,
@@ -65,6 +74,8 @@ use crate::fixtures::{list, text};
 use client_contract::*;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+
+mod update;
 
 pub struct Sequence {
     pub name: &'static str,
@@ -86,6 +97,12 @@ pub fn all() -> Vec<Sequence> {
         bot_removed_while_read(),
         notice_seen_late(),
         notices_of_removed_bots(),
+        update::changes_while_away(),
+        update::fails_and_nothing_changed(),
+        update::goes_back(),
+        update::two_devices(),
+        update::offer_gone(),
+        update::at_the_computer(),
     ]
 }
 
@@ -199,6 +216,7 @@ fn state_read_with(s: State, space_full: bool) -> Reply {
         had_bots: None,
         computer: None,
         abilities: None,
+        update: None,
     })
 }
 
@@ -480,6 +498,7 @@ fn reconnect_mid_stream() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -650,6 +669,7 @@ fn approve_with_token() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -758,6 +778,7 @@ fn older_page_after_state() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -881,6 +902,7 @@ fn failed_message() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1043,6 +1065,7 @@ fn request_place() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1172,6 +1195,7 @@ fn ended_older_than_page() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1265,6 +1289,7 @@ fn silent_peer() -> Sequence {
         "links": {},
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -1543,6 +1568,7 @@ fn device_chain() -> Sequence {
         },
         "removedBots": null,
         "notices": {},
+        "update": null,
         "made": {},
         "commands": commands,
     });
@@ -1605,6 +1631,7 @@ fn state_of_bots(position: u64, bots: Vec<Bot>, channels: Vec<Channel>) -> State
         older_removed_bot_notices: Some(false),
         computer: Some(ComputerState::Reachable),
         abilities: Some(list(vec![Ability::MakeBots, Ability::RemoveBots])),
+        update: None,
     }
 }
 
@@ -1689,6 +1716,7 @@ fn bot_made_again() -> Sequence {
         "links": {},
         "removedBots": [],
         "notices": {},
+        "update": null,
         "made": { id("make-1").0: "bot_pipa ch_pipa" },
         "commands": {
             id("hello-1").0: "answered",
@@ -1910,6 +1938,7 @@ fn bot_removed_while_read() -> Sequence {
             },
         ],
         "notices": {},
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -2122,6 +2151,7 @@ fn notice_seen_late() -> Sequence {
             "bot_gota": { "noticeId": "notice_3", "folder": "festa", "waiting": 1, "behind": ["fotos"] },
             "bot_pipa": { "noticeId": "notice_2", "folder": "contas", "waiting": 0, "behind": null },
         },
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -2261,6 +2291,7 @@ fn notices_of_removed_bots() -> Sequence {
             "bot_tita": { "noticeId": "notice_2", "folder": "recibos", "waiting": 0, "behind": null },
             "bot_vela": { "noticeId": "notice_8", "folder": "fotos", "waiting": 0, "behind": null },
         },
+        "update": null,
         "made": {},
         "commands": {
             id("hello-1").0: "answered",
@@ -2550,6 +2581,7 @@ pub fn replay(steps: &[Value]) -> Value {
     let mut notices_before: Option<String> = None;
     let mut notice_pages = BTreeSet::<String>::new();
     let mut all_notices = std::collections::BTreeMap::<String, Vec<FolderNotice>>::new();
+    let mut update = update::Held::default();
     let mut made = Map::new();
     let mut commands = Map::new();
     // The `before` of each page asked, by command id: the newest page replaces what the client
@@ -2664,6 +2696,7 @@ pub fn replay(steps: &[Value]) -> Value {
                             .collect();
                         ended.clear();
                         space_full = s.space_full;
+                        update.told(s.update.map(|update| *update));
                         away = s.away.map_or(
                             Value::Null,
                             |a| json!({ "since": a.since.0, "dismissed": a.dismissed }),
@@ -2801,6 +2834,7 @@ pub fn replay(steps: &[Value]) -> Value {
                 position = Some(seq);
                 match &e.event {
                     Event::SpaceFullChanged(changed) => space_full = Some(changed.full),
+                    Event::UpdateChanged(changed) => update.told(Some((*changed.update).clone())),
                     Event::DevicesChanged(changed) => devices = wire(&changed.devices),
                     Event::DeviceLinkEnded(over) => {
                         if let Some(how) = links.get_mut(&over.link_id.0) {
@@ -2889,6 +2923,7 @@ pub fn replay(steps: &[Value]) -> Value {
         "links": links,
         "removedBots": removed.map(|bots| bots.iter().map(Removed::line).collect::<Vec<_>>()),
         "notices": notices,
+        "update": update.line(&client_id),
         "made": made,
         "commands": commands,
     })
@@ -3075,9 +3110,10 @@ fn apply(
                 away["dismissed"] = json!(true);
             }
         }
-        // The space, the devices, the links, the channels, and the removed bots are applied by the
-        // caller.
+        // The space, the devices, the links, the channels, the removed bots, and the update are applied
+        // by the caller.
         Event::SpaceFullChanged(_)
+        | Event::UpdateChanged(_)
         | Event::DevicesChanged(_)
         | Event::DeviceLinkEnded(_)
         | Event::ChannelChanged(_)

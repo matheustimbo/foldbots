@@ -39,6 +39,9 @@ class Words {
 
   /// A device that came in, until the owner says that they know it.
   NewcomerWords get newcomer => const NewcomerWords();
+
+  /// Updating FoldBots. A date is "23 de dezembro", and a device's name arrives isolated.
+  UpdateWords get update => const UpdateWords();
   CopyWords get copy => const CopyWords();
 
   /// What this device calls itself in the list of devices, at most 40 characters.
@@ -121,6 +124,10 @@ class Words {
     .waitingFull => 'Já há mensagens demais esperando esse bot.',
     .noticesFull => 'Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.',
     .spaceNotEmpty => 'Só depois de remover os bots e os canais.',
+    .offerGone => 'Essa atualização não está mais disponível. Procure de novo.',
+    .updateOpen => 'O FoldBots já está se atualizando.',
+    .updateChanging => 'A troca de versão já começou e não dá mais para cancelar.',
+    .needsComputer => 'Essa atualização só pode ser feita no computador.',
   };
   String get refusalUndecodable => 'O serviço não conseguiu ler o que foi enviado.';
   String get refusalUnknownReply => 'O serviço respondeu algo que esta versão não conhece.';
@@ -522,6 +529,330 @@ class NewcomerWords {
   String get notMine => 'Não fui eu';
 }
 
+class UpdateWords {
+  const UpdateWords();
+  String get title => 'Atualização';
+  String version(String date) => 'Versão de $date';
+
+  /// The row of it in the settings, under its name and at its end.
+  UpdateRowWords get row => const UpdateRowWords();
+  UpdateLookingWords get looking => const UpdateLookingWords();
+  UpdateCurrentWords get current => const UpdateCurrentWords();
+  UpdateNeverLookedWords get neverLooked => const UpdateNeverLookedWords();
+  UpdateNoAnswerWords get noAnswer => const UpdateNoAnswerWords();
+  String get look => 'Procurar';
+  String get lookAgain => 'Procurar de novo';
+  String get tryAgain => 'Tentar de novo';
+  String get tooSoon => 'Procurei há menos de um minuto. Espere um pouco.';
+  UpdateOfferWords get offer => const UpdateOfferWords();
+  UpdateGoingWords get going => const UpdateGoingWords();
+  UpdateStepsWords get steps => const UpdateStepsWords();
+  UpdateLeavingWords get leaving => const UpdateLeavingWords();
+  UpdateLeftWords get left => const UpdateLeftWords();
+
+  /// Who began an update, or left it.
+  UpdateWhomWords get whom => const UpdateWhomWords();
+  String get tooLate => 'Não deu tempo de cancelar. A troca já tinha começado.';
+  String get notLeft => 'Não deu para cancelar. O computador do FoldBots não respondeu.';
+  UpdateLateWords get late => const UpdateLateWords();
+  String get status => 'scripts/first-bot.sh status';
+  String get bring => 'scripts/first-bot.sh update';
+  String get commandCopied => 'Comando copiado';
+  UpdateDoneWords get done => const UpdateDoneWords();
+  String arrived(String date) => 'Pronto. O FoldBots está na versão de $date.';
+  UpdateFailedWords get failed => const UpdateFailedWords();
+  UpdateHistoryWords get history => const UpdateHistoryWords();
+  UpdateThreeTimesWords get threeTimes => const UpdateThreeTimesWords();
+  UpdateWentBackWords get wentBack => const UpdateWentBackWords();
+
+  /// It ended in a way that this app does not know.
+  UpdateEndedWords get ended => const UpdateEndedWords();
+  UpdateComputerWords get computer => const UpdateComputerWords();
+
+  /// Over whatever is open, while the version changes and after.
+  UpdateBandWords get band => const UpdateBandWords();
+  String get cannotSend => 'Ainda não dá para enviar. O texto continua aqui.';
+  String get cannotAnswer => 'Ainda não dá para responder. O FoldBots volta em alguns minutos.';
+
+  /// The strip over the list.
+  UpdateNoticeWords get notice => const UpdateNoticeWords();
+}
+
+class UpdateRowWords {
+  const UpdateRowWords();
+  String get preparing => 'Preparando a versão nova';
+  String get leaving => 'Cancelando';
+  String get changing => 'Trocando de versão';
+  String get underWay => 'Atualizando';
+  String get fresh => 'Nova';
+}
+
+class UpdateLookingWords {
+  const UpdateLookingWords();
+  String get head => 'Procurando';
+  String get says => 'Procurando uma versão nova…';
+}
+
+class UpdateCurrentWords {
+  const UpdateCurrentWords();
+  String get head => 'Em dia';
+  String get says => 'Você já tem a versão mais nova.';
+  String hint(String date) => 'Ela é de $date. O FoldBots só procura outra quando você abre esta página.';
+}
+
+class UpdateNeverLookedWords {
+  const UpdateNeverLookedWords();
+  String get head => 'Versão em uso';
+  String get says => 'Falta procurar uma versão nova.';
+  String get hint => 'O FoldBots procura quando você abre esta página.';
+}
+
+class UpdateNoAnswerWords {
+  const UpdateNoAnswerWords();
+  String get head => 'Sem resposta';
+  String get says => 'Não deu para procurar.';
+  String get hint =>
+      'O computador não conseguiu falar com o lugar de onde vêm as versões. Veja se ele está com internet. Nada mudou.';
+
+  /// It is the owner's computer that did not answer.
+  String get computer => 'O computador do FoldBots não respondeu. Veja se ele está ligado. Nada mudou.';
+}
+
+class UpdateOfferWords {
+  const UpdateOfferWords();
+  String get head => 'Versão nova';
+  String says(String date) => 'Há uma versão nova, de $date.';
+  String get changes => 'O que muda';
+  String more(int n) => 'E mais ${_count(n, 'mudança', 'mudanças')}.';
+  String get internal => 'Só correções internas.';
+
+  /// The last look got no answer, and this is what the one before found.
+  String get old => 'Não deu para procurar outra mais nova agora.';
+  String working(int n) => '$n ${_plural(n, 'bot está', 'bots estão')} trabalhando agora.';
+  String waiting(int n) => '$n ${_plural(n, 'bot espera', 'bots esperam')} sua resposta agora.';
+  String both(int working, int waiting) =>
+      '$working ${_plural(working, 'bot está', 'bots estão')} trabalhando agora, e $waiting ${_plural(waiting, 'espera', 'esperam')} sua resposta.';
+  String get nobody => 'Nenhum bot está trabalhando agora.';
+
+  // The engine may take up a turn that the change cut, by how it is set. It never does an approval that was open, nor a
+  // turn that had not begun. So that a bot goes on is no more than possible.
+  String get stops =>
+      'O bot que estiver trabalhando na hora da troca para no meio. Talvez ele continue quando o FoldBots voltar. Se não continuar, peça de novo.';
+  String get stopsWaiting =>
+      'O bot que estiver trabalhando ou esperando sua resposta na hora da troca para no meio. Talvez ele continue quando o FoldBots voltar. Se não continuar, peça de novo.';
+  String get then =>
+      'Preparar leva alguns minutos, e tudo continua funcionando. No fim, o FoldBots para por mais alguns minutos e volta sozinho. Depois, só dá para voltar à versão de antes pelo computador.';
+  String get start => 'Atualizar';
+  String get confirm => 'Confirmar: atualizar';
+  String get cancel => 'Cancelar';
+  String get silent => 'A atualização não começou. O computador do FoldBots não respondeu.';
+  String get refused => 'A atualização não começou. Tente de novo.';
+  String get newer => 'Chegou uma versão ainda mais nova. Veja o que muda.';
+  String get gone => 'Esta versão não está mais disponível.';
+}
+
+class UpdateGoingWords {
+  const UpdateGoingWords();
+  String get head => 'Atualizando';
+  String step(int n) => 'Passo $n de 3';
+  String get fetching => 'Baixando a versão nova.';
+  String get building => 'Montando a versão nova.';
+  String get stillWorks => 'Tudo continua funcionando, e você pode sair daqui.';
+
+  /// `when`: "às 14:20". `whom`: one of [UpdateWhomWords], or nothing of this device.
+  String began(String when, String whom) => 'Começou $when$whom.';
+  String get leave => 'Cancelar a atualização';
+  String get changing => 'Trocando de versão.';
+  String get comesBack => 'O FoldBots volta sozinho em alguns minutos. Você não precisa fazer nada.';
+
+  /// A part of it that this app does not know.
+  String get other => 'O FoldBots está sendo atualizado.';
+}
+
+class UpdateStepsWords {
+  const UpdateStepsWords();
+  UpdateFetchWords get fetch => const UpdateFetchWords();
+  UpdateBuildWords get build => const UpdateBuildWords();
+  UpdateChangeWords get change => const UpdateChangeWords();
+
+  /// Read aloud after each step.
+  String get done => ', feito';
+  String get now => ', agora';
+  String get later => ', falta';
+}
+
+class UpdateFetchWords {
+  const UpdateFetchWords();
+  String get says => 'Baixar a versão nova';
+  String? get hint => null;
+}
+
+class UpdateBuildWords {
+  const UpdateBuildWords();
+  String get says => 'Montar a versão nova';
+  String get hint => 'É a parte mais demorada.';
+}
+
+class UpdateChangeWords {
+  const UpdateChangeWords();
+  String get says => 'Trocar de versão';
+  String get hint => 'O FoldBots para por alguns minutos e volta sozinho. O bot que estiver trabalhando para no meio.';
+}
+
+class UpdateLeavingWords {
+  const UpdateLeavingWords();
+  String get head => 'Cancelando';
+  String get says => 'Cancelando a atualização…';
+  String get hint => 'Tudo continua funcionando.';
+}
+
+class UpdateLeftWords {
+  const UpdateLeftWords();
+  String get head => 'Cancelada';
+  String get says => 'A atualização foi cancelada.';
+  String hint(String date) => 'Nada mudou. Você continua na versão de $date.';
+  String get see => 'Ver a versão nova';
+  String at(String when, String whom) => 'Cancelada $when$whom.';
+}
+
+class UpdateWhomWords {
+  const UpdateWhomWords();
+  String get computer => ', no computador';
+  String device(String name) => ', por $name';
+}
+
+class UpdateLateWords {
+  const UpdateLateWords();
+  String get says => 'Está demorando mais que o normal.';
+  String get hint => 'No computador, abra a pasta do FoldBots e rode este comando. Ele diz o que está acontecendo.';
+  String get then => 'Se o FoldBots voltar antes, esta página muda sozinha.';
+}
+
+class UpdateDoneWords {
+  const UpdateDoneWords();
+  String get head => 'Atualizado';
+  String says(String date) => 'O FoldBots está na versão de $date.';
+  String get hint =>
+      'As conversas continuam onde estavam. Se um bot parou no meio e não continuar sozinho, peça de novo.';
+}
+
+class UpdateFailedWords {
+  const UpdateFailedWords();
+  String get head => 'Não atualizou';
+  String get says => 'A atualização não deu certo, e nada mudou.';
+  String stays(String date) => 'Você continua na versão de $date.';
+
+  /// Null: [UpdateHistoryWords] or [UpdateComputerWords] says it.
+  ({String says, String then})? why(UpdateProblemKnown of) => switch (of) {
+    .historyChanged || .needsComputer => null,
+    .noRoom => (says: 'Faltou espaço no computador.', then: 'Apague nele o que você não usa mais e tente de novo.'),
+    .networkLost => (says: 'A internet do computador caiu no meio.', then: 'Quando ela voltar, tente de novo.'),
+    .cannotBuild => (
+      says: 'A versão nova não pôde ser montada.',
+      then: 'Tente mais uma vez. Se falhar de novo, espere a próxima versão.',
+    ),
+    .interrupted => (says: 'O computador desligou no meio.', then: 'Agora que ele voltou, tente de novo.'),
+  };
+  UpdateFailedUnknownWords get unknown => const UpdateFailedUnknownWords();
+}
+
+class UpdateFailedUnknownWords {
+  const UpdateFailedUnknownWords();
+  String get says => 'O computador não disse o motivo.';
+  String get then => 'Tente de novo.';
+}
+
+class UpdateHistoryWords {
+  const UpdateHistoryWords();
+  String get says => 'O histórico das versões mudou.';
+  String get hint =>
+      'A versão nova não é continuação da que você usa, então nada foi instalado. Se não foi você que mudou, pode ter sido outra pessoa.';
+  String get first => 'Veja no computador antes de continuar.';
+  String get run => 'Na pasta do FoldBots, rode:';
+}
+
+class UpdateThreeTimesWords {
+  const UpdateThreeTimesWords();
+  String get says => 'Esta versão já falhou 3 vezes.';
+  String hint(String date) =>
+      'Nada mudou, e você continua na versão de $date. Para tentar outra vez, abra a pasta do FoldBots no computador e rode este comando.';
+  String get then => 'Quando sair outra versão, o botão volta a aparecer aqui.';
+}
+
+class UpdateWentBackWords {
+  const UpdateWentBackWords();
+  String says(String date) => 'A versão nova não ligou, e o FoldBots voltou para a de $date.';
+  String get hint => 'Nenhuma conversa se perdeu. Se um bot parou no meio e não continuar sozinho, peça de novo.';
+}
+
+class UpdateEndedWords {
+  const UpdateEndedWords();
+  String get head => 'Terminou';
+  String get says => 'A última atualização terminou.';
+  String hint(String date) => 'O FoldBots está na versão de $date.';
+}
+
+class UpdateComputerWords {
+  const UpdateComputerWords();
+  String get head => 'No computador';
+  String get says => 'Esta atualização precisa ser feita no computador.';
+  String hint(String? date) =>
+      '${date == null ? '' : 'É a versão de $date. '}No computador, abra a pasta do FoldBots e rode este comando.';
+}
+
+class UpdateBandWords {
+  const UpdateBandWords();
+  String get label => 'Situação do FoldBots';
+  UpdateBandChangingWords get changing => const UpdateBandChangingWords();
+  UpdateBandLateWords get late => const UpdateBandLateWords();
+  UpdateBandBackWords get back => const UpdateBandBackWords();
+  String get copy => 'Copiar o texto';
+  String get copied => 'Texto copiado.';
+  String get reload => 'Recarregar';
+  String get confirm => 'Confirmar: recarregar';
+}
+
+class UpdateBandChangingWords {
+  const UpdateBandChangingWords();
+  String get says => 'Trocando de versão';
+  String get hint => 'O FoldBots volta sozinho em alguns minutos.';
+}
+
+class UpdateBandLateWords {
+  const UpdateBandLateWords();
+  String get says => 'Está demorando mais que o normal';
+  String get hint => 'No computador, abra a pasta do FoldBots e rode:';
+}
+
+class UpdateBandBackWords {
+  const UpdateBandBackWords();
+  String get says => 'O FoldBots foi atualizado';
+  String get hint => 'Envie ou copie o que você escreveu, e recarregue a página.';
+  String get loses => 'O texto que você escreveu vai se perder.';
+}
+
+class UpdateNoticeWords {
+  const UpdateNoticeWords();
+  String get label => 'Atualização';
+  String began(String device) => '$device começou uma atualização';
+  String get mine => 'Entendi';
+  UpdateNoticeFailedWords get failed => const UpdateNoticeFailedWords();
+  UpdateNoticeWentBackWords get wentBack => const UpdateNoticeWentBackWords();
+  String get why => 'Ver o motivo';
+}
+
+class UpdateNoticeFailedWords {
+  const UpdateNoticeFailedWords();
+  String get says => 'A atualização não deu certo';
+  String get hint => 'Nada mudou.';
+}
+
+class UpdateNoticeWentBackWords {
+  const UpdateNoticeWentBackWords();
+  String get says => 'A versão nova não ligou';
+  String hint(String date) => 'O FoldBots voltou para a de $date.';
+}
+
 class CopyWords {
   const CopyWords();
   String get copy => 'Copiar';
@@ -551,6 +882,8 @@ class TimeWords {
   String atClock(String time) => 'Às $time';
   String dayAt(String day, String time) => '$day às $time';
   String hour(String hour) => '${int.parse(hour)}h';
+  String byClock(String time) => 'às $time';
+  String dayOfMonth(int day, String month, int? year) => '$day de $month${year == null ? '' : ' de $year'}';
 }
 
 class NamesWords {

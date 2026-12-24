@@ -110,6 +110,9 @@ void main() {
         '$name: the client sends each command of it, and ends in its '
         'recorded state',
         () => _replays(name, sequence),
+        skip: ofUpdates.contains(name)
+            ? 'waits for the next piece of work: the client sends no command of an update yet'
+            : null,
       );
     }
   });

@@ -339,6 +339,7 @@ fn leave(tx: &mut Tx<'_>, devices: &[ClientId], why: Left, limits: &Limits) -> S
              WHERE client_id = ?1 AND gone IS NULL",
             params![client, why.as_str(), tx.age],
         )?;
+        crate::updates::forget_starts(tx, client)?;
     }
     making::end_those_of_the_gone(tx)?;
     forget(tx, limits)?;

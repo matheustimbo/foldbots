@@ -23,11 +23,13 @@ use crate::roll::{Authorised, Roll};
 use crate::server::Seat;
 use crate::space::{Done, Facts, Tx, fits, is_full, parse};
 use crate::store::{Store, StoreError};
+use crate::updater::Updater;
+use crate::updates::{self, Watch};
 use client_contract::{
-    Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, CommandEnvelope, CommandId,
-    CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId, EntryRefusal, Event,
-    FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope, ServiceFrame, Text,
-    bounds::DEVICES_MAX,
+    Ability, BotActivity, BotId, ChannelId, ClientId, CloseReason, Command, CommandEnvelope,
+    CommandId, CommandRejection, ComputerChanged, ComputerState, Device, DeviceLinkId,
+    EntryRefusal, Event, FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope,
+    ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
 };
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -86,9 +88,16 @@ pub(crate) enum Control {
     DropLink(DeviceLinkId),
     Devices(oneshot::Sender<Devices>),
     /// With the devices that left.
-    Remove(ClientId, oneshot::Sender<(Removal, Devices)>),
-    RemoveAll(oneshot::Sender<Devices>),
+    Remove(
+        ClientId,
+        oneshot::Sender<Result<(Removal, Devices), Updating>>,
+    ),
+    RemoveAll(oneshot::Sender<Result<Devices, Updating>>),
 }
+
+/// An update changes the version. If the new one goes back its store goes, and a device that was taken out of
+/// it is in again. A `back` typed on the computer is no update: it takes the devices out in that time.
+pub(crate) struct Updating;
 
 pub(crate) enum Job {
     Command(Arc<Conn>, Box<CommandEnvelope>),
@@ -112,6 +121,8 @@ pub(crate) enum Job {
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
     Tick,
+    /// It is time to hear the updater. Whoever waits for that is told.
+    Updater(Option<oneshot::Sender<()>>),
     /// The computer came within reach, or went out of it.
     Near(bool),
     /// The two met again, and the computer said what it has. With the bots there were when it was asked.
@@ -146,6 +157,8 @@ pub(crate) struct Shared {
     /// The bots the engine hears of. One the owner makes joins them. None leaves, and the channels of each
     /// stay the same, while the store is open.
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
+    /// Something is under way at the updater, which is to be heard again soon.
+    pub updating: AtomicBool,
 }
 
 impl Shared {
@@ -204,6 +217,15 @@ enum On {
     Folders(u64),
 }
 
+/// A command to leave an update, answered once the updater said whether it still can be.
+struct Leaves {
+    conn: Arc<Conn>,
+    envelope: CommandEnvelope,
+    run: UpdateRunId,
+    /// By the steady clock. After it the updater counts as one that does not answer.
+    until: i64,
+}
+
 pub(crate) struct Core {
     pub store: Store,
     pub facts: Facts,
@@ -212,6 +234,13 @@ pub(crate) struct Core {
     conns: HashMap<u64, Arc<Conn>>,
     around: Around,
     waits: Vec<Waits>,
+    /// What brings a newer version, when the service has one to ask.
+    updater: Option<Box<dyn Updater>>,
+    leaves: Vec<Leaves>,
+    /// The number of the last order the updater was given in this run of the service.
+    given: Option<u64>,
+    /// The one that could not be given, which was said on the standard error.
+    not_given: Option<u64>,
     /// The number of the last read of folders.
     last_read: u64,
     /// The reads the computer did not answer yet, each with whose it is. Its connection may have ended.
@@ -236,13 +265,14 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
-        abilities: Vec<Ability>,
+        (abilities, updater): (Vec<Ability>, Option<Box<dyn Updater>>),
         address: Option<Address>,
         (limits, timing): (Limits, Timing),
         around: Around,
         on_step: Option<OnStep>,
     ) -> Result<Self, StoreError> {
         let mut facts = store.facts()?;
+        facts.updater = updater.is_some().then(Watch::default);
         facts.address.clone_from(&address);
         facts.abilities = abilities;
         let mut full = false;
@@ -305,21 +335,29 @@ impl Core {
             address,
             roll: facts.roll.clone(),
             served: RwLock::new(served),
+            updating: AtomicBool::new(false),
         });
-        Ok(Self {
+        let mut core = Self {
             store,
             facts,
             shared,
             conns: HashMap::new(),
             around,
             waits: vec![],
+            updater,
+            leaves: vec![],
+            given: None,
+            not_given: None,
             last_read: 0,
             reads: BTreeMap::new(),
             on_step,
             last_here: i64::MIN,
             full,
             said_full: false,
-        })
+        };
+        // How an update ended that stopped the service before is known before any client asks.
+        core.hear_updater();
+        Ok(core)
     }
 
     /// Serves jobs until the queue closes.
@@ -356,6 +394,7 @@ impl Core {
                 conn.out.end(why);
                 // It would hear no answer, and its seat is another's now.
                 self.waits.retain(|waits| waits.conn.id != conn.id);
+                self.leaves.retain(|leaves| leaves.conn.id != conn.id);
                 if self.conns.remove(&conn.id).is_some() && self.conns.is_empty() {
                     self.note_here();
                 }
@@ -407,7 +446,17 @@ impl Core {
                 self.step(Step::Told);
                 answer.send(forgotten.is_ok()).ok();
             }
-            Job::Tick => self.tick(),
+            Job::Tick => {
+                self.tick();
+                self.look_at_updater();
+            }
+            Job::Updater(heard) => {
+                self.hear_updater();
+                self.answer_leaves();
+                if let Some(heard) = heard {
+                    heard.send(()).ok();
+                }
+            }
             Job::Near(near) => self.near(near),
             Job::Met(standing, known) => {
                 // A failure is logged. The next meeting compares again.
@@ -473,6 +522,9 @@ impl Core {
             }
             Control::Remove(client, answer) => {
                 let removed = self.run_tx(|tx, limits| {
+                    if updates::is_changing(tx) {
+                        return Ok((Err(Updating), false));
+                    }
                     let named = |d: &Device| d.client_id == client;
                     let leaves = devices::list(tx)?
                         .iter()
@@ -481,7 +533,7 @@ impl Core {
                         .collect();
                     let removal = devices::remove(tx, &client, limits)?;
                     Ok((
-                        (removal, fits(List::new(leaves))?),
+                        Ok((removal, fits(List::new(leaves))?)),
                         removal == Removal::Done,
                     ))
                 });
@@ -489,7 +541,11 @@ impl Core {
             }
             Control::RemoveAll(answer) => {
                 let removed = self.run_tx(|tx, limits| {
-                    Ok((fits(List::new(devices::remove_all(tx, limits)?))?, true))
+                    if updates::is_changing(tx) {
+                        return Ok((Err(Updating), false));
+                    }
+                    let left = devices::remove_all(tx, limits)?;
+                    Ok((Ok(fits(List::new(left))?), true))
                 });
                 self.answer(removed, answer);
             }
@@ -542,12 +598,26 @@ impl Core {
 
     /// Whether the client has its answer. Otherwise it waits for the computer's.
     fn command(&mut self, conn: &Arc<Conn>, envelope: &CommandEnvelope) -> bool {
-        let busy = Answered {
-            reply: Answer::Now(Box::new(busy())),
+        let not_now = Answered {
+            reply: Answer::Now(Box::new(not_now(&envelope.command))),
             welcomed: false,
         };
-        let answered = if conn.out.waiting() > self.shared.limits.busy_past_bytes {
-            busy
+        // The answer to a leave is short, and it is worth more than what waits before it.
+        let is_leave = matches!(envelope.command, Command::LeaveUpdate(_));
+        let is_behind = conn.out.waiting() > self.shared.limits.busy_past_bytes;
+        // Whoever reads the state or asks for something gets it by what the updater says now.
+        let asks = matches!(
+            envelope.command,
+            Command::ReadState
+                | Command::LookForUpdate
+                | Command::StartUpdate(_)
+                | Command::LeaveUpdate(_)
+        );
+        if asks && self.conns.contains_key(&conn.id) {
+            self.hear_updater();
+        }
+        let answered = if is_behind && !is_leave {
+            not_now
         } else {
             let sender = Sender {
                 device: conn.seat.device.clone(),
@@ -555,18 +625,19 @@ impl Core {
             };
             let first = self.conns.is_empty();
             let away = millis(self.shared.timing.away);
+            let shared = self.shared.clone();
             self.run_tx(|tx, limits| {
-                let answered = commands::answer(tx, &sender, limits, envelope)?;
+                let answered = commands::answer(tx, &sender, (limits, &shared.timing), envelope)?;
                 if answered.welcomed {
                     if first {
                         tx.came_back(away)?;
                     }
                     tx.here()?;
                 }
-                let keep = answered.reply != Answer::Now(Box::new(self::busy()));
+                let keep = answered.reply != Answer::Now(Box::new(busy()));
                 Ok((answered, keep))
             })
-            .unwrap_or(busy)
+            .unwrap_or(not_now)
         };
         if answered.welcomed {
             self.conns.insert(conn.id, conn.clone());
@@ -586,7 +657,18 @@ impl Core {
                         .send(vec![Errand::Folders(self.last_read, read)]);
                     return self.wait(conn, envelope, On::Folders(self.last_read));
                 }
-                self::busy()
+                busy()
+            }
+            Answer::WithRun(run) => {
+                let wait = millis(self.shared.timing.updater_answers);
+                self.leaves.push(Leaves {
+                    conn: conn.clone(),
+                    envelope: envelope.clone(),
+                    run,
+                    until: self.store.clock.steady().saturating_add(wait),
+                });
+                self.step(Step::Told);
+                return false;
             }
         };
         let refused = reply == rejected(CommandRejection::UnsupportedVersion);
@@ -638,10 +720,16 @@ impl Core {
             .links()
             .is_due(self.store.clock.moment(), limits);
         let device = devices::is_due(&self.store.sql, age, limits);
+        // Without an updater nobody hears of the updates, and what is kept of them stays as it is.
+        let notice = match self.updater {
+            Some(_) => updates::is_due(&self.store.sql, age, limits),
+            None => Ok(false),
+        };
         // Nothing to do costs no write.
         if !here
             && !link
             && matches!(device, Ok(false))
+            && matches!(notice, Ok(false))
             && matches!(due, Ok(false))
             && matches!(full, Ok(full) if full == self.full)
         {
@@ -653,6 +741,9 @@ impl Core {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
             devices::tick(tx, &connected, limits)?;
+            if tx.facts.updater.is_some() {
+                updates::tick(tx, limits)?;
+            }
             tx.tell_full(limits.stored_bytes)?;
             if here {
                 tx.here()?;
@@ -667,6 +758,125 @@ impl Core {
     fn note_here(&mut self) {
         // A failure is logged. The next connection then counts from a little earlier.
         self.run_tx(|tx, _| Ok((tx.here()?, true))).ok();
+    }
+
+    /// Hears the updater when there is something new, or when it came or went. While nothing is under way
+    /// this is all that is asked of it, and it reads nothing.
+    fn look_at_updater(&mut self) {
+        let Some((updater, watch)) = self.updater.as_ref().zip(self.facts.updater.as_ref()) else {
+            return;
+        };
+        let mark = updater.mark();
+        if mark.is_some() != watch.here || mark != watch.mark {
+            self.hear_updater();
+        }
+    }
+
+    /// Hears what the updater says, brings the space to it, and tells every client.
+    fn hear_updater(&mut self) {
+        let Some((updater, watch)) = self.updater.as_ref().zip(self.facts.updater.as_ref()) else {
+            return;
+        };
+        // In this order a state written between the two is new the next time too.
+        let mark = updater.mark();
+        let (heard, asked) = (updater.hear(), updater.asked());
+        let there = watch.there;
+        if watch.is_news(&heard, asked) {
+            let shared = self.shared.clone();
+            let mut heard = Some((heard, mark));
+            loop {
+                let more = self.run_tx(|tx, _| {
+                    let (now, age, given) = (updates::now(tx), tx.age, updates::given(tx)?);
+                    if let Some((watch, (heard, mark))) = tx.watch_mut().zip(heard.take()) {
+                        let known = (&now, age, given);
+                        watch.hear((heard, asked), mark, known, &shared.timing);
+                    }
+                    Ok((updates::settle(tx, &shared.timing)?, true))
+                });
+                self.answer_leaves();
+                self.step(Step::Told);
+                // A failure is logged, and the updater is heard again soon.
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        } else if self.not_given.is_some() {
+            self.order_updater();
+        }
+        let is_there = |facts: &Facts| facts.updater.as_ref().is_some_and(|w| w.there);
+        if there != is_there(&self.facts) {
+            // No event changes the abilities. A client that connects again reads them anew.
+            for conn in self.conns.values() {
+                conn.out.end(Ending::Closed(CloseReason::GoingAway));
+            }
+        }
+    }
+
+    /// Gives the updater the order it has not answered, unless this run of the service gave it already. The
+    /// wish is on the disk, so a stop at any moment leaves it to be given again, under the same number.
+    fn order_updater(&mut self) {
+        let Some(updater) = &self.updater else {
+            return;
+        };
+        let found = Tx::begin(&mut self.store, &self.facts, self.full)
+            .and_then(|tx| Ok((updates::due(&tx)?, updates::is_open(&tx)?)));
+        let (order, is_open) = match found {
+            Ok(found) => found,
+            Err(e) => return log(&e),
+        };
+        self.shared.updating.store(is_open, Ordering::Relaxed);
+        let Some(order) = order.filter(|order| self.given != Some(order.number)) else {
+            return;
+        };
+        match updater.order(&order) {
+            Ok(()) => (self.given, self.not_given) = (Some(order.number), None),
+            Err(e) if self.not_given != Some(order.number) => {
+                self.not_given = Some(order.number);
+                eprintln!(
+                    "foldbots-central: the updater could not be given an order, and is asked again: {:?}",
+                    e.kind()
+                );
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Answers those that asked to leave an update and whose answer is known, or whose time is over. The order
+    /// stands after that time too, so the same command sent again hears what came of it: only an answer of the
+    /// updater is remembered.
+    fn answer_leaves(&mut self) {
+        let now = self.store.clock.steady();
+        let mut first = true;
+        for leaves in std::mem::take(&mut self.leaves) {
+            let client = leaves.conn.seat.device.client.clone();
+            let is_over = now >= leaves.until;
+            let unreachable = || rejected(CommandRejection::ComputerUnreachable);
+            let reply = self.run_tx(|tx, limits| {
+                let known = match updates::left(tx, &leaves.run)? {
+                    Some(reply) if reply == commands::accepted(false) && !first => {
+                        Some(commands::accepted(true))
+                    }
+                    known => known,
+                };
+                if let Some(reply) = &known {
+                    commands::keep(tx, &client, limits, &leaves.envelope, reply)?;
+                }
+                let keep = known.is_some();
+                Ok((known.or_else(|| is_over.then(unreachable)), keep))
+            });
+            // Never `busy`, on which a client asks again by itself, maybe after the change.
+            let Some(reply) = reply.unwrap_or_else(|_| Some(unreachable())) else {
+                self.leaves.push(leaves);
+                continue;
+            };
+            first = false;
+            let id = &leaves.envelope.command_id;
+            leaves
+                .conn
+                .out
+                .push(reply_frame(&self.store.clock, id, reply));
+            leaves.conn.in_flight.fetch_sub(1, Ordering::Relaxed);
+        }
     }
 
     /// Runs one unit of work, and tells every client what it did.
@@ -694,6 +904,11 @@ impl Core {
                     conn.out.cut(Ending::Closed(why));
                 }
             }
+        }
+        // What the updater is asked for goes out before anybody hears of it.
+        if let Some(watch) = done.watch.take() {
+            self.facts.updater = Some(watch);
+            self.order_updater();
         }
         self.tell(done);
         Ok(out)
@@ -844,6 +1059,15 @@ fn is_readable(read: &FoldersRead) -> bool {
 
 pub(crate) fn busy() -> Reply {
     rejected(CommandRejection::Busy)
+}
+
+/// What a client hears when the service cannot take its command now, and nothing of it was done. After `busy`
+/// a client sends the same again by itself, and a leave that comes back so can find that the change began.
+pub(crate) fn not_now(command: &Command) -> Reply {
+    match command {
+        Command::LeaveUpdate(_) => rejected(CommandRejection::ComputerUnreachable),
+        _ => busy(),
+    }
 }
 
 pub(crate) fn reply_frame(clock: &crate::Clock, id: &CommandId, reply: Reply) -> Utf8Bytes {

@@ -138,6 +138,11 @@ ClientState sent(
     case EndDeviceLink(:final linkId):
       return withCancel(next, linkId, const Sending());
     case Hello() ||
+        // Those of an update: this client makes none yet.
+        CommandLookForUpdate() ||
+        StartUpdate() ||
+        LeaveUpdate() ||
+        DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
         ReadEndedRequests() ||
@@ -410,7 +415,12 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       return isMakingLink(state, commandId)
           ? next.copyWith(link: (LinkFailed(reason),))
           : next;
-    case CommandPing() ||
+    // Those of an update: this client makes none yet.
+    case CommandLookForUpdate() ||
+        StartUpdate() ||
+        LeaveUpdate() ||
+        DismissUpdateNotice() ||
+        CommandPing() ||
         CommandReadState() ||
         MarkRead() ||
         DismissAway() ||
@@ -597,6 +607,11 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
             )
           : next;
     case Hello() ||
+        // Those of an update: this client makes none yet.
+        CommandLookForUpdate() ||
+        StartUpdate() ||
+        LeaveUpdate() ||
+        DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
         MarkRead() ||
@@ -1548,6 +1563,9 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         computerAway: isAway,
         waitingFull: isAway ? null : const {},
       );
+    // This client shows nothing of an update yet, and it changes nothing else.
+    case UpdateChanged():
+      return state;
     // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
     // not know.
     case MessageAdded() ||

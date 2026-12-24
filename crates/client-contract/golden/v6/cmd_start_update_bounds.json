@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_start_update_bounds-0f3a9c2e7b5d",
+  "command": {
+    "type": "startUpdate",
+    "offerId": "offer_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

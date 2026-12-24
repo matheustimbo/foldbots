@@ -6,23 +6,26 @@ import { subscribeTheme, themeChoice } from "../theme/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 
 /** What a row opens. */
-type Setting = "devices" | "look";
+type Setting = "devices" | "update" | "look";
 
 export interface SettingsProps {
   /** How many devices may open the app. Null: the service does not say. */
   devices: number | null;
   /** The plus button, when it is at the top. */
   plus: ReactNode;
+  /** What the row of updates says under its name, and whether a newer version is known. Null: the service does not update from here. */
+  update: { readonly says: string; readonly fresh: boolean } | null;
   /** What is open beside the list. */
   open: Setting | null;
   /** What the owner comes back from. */
   back: Setting | null;
   onDevices: () => void;
+  onUpdate: () => void;
   onLook: () => void;
   notice: ReactNode;
 }
 
-export function Settings({ devices, plus, open, back, onDevices, onLook, notice }: SettingsProps) {
+export function Settings({ devices, update, plus, open, back, onDevices, onUpdate, onLook, notice }: SettingsProps) {
   const row = useRef<HTMLButtonElement>(null);
   const theme = useSyncExternalStore(subscribeTheme, themeChoice);
   const [arrivedBack] = useState(back);
@@ -46,6 +49,13 @@ export function Settings({ devices, plus, open, back, onDevices, onLook, notice 
               </button>
             </li>
           )}
+          {update !== null && (
+            <li>
+              <button type="button" ref={arrivedBack === "update" ? row : undefined} className="row setting" data-bot="channel" aria-current={open === "update" ? "true" : undefined} onClick={onUpdate}>
+                <Inside icon="update" name={t.update.title} says={update.says} aside={update.fresh && t.update.row.fresh} />
+              </button>
+            </li>
+          )}
           <li>
             <button type="button" ref={arrivedBack === "look" ? row : undefined} className="row setting" data-bot="channel" aria-current={open === "look" ? "true" : undefined} onClick={onLook}>
               <Inside icon="theme" name={t.settings.look} says={theme === "device" ? t.theme.asDevice : t.theme[theme]} />
@@ -57,7 +67,7 @@ export function Settings({ devices, plus, open, back, onDevices, onLook, notice 
   );
 }
 
-const Inside = ({ icon, name, says }: { icon: IconName; name: string; says: string }) => (
+const Inside = ({ icon, name, says, aside }: { icon: IconName; name: string; says: string; aside?: ReactNode }) => (
   <>
     <span className="row-face">
       <Plate icon={icon} />
@@ -66,6 +76,7 @@ const Inside = ({ icon, name, says }: { icon: IconName; name: string; says: stri
       <span className="fb-text-strong wraps">{name}</span>
       <span className="row-hint fb-text-hint wraps">{says}</span>
     </span>
+    {aside !== undefined && aside !== false && <span className="setting-aside fb-text-hint-strong">{aside}</span>}
     <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow" />
   </>
 );

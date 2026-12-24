@@ -232,6 +232,21 @@ FoldBots has no picture of its own yet, so the iPhone makes the icon from the pa
 5. Take the phone out, with the command in the table below. Its page says at once **Este aparelho foi removido** ("This device was
    removed"). Then let it in again, by step 9.
 
+## The update button
+
+FoldBots can bring a newer version of itself when you press a button in the app, if an updater runs on this computer.
+Tell it where the updater's folder is, by a line in `~/.foldbots/central.json`, right below the `{`:
+
+```json
+  "update": { "folder": "/home/ana/foldbots-test/update" },
+```
+
+Start FoldBots again. That folder is the only thing you can set: where a version comes from is the updater's own
+business, and no device can change it. Without the line there is no button, and nothing else is different.
+
+- **Any device that is in can start an update.** Every other device then sees which one did, until someone dismisses it.
+- While the updater is not running, nobody can start one from the app. The rest works as always.
+
 ## Afterwards
 
 | You want to | Do this |
