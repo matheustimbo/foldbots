@@ -12,6 +12,7 @@ import '../../words/words.dart';
 import '../table.dart';
 import 'door.dart';
 import 'no_contact.dart';
+import 'with_link_native.dart' if (dart.library.js_interop) 'with_link_web.dart';
 
 /// What the app says instead of the space, while it has none: `EntryPage.tsx`, and `Screen` and `Splash` of `App.tsx`.
 class EntryScreen extends StatefulWidget {
@@ -63,14 +64,16 @@ class _EntryScreenState extends State<EntryScreen> {
         EntryNaming(:final name) => DoorPage(child: namingLetter(name: name, entering: false)),
         EntryPairing(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
         EntryAlreadyIn() => DoorPage(child: alreadyInLetter()),
-        EntryBarred() => DoorPage(child: refusedLetter(entry)),
+        EntryBarred() => DoorPage(child: withLink(context, refusedLetter(entry), barred: entry)),
         EntryPaired() || null when status == ConnectionStatus.outdated => SplashText(
           t.app.outdated,
           reload: ThisDevice.of(context).reload,
         ),
         EntryPaired() || null when closedText(closed) != null => SplashText(closedText(closed)!),
         EntryPaired(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
-        null when status == ConnectionStatus.offline => const DoorPage(child: NoContact()),
+        null when status == ConnectionStatus.offline || isWritingLink(context) => DoorPage(
+          child: withLink(context, const NoContact()),
+        ),
         null => SplashText(t.app.connecting),
       };
     },
