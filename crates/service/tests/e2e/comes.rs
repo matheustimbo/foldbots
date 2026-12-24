@@ -9,6 +9,7 @@ use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use broker::Provision;
+use node_protocol::Choice;
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use service::Node;
@@ -25,7 +26,7 @@ use crate::world::{
 };
 
 /// `serve-app CONFIG ENGINE`: the node, which takes one step a line from its standard input, as
-/// `STEP BOT FOLDER`, and says each answer on its standard error.
+/// `STEP BOT FOLDER`, the folder from the home on, and says each answer on its standard error.
 pub fn serve(args: &[String]) {
     let engine = RemoteEngine {
         addr: args[1].parse().expect("the lab engine's address"),
@@ -49,7 +50,9 @@ async fn step<E: broker::Engine + Provision>(node: &mut Node<E>, line: &str) -> 
             let ask = Make {
                 bot: bot.into(),
                 generation: 1,
-                folder: words[2].into(),
+                folder: Choice::Use {
+                    path: words[2].into(),
+                },
                 publishes: Publishes::AsksToSend,
             };
             node.make(ask).await.map(|_| ())
@@ -65,18 +68,24 @@ async fn step<E: broker::Engine + Provision>(node: &mut Node<E>, line: &str) -> 
 /// A folder removed at the end. The app's home stands beside the lab's root, whose path would leave
 /// no room for a socket's, in a folder closed to others, as the node wants it. That folder is in the
 /// suite's temporary one, which `scripts/node.sh` clears when a test does not get to its end.
-struct Home(PathBuf);
+pub struct Home(PathBuf);
 
 impl Home {
-    fn new() -> Home {
+    pub fn new() -> Home {
         let home = Home(std::env::temp_dir().join(format!("fb{}", std::process::id())));
         private(&home.0);
         private(&home.path());
+        private(&home.owner());
         home
     }
 
-    fn path(&self) -> PathBuf {
+    pub fn path(&self) -> PathBuf {
         self.0.join("app")
+    }
+
+    /// The owner's home, where the bots' folders are.
+    pub fn owner(&self) -> PathBuf {
+        self.0.join("owner")
     }
 }
 
@@ -103,13 +112,12 @@ fn ask(world: &mut World, line: &str) -> String {
     answer.unwrap()
 }
 
-/// The third bot: its own project and what stands for its provider. Its places are the node's.
-fn third(home: &Path, orders: PathBuf) -> Bot {
+/// The third bot: its own project, `folder` of the owner's home, and what stands for its provider. Its
+/// places are the node's.
+pub fn third(home: &Home, folder: &str, orders: PathBuf) -> Bot {
     let mut lab = ProbeLab::new();
-    std::fs::write(lab.project.join("README.md"), "tan's project\n").unwrap();
-    git(&lab.project, &lab.home, &["init", "-q", "-b", "main"]);
-    git(&lab.project, &lab.home, &["add", "-A"]);
-    git(&lab.project, &lab.home, &["commit", "-q", "-m", "initial"]);
+    lab.project = home.owner().join(folder);
+    let home = home.path();
     let own = home.join("bots/tan/g1");
     lab.state = own.join("state");
     lab.exit = own.join("exit");
@@ -123,15 +131,22 @@ fn third(home: &Path, orders: PathBuf) -> Bot {
     }
 }
 
-fn take_bots(world: &World, home: &Path, orders: &Path, tan: &Bot) {
+/// `folder` as a repository of the owner's with what is in it.
+pub fn commit_all(folder: &Path, home: &Path) {
+    git(folder, home, &["init", "-q", "-b", "main"]);
+    git(folder, home, &["add", "-A"]);
+    git(folder, home, &["commit", "-q", "-m", "initial"]);
+}
+
+pub fn take_bots(world: &World, home: &Home, orders: &Path) {
     let path = world.config_path();
     let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     config["app"] = json!({
-        "home": home,
+        "home": home.path(),
         "models": {"strongest": "lab-model", "fastest": "lab-model"},
         "bot": {"provider": "claude-code", "launch": {
             "inside": INSIDE,
-            "home": tan.lab.home,
+            "home": home.owner(),
             "read_only": [this_exe(), orders],
             "provider": orders.join("provider"),
             "label": format!("{}app", crate::world::lab_prefix()),
@@ -153,8 +168,11 @@ pub fn a_third_bot_comes_and_goes() {
     let home = kept.path();
     let orders = world.root.join("orders-app");
     private(&orders);
-    let mut tan = third(&home, orders.clone());
-    take_bots(&world, &home, &orders, &tan);
+    let mut tan = third(&kept, "Projetos/tan", orders.clone());
+    std::fs::create_dir_all(&tan.lab.project).unwrap();
+    std::fs::write(tan.lab.project.join("README.md"), "tan's project\n").unwrap();
+    commit_all(&tan.lab.project, &tan.lab.home);
+    take_bots(&world, &kept, &orders);
     world.start_taking_bots();
 
     let mut children = decoys(&world);
@@ -166,10 +184,10 @@ pub fn a_third_bot_comes_and_goes() {
             .collect()
     };
     let before = counts(&world);
-    let make = format!("make tan {}", tan.lab.project.display());
+    let make = "make tan Projetos/tan";
     let record = home.join("node/bots/tan.json");
     for round in 1..=2 {
-        assert_eq!(ask(&mut world, &make), "done");
+        assert_eq!(ask(&mut world, make), "done");
         assert_eq!(ask(&mut world, "keep tan"), "done");
         tan.program = registered(&world.engine, "tan").expect("its program");
         let mut decoy = running(&tan);

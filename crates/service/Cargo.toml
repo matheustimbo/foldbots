@@ -21,8 +21,13 @@ launch = { path = "../launch" }
 claude-login = { path = "../claude-login" }
 # The exit.
 node = { path = "../node" }
+# What is asked of the node about the bots from the app, and the socket it comes by.
+node-protocol = { path = "../node-protocol" }
+private-socket = { path = "../private-socket" }
 # The jail's own rules for a provider's environment and a path's spelling, reused at load.
 jail = { path = "../jail" }
+# A new folder's name without accents.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # File owners and modes, the descriptor limit.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 # The configuration file.
@@ -50,4 +55,4 @@ http = "1.6.0"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
-tokio = { version = "1.54.2", features = ["net", "io-util"] }
+tokio = { version = "1.54.2", features = ["net", "io-util", "test-util"] }

@@ -197,6 +197,22 @@ pub fn credential(config: &Config) -> Result<Option<Credential>, String> {
         .map_err(|e| format!("the credential: {e}"))
 }
 
+/// Why a bot did not start.
+pub struct Failed {
+    pub why: String,
+    /// The launcher's checks refused it, which look at the folder it works in.
+    pub checked: bool,
+}
+
+impl From<String> for Failed {
+    fn from(why: String) -> Failed {
+        Failed {
+            why,
+            checked: false,
+        }
+    }
+}
+
 /// Starts one bot in `folder`, its own in `run` ([`folder`]), or says why it does not run. The
 /// caller clears what a failure leaves ([`clear`]).
 pub async fn start<T: ToolsEndpoint, E: Provision>(
@@ -207,7 +223,7 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     tools: T,
     engine: &E,
     steps: &Steps,
-) -> Result<Running, String> {
+) -> Result<Running, Failed> {
     let program = folder.join(PROGRAM);
     // A program left by an earlier run goes first: until the registration below, the engine has
     // nothing of this run's to start, and nothing of an earlier one's.
@@ -227,7 +243,9 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     let exit = Exit::open(exit_config(bot, config, credential)?, tools)
         .map_err(|e| format!("the exit: {e}"))?;
     steps.done();
-    check(settings_path.clone()).await?;
+    check(settings_path.clone())
+        .await
+        .map_err(|why| Failed { why, checked: true })?;
     write(
         folder,
         PROGRAM,
@@ -237,7 +255,9 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
     )?;
     let start = ProviderStart { program };
     if engine.register(&bot.id, &start).await.is_err() {
-        return Err("the engine refused to register its provider".into());
+        return Err(Failed::from(
+            "the engine refused to register its provider".to_owned(),
+        ));
     }
     steps.done();
     Ok(Running {
