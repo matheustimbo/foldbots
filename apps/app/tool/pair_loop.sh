@@ -2,7 +2,7 @@
 # The whole loop on a desktop, with the safe place this computer has: a device comes in by a link, opens again without
 # one, is removed by another device, says so at its next start, and has nothing left after.
 #
-#   tool/pair_loop.sh <program>     a debug or profile build of test/demo/pair_loop.dart: a release keeps under the real name
+#   tool/pair_loop.sh <program>     a debug or profile build of test/demo/pair_loop.dart. A release refuses
 #
 # On Linux with no session of its own, run it inside one: a bus, an unlocked keyring and a display (Xvfb).
 set -euo pipefail

@@ -14,7 +14,13 @@ import 'package:flutter/widgets.dart';
 /// The app itself on a desktop, with nobody at it: it starts as `lib/main.dart` does, presses by what a screen reader
 /// would, says each page on a line that starts with `LOOP`, and ends. `tool/pair_loop.sh` starts it, once for each time the
 /// owner opens the app. `FOLDBOTS_LOOP_LINK` is the link to type. With none it only looks.
+///
+/// It forgets what the last loop left, so it does not run in a release, whose names are those of the owner's own app.
 Future<void> main() async {
+  if (refusal(isRelease: kReleaseMode) case final why?) {
+    stderr.writeln('LOOP FAIL $why');
+    exit(2);
+  }
   WidgetsFlutterBinding.ensureInitialized().ensureSemantics();
   final link = Platform.environment['FOLDBOTS_LOOP_LINK'];
   if (link != null) await _forgetLast();
@@ -35,6 +41,10 @@ Future<void> main() async {
   debugPrintSynchronously('LOOP ${_page()}');
   exit(0);
 }
+
+/// Why the loop does not run. Null: it does.
+String? refusal({required bool isRelease}) =>
+    isRelease ? "a release keeps under the names of the owner's own app: build it in debug or in profile" : null;
 
 /// What a loop that did not get to its end left.
 Future<void> _forgetLast() async {
