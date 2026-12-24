@@ -161,6 +161,12 @@ setup_writes_a_private_folder_and_never_the_login() {
     [ "$(mode "$test/v/1/$file")" = 600 ] || die "$file is open"
     "$node" -e 'JSON.parse(require("fs").readFileSync(process.argv[1]))' "$test/v/1/$file" || die "$file is not JSON"
   done
+  # The page's service asks for a newer version in the updater's folder, which is there, and private, before it starts.
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e '
+    const [test] = process.argv.slice(1), { update } = JSON.parse(require("fs").readFileSync(`${test}/v/1/central.json`));
+    require("assert").deepStrictEqual(update, { folder: `${test}/update` })' "$test" || die "the page cannot ask for an update"
+  [ "$(mode "$test/update")" = 700 ] || die "the updater's folder is open"
   # All that the bot is given, whole: one thing more or less in either file is another bot.
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e '
