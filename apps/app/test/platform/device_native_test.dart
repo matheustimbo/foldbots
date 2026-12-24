@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:app/platform/device_native.dart';
 import 'package:app/platform/kept_file.dart';
+import 'package:app/platform/kept_text.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -102,6 +103,86 @@ void main() {
     expect(kept('foldbots.newChannel'), isNull);
   });
 
+  test('says what another copy of the app keeps now, and not what was there at the start', () async {
+    final one = keptText(NativeDevice(file), 'foldbots.newBot');
+    final other = keptText(NativeDevice(file), 'foldbots.newBot');
+    one.write('a draft');
+    expect(other.read(), 'a draft');
+    other.write('a newer one');
+    expect(one.read(), 'a newer one');
+    other.write(null);
+    expect(one.read(), isNull);
+
+    // What waits for another copy to end its write is as good as kept.
+    final still = await anotherCopy(['hold', file.path]);
+    addTearDown(still.kill);
+    expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
+    one.write('written later');
+    expect((one.read(), other.read()), ('written later', null));
+    await one.written!();
+    expect((one.read(), other.read()), ('written later', 'written later'));
+  });
+
+  group('a change that the system refused', () {
+    // Where a write puts the text first.
+    late Directory inTheWay;
+    setUp(() {
+      NativeDevice(file).keep('foldbots.newBot', 'asked');
+      inTheWay = Directory('${file.path}.$pid.new')..createSync();
+    });
+
+    test('is made as soon as the text is asked for again, once it can be', () {
+      final device = NativeDevice(file)..keep('foldbots.newBot', 'a draft');
+      expect((device.read('foldbots.newBot'), device.stored('foldbots.newBot')), ('a draft', 'asked'));
+      inTheWay.deleteSync();
+      expect(device.stored('foldbots.newBot'), 'a draft');
+      expect(NativeDevice(file).read('foldbots.newBot'), 'a draft');
+    });
+
+    test('never takes the place of what another copy wrote since', () async {
+      final device = NativeDevice(file)
+        ..keep('foldbots.newBot', 'a draft')
+        ..keep('foldbots.newChannel', 'a channel');
+      inTheWay.deleteSync();
+      NativeDevice(file).keep('foldbots.newBot', 'asked by the other');
+      device.keep('foldbots.theme', 'blue');
+      await device.written;
+      final next = NativeDevice(file);
+      expect(
+        [
+          for (final key in ['newBot', 'newChannel', 'theme']) next.read('foldbots.$key'),
+        ],
+        ['asked by the other', 'a channel', 'blue'],
+      );
+      expect(device.stored('foldbots.newBot'), 'asked by the other');
+      device.keep('foldbots.newBot', 'typed over it');
+      expect(NativeDevice(file).read('foldbots.newBot'), 'typed over it');
+    });
+  });
+
+  test('a change that waited for another copy leaves what that copy wrote', () async {
+    final device = NativeDevice(file)..keep('foldbots.newBot', 'a draft');
+    final still = await anotherCopy(['hold', file.path]);
+    addTearDown(still.kill);
+    expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
+    device.keep('foldbots.newBot', 'a longer draft');
+    file.writeAsStringSync('{"foldbots.newBot": "asked by the other"}');
+    device.keep('foldbots.newBot', 'a draft longer still');
+    await device.written;
+    expect(device.stored('foldbots.newBot'), 'asked by the other');
+  });
+
+  test('a file that cannot be read now is not an empty one, and is not written over', () {
+    final device = NativeDevice(file)..keep('foldbots.newBot', 'asked');
+    final aside = file.renameSync('${file.path}.aside');
+    Directory(file.path).createSync();
+    expect(() => device.stored('foldbots.newBot'), throwsA(isA<FileSystemException>()));
+    device.keep('foldbots.theme', 'blue');
+    Directory(file.path).deleteSync();
+    aside.renameSync(file.path);
+    expect((device.stored('foldbots.newBot'), device.stored('foldbots.theme')), ('asked', 'blue'));
+  });
+
   // Two processes, and not two isolates: the lock is between processes.
   test('two copies of the app that write at the same time lose nothing', () async {
     const many = 300;
@@ -156,7 +237,7 @@ void main() {
     });
   });
 
-  test('writes later what could not be written at once, over what is there by then', () async {
+  test('writes later what could not be written at once, beside what is there by then', () async {
     final folderInTheWay = Directory(file.path)..createSync(recursive: true);
     final device = NativeDevice(file)
       ..keep('foldbots.newBot', 'a draft')
@@ -172,7 +253,7 @@ void main() {
       [
         for (final key in ['newBot', 'dark', 'theme', 'other']) next.read('foldbots.$key'),
       ],
-      ['a draft', null, 'blue', 'x'],
+      ['a draft', 'blue', 'blue', 'x'], // What came there since stays.
     );
   });
 

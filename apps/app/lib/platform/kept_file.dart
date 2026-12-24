@@ -6,7 +6,7 @@ import 'dart:io';
 /// copies write to it. A change is in the file before [change] returns, which takes a few milliseconds: an app killed
 /// right after has it. Only while the other copy is in the middle of a write is it written later, so that no frame waits.
 final class KeptFile {
-  KeptFile(this._file) : _kept = _textsIn(() => _file!.readAsStringSync()) ?? {} {
+  KeptFile(this._file) : _kept = _textsAtStart(_file) {
     if (_file != null) _sweepAtStart(_file);
   }
 
@@ -28,8 +28,26 @@ final class KeptFile {
   bool _isOtherStill = false;
   Future<void>? _writing;
 
+  /// What the file had under each of the unwritten as it was changed here.
+  final _over = <String, String?>{};
+
+  /// What the file has under [key] now, which another copy may have changed since this one read it. What waits for that
+  /// copy to end a write is as good as there. What the system refused is tried again first. It throws when the file
+  /// cannot be read now.
+  String? stored(String key) {
+    final file = _file;
+    if (file == null) return _kept[key];
+    if (_writing != null && _unwritten.containsKey(key)) return _kept[key];
+    if (_writing == null && _unwritten.isNotEmpty) _write(file);
+    return _textsIn(file.readAsStringSync)?[key];
+  }
+
   /// Ends when every change until now is in the file, or could not be written.
-  Future<void> get written => _writing ?? Future.value();
+  Future<void> get written async {
+    while (_writing != null) {
+      await _writing;
+    }
+  }
 
   String? read(String key) => _kept[key];
 
@@ -37,6 +55,8 @@ final class KeptFile {
   void change(String key, String? value, {String? ifIs}) {
     _apply({key: value}, _kept);
     if (_file == null) return;
+    // One that waits keeps what it was first made over: nobody saw the file since.
+    if (_writing == null || !_unwritten.containsKey(key)) _over[key] = _nowIn(_file, key);
     _unwritten[key] = value;
     ifIs == null ? _onlyIf.remove(key) : _onlyIf[key] = ifIs;
     if (_writing != null) return; // It goes with the write that waits for the other copy.
@@ -70,6 +90,7 @@ final class KeptFile {
       }
       // What is forgotten is in no other file either.
       if (isLocked && _unwritten.containsValue(null)) _leftBy(file).forEach(_remove);
+      _leaveNewer(file);
       _merge(file);
       _unwritten = {};
       _onlyIf.clear();
@@ -79,6 +100,26 @@ final class KeptFile {
       lock?.closeSync(); // Which gives the lock back too. The system does it for a copy that dies.
     }
     return true;
+  }
+
+  /// Gives up each change of a text that another copy wrote since: it stays, and this copy has it from here on.
+  void _leaveNewer(File file) {
+    final there = _textsIn(file.readAsStringSync) ?? const {};
+    _unwritten.removeWhere((key, value) {
+      final now = there[key];
+      if (now == null || now == value || now == _over[key]) return false;
+      _kept[key] = now;
+      return true;
+    });
+  }
+
+  /// What the file has under [key]. Null also when it cannot be read: then what is there later is of another copy.
+  static String? _nowIn(File file, String key) {
+    try {
+      return _textsIn(file.readAsStringSync)?[key];
+    } on FileSystemException {
+      return null;
+    }
   }
 
   /// Changes these keys alone in what the file says now: the other copy has written what this one never read.
@@ -139,11 +180,29 @@ final class KeptFile {
   /// EAGAIN on Linux and on Apple's systems, EACCES, and ERROR_LOCK_VIOLATION on Windows.
   static bool _isTaken(FileSystemException refused) => const {11, 35, 13, 33}.contains(refused.osError?.errorCode);
 
-  /// Null: the first time, or a file someone broke. What the owner chooses next writes it anew.
-  static Map<String, String>? _textsIn(String Function() text) {
+  static Map<String, String> _textsAtStart(File? file) {
+    try {
+      return file == null ? {} : _textsIn(file.readAsStringSync) ?? {};
+    } on FileSystemException {
+      return {};
+    }
+  }
+
+  /// Null: the first time, or a file someone broke. What the owner chooses next writes it anew. It throws when the
+  /// system does not give the file now, which may be whole.
+  static Map<String, String>? _textsIn(String Function() read) {
+    final String text;
+    try {
+      text = read();
+    } on PathNotFoundException {
+      return null;
+    } on FileSystemException catch (refused) {
+      if (refused.osError == null) return null; // It is there, and is no text.
+      rethrow;
+    }
     try {
       return {
-        for (final MapEntry(:key, :value) in (jsonDecode(text()) as Map<String, Object?>).entries)
+        for (final MapEntry(:key, :value) in (jsonDecode(text) as Map<String, Object?>).entries)
           if (value is String) key: value,
       };
     } on Object {

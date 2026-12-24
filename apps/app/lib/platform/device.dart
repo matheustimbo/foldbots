@@ -11,7 +11,8 @@ abstract interface class ThisDevice {
   String? read(String key);
 
   /// What is kept under [key] and would still be there for a page that is loaded again. [read] also gives what a browser
-  /// refused to store, which goes with the page.
+  /// refused to store, which goes with the page. Elsewhere it is what another copy of the app may have written, and it
+  /// throws when that cannot be read now.
   String? stored(String key);
 
   /// A device that keeps nothing still has it until the app closes.

@@ -8,5 +8,6 @@ KeptText keptText(ThisDevice device, String key) => KeptText(
   // The client asks whether a page that is loaded again would have it.
   read: () => device.stored(key),
   write: (text) => text == null ? device.forget(key) : device.keep(key, text),
+  written: () => device.written,
   watch: device.onKeptElsewhere,
 );
