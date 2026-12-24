@@ -962,6 +962,10 @@ mod tests {
                 if left.get() == 0 {
                     let own = rustix::process::getpid();
                     rustix::process::kill_process(own, rustix::process::Signal::KILL).ok();
+                    // On macOS this thread runs on for a moment, and would take the next step.
+                    loop {
+                        std::thread::park();
+                    }
                 }
             };
             let store = Place::take(Path::new(&path))
