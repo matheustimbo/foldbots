@@ -316,6 +316,7 @@ class PlateRow extends StatelessWidget {
     this.selected,
     this.focusNode,
     this.arrow = true,
+    this.aside,
     this.dim = false,
     this.picColor,
     super.key,
@@ -332,6 +333,9 @@ class PlateRow extends StatelessWidget {
 
   /// At its end, that it leads somewhere.
   final bool arrow;
+
+  /// A word before the arrow, for something new there.
+  final String? aside;
 
   /// As of a [SheetRow].
   final bool dim;
@@ -352,10 +356,14 @@ class PlateRow extends StatelessWidget {
     ),
     end: arrow
         ? Padding(
-            padding: const EdgeInsets.only(left: 10),
+            padding: EdgeInsets.only(left: aside == null ? 10 : 8),
             child: PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: context.fold.color.faint),
           )
         : null,
+    endWords: switch (aside) {
+      null => null,
+      final aside => Text(aside, style: TextStyles.hintStrong.copyWith(color: context.fold.color.question)),
+    },
     child: RowWords(name: name, says: says, quiet: dim),
   );
 }
