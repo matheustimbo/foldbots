@@ -6,7 +6,7 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 
 ## What this test is
 
-- One bot, on your own Claude Code login, working in a folder made for the test. No API key.
+- One bot, on your own Claude Code login, working in a folder made for the test. No API key. You can [make more in the app](#make-another-bot-in-the-app).
 - A separate T3 Code, 0.1.17, on port 4773 and with a home of its own. Your own T3 Code is not used or changed.
 - A page on port 5180 that only this computer can open. Another device reaches it through SSH.
 
@@ -15,6 +15,7 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 - **The bot acts without asking.** It writes files and runs commands in its folder. It can break everything there. The folder is a copy, so your original is safe. You can have it [ask you first](#have-the-bot-ask-you-first).
 - **The bot holds your Claude login's token, and that is the whole login, not model calls alone.** Claude Code signs in with several rights. One of them, `user:mcp_servers`, is how it lists what you connected to your Claude account. So whoever gets the token can spend your plan, and may reach what is connected, such as your mail, files or chat, until the token expires. What Anthropic's server really accepts with it was not proven. Take the worse case.
 - **Nothing stops a bot that wants to give the token away.** Put nothing private in its folder, and do not send it to read pages or files from people you do not trust. If you think the token got out, go to [section 9](#9-if-you-think-the-token-got-out).
+- **A device you let in can put a bot in almost any folder of your home.** See [what the app shows, and what a stolen phone means](#what-the-app-shows-and-what-a-stolen-phone-means).
 - **What the bot asks comes to you as a card**, and the bot waits for your answer. What cannot be shown to you whole is refused by itself: you see no card, and the bot is told why.
 - **It uses your plan.** What the bot does counts in your Claude usage.
 - If you look into the bot's folder, use `ls` and `cat`. Do not run your own `git` there: the bot can write files that a customised git would run.
@@ -75,6 +76,8 @@ What goes into the copy of a folder you name:
 - **Refused:** a folder with a repository somewhere inside it (name that repository instead), a bare repository or a `.git`, and a repository whose last commit has no file there. Also your home folder, Claude Code's own folder, `~/.ssh`, `~/.gnupg`, `~/.config`, `~/.t3` and all that is in them, any folder with a Claude Code login in it or above it, and the test folder. `setup` says which of these it was.
 
 At the end you see `Ready.`, where the bot's folder is, and `Next: scripts/first-bot.sh start`.
+
+It also says whether the app can make more bots, and names the folders of your home that the app does not show because others on this computer can change them. To learn where your programs are, `setup` and `update` run your shells once, with their startup files and no network.
 
 Read the line `The bot will use the Claude login in ...`. If it names the wrong account's folder, run it again with the right one:
 
@@ -208,6 +211,60 @@ The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que
 - It is a courtesy of Claude Code, and no wall. What Claude Code takes for harmless, such as reading a file, it does without a card.
 - To undo it, take the line out and run `restart-server` again. `setup` and `update` write the file anew, without the line. So after an `update` the bot acts without asking again, until you put the line in the new version's file.
 
+### Make another bot in the app
+
+On the phone, or on any device that is in:
+
+1. At the start page (`Voltar ao início`, from a conversation), press the plus button, and then `Novo bot`.
+2. Write a name in `Nome` and what it does in `Função`, in one or two words, such as `Nuno` and `Textos`.
+3. `Pasta` shows a new folder, `FoldBots › textos`. Leave it so for a first try. Press it to choose one of yours.
+4. Press `Criar bot`. It takes some seconds. Its conversation opens, and says `Nuno trabalha em` with the folder.
+5. Type to it:
+
+> Make a file called hello.txt that says hello, and count its bytes with a command.
+
+Then look on the computer:
+
+```sh
+cat ~/FoldBots/textos/hello.txt
+```
+
+- Nothing is started again, and the other bot goes on meanwhile.
+- A bot made in the app has your Claude login's token too, and all that [the start of this page](#what-to-know-before-you-start) says of a bot is true of it. Under `Como trabalha` you choose its model, and whether it acts directly or asks first. That choice stays after an `update`.
+- **In a folder of yours it works on the files themselves, not on a copy.** What it changes or deletes does not come back by itself. Have a copy.
+- No page and no command pauses or removes one yet. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
+
+If the plus button offers no bot, `scripts/first-bot.sh status` says why, below the version.
+
+### What the app shows, and what a stolen phone means
+
+The app shows the folders of your home by name, and never a file. It does not show, and gives to no bot:
+
+- hidden folders, such as `.ssh` and `.config`, and what your hidden files are links to;
+- the folders where your shells look for programs, `bin`, `go` and `snap`, and the folder of this test;
+- the folder of your Claude login, and a folder that looks like a copy of a home;
+- links, other disks, and folders that others on this computer can change.
+
+A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too. It counts from the next `setup` or `update` on.
+
+So **whoever holds a device of yours, unlocked, can put a bot in any other folder of your home, one after another**. Such a bot can:
+
+- read every file there and show it in the conversation, with what was once committed in its git repository;
+- change and delete those files;
+- leave a file that runs as you later, when you use `git`, an editor or a build in that folder;
+- show your Claude login's token.
+
+It cannot see the rest of your computer, and it cannot reach the network by itself. When a bot is put in a folder that was there already, your other devices show a notice, with the bot and the device that did it.
+
+If a phone is lost:
+
+1. On another device, open `Ajustes`, `Aparelhos`, and remove it. With no other device, run `scripts/first-bot.sh stop` on the computer. The lost phone is still let in at the next `start`, so when you start again, open the link on another device at once and remove the phone there.
+2. Removing the phone does not stop what its bots already began. `scripts/first-bot.sh stop` does.
+3. Look at the folders the notices name before you run or open anything in them. FoldBots cannot bring a file back.
+4. Do what [section 9](#9-if-you-think-the-token-got-out) says about the token.
+
+Do not put a bot in the folder of this repository: you run its scripts.
+
 ## 6. When something does not answer
 
 ```sh
@@ -245,7 +302,7 @@ You see `Stopped: no process and no mount of the test is left.` If something is 
 scripts/first-bot.sh clean
 ```
 
-It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test` and nothing else. If you want something the bot made, copy it first.
+It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test` and nothing else: what the bots made in the app did stays in `~/FoldBots`, and in the folders of yours that you gave them. If you want something the bot made, copy it first.
 
 What the build made stays in this repository's folder: `target`, `node_modules` and `.cache`.
 
@@ -279,6 +336,8 @@ At the end you see `Updated: version 2, of ...`. No device needs a new link.
 
 **If you asked the bot to ask you first (section 5), do it again now.** The new version has a `central.json` of its own, without the line `asksFirst`, so the bot acts without asking until you put the line in that file and run `restart-server`. `update` does not say so.
 
+The bots you made in the app come along, with their conversations. If your test is from before the app could make bots, it can after this, and you need no new `setup`: load the page again.
+
 If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
 
 **If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
@@ -308,6 +367,7 @@ Only the last version is kept, so you can go back once. What you left stays on t
 - **A login that is renewed while the bot works.** It was tried only with made-up logins.
 - **A phone.** The rehearsal opens the page in a window of a phone's size, on the same computer, and not through SSH.
 - **Another computer than Linux** on a 64-bit Intel or AMD processor. `setup` refuses it.
-- **More than one bot, more than one conversation, or days of use.**
+- **More than two bots at once, or days of use.** The rehearsal makes one bot in the app, in a new folder.
+- **A bot in a folder of yours, by a real model.** The tests do it with made-up folders.
 - **What the token opens besides the model,** and how soon it stops working after you sign out.
 - **That a bot keeps your token to itself.** It does not have to. This is why nothing private goes in its folder.

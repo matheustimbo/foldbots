@@ -32,6 +32,10 @@ guard first-bot
 # --- What is made up --------------------------------------------------------------------------------
 
 mkdir -m 700 "$LAB/home" "$LAB/home/.claude" "$LAB/browser" "$LAB/said"
+# What the app shows of a home, and a folder of programs, which it does not: only the shell tells of that one.
+mkdir -p "$LAB/home/Projetos/cartazes" "$LAB/home/flutter/bin" "$LAB/home/flutter/packages"
+# shellcheck disable=SC2016 # It is the shell's.
+echo 'PATH="$HOME/flutter/bin:$PATH"' >"$LAB/home/.bashrc"
 token="sk-ant-oat01-MADE-UP-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 printf '%s' "$token" >"$LAB/token"
 printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"MADE-UP-refresh","expiresAt":%s000,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}' \
@@ -136,6 +140,8 @@ grep -q '"login":true' "$LAB/model-record" || fail "the model never saw the made
 
 run clean --yes
 [ ! -e "$LAB/test" ] || fail "clean left the folder"
+[ "$(cat "$LAB/home/FoldBots/textos/hello.txt")" = "Hello from the bot" ] || fail "clean took what the bot made in the app did"
+[ "$(find "$LAB/home" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')" = ".bashrc .claude FoldBots Projetos flutter " ] || fail "something else is left in the owner's home: $(ls -A "$LAB/home")"
 [ "$(stat -c '%Y %Z %s' "$LAB/home/.claude/.credentials.json")" = "$login_before" ] || fail "the login's file changed"
 
 kill "$model"
