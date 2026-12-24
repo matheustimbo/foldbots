@@ -41,6 +41,26 @@ final class _BrowserDevice implements ThisDevice {
   }
 
   @override
+  void note(String key, String value) {
+    try {
+      _session.setItem(key, value);
+    } on Object {
+      // The page comes back without a word.
+    }
+  }
+
+  @override
+  String? takeNote(String key) {
+    try {
+      final note = _session.getItem(key);
+      _session.removeItem(key);
+      return note;
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
   Future<void> get written => Future.value(); // The browser has it at once.
 
   static final _ask = ((_Event event) => event.preventDefault()).toJS;
@@ -75,6 +95,8 @@ final class _BrowserDevice implements ThisDevice {
 
 @JS('localStorage')
 external _Storage get _storage;
+@JS('sessionStorage')
+external _Storage get _session;
 @JS('window')
 external _Window get _window;
 @JS('document')

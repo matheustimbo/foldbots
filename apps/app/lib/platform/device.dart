@@ -15,6 +15,13 @@ abstract interface class ThisDevice {
 
   void forget(String key);
 
+  /// For a page that is loaded again, which finds it there. This tab alone has it, and only until it closes. What has no
+  /// pages keeps none.
+  void note(String key, String value);
+
+  /// What was noted, once: it is gone then.
+  String? takeNote(String key);
+
   /// Ends when what was kept until now would still be there after the app closed.
   Future<void> get written;
 
@@ -33,6 +40,17 @@ abstract interface class ThisDevice {
 
   /// Runs the app anew, for a build the service no longer speaks to. Null where that is not possible.
   void Function()? get reload;
+
+  static const _arrived = 'foldbots.updated';
+
+  /// Loads the page again, which is then of another version, and says so once it is back.
+  static void loadNewPage(ThisDevice device) {
+    device.note(_arrived, '1');
+    device.reload?.call();
+  }
+
+  /// Whether this page came by [loadNewPage]. It says so once.
+  static bool takeArrival(ThisDevice device) => device.takeNote(_arrived) != null;
 
   static ThisDevice of(BuildContext context) => context.getInheritedWidgetOfExactType<DeviceScope>()!.device;
 }

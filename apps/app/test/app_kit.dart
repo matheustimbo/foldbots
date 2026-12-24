@@ -40,8 +40,21 @@ final class TestDevice implements ThisDevice {
   void showTheme(FoldTheme theme) => shown.add(theme);
   @override
   void open(String address) => opened.add(address);
+
+  /// What this tab keeps, and a page loaded again still has.
+  final notes = <String, String>{};
   @override
-  void Function()? get reload => null;
+  void note(String key, String value) => notes[key] = value;
+  @override
+  String? takeNote(String key) => notes.remove(key);
+
+  /// How often the page was loaded again. Null: a device that cannot.
+  int? reloads;
+  @override
+  void Function()? get reload => switch (reloads) {
+    null => null,
+    _ => () => reloads = reloads! + 1,
+  };
 }
 
 /// The sizes the tests look at, one for each layout.
@@ -78,6 +91,9 @@ Future<MemoryHistory> showApp(
 extension AppOf on WidgetTester {
   AppRouter get router => widget<RouterScope>(find.byType(RouterScope)).router;
 }
+
+/// What the app says in passing.
+Toaster toasterOf(WidgetTester tester) => tester.widget<ToastLayer>(find.byType(ToastLayer)).toaster;
 
 void resize(WidgetTester tester, Size size) {
   tester.view

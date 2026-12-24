@@ -612,6 +612,10 @@ final class _Browser implements ThisDevice {
   @override
   void open(String address) {}
   @override
+  void note(String key, String value) {}
+  @override
+  String? takeNote(String key) => null;
+  @override
   void Function()? get reload =>
       () => reloads++;
 }

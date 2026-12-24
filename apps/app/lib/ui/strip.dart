@@ -16,6 +16,7 @@ class Strip extends StatelessWidget {
     required this.answers,
     this.face,
     this.behind,
+    this.long = false,
     super.key,
   });
 
@@ -28,6 +29,9 @@ class Strip extends StatelessWidget {
   final String under;
   final Widget? face;
   final List<({String says, VoidCallback onPress})> answers;
+
+  /// Its sentence is long: on a phone its answers go under it.
+  final bool long;
 
   /// More of the same, below.
   final Widget? behind;
@@ -59,7 +63,7 @@ class Strip extends StatelessWidget {
                   lineGap: 8,
                   children: [
                     Share(
-                      from: 150,
+                      from: long ? 230 : 150,
                       of: 1000,
                       child: Row(
                         spacing: 10,
