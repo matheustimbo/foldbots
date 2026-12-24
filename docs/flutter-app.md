@@ -126,6 +126,7 @@ The test must show that:
 | `Strip` | What another device did, over the list, with its answers |
 | `PaperCard` | A letter of the app's own, with its head, its sentence and what is under it |
 | `AnswerButton` in `Answers` | What a card, a letter or a page's foot offers. They share the width, and go to a next line |
+| `LineField` | A line that the owner writes: its name, how much fits, what is wrong |
 | `Trouble` | What went wrong, inside a card or a page |
 | `CopyBox` | A text to take elsewhere |
 | `Dots` | Something goes on |
