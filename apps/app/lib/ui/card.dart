@@ -270,7 +270,17 @@ class _CopyBoxState extends State<CopyBox> {
 
 /// Something goes on. What it is, a text beside it says.
 class Dots extends StatefulWidget {
-  const Dots({super.key});
+  const Dots({this.color, super.key}) : size = 7, height = 22;
+
+  /// Beside small words.
+  const Dots.small({this.color, super.key}) : size = 5, height = 18;
+
+  /// Null: that of what is said in passing. In a button, that of its words.
+  final Color? color;
+
+  /// Of each.
+  final double size;
+  final double height;
 
   @override
   State<Dots> createState() => _DotsState();
@@ -297,14 +307,19 @@ class _DotsState extends State<Dots> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
-    child: CustomPaint(size: const Size(31, 22), painter: _DotsPainter(_turn, context.talk.support)),
+    child: CustomPaint(
+      size: Size(3 * widget.size + 2 * _DotsPainter.gap, widget.height),
+      painter: _DotsPainter(_turn, widget.color ?? context.talk.support, widget.size / 2),
+    ),
   );
 }
 
 class _DotsPainter extends CustomPainter {
-  _DotsPainter(this.turn, this.color) : super(repaint: turn);
+  _DotsPainter(this.turn, this.color, this.radius) : super(repaint: turn);
+  static const gap = 5.0;
   final Animation<double> turn;
   final Color color;
+  final double radius;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -314,13 +329,13 @@ class _DotsPainter extends CustomPainter {
       final near = (1 - (at - 0.3).abs() / 0.3).clamp(0.0, 1.0);
       final alpha = 0.35 + 0.65 * Curves.ease.transform(near);
       canvas.drawCircle(
-        Offset(3.5 + 12 * i, size.height / 2),
-        3.5,
+        Offset(radius + (2 * radius + gap) * i, size.height / 2),
+        radius,
         Paint()..color = color.withValues(alpha: color.a * alpha),
       );
     }
   }
 
   @override
-  bool shouldRepaint(_DotsPainter old) => old.color != color;
+  bool shouldRepaint(_DotsPainter old) => old.color != color || old.radius != radius;
 }
