@@ -429,9 +429,11 @@ async fn the_note_of_a_refusal_reaches_a_bot_whose_turn_was_cut() {
 }
 
 /// The socket of the node service, by a way that can lose what that service answers to a stop. The stop is
-/// done all the same.
+/// done all the same. While it loses, no word to take the stop back gets through: `asked_back` says that one
+/// was on its way.
 struct Lossy {
     loses: Arc<AtomicBool>,
+    asked_back: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -442,15 +444,21 @@ impl Lossy {
         let listener = tokio::net::UnixListener::bind(&socket).expect("a socket");
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).expect("its mode");
         let loses = Arc::new(AtomicBool::new(true));
-        let lost = loses.clone();
+        let asked_back = Arc::new(AtomicBool::new(false));
+        let (lost, back) = (loses.clone(), asked_back.clone());
         let task = tokio::spawn(async move {
             let mut open = tokio::task::JoinSet::new();
             while let Ok((asks, _)) = listener.accept().await {
                 let to = tokio::net::UnixStream::connect(&own).await;
-                open.spawn(carries(asks, to.expect("the node"), lost.clone()));
+                let to = to.expect("the node");
+                open.spawn(carries(asks, to, lost.clone(), back.clone()));
             }
         });
-        Self { loses, task }
+        Self {
+            loses,
+            asked_back,
+            task,
+        }
     }
 }
 
@@ -458,18 +466,40 @@ async fn carries(
     asks: tokio::net::UnixStream,
     answers: tokio::net::UnixStream,
     loses: Arc<AtomicBool>,
+    asked_back: Arc<AtomicBool>,
 ) {
     let (asks, answers) = (BufReader::new(asks), BufReader::new(answers));
     let (mut asks, mut answers) = (asks, answers);
     loop {
         let (mut question, mut answer) = (String::new(), String::new());
-        if asks.read_line(&mut question).await.unwrap_or(0) == 0
-            || answers.write_all(question.as_bytes()).await.is_err()
+        if asks.read_line(&mut question).await.unwrap_or(0) == 0 {
+            return;
+        }
+        if question.contains("\"ask\":\"takeBack\"") && loses.load(Ordering::SeqCst) {
+            asked_back.store(true, Ordering::SeqCst);
+            return;
+        }
+        if answers.write_all(question.as_bytes()).await.is_err()
             || answers.read_line(&mut answer).await.unwrap_or(0) == 0
             || (question.contains("\"ask\":\"stop\"") && loses.load(Ordering::SeqCst))
             || asks.write_all(answer.as_bytes()).await.is_err()
         {
             return;
+        }
+    }
+}
+
+/// How each turn of a thread stands, and whether T3 Code holds it.
+type Stand = Vec<(Value, Value)>;
+
+impl Talk {
+    /// Looks at the thread, and keeps how it stands when that is another than the last.
+    async fn stands(&self, thread: &ThreadId, since: std::time::Instant, seen: &mut Vec<Stand>) {
+        let stand = |run: &Value| (run["status"].clone(), run["queueHeld"].clone());
+        let stand: Stand = self.runs(thread).await.iter().map(stand).collect();
+        if seen.last() != Some(&stand) {
+            println!("{:?}: {stand:?}", since.elapsed());
+            seen.push(stand);
         }
     }
 }
@@ -505,26 +535,29 @@ async fn what_waited_is_answered_after_a_removal_that_came_to_nothing() {
         let since = std::time::Instant::now();
         let mut seen = Vec::new();
         let mut asked = Box::pin(owner.client.ask(remove));
-        let reply = loop {
+        let mut reply = None;
+        // Until the service asks the computer to take the stop back, which gets through only below. So what T3
+        // Code does here nobody asked it for, whoever is first: a look at it, or the answer to the owner.
+        while reply.is_none() || !way.asked_back.load(Ordering::SeqCst) {
             tokio::select! {
-                reply = &mut asked => break reply,
-                _ = tokio::time::sleep(Duration::from_millis(100)) => {
-                    let runs = talk.runs(&thread).await;
-                    let stand = |run: &Value| (run["status"].clone(), run["queueHeld"].clone());
-                    let stand: Vec<_> = runs.iter().map(stand).collect();
-                    if seen.last() != Some(&stand) {
-                        println!("{:?}: {stand:?}", since.elapsed());
-                        seen.push(stand);
-                    }
+                said = &mut asked, if reply.is_none() => reply = Some(said),
+                () = tokio::time::sleep(Duration::from_millis(100)) => {
+                    talk.stands(&thread, since, &mut seen).await;
                 }
             }
-        };
+            assert!(since.elapsed() < Duration::from_secs(60), "{seen:#?}");
+        }
         drop(asked);
-        assert_eq!(reply, rejected(CommandRejection::ComputerUnreachable));
-        // Before that answer nobody told T3 Code anything: it ended the turn and held what waited by itself.
+        assert_eq!(reply, Some(rejected(CommandRejection::ComputerUnreachable)));
+        // What the service told T3 Code before or with that answer would have come by now.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        talk.stands(&thread, since, &mut seen).await;
+        // It ended the turn and held what waited by itself, and from then on nothing let that go.
         let waits = (json!("queued"), json!(true));
         let held = vec![(json!("failed"), Value::Null), waits.clone(), waits];
         assert_eq!(seen.last(), Some(&held), "{seen:#?}");
+        let times = seen.iter().filter(|stand| **stand == held).count();
+        assert_eq!(times, 1, "{seen:#?}");
         way.loses.store(false, Ordering::SeqCst);
         for at in [1, 2] {
             talk.until_run(&thread, at, "completed").await;
