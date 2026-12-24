@@ -8,12 +8,14 @@ mod support;
 use central::updater::{Order, OrderAnswer, Word};
 use central::{Limits, Step, UPDATES_VERSION};
 use client_contract::*;
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::client::*;
+use support::device::order;
 use support::updater::{Desk, asked, commit, lay, offer, running, written};
 use support::*;
 
@@ -618,6 +620,59 @@ async fn nothing_is_taken_that_would_be_lost_if_the_new_version_goes_back() {
     assert_eq!(web.closed().await, going_away());
     let mut web = world.client("web").await;
     assert_eq!(web.ask(post("ch_bento", "Sem ninguém")).await, ACCEPTED);
+}
+
+/// The same holds for who takes a device out at the terminal: one taken for removed would be in again. It holds
+/// too for an update that was typed there.
+#[tokio::test]
+async fn nothing_is_removed_at_the_terminal_that_would_come_back_with_the_version_before() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let mut phone = world.client("phone").await;
+    let devices = json!({ "order": "devices" });
+    let before = order(&world.socket(), devices.clone()).await;
+    for typed_there in [false, true] {
+        if !typed_there {
+            starts(&mut web).await;
+        }
+        desk.goes(UpdatePhase::Changing);
+        let changing = phase(&mut web, UpdatePhase::Changing).await;
+        assert_eq!(changing.run.expect("a run").by.is_none(), typed_there);
+        for remove in removals() {
+            let told = order(&world.socket(), remove.clone()).await;
+            assert_eq!(told, json!({ "told": "updating" }), "{remove}");
+        }
+        assert_eq!(order(&world.socket(), devices.clone()).await, before);
+        let busy = rejected(CommandRejection::Busy);
+        assert_eq!(phone.ask(post("ch_bento", "Durante")).await, busy);
+        desk.goes_back();
+        phase(&mut web, UpdatePhase::Idle).await;
+    }
+    for remove in removals() {
+        assert_eq!(order(&world.socket(), remove).await["told"], "removed");
+    }
+}
+
+/// A `back` typed on the computer runs `remove --all` against the version it brings, in a `changing` that is no
+/// update. Refused, it could not take the devices out, and would undo itself.
+#[tokio::test]
+async fn a_back_takes_the_devices_out_while_it_changes_the_version() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    desk.repairs();
+    // Whoever asks hears what the updater says now, so the service has heard it.
+    assert_eq!(web.update().await.run, None);
+    for remove in removals() {
+        assert_eq!(order(&world.socket(), remove).await["told"], "removed");
+    }
+    let left = order(&world.socket(), json!({ "order": "devices" })).await;
+    assert_eq!(left["devices"], json!([]));
+}
+
+/// The two orders of the terminal that take devices out: one, and all.
+fn removals() -> [serde_json::Value; 2] {
+    let one = json!({ "order": "remove", "clientId": "client_phone" });
+    [one, json!({ "order": "removeAll" })]
 }
 
 // ---------- to leave ----------

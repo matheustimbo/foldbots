@@ -88,9 +88,16 @@ pub(crate) enum Control {
     DropLink(DeviceLinkId),
     Devices(oneshot::Sender<Devices>),
     /// With the devices that left.
-    Remove(ClientId, oneshot::Sender<(Removal, Devices)>),
-    RemoveAll(oneshot::Sender<Devices>),
+    Remove(
+        ClientId,
+        oneshot::Sender<Result<(Removal, Devices), Updating>>,
+    ),
+    RemoveAll(oneshot::Sender<Result<Devices, Updating>>),
 }
+
+/// An update changes the version. If the new one goes back its store goes, and a device that was taken out of
+/// it is in again. A `back` typed on the computer is no update: it takes the devices out in that time.
+pub(crate) struct Updating;
 
 pub(crate) enum Job {
     Command(Arc<Conn>, Box<CommandEnvelope>),
@@ -515,6 +522,9 @@ impl Core {
             }
             Control::Remove(client, answer) => {
                 let removed = self.run_tx(|tx, limits| {
+                    if updates::is_changing(tx) {
+                        return Ok((Err(Updating), false));
+                    }
                     let named = |d: &Device| d.client_id == client;
                     let leaves = devices::list(tx)?
                         .iter()
@@ -523,7 +533,7 @@ impl Core {
                         .collect();
                     let removal = devices::remove(tx, &client, limits)?;
                     Ok((
-                        (removal, fits(List::new(leaves))?),
+                        Ok((removal, fits(List::new(leaves))?)),
                         removal == Removal::Done,
                     ))
                 });
@@ -531,7 +541,11 @@ impl Core {
             }
             Control::RemoveAll(answer) => {
                 let removed = self.run_tx(|tx, limits| {
-                    Ok((fits(List::new(devices::remove_all(tx, limits)?))?, true))
+                    if updates::is_changing(tx) {
+                        return Ok((Err(Updating), false));
+                    }
+                    let left = devices::remove_all(tx, limits)?;
+                    Ok((Ok(fits(List::new(left))?), true))
                 });
                 self.answer(removed, answer);
             }

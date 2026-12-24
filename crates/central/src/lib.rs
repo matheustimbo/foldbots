@@ -205,7 +205,9 @@
 //!   there that the updater would ignore. When `order` is more than a million above the last in the store, no
 //!   number is given and none is kept: the state lists no `updates`, and the log says what to type.
 //! - While an update is in `changing`, a command that writes hears `busy`: if the new version goes back, its store
-//!   goes too. What the bots write in those moments, and a device that pairs, are still taken and can be lost.
+//!   goes too. `remove` at the terminal takes nobody out then, and says so. A `back` typed there is no update,
+//!   and takes the devices out in that time. What the bots write in those moments, and a device that pairs, are
+//!   still taken and can be lost.
 //! - The updater is heard once a second while something is under way. Otherwise every 10 seconds the service looks
 //!   whether `state` is another file, or an old one, and reads it only then. A client that reads the state or
 //!   sends one of the first three commands has it read too, and so does a stop in the middle of an update: the
