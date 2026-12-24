@@ -21,12 +21,12 @@ final class KeptFile {
   /// What this copy of the app changed and is not in the file. Null: forgotten.
   var _unwritten = <String, String?>{};
 
-  /// What the file had under each of those as it was changed here.
-  final _over = <String, String?>{};
-
   /// Whether the other copy stood still for [patience] and was not heard of since: then no write waits for it again.
   bool _isOtherStill = false;
   Future<void>? _writing;
+
+  /// What the file had under each of the unwritten as it was changed here.
+  final _over = <String, String?>{};
 
   /// What the file has under [key] now, which another copy may have changed since this one read it. What waits for that
   /// copy to end a write is as good as there. What the system refused is tried again first. It throws when the file
