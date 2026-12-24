@@ -2,6 +2,7 @@ import 'dart:math';
 import 'dart:ui' show SemanticsRole;
 
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
 import '../routes/router.dart';
@@ -9,7 +10,9 @@ import '../store/groups.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
 import '../ui/icon.dart';
+import '../ui/menu.dart';
 import '../ui/press.dart';
+import '../ui/rows.dart';
 import '../ui/svg_path.dart';
 import '../ui/toast.dart';
 import '../words/words.dart';
@@ -228,24 +231,90 @@ class _Count extends StatelessWidget {
 
 /// The plus: at the foot, or at the end of the bar over the list. What it opens is the thread's that
 /// writes the menu of what to make; until then it says so.
-class PlusButton extends StatelessWidget {
+class PlusButton extends StatefulWidget {
   const PlusButton({required this.width, required this.height, super.key});
   final double width;
   final double height;
 
   @override
-  Widget build(BuildContext context) => Press(
-    onPress: () => sayMissing(context, t.places.newRequest),
-    label: t.places.newRequest,
-    dim: true,
-    color: context.fold.color.newBackground,
-    radius: const BorderRadius.all(Radius.circular(12)),
-    focusColor: context.fold.color.focusTop,
-    focusOutside: true,
-    child: SizedBox(
-      width: width,
-      height: height,
-      child: Center(child: PicIcon(Pic.plus, size: 22, stroke: 2.1, color: context.fold.color.newSign)),
+  State<PlusButton> createState() => _PlusButtonState();
+}
+
+/// What the plus button can make here. With no bot there is one thing to make, and it goes there.
+typedef _Makes = ({bool bots, bool channels, bool first});
+
+class _PlusButtonState extends State<PlusButton> {
+  final _node = FocusNode(debugLabel: 'the plus button');
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  void _go(AppRoute to) => RouterScope.of(context).go(to, beside: context.shellWidth.beside);
+
+  void _press(_Makes makes) {
+    if (!makes.bots && !makes.channels) return sayMissing(context, t.places.newRequest);
+    if (makes.first) return _go(FixedRoute.newBot);
+    final menu = MenuLayer.of(context);
+    VoidCallback later(String name) => () {
+      menu.close();
+      sayMissing(context, name);
+    };
+    menu.open(
+      opener: _node,
+      label: t.create.label,
+      over: !context.shellWidth.placesAside,
+      rows: (_) => SheetRows.bare(
+        children: [
+          MenuRow(
+            icon: Pic.letter,
+            name: t.create.request.name,
+            says: t.create.request.says,
+            off: true,
+            onPress: later(t.create.request.name),
+          ),
+          MenuRow(
+            icon: Pic.bot,
+            name: t.create.bot.name,
+            says: t.create.bot.says,
+            off: !makes.bots,
+            onPress: makes.bots ? () => _go(FixedRoute.newBot) : later(t.create.bot.name),
+          ),
+          MenuRow(
+            icon: Pic.talk,
+            name: t.create.channel.name,
+            says: t.create.channel.says,
+            off: !makes.channels,
+            onPress: makes.channels ? () => _go(FixedRoute.newChannel) : later(t.create.channel.name),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Select(
+    (state) => (bots: canMakeBots(state), channels: canMakeChannels(state), first: hasNoBotYet(state)),
+    builder: (context, makes, _) => Press(
+      onPress: () => _press(makes),
+      label: !makes.bots && !makes.channels
+          ? t.places.newRequest
+          : makes.first
+          ? t.create.bot.name
+          : t.create.open,
+      dim: !makes.bots && !makes.channels,
+      focusNode: _node,
+      color: context.fold.color.newBackground,
+      radius: const BorderRadius.all(Radius.circular(12)),
+      focusColor: context.fold.color.focusTop,
+      focusOutside: true,
+      child: SizedBox(
+        width: widget.width,
+        height: widget.height,
+        child: Center(child: PicIcon(Pic.plus, size: 22, stroke: 2.1, color: context.fold.color.newSign)),
+      ),
     ),
   );
 }

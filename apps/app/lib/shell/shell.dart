@@ -6,14 +6,15 @@ import 'package:flutter/widgets.dart';
 import '../routes/allowed.dart';
 import '../routes/route.dart';
 import '../routes/router.dart';
+import '../screens/deferred.dart';
 import '../screens/home/home_list.dart';
 import '../screens/home/home_screen.dart';
-import '../screens/panel/panel_screen.dart';
-import '../screens/settings/settings_screen.dart';
 import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
+import '../ui/menu.dart';
 import '../words/words.dart';
+import 'above_keyboard.dart';
 import 'empty_side.dart';
 import 'layout.dart';
 import 'notices.dart';
@@ -47,6 +48,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _router.addListener(_moved);
     _tellSystem();
+    WidgetsBinding.instance.addPostFrameCallback((_) => Part.prefetch(besideTheList));
   }
 
   @override
@@ -120,45 +122,56 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     return Stack(
       fit: StackFit.expand,
       children: [
-        CustomMultiChildLayout(
-          delegate: _ShellLayout(width, hasPanel: talk != null),
-          children: [
-            LayoutId(
-              id: _Part.list,
-              child: ValueListenableBuilder(
-                valueListenable: _covered,
-                child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere, router: _router),
-                builder: (context, covered, child) {
-                  final hidden = covered && !width.beside && page != null;
-                  // It keeps its place and what is open in it, and costs nothing while it is hidden.
-                  return Offstage(
-                    offstage: hidden,
-                    child: TickerMode(
-                      enabled: !hidden,
-                      child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
-                    ),
-                  );
-                },
-              ),
-            ),
-            if (width.beside || page != null)
+        MenuLayer(
+          beside: width.beside,
+          child: CustomMultiChildLayout(
+            delegate: _ShellLayout(width, hasPanel: talk != null),
+            children: [
               LayoutId(
-                id: _Part.page,
-                child: FocusTraversalGroup(
-                  child: page == null
-                      ? inSettings
-                            ? SideGround(child: Text(t.settings.choose, style: TextStyles.emptySide))
-                            : const EmptySide()
-                      : _SlidesIn(
-                          key: ValueKey(route),
-                          slides: !width.beside,
-                          onThere: () => _covered.value = true,
-                          child: page,
-                        ),
+                id: _Part.list,
+                child: ValueListenableBuilder(
+                  valueListenable: _covered,
+                  child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere, router: _router),
+                  builder: (context, covered, child) {
+                    final hidden = covered && !width.beside && page != null;
+                    // It keeps its place and what is open in it, and costs nothing while it is hidden.
+                    return Offstage(
+                      offstage: hidden,
+                      child: TickerMode(
+                        enabled: !hidden,
+                        child: ExcludeFocus(excluding: !width.beside && page != null, child: child!),
+                      ),
+                    );
+                  },
                 ),
               ),
-            if (talk != null) LayoutId(id: _Part.panel, child: PanelScreen(talk.channelId)),
-          ],
+              if (width.beside || page != null)
+                LayoutId(
+                  id: _Part.page,
+                  child: FocusTraversalGroup(
+                    child: page == null
+                        ? inSettings
+                              ? SideGround(
+                                  child: Text(
+                                    t.settings.choose,
+                                    style: TextStyles.emptySide.copyWith(color: context.fold.color.hint),
+                                  ),
+                                )
+                              : const EmptySide()
+                        : _SlidesIn(
+                            key: ValueKey(route),
+                            slides: !width.beside,
+                            onThere: () => _covered.value = true,
+                            child: ColoredBox(
+                              color: context.talk.background,
+                              child: AboveKeyboard(child: page),
+                            ),
+                          ),
+                  ),
+                ),
+              if (talk != null) LayoutId(id: _Part.panel, child: panelOf(talk.channelId)),
+            ],
+          ),
         ),
         Positioned(left: 0, top: 0, child: NoticesAloud(shown: aloud)),
       ],
@@ -199,7 +212,7 @@ class _ListSide extends StatelessWidget {
                 ),
               ),
             ),
-            if (inSettings) const SettingsScreen(),
+            if (inSettings) settingsPage(),
             if (width.placesAside)
               Positioned(
                 left: 0,
