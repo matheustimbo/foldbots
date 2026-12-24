@@ -112,7 +112,7 @@ class _ChannelRemovalState extends State<ChannelRemoval> {
               child: Select(
                 _pick,
                 builder: (context, removal, _) {
-                  _asking.about(removal.about);
+                  _asking.about(removal.isBusy ? null : removal.about);
                   _heard(); // it does not say that it stopped asking for that
                   return ListenableBuilder(listenable: _asking, builder: (context, _) => _inside(context, removal));
                 },
@@ -171,6 +171,13 @@ class _ChannelRemovalState extends State<ChannelRemoval> {
     final stopped = context.fold.color.stoppedTalk;
     final asks = _asking.isAsking;
     final removing = removal.act?.status is Sending;
+    final says = removing
+        ? t.channelPage.removing
+        : asks
+        ? words.confirm
+        : failed
+        ? words.again
+        : words.remove(removal.called);
     const radius = BorderRadius.all(Radius.circular(12));
     final face = DecoratedBox(
       decoration: BoxDecoration(
@@ -189,13 +196,7 @@ class _ChannelRemovalState extends State<ChannelRemoval> {
               if (removing) Dots(color: talk.answerText),
               Flexible(
                 child: Text(
-                  removing
-                      ? t.channelPage.removing
-                      : asks
-                      ? words.confirm
-                      : failed
-                      ? words.again
-                      : words.remove(removal.called),
+                  says,
                   textAlign: TextAlign.center,
                   style: TextStyles.strong.copyWith(color: asks ? stopped : talk.answerText),
                 ),
@@ -205,14 +206,21 @@ class _ChannelRemovalState extends State<ChannelRemoval> {
         ),
       ),
     );
-    if (removal.isBusy) return Semantics(container: true, button: true, enabled: false, child: face);
     final client = ClientScope.of(context).client;
-    return AskPress(
-      asking: _asking,
-      radius: radius,
-      onAsk: () => client.endChannelAct(removal.channelId),
-      onConfirm: () => client.removeChannel(removal.channelId!),
-      child: face,
+    // While nothing can be done it stays the same button, which keeps the focus that it has.
+    return Semantics(
+      container: removal.isBusy,
+      button: removal.isBusy ? true : null,
+      enabled: removal.isBusy ? false : null,
+      label: removal.isBusy ? says : null,
+      excludeSemantics: removal.isBusy,
+      child: AskPress(
+        asking: _asking,
+        radius: radius,
+        onAsk: () => client.endChannelAct(removal.channelId),
+        onConfirm: removal.isBusy ? () {} : () => client.removeChannel(removal.channelId!),
+        child: face,
+      ),
     );
   }
 }

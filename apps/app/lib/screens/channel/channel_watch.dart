@@ -74,13 +74,16 @@ class _ChannelWatchState extends State<ChannelWatch> {
     _again = true;
     if (_looking) return;
     _looking = true;
-    while (_again) {
-      _again = false;
-      _pages();
-      _acts();
-      _removedElsewhere();
+    try {
+      while (_again) {
+        _again = false;
+        _pages();
+        _acts();
+        _removedElsewhere();
+      }
+    } finally {
+      _looking = false;
     }
-    _looking = false;
   }
 
   void _pages() {

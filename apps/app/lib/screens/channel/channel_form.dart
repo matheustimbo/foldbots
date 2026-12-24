@@ -11,6 +11,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/card.dart';
+import '../../ui/channel_faces.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
@@ -19,7 +20,7 @@ import '../../ui/said.dart';
 import '../../ui/svg_path.dart';
 import '../../ui/toast.dart';
 import '../../words/words.dart';
-import 'channel_faces.dart';
+import 'channel_bots.dart';
 import 'channel_members.dart';
 import 'channel_removal.dart';
 import 'channel_words.dart';
@@ -73,6 +74,12 @@ class _ChannelFormState extends State<ChannelForm> {
     super.initState();
     _act = _shown.client.state.channelActs[widget.channelId];
     _shown.addListener(_heard);
+    // `autofocus` gives way to what already has the focus, such as the button that led here.
+    if (_startsAtName) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _name.requestFocus();
+      });
+    }
   }
 
   @override
@@ -251,7 +258,6 @@ class _ChannelFormState extends State<ChannelForm> {
               builder: (context, now, _) => LineField(
                 value: now.name,
                 focusNode: _name,
-                autofocus: _startsAtName,
                 label: t.channelPage.name,
                 prefix: '#',
                 max: channelNameMax,
@@ -354,7 +360,7 @@ class _Preview extends StatelessWidget {
                       child: CustomPaint(size: const Size.square(38), painter: _NoFace(color.line)),
                     ),
                     [final only] => Center(child: Avatar.still(atRest(only), size: Sizes.rowBot)),
-                    _ => ChannelFaces([for (final bot in bots) bot.botId]),
+                    _ => ChannelFaces([for (final bot in bots) bot.botId], around: color.sheet),
                   },
                 ),
                 child: Column(

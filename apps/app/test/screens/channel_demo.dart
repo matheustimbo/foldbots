@@ -11,7 +11,7 @@ import 'package:foldbots_client/testing.dart';
 import '../kit.dart';
 import 'channel_kit.dart';
 
-typedef _Scene = ({ClientState Function() state, List<void Function(FakeClient client)> steps});
+typedef _Scene = ({ClientState Function() state, List<FutureOr<void> Function(FakeClient client)> steps});
 
 ClientState _many() => lume(
   bots: [
@@ -76,8 +76,8 @@ final Map<String, _Scene> _scenes = {
   'many': (state: _many, steps: []),
 };
 
-/// A finger on the control with these words.
-void _tap(String words) {
+/// A finger on the control with these words, once it is there.
+Future<void> _tap(String words) async {
   Element? found;
   void look(Element element) {
     if (element.widget case Text(:final data, :final textSpan)) {
@@ -87,24 +87,33 @@ void _tap(String words) {
     element.visitChildren(look);
   }
 
-  WidgetsBinding.instance.rootElement!.visitChildren(look);
-  final box = found!.findRenderObject()! as RenderBox;
-  final at = box.localToGlobal(box.size.center(Offset.zero));
-  GestureBinding.instance
-    ..handlePointerEvent(PointerDownEvent(pointer: 77, position: at))
-    ..handlePointerEvent(PointerUpEvent(pointer: 77, position: at));
+  while (found == null) {
+    WidgetsBinding.instance.rootElement!.visitChildren(look);
+    if (found == null) await Future<void>.delayed(const Duration(milliseconds: 100));
+  }
+  final place = found!;
+  unawaited(Scrollable.ensureVisible(place, alignment: 0.6));
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    final box = place.findRenderObject()! as RenderBox;
+    final at = box.localToGlobal(box.size.center(Offset.zero));
+    GestureBinding.instance
+      ..handlePointerEvent(PointerDownEvent(pointer: 77, position: at))
+      ..handlePointerEvent(PointerUpEvent(pointer: 77, position: at));
+  });
+  WidgetsBinding.instance.scheduleFrame();
 }
 
 /// The pages of a channel, to look at and to measure, each state at an address of its own:
 ///
 ///   flutter build web --release --wasm --no-web-resources-cdn -t test/screens/channel_demo.dart --output BUILD
 ///   dart run tool/shots.dart BUILD FOLDER '?state=canal-metade#/novo-canal' '?state=canal-mudou#/c/site/editar'
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final scene = _scenes[Uri.base.queryParameters['state']] ?? _scenes['canal']!;
   final client = FakeClient(scene.state());
   runApp(FoldBotsApp(client: client, history: deviceHistory(), device: openDevice()));
-  for (final (i, step) in scene.steps.indexed) {
-    Timer(Duration(milliseconds: 400 * (i + 1)), () => step(client));
+  for (final step in scene.steps) {
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await step(client);
   }
 }

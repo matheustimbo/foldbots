@@ -2,13 +2,22 @@ import 'dart:ui' show CheckedState, SemanticsValidationResult, Tristate;
 
 import 'package:app/app.dart';
 import 'package:app/routes/history_memory.dart';
-import 'package:app/screens/channel/channel_faces.dart';
+import 'package:app/routes/route.dart';
+import 'package:app/routes/router.dart';
+import 'package:app/screens/channel/channel_arrived.dart';
 import 'package:app/screens/channel/channel_screen.dart';
+import 'package:app/screens/home/home_list.dart';
 import 'package:app/screens/talk/talk_screen.dart';
+import 'package:app/shell/shell.dart';
+import 'package:app/ui/aloud.dart';
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/avatar.dart';
+import 'package:app/ui/channel_faces.dart';
+
 import 'package:app/ui/page_frame.dart';
+import 'package:app/ui/press.dart';
 import 'package:app/words/words.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -153,6 +162,37 @@ void main() {
       await tester.tap(find.bySemanticsLabel(t.conversation.back));
       await settle(tester);
       expect(history.hash, '#/');
+    });
+
+    testWidgets('starts at the name where there is a keyboard, and not on a phone', (tester) async {
+      await open(tester, '#/', size: side);
+      focusIn(tester, find.byType(Press).first);
+      await tester.pump();
+      expect(FocusManager.instance.primaryFocus, isNot(isA<FocusScopeNode>()));
+      RouterScope.of(tester.element(find.byType(Shell))).go(FixedRoute.newChannel, beside: true);
+      await settle(tester);
+      expect(writing(tester), defaultTargetPlatform == TargetPlatform.linux);
+    }, variant: const TargetPlatformVariant({TargetPlatform.linux, TargetPlatform.android}));
+
+    testWidgets('shows in the row of the home that its only bot is paused, or no longer is', (tester) async {
+      await open(tester, newChannel);
+      await toggle(tester, 'Vega');
+      BotActivity face() =>
+          tester.widget<Avatar>(find.descendant(of: preview(), matching: find.byType(Avatar))).bot.activity;
+      for (final activity in [BotActivityKnown.paused, BotActivityKnown.idle]) {
+        client.change((state) => doing(state, 'Vega', activity));
+        await tester.pump();
+        expect(face(), activity);
+      }
+    });
+
+    testWidgets('says that it is full to a screen reader', (tester) async {
+      await open(tester, newChannel);
+      await pick(tester, 8);
+      final said = find.byWidgetPredicate((widget) => widget is Aloud && widget.text == t.channelPage.members.full);
+      expect(said, findsOneWidget);
+      await toggle(tester, 'Oto');
+      expect(said, findsNothing);
     });
 
     testWidgets('lists the bots by what they do, with none chosen', (tester) async {
@@ -700,12 +740,7 @@ void main() {
     testWidgets('the keyboard keeps a place: with the way out gone, the focus is on the button', (tester) async {
       await open(tester, editSite);
       await ask(tester);
-      focusIn(
-        tester,
-        find
-            .ancestor(of: says('Cancelar'), matching: find.byWidgetPredicate((w) => '${w.runtimeType}' == 'Press'))
-            .first,
-      );
+      focusIn(tester, find.ancestor(of: says('Cancelar'), matching: find.byType(Press)).first);
       await tester.pump();
       await escape(tester);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -797,11 +832,61 @@ void main() {
       expect(client.commandsOf<RemoveChannel>(), isEmpty);
     });
 
+    testWidgets('keeps the focus on its button while it waits and when it was refused', (tester) async {
+      await open(tester, editSite);
+      await ask(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settle(tester);
+      final id = client.idOf<RemoveChannel>();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter); // nothing, while it waits
+      await settle(tester);
+      expect(client.commandsOf<RemoveChannel>(), hasLength(1));
+      client.reject(id, CommandRejectionKnown.invalid);
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await settle(tester);
+      sees('Confirmar: apagar');
+    });
+
+    for (final size in [phone, three]) {
+      testWidgets(
+        'leaves the focus on the name of the space, also when the page was opened by its address, at ${size.width}',
+        (tester) async {
+          await open(tester, editSite, size: size);
+          client.removeSite();
+          await settle(tester);
+          expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
+        },
+        // It waits for the base: the list takes the focus only from a conversation that was opened in it
+        // (`_moved` in `home_list.dart`). To be run as soon as that is in.
+        skip: true,
+      );
+    }
+
+    testWidgets('leaves the focus on the name of the space, on a phone where the owner came from the list', (
+      tester,
+    ) async {
+      await open(tester, '#/');
+      tester.state<HomeListState>(find.byType(HomeList)).open(site);
+      await settle(tester);
+      RouterScope.of(tester.element(find.byType(Shell))).go(const EditChannelRoute(site), beside: false);
+      await settle(tester);
+      await ask(tester);
+      await confirm(tester);
+      client.removeSite();
+      client.accept(client.idOf<RemoveChannel>());
+      await settle(tester);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
+    });
+
     testWidgets('waits for the answer with nothing else to press', (tester) async {
       await open(tester, editSite);
       await ask(tester);
       await confirm(tester);
-      final button = tester.getSemantics(says('Apagando').last);
+      final button = find.semantics
+          .byLabel(t.channelPage.removing)
+          .evaluate()
+          .singleWhere((node) => node.flagsCollection.isButton);
       expect(button.flagsCollection.isEnabled, Tristate.isFalse);
       expect(tester.widget<EditableText>(field).readOnly, isTrue);
       await toggle(tester, 'Pipa');
@@ -915,7 +1000,7 @@ void main() {
   group('the faces of a channel', () {
     Future<void> show(WidgetTester tester, List<String> names, {double scale = 1}) => showWidget(
       tester,
-      ChannelFaces([for (final name in names) botNamed(name)]),
+      ChannelFaces([for (final name in names) botNamed(name)], around: const Color(0xff222222)),
       client: FakeClient(lume()),
       textScale: scale,
     );
@@ -1002,12 +1087,7 @@ void main() {
 
     testWidgets('a bot is put in and taken out with the keyboard', (tester) async {
       await open(tester, newChannel);
-      focusIn(
-        tester,
-        find
-            .ancestor(of: says('Alertas'), matching: find.byWidgetPredicate((w) => '${w.runtimeType}' == 'Press'))
-            .first,
-      );
+      focusIn(tester, find.ancestor(of: says('Alertas'), matching: find.byType(Press)).first);
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pump();

@@ -5,12 +5,13 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/aloud.dart';
 import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../words/words.dart';
-import 'channel_faces.dart';
+import 'channel_bots.dart';
 import 'part_name.dart';
 
 /// Who can be in the channel [of], by what they do.
@@ -62,16 +63,12 @@ class ChannelMembers extends StatelessWidget {
                 words.title,
                 aside: Text(words.count(n, channelBotsMax), style: TextStyles.situation.copyWith(color: support)),
               ),
-              Semantics(
-                container: true,
-                liveRegion: true,
-                child: n < channelBotsMax
-                    ? const SizedBox.shrink()
-                    : Padding(
-                        padding: const EdgeInsets.fromLTRB(22, 0, 22, 9),
-                        child: Text(words.full, style: TextStyles.hint.copyWith(color: support)),
-                      ),
-              ),
+              Aloud(n < channelBotsMax ? null : words.full),
+              if (n >= channelBotsMax)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+                  child: Text(words.full, style: TextStyles.hint.copyWith(color: support)),
+                ),
             ],
           ),
         ),
@@ -103,7 +100,7 @@ bool _same(_Row a, _Row b) =>
     a.isOff == b.isOff &&
     a.isBusy == b.isBusy &&
     switch ((a.bot, b.bot)) {
-      (final before?, final now?) => sameBot(before, now) && atRest(before).activity == atRest(now).activity,
+      (final before?, final now?) => sameBot(before, now),
       (final before, final now) => before == now,
     };
 
