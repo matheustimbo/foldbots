@@ -90,7 +90,7 @@ class _PaperCardState extends State<PaperCard> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 CustomPaint(
-                  painter: _DashedUnder(talk.border),
+                  painter: DashedUnder(talk.border),
                   child: Padding(
                     padding: const EdgeInsets.only(right: 8, bottom: 12),
                     child: Row(
@@ -128,8 +128,9 @@ class _PaperCardState extends State<PaperCard> {
   }
 }
 
-class _DashedUnder extends CustomPainter {
-  const _DashedUnder(this.color);
+/// The dashed line at the foot of what is over it, as under the head of a letter.
+class DashedUnder extends CustomPainter {
+  const DashedUnder(this.color);
   final Color color;
 
   @override
@@ -144,7 +145,7 @@ class _DashedUnder extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DashedUnder old) => old.color != color;
+  bool shouldRepaint(DashedUnder old) => old.color != color;
 }
 
 /// Something that went wrong, beside its sign.

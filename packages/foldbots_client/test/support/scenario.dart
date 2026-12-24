@@ -137,3 +137,99 @@ Seed requestsSpace() => awaySpace(
     ),
   ],
 );
+
+const iris = BotId('bot-iris');
+const vega = BotId('bot-vega');
+const pipa = BotId('bot-pipa');
+const oto = BotId('bot-oto');
+const jade = BotId('bot-jade');
+const kiko = BotId('bot-kiko');
+const musgo = BotId('bot-musgo');
+const sol = BotId('bot-sol');
+const tome = BotId('bot-tome');
+const duna = BotId('bot-duna');
+const site = ChannelId('channel-site');
+const release = ChannelId('channel-release');
+const rounds = BotRequestId('request-rounds');
+
+/// The bot's own conversation.
+ChannelId talkOf(BotId id) => ChannelId(id.value.replaceFirst('bot-', 'talk-'));
+
+const _busyBots = [
+  (bento, 'Bento', BotActivityKnown.awaitingApproval),
+  (coral, 'Coral', BotActivityKnown.idle),
+  (pipa, 'Pipa', BotActivityKnown.error),
+  (iris, 'Íris', BotActivityKnown.idle),
+  (vega, 'Vega', BotActivityKnown.asking),
+  (oto, 'Oto', BotActivityKnown.idle),
+  (jade, 'Jade', BotActivityKnown.idle),
+  (kiko, 'Kiko', BotActivityKnown.idle),
+  (musgo, 'Musgo', BotActivityKnown.idle),
+  (sol, 'Sol', BotActivityKnown.idle),
+  (tome, 'Tomé', BotActivityKnown.idle),
+  (duna, 'Duna', BotActivityKnown.idle),
+];
+
+/// Where Íris works.
+const irisFolder = 'Documentos/Textos das salas';
+
+/// Many bots, two channels, and one question of a bot at work.
+Seed busySpace() {
+  final said = [
+    for (final (id, name, _) in _busyBots)
+      aMessage(
+        'message-${id.value}',
+        channel: talkOf(id).value,
+        bot: id.value,
+        text: '$name was here',
+        sentAt: ago(minutes: 30),
+      ),
+    aMessage(
+      'message-site',
+      channel: site.value,
+      bot: vega.value,
+      text: 'The site is up',
+      sentAt: ago(minutes: 20),
+    ),
+  ];
+  Message? last(ChannelId id) =>
+      said.where((m) => m.channelId == id).lastOrNull;
+  return (
+    bots: [
+      for (final (id, name, activity) in _busyBots)
+        aBot(id.value, name: name, job: 'Job of $name', activity: activity),
+    ],
+    channels: [
+      for (final (id, _, _) in _busyBots)
+        aChannel(talkOf(id).value, bots: [id.value], last: last(talkOf(id))),
+      aChannel(
+        site.value,
+        name: 'site',
+        bots: [vega.value, oto.value],
+        last: last(site),
+      ),
+      aChannel(release.value, name: 'versão', bots: [bento.value, pipa.value]),
+    ],
+    messages: said,
+    requests: [
+      aRequest(
+        rounds.value,
+        channel: talkOf(vega).value,
+        bot: vega.value,
+        openedAt: ago(minutes: 8),
+      ),
+    ],
+    away: null,
+    devices: null,
+  );
+}
+
+/// Nothing, as on the first day.
+const Seed emptySpace = (
+  bots: [],
+  channels: [],
+  messages: [],
+  requests: [],
+  away: null,
+  devices: null,
+);
