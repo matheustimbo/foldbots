@@ -10,7 +10,10 @@ abstract final class Motion {
   static const Duration scroll = Duration(milliseconds: 300);
   static const Curve scrollCurve = Curves.easeInOut;
 
+  /// The device asks for less motion: Android and the web for no animations, iOS for reduced motion.
+  static bool isReduced(BuildContext context) =>
+      MediaQuery.disableAnimationsOf(context) || MediaQuery.reduceMotionOf(context);
+
   /// [duration], or none when the device asks for less motion.
-  static Duration of(BuildContext context, Duration duration) =>
-      MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;
+  static Duration of(BuildContext context, Duration duration) => isReduced(context) ? Duration.zero : duration;
 }

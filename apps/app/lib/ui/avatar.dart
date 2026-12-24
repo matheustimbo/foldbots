@@ -1,7 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart';
 
 import '../theme/theme.dart';
+import 'reactions.dart';
 
 /// A bot's colour, on its face, its name and its requests. One this build does not know is `sand`.
 BotPaint paintOf(Look look) => switch (look.color) {
@@ -9,55 +11,133 @@ BotPaint paintOf(Look look) => switch (look.color) {
   _ => BotPaint.sand,
 };
 
+final _looks = Expando<FoldieLook>();
+final _small = Expando<FoldieLook>();
+
+/// A look as the Foldies draw it. A part this build does not know shows as the plainest one it has, the same for every
+/// bot, and never one picked for the bot. The same object for the same [look].
+FoldieLook lookOf(Look look) => _looks[look] ??= FoldieLook.upgrade(
+  shape: switch (look.shape) {
+    ShapeKnown(:final wire) => wire,
+    _ => 'sprout',
+  },
+  paint: paintOf(look).name,
+  eyes: switch (look.eyes) {
+    EyesKnown(:final wire) => wire,
+    _ => 'seed',
+  },
+  mouth: switch (look.mouth) {
+    MouthKnown(:final wire) => wire,
+    _ => 'none',
+  },
+  cheek: switch (look.cheek) {
+    CheekKnown(:final wire) => wire,
+    _ => 'plain',
+  },
+  temperament: switch (look.temperament) {
+    TemperamentKnown(:final wire) => wire,
+    _ => 'calm',
+  },
+);
+
+/// The same bot among others, small and without its mouth.
+FoldieLook smallLookOf(Look look) => _small[look] ??= lookOf(look).copyWith(mouth: FoldieMouth.none);
+
+/// The face of each activity. One this build cannot name is still an activity: the bot works, it is never idle.
+FoldieState faceOf(BotActivity activity) => switch (activity) {
+  BotActivityKnown.idle => FoldieState.idle,
+  BotActivityKnown.thinking => FoldieState.thinking,
+  BotActivityKnown.working => FoldieState.working,
+  BotActivityKnown.writing => FoldieState.writing,
+  BotActivityKnown.awaitingApproval => FoldieState.awaitingApproval,
+  BotActivityKnown.asking => FoldieState.asking,
+  BotActivityKnown.done => FoldieState.done,
+  BotActivityKnown.paused => FoldieState.paused,
+  BotActivityKnown.error => FoldieState.error,
+  BotActivityKnown.rateLimited => FoldieState.rateLimited,
+  BotActivityUnknown() => FoldieState.working,
+};
+
 /// A bot's face. It always sits beside the bot's visible name, so a screen reader skips it.
-///
-/// The seam of `packages/foldies_flutter`: this file is the only one that changes when it is in. Until
-/// then a still paper face in the bot's colour stands there.
-class Avatar extends StatelessWidget {
-  const Avatar(this.bot, {required this.size, this.still = false, super.key});
+class Avatar extends StatefulWidget {
+  const Avatar(this.bot, {required this.size, super.key}) : still = false, outline = null;
+
+  /// Drawn with no mouth, no motion and no reactions: a face among many, as in a channel. [outline] is the colour of
+  /// the ground, which shows between it and the face that it lies over.
+  const Avatar.still(this.bot, {required this.size, this.outline, super.key}) : still = true;
+
   final Bot bot;
   final double size;
-
-  /// Painted once, with no motion and no reactions: a face among many, as in a channel.
   final bool still;
+  final Color? outline;
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: CustomPaint(
-      size: Size.square(size),
-      painter: _StillFace(botColors[paintOf(bot.look).index], closed: bot.activity == BotActivityKnown.paused),
-    ),
-  );
+  State<Avatar> createState() => _AvatarState();
 }
 
-class _StillFace extends CustomPainter {
-  const _StillFace(this.color, {required this.closed});
-  final Color color;
-  final bool closed;
+class _AvatarState extends State<Avatar> implements BotFaceListener {
+  final _face = FoldieController();
+  BotReactions? _reactions;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    canvas.scale(size.width / 32);
-    canvas.drawRRect(
-      RRect.fromLTRBAndCorners(
-        3,
-        3,
-        29,
-        29,
-        topLeft: const Radius.circular(9),
-        topRight: const Radius.circular(9),
-        bottomLeft: const Radius.circular(9),
-        bottomRight: const Radius.circular(3),
-      ),
-      Paint()..color = color,
-    );
-    final ink = Paint()..color = SignColors.ink;
-    final height = closed ? 1.2 : 5.2;
-    for (final x in const [11.0, 20.0]) {
-      canvas.drawOval(Rect.fromCenter(center: Offset(x, 15), width: 3.6, height: height), ink);
-    }
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!widget.still) _reactions ??= BotReactions.of(context)..listen(widget.bot.botId, this);
   }
 
   @override
-  bool shouldRepaint(_StillFace old) => old.color != color || old.closed != closed;
+  void didUpdateWidget(Avatar old) {
+    super.didUpdateWidget(old);
+    if (old.bot.botId == widget.bot.botId && old.still == widget.still) return;
+    _reactions?.leave(old.bot.botId, this);
+    _reactions = widget.still ? null : (BotReactions.of(context)..listen(widget.bot.botId, this));
+  }
+
+  @override
+  void dispose() {
+    _reactions?.leave(widget.bot.botId, this);
+    super.dispose();
+  }
+
+  @override
+  void react(FoldieReaction reaction) => _face.react(reaction);
+  @override
+  void changed() => setState(() {});
+
+  @override
+  Widget build(BuildContext context) {
+    final Avatar(:bot, :size, :outline) = widget;
+    if (!widget.still) {
+      return Foldie(
+        look: lookOf(bot.look),
+        state: faceOf(bot.activity),
+        name: bot.name,
+        size: size,
+        controller: _face,
+        modifiers: _reactions!.held(bot.botId),
+        decorative: true,
+        gestures: FoldieGestures.tap,
+      );
+    }
+    if (outline == null) {
+      return FoldieStill(
+        look: smallLookOf(bot.look),
+        state: faceOf(bot.activity),
+        name: bot.name,
+        size: size,
+        decorative: true,
+      );
+    }
+    return Foldie(
+      look: smallLookOf(bot.look),
+      state: faceOf(bot.activity),
+      name: bot.name,
+      size: size,
+      decorative: true,
+      attention: FoldieAttention.none,
+      gestures: FoldieGestures.none,
+      reducedMotion: true,
+      outline: outline,
+    );
+  }
 }
