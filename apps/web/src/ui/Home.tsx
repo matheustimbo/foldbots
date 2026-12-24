@@ -16,6 +16,7 @@ import { useConfirm } from "./confirming.ts";
 import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
+import { shortWords } from "./marks.ts";
 import { useHold } from "./RowMenu.tsx";
 import { Ring, Sign } from "./Sign.tsx";
 import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
@@ -402,6 +403,9 @@ function When({ at, now, ago = false }: { at: Timestamp; now: Date; ago?: boolea
   return <time dateTime={at}>{ago ? agoTime(at, now) : shortTime(at, now)}</time>;
 }
 
+/** The most of a message a preview has: the contract's `PREVIEW_MAX`. */
+const PREVIEW_MAX = 200;
+
 /** The newest message as the row says it: who wrote it, when that is not the row's own bot. With none yet, that the bot is ready. */
 function lastWords(state: ClientState, channel: Channel): string {
   const last = channel.lastMessage;
@@ -410,9 +414,11 @@ function lastWords(state: ClientState, channel: Channel): string {
     return canMakeChannels(state) ? t.conversation.empty : "";
   }
   if (last.author.kind === "person") return last.author.personId === state.owner ? t.home.you(last.text) : last.text;
-  if (directBot(state, channel) !== undefined || last.author.kind !== "bot") return last.text;
+  if (last.author.kind !== "bot") return last.text;
+  const words = shortWords(last.text, Array.from(last.text).length >= PREVIEW_MAX);
+  if (directBot(state, channel) !== undefined) return words;
   const author = writerIn(state, last.author.botId);
-  return author === undefined ? last.text : t.conversation.said(calledBy(author), last.text);
+  return author === undefined ? words : t.conversation.said(calledBy(author), words);
 }
 
 function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowProps<WaitingRow>) {

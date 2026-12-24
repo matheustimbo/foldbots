@@ -128,17 +128,21 @@ async function layWire() {
     page.on("data", (bytes) => {
       const hit = read(bytes).find(({ command }) => command.type === breaking?.type);
       if (hit !== undefined) {
-        const { way, done } = breaking;
+        const { way, done, first } = breaking;
         breaking = null;
         if (way === "toService") return breaks(done, hit.commandId);
-        unheard = { done, commandId: hit.commandId, said: "" };
+        unheard = { done, first, commandId: hit.commandId, said: "" };
       }
       if (wire.loses !== "toService") service.write(bytes);
     });
     service.on("data", (bytes) => {
       if (unheard === null) return wire.loses === "toPage" || page.write(bytes);
       unheard.said += bytes.toString("latin1");
-      if (unheard.said.includes(unheard.commandId)) breaks(unheard.done, unheard.commandId);
+      if (unheard.said.includes(unheard.commandId) && !unheard.answered) {
+        const { first, done, commandId } = unheard;
+        unheard.answered = true;
+        Promise.resolve(first?.()).catch((error) => error).then((failed) => breaks(done, failed ?? commandId));
+      }
     });
   });
   wire.port = await listen(server);
@@ -149,12 +153,14 @@ async function layWire() {
   /**
    * The page's next command of this `type` breaks the connection it goes on: before it arrives ("toService"), or once
    * the service answered and before the page hears of it ("toPage"). Gives the id of the command, once it broke.
+   * With "toPage", `first` runs while the answer is held, so that it sees what the page shows before it could know;
+   * if it fails, its error is given in place of the id.
    *
    * No clock has a part in it. With `loses`, the line is silent from before the owner's presses until `drop`. A loaded
    * machine takes longer over those than the app waits on a silent line (`PING_AFTER_MS` + `GIVE_UP_AFTER_MS`): it
    * gives the line up, as it should, and then asks nothing, or `drop` finds it making another.
    */
-  wire.breaksAt = (way, type) => new Promise((done) => (breaking = { way, type, done }));
+  wire.breaksAt = (way, type, first) => new Promise((done) => (breaking = { way, type, done, first }));
   /** Cuts every connection and takes no other until `mend`. */
   wire.cut = () => {
     wire.down = wire.mayFail = true;
@@ -1794,9 +1800,10 @@ const flows = {
     assert.deepEqual(await inside(), ["Notebook da sala", "Tablet"]);
 
     // It arrives, and the answer does not.
-    const unheard = wire.breaksAt("toPage", "removeDevice");
+    const unheard = wire.breaksAt("toPage", "removeDevice", async () => assert.equal(await rowNamed(page, "Tablet").count(), 1, "the page does not know yet"));
     await removes(page, "Tablet");
     const commandId = await within(unheard, "the second removal was never answered");
+    if (commandId instanceof Error) throw commandId;
     assert.deepEqual(await inside(), ["Notebook da sala"]);
     await until(async () => assert.equal(await rowNamed(page, "Tablet").count(), 0), BACK_WITHIN);
     await live();

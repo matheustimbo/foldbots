@@ -4,7 +4,9 @@
 # is installed here, which runs only inside the jail. Made up: the owner's home with its login, and the
 # model (scripts/first-bot-model.mjs), on loopback. apps/web/scripts/first-bot.mjs is the owner, in
 # headless Chromium. At the end nothing is left, and no secret is in what was printed or written.
-# It takes about four minutes: more than two are the pause after which a session has to resume.
+# Then the test is updated to a version of its own making, one commit after this one, and goes back.
+# It takes some eight minutes: more than two are the pause after which a session has to resume, and more
+# than two the build of that version.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,10 +49,24 @@ read -r page engine <<<"$("$node" -e '
   const net = require("net"), open = [0, 0].map(() => net.createServer().listen(0, "127.0.0.1"));
   setTimeout(() => { console.log(open.map((s) => s.address().port).join(" ")); open.forEach((s) => s.close()); }, 50)')"
 
+# What `update` finds: this very tree, committed on top of the last commit, with a mark in the page that
+# tells the new version. It is all in a repository of the lab.
+published() {
+  env -i PATH=/usr/bin:/bin HOME="$LAB/home" GIT_CONFIG_NOSYSTEM=1 git --git-dir="$LAB/published" -c maintenance.auto=false -c gc.auto=0 \
+    -c user.name=lab -c user.email=lab@example.invalid "$@"
+}
+env -i PATH=/usr/bin:/bin HOME="$LAB/home" GIT_CONFIG_NOSYSTEM=1 git init -q --bare "$LAB/published"
+published fetch -q --no-tags "$root" HEAD
+published read-tree FETCH_HEAD
+published --work-tree="$root" add -A
+marked="$(sed 's#</title>#&<meta name="rehearsal" content="the next version" />#' apps/web/index.html | published hash-object -w --stdin)"
+published update-index --cacheinfo "100644,$marked,apps/web/index.html"
+published update-ref refs/heads/main "$(published commit-tree -p FETCH_HEAD -m "The next version" "$(published write-tree)")"
+
 # Given to each command and not exported: what looks for leftovers would find itself by the lab's path.
 given=(
   FOLDBOTS_TEST="$LAB/test" FOLDBOTS_TEST_HOME="$LAB/home" FOLDBOTS_TEST_UPSTREAM="http://127.0.0.1:$(cat "$LAB/model-port")"
-  FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine"
+  FOLDBOTS_TEST_PAGE_PORT="$page" FOLDBOTS_TEST_ENGINE_PORT="$engine" FOLDBOTS_TEST_SOURCE="$LAB/published"
 )
 
 # --- The whole path ---------------------------------------------------------------------------------
@@ -68,11 +84,15 @@ run() {
 }
 
 run setup
+# An update builds in a folder of its own, and the first time from nothing. What `setup` just built saves
+# the rehearsal some minutes of that: of the crates that are not of this repository, nothing else.
+mkdir -p "$LAB/test/update/target"
+cp -a --reflink=auto target/release "$LAB/test/update/target/"
 run start
 first_link="$link"
 [ -n "$first_link" ] || fail "start printed no link"
 # The page's service lists itself below its home: the test's own, and not that of whoever runs this.
-listed="$LAB/test/central/.local/state/foldbots/running"
+listed="$LAB/test/v/1/central/.local/state/foldbots/running"
 [ "$(find "$listed" -type l | wc -l)" = 1 ] || fail "the page's service is not in the test's own list"
 env "${given[@]}" "$node" apps/web/scripts/first-bot.mjs "$LAB/browser" "$LAB/test" "$root/scripts/first-bot.sh" "$chromium" \
   <<<"$first_link" 2>&1 | tee "$LAB/said/page.txt" ||
