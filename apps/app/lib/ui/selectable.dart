@@ -19,7 +19,7 @@ class SelectableWords extends StatelessWidget {
       selectionColor: color.withValues(alpha: 0.35),
       child: SelectableRegion(
         selectionControls: switch (defaultTargetPlatform) {
-          TargetPlatform.android || TargetPlatform.iOS => _Handles(color),
+          TargetPlatform.android || TargetPlatform.iOS => SelectionHandles(color),
           _ => emptyTextSelectionControls,
         },
         contextMenuBuilder: _menu,
@@ -28,35 +28,80 @@ class SelectableWords extends StatelessWidget {
     );
   }
 
-  static Widget _menu(BuildContext context, SelectableRegionState region) {
-    final copy = region.contextMenuButtonItems.where((item) => item.type == ContextMenuButtonType.copy).firstOrNull;
-    if (copy == null) return const SizedBox.shrink();
+  static Widget _menu(BuildContext context, SelectableRegionState region) => _Menu(
+    items: region.contextMenuButtonItems.where((item) => item.type == ContextMenuButtonType.copy).toList(),
+    anchors: region.contextMenuAnchors,
+  );
+}
+
+/// What a field offers for its text, held with a finger or pressed with the other button of a mouse.
+Widget fieldMenu(BuildContext context, EditableTextState field) {
+  if (SystemContextMenu.isSupportedByField(field)) return SystemContextMenu.editableText(editableTextState: field);
+  const offered = {
+    ContextMenuButtonType.cut,
+    ContextMenuButtonType.copy,
+    ContextMenuButtonType.paste,
+    ContextMenuButtonType.selectAll,
+  };
+  return _Menu(
+    items: field.contextMenuButtonItems.where((item) => offered.contains(item.type)).toList(),
+    anchors: field.contextMenuAnchors,
+  );
+}
+
+class _Menu extends StatelessWidget {
+  const _Menu({required this.items, required this.anchors});
+  final List<ContextMenuButtonItem> items;
+  final TextSelectionToolbarAnchors anchors;
+
+  /// The app has words of its own only for the copy. The others are Flutter's.
+  static String _says(BuildContext context, ContextMenuButtonType type) {
+    final words = WidgetsLocalizations.of(context);
+    return switch (type) {
+      ContextMenuButtonType.cut => words.cutButtonLabel,
+      ContextMenuButtonType.paste => words.pasteButtonLabel,
+      ContextMenuButtonType.selectAll => words.selectAllButtonLabel,
+      _ => t.copy.copy,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
     final color = context.fold.color;
     final around = MediaQuery.paddingOf(context) + const EdgeInsets.all(8);
     return Padding(
       padding: around,
       child: CustomSingleChildLayout(
-        delegate: _BesideSelection(region.contextMenuAnchors, around.topLeft),
+        delegate: _BesideSelection(anchors, around.topLeft),
         child: DecoratedBox(
           decoration: BoxDecoration(color: color.toast, borderRadius: const BorderRadius.all(Radius.circular(12))),
-          // Not a `Press`: the focus that it takes would end the selection.
-          child: Semantics(
-            button: true,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: copy.onPressed,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 86, minHeight: Sizes.touch),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                  child: Center(
-                    widthFactor: 1,
-                    heightFactor: 1,
-                    child: Text(t.copy.copy, style: TextStyles.hintStrong.copyWith(color: color.toastText)),
+          child: Wrap(
+            children: [
+              for (final item in items)
+                // Not a `Press`: the focus that it takes would end the selection.
+                Semantics(
+                  button: true,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: item.onPressed,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 86, minHeight: Sizes.touch),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        child: Center(
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Text(
+                            _says(context, item.type),
+                            style: TextStyles.hintStrong.copyWith(color: color.toastText),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -95,8 +140,8 @@ class _BesideSelection extends SingleChildLayoutDelegate {
 }
 
 /// The two ends of a selection: a bar beside the letters, and a round end to hold.
-class _Handles extends TextSelectionControls with TextSelectionHandleControls {
-  _Handles(this.color);
+class SelectionHandles extends TextSelectionControls with TextSelectionHandleControls {
+  SelectionHandles(this.color);
   final Color color;
 
   static const _radius = 7.0;
@@ -132,7 +177,7 @@ class _HandlePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    const radius = _Handles._radius;
+    const radius = SelectionHandles._radius;
     final paint = Paint()..color = color;
     canvas
       ..drawCircle(Offset(radius, up ? radius : size.height - radius), radius, paint)
