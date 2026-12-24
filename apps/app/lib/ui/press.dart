@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
@@ -70,7 +72,7 @@ class Press extends StatefulWidget {
   /// press itself comes when it is let go.
   final void Function(Duration at)? onBegan;
 
-  /// Held, or pressed with the other button of a mouse: what opens its menu.
+  /// Held by a finger, pressed with the other button of a mouse, or the menu key: what opens its menu.
   final VoidCallback? onHold;
 
   /// The pointer came over it or a finger went down on it, and it has its [hoverColor]; or no more.
@@ -100,12 +102,16 @@ class _PressState extends State<Press> {
   bool _ring = false;
   bool _byMouse = false;
 
+  /// The browser shows no menu of its own while the pointer is over what has one.
+  bool _hasOwnMenu = false;
+
   /// It is leaving the screen: a finger that is down on it is taken off it then, and nothing may be built for that.
   bool _leaving = false;
 
   @override
   void deactivate() {
     _leaving = true;
+    _ownMenu(false);
     super.deactivate();
   }
 
@@ -131,6 +137,13 @@ class _PressState extends State<Press> {
     // Who pressed it with a mouse goes on by the keyboard.
     _showRing();
     final key = event.logicalKey;
+    final isMenu =
+        key == LogicalKeyboardKey.contextMenu ||
+        key == LogicalKeyboardKey.f10 && HardwareKeyboard.instance.isShiftPressed;
+    if (isMenu && widget.onHold != null) {
+      if (event is KeyDownEvent) widget.onHold!();
+      return KeyEventResult.handled;
+    }
     final enter = key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
     // As in a browser, Enter chooses no radio and checks no box.
     if (enter ? _isChecked : key != LogicalKeyboardKey.space) return KeyEventResult.ignored;
@@ -158,6 +171,17 @@ class _PressState extends State<Press> {
     setState(change);
     final has = _over || _down;
     if (has != was) widget.onGround?.call(has);
+  }
+
+  void _ownMenu(bool has) {
+    if (!kIsWeb || has == _hasOwnMenu) return;
+    _hasOwnMenu = has;
+    unawaited(has ? BrowserContextMenu.disableContextMenu() : BrowserContextMenu.enableContextMenu());
+  }
+
+  void _hovers(bool over) {
+    _ownMenu(over && widget.onHold != null);
+    _ground(() => _over = over);
   }
 
   void _tap() {
@@ -198,8 +222,8 @@ class _PressState extends State<Press> {
         onFocusChange: (_) => _showRing(),
         child: MouseRegion(
           cursor: widget.dim ? MouseCursor.defer : SystemMouseCursors.click,
-          onEnter: (_) => _ground(() => _over = true),
-          onExit: (_) => _ground(() => _over = false),
+          onEnter: (_) => _hovers(true),
+          onExit: (_) => _hovers(false),
           child: Listener(
             onPointerDown: _fingerDown,
             onPointerUp: (event) => _fingers.remove(event.pointer),
@@ -214,23 +238,25 @@ class _PressState extends State<Press> {
               onTapUp: (_) => _pressed(false),
               onTapCancel: () => _pressed(false),
               onTap: _tap,
-              onLongPress: hold,
               onSecondaryTap: hold,
-              child: DecoratedBox(
-                decoration: BoxDecoration(color: ground, borderRadius: widget.radius),
+              child: _Held(
+                onHold: hold,
                 child: DecoratedBox(
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(
-                    borderRadius: widget.radius,
-                    border: _ring
-                        ? Border.all(
-                            color: widget.focusColor ?? context.fold.color.focus,
-                            width: _ringWidth,
-                            strokeAlign: widget.focusOutside ? _around : BorderSide.strokeAlignInside,
-                          )
-                        : null,
+                  decoration: BoxDecoration(color: ground, borderRadius: widget.radius),
+                  child: DecoratedBox(
+                    position: DecorationPosition.foreground,
+                    decoration: BoxDecoration(
+                      borderRadius: widget.radius,
+                      border: _ring
+                          ? Border.all(
+                              color: widget.focusColor ?? context.fold.color.focus,
+                              width: _ringWidth,
+                              strokeAlign: widget.focusOutside ? _around : BorderSide.strokeAlignInside,
+                            )
+                          : null,
+                    ),
+                    child: widget.child,
                   ),
-                  child: widget.child,
                 ),
               ),
             ),
@@ -249,6 +275,28 @@ class _PressState extends State<Press> {
     final ring = showsRing(_node);
     if (ring != _ring) setState(() => _ring = ring);
   }
+}
+
+/// Held by a finger. Of a mouse that is only a slow press.
+class _Held extends StatelessWidget {
+  const _Held({required this.onHold, required this.child});
+  final VoidCallback? onHold;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => onHold == null
+      ? child
+      : GestureDetector(
+          excludeFromSemantics: true,
+          supportedDevices: const {
+            PointerDeviceKind.touch,
+            PointerDeviceKind.stylus,
+            PointerDeviceKind.invertedStylus,
+            PointerDeviceKind.unknown,
+          },
+          onLongPress: onHold,
+          child: child,
+        );
 }
 
 /// Around the [RadioPress]es of one choice. The arrows of the keyboard choose, and Tab comes to the one chosen.

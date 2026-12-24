@@ -17,6 +17,7 @@ import '../../words/sentences.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import 'home_list.dart';
+import 'row_menu.dart';
 import 'row_words.dart';
 
 /// What a row reads of the state. While it is equal, the row is not built again.
@@ -29,6 +30,7 @@ typedef _Read = ({
   /// The conversation is the bot's own.
   bool isDirect,
   bool isRemoved,
+  bool hasMenu,
 
   /// The oldest of what the bot asks here, and how many there are.
   RequestSummary? request,
@@ -65,6 +67,7 @@ _Read? _read(ClientState state, RowGroup group, HomeRowId id) {
     bot: bot,
     isDirect: own != null,
     isRemoved: removedIn(state, channelId) != null,
+    hasMenu: hasMenu(state, channel),
     request: first,
     requests: requests,
     answer: first == null ? null : state.answers[first.requestId],
@@ -146,6 +149,7 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
       :silentSince,
       isDirect: _,
       :isRemoved,
+      :hasMenu,
       requests: _,
       answer: _,
       writer: _,
@@ -170,6 +174,9 @@ class _TalkRowState extends State<TalkRow> with AutomaticKeepAliveClientMixin {
       onGround: (over) => setState(() => _over = over),
       radius: radius,
       onPress: () => _list.open(channel.channelId),
+      onHold: hasMenu && bot != null
+          ? () => openRowMenu(context, _list, row: _node, bot: bot, channelId: channel.channelId)
+          : null,
       child: RowFrame(
         face: face == null
             ? ChannelFaces(channel.botIds, around: ground)

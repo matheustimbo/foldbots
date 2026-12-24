@@ -32,7 +32,7 @@ class MenuLayer extends StatefulWidget {
   State<MenuLayer> createState() => MenuLayerState();
 }
 
-typedef _Menu = ({FocusNode opener, String label, bool over, WidgetBuilder rows});
+typedef _Menu = ({FocusNode opener, String label, bool over, Offset at, WidgetBuilder rows});
 
 class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
   final _sheet = FocusNode(debugLabel: 'the menu', skipTraversal: true);
@@ -45,13 +45,13 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _router.addListener(_leave);
+    _router.addListener(leave);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _router.removeListener(_leave);
+    _router.removeListener(leave);
     _sheet.dispose();
     super.dispose();
   }
@@ -62,7 +62,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
     if (_menu == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _menu == null) return;
-      _menu!.opener.context?.mounted ?? false ? setState(_measure) : _leave();
+      _menu!.opener.context?.mounted ?? false ? setState(_measure) : leave();
     });
   }
 
@@ -71,10 +71,17 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
     _opener = _menu!.opener.rect.shift(-layer.localToGlobal(Offset.zero));
   }
 
-  /// [over]: what opens it, which has [opener], is at the foot of the page.
-  void open({required FocusNode opener, required String label, required WidgetBuilder rows, bool over = false}) {
+  /// [over]: what opens it, which has [opener], is at the foot of the page. [at]: from the left and from the foot of
+  /// what opens it, with room beside that.
+  void open({
+    required FocusNode opener,
+    required String label,
+    required WidgetBuilder rows,
+    bool over = false,
+    Offset at = const Offset(0, _gap),
+  }) {
     setState(() {
-      _menu = (opener: opener, label: label, over: over, rows: rows);
+      _menu = (opener: opener, label: label, over: over, at: at, rows: rows);
       _measure();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -93,8 +100,8 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
     });
   }
 
-  /// The page it was over is not there any more.
-  void _leave() {
+  /// The menu goes, and the focus with it: the owner goes elsewhere, or the page it was over is not there any more.
+  void leave() {
     if (_menu != null) setState(() => _menu = null);
   }
 
@@ -189,7 +196,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
           ),
         ),
         CustomSingleChildLayout(
-          delegate: beside ? _Beside(_opener, over: menu.over) : const _AtFoot(),
+          delegate: beside ? _Beside(_opener, over: menu.over, at: menu.at) : const _AtFoot(),
           child: beside ? sheet : _ComesUp(child: sheet),
         ),
       ],
@@ -220,9 +227,10 @@ class _AtFoot extends SingleChildLayoutDelegate {
 }
 
 class _Beside extends SingleChildLayoutDelegate {
-  const _Beside(this.opener, {required this.over});
+  const _Beside(this.opener, {required this.over, required this.at});
   final Rect opener;
   final bool over;
+  final Offset at;
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints page) {
@@ -232,15 +240,15 @@ class _Beside extends SingleChildLayoutDelegate {
 
   @override
   Offset getPositionForChild(Size page, Size menu) {
-    final under = opener.bottom + _gap;
+    final under = opener.bottom + at.dy;
     return Offset(
-      max(_edge, min(opener.left, page.width - menu.width - _edge)),
+      max(_edge, min(opener.left + at.dx, page.width - menu.width - _edge)),
       over || under + menu.height > page.height - _edge ? max(_edge, opener.top - menu.height - _gap) : under,
     );
   }
 
   @override
-  bool shouldRelayout(_Beside old) => old.opener != opener || old.over != over;
+  bool shouldRelayout(_Beside old) => old.opener != opener || old.over != over || old.at != at;
 }
 
 /// At the foot of a phone a menu comes from under.

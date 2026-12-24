@@ -19,6 +19,7 @@ import '../../ui/icon.dart';
 import '../../ui/notice.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
+import '../edit_bot/bot_pages.dart';
 import '../table.dart';
 import 'away.dart';
 import 'row_words.dart';
@@ -119,6 +120,19 @@ class HomeListState extends State<HomeList> {
   void open(ChannelId channelId) {
     _from = channelId;
     _router.go(TalkRoute(channelId), beside: context.shellWidth.beside);
+  }
+
+  /// To the page that edits [botId], which goes back to what is open beside the list. [channelId] is of its row.
+  void edit(BotId botId, ChannelId channelId) {
+    _from = channelId;
+    final back = !context.shellWidth.beside
+        ? null
+        : switch (allowed(_client.state, _router.value)) {
+            TalkRoute(channelId: final open) => open,
+            EditBotRoute(:final back) => back,
+            _ => null,
+          };
+    openBotEdit(context, botId, back: back);
   }
 
   // The focus
