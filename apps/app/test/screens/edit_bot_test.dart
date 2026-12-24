@@ -4,6 +4,7 @@ import 'package:app/screens/edit_bot/bot_pages.dart';
 import 'package:app/ui/icon.dart';
 import 'package:app/ui/line_field.dart';
 import 'package:app/ui/press.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -66,6 +67,27 @@ void main() {
   }
 
   group('the page that edits a bot', () {
+    testWidgets('stays over the keyboard of a phone, whose round corners show the page', (tester) async {
+      const keyboard = 336.0;
+      await open(tester);
+      await rename(tester);
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard * tester.view.devicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(button('Descartar')).bottom, lessThanOrEqualTo(phone.height - keyboard));
+      expect(tester.getRect(field(fromTalk)).bottom, lessThan(tester.getRect(button('Salvar')).top));
+
+      final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+      final bytes = await tester.runAsync(() async {
+        final image = await layer.toImage(Offset.zero & phone);
+        final data = await image.toByteData();
+        image.dispose();
+        return data!;
+      });
+      int at(double y) => bytes!.getUint32(((y * phone.width) + 2).toInt() * 4);
+      expect(at(phone.height - keyboard + 1), at(phone.height - keyboard - 1));
+    });
+
     testWidgets('saves only what changed, and goes back', (tester) async {
       final (served, history) = await open(tester, at: EditBotRoute(EditPart.all, iris, back: talkWith('Íris')));
       sees(tester, 'Editar Alertas');

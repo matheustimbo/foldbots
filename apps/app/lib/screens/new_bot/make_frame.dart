@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../theme/theme.dart';
 import '../../ui/page_frame.dart';
 
 /// The room that the bot has over the fields, or beside them.
@@ -102,8 +103,12 @@ class AboveKeyboard extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-    child: child,
+  Widget build(BuildContext context) => ColoredBox(
+    // The keyboard of iOS has round corners, and what is behind them is seen.
+    color: context.talk.background,
+    child: Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: child,
+    ),
   );
 }
