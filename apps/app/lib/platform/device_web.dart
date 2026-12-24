@@ -11,8 +11,10 @@ final class _BrowserDevice implements ThisDevice {
 
   // A browser set to keep nothing throws at the name itself.
   @override
-  String? read(String key) {
-    if (_unkept[key] case final held?) return held;
+  String? read(String key) => _unkept[key] ?? stored(key);
+
+  @override
+  String? stored(String key) {
     try {
       return _storage.getItem(key);
     } on Object {

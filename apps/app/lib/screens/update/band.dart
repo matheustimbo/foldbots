@@ -24,12 +24,16 @@ enum BandKind {
   late,
 
   /// It is back on another one, and the owner still has something to send.
-  back;
+  back,
+
+  /// So has the owner, and a part of the page is gone. No other version came that is known of.
+  lacks;
 
   String get says => switch (this) {
     changing => t.update.band.changing.says,
     late => t.update.band.late.says,
     back => t.update.band.back.says,
+    lacks => t.update.band.back.hint,
   };
 }
 
@@ -55,14 +59,14 @@ class Band extends StatelessWidget {
       hint: t.update.band.late.hint,
       beside: CopyBox(code: true, over: 0, text: t.update.status, copied: t.update.commandCopied),
     ),
-    BandKind.back => _Back(onReload),
+    BandKind.back || BandKind.lacks => _Back(kind, onReload),
   };
 }
 
 class _Strip extends StatelessWidget {
   const _Strip({required this.sign, required this.says, required this.hint, this.beside});
   final Widget sign;
-  final String says;
+  final String? says;
   final String hint;
 
   /// Under the words on a phone.
@@ -108,7 +112,7 @@ class _Strip extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(says, style: TextStyles.strong),
+                          if (says case final says?) Text(says, style: TextStyles.strong),
                           Text(hint, style: TextStyles.strip.copyWith(color: context.fold.color.hint)),
                         ],
                       ),
@@ -125,9 +129,10 @@ class _Strip extends StatelessWidget {
   }
 }
 
-/// The page is of the version before, and waits for what the owner wrote.
+/// The page has to be loaded again, and waits for what the owner wrote.
 class _Back extends StatefulWidget {
-  const _Back(this.onReload);
+  const _Back(this.kind, this.onReload);
+  final BandKind kind;
   final VoidCallback onReload;
 
   @override
@@ -167,6 +172,7 @@ class _BackState extends State<_Back> {
   Widget build(BuildContext context) {
     final words = t.update.band;
     final asksFirst = _loses;
+    final isNew = widget.kind == BandKind.back;
     _asking.about(asksFirst ? 'page' : null);
     final color = context.fold.color;
     final answer = TextStyles.hintStrong.copyWith(color: context.talk.answerText);
@@ -175,8 +181,10 @@ class _BackState extends State<_Back> {
       builder: (context, _) {
         final asks = _asking.isAsking;
         return _Strip(
-          sign: const PicIcon(Pic.check, size: 21, stroke: 2.2),
-          says: words.back.says,
+          sign: isNew
+              ? const PicIcon(Pic.check, size: 21, stroke: 2.2)
+              : const PicIcon(Pic.update, size: 21, stroke: 1.9),
+          says: isNew ? words.back.says : null,
           hint: asks ? words.back.loses : words.back.hint,
           beside: Stack(
             fit: StackFit.passthrough,

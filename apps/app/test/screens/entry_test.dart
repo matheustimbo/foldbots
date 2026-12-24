@@ -598,6 +598,8 @@ final class _Browser implements ThisDevice {
   @override
   String? read(String key) => null;
   @override
+  String? stored(String key) => null;
+  @override
   void keep(String key, String value) {}
   @override
   void forget(String key) {}

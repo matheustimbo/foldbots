@@ -52,6 +52,10 @@ final class NativeDevice implements ThisDevice {
 
   @override
   String? read(String key) => _kept.read(key);
+
+  /// No page is loaded again here.
+  @override
+  String? stored(String key) => read(key);
   @override
   void keep(String key, String value) => _kept.change(key, value);
   @override

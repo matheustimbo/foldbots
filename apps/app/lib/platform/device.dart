@@ -10,6 +10,10 @@ abstract interface class ThisDevice {
   /// owner's theme.
   String? read(String key);
 
+  /// What is kept under [key] and would still be there for a page that is loaded again. [read] also gives what a browser
+  /// refused to store, which goes with the page.
+  String? stored(String key);
+
   /// A device that keeps nothing still has it until the app closes.
   void keep(String key, String value);
 
@@ -43,13 +47,13 @@ abstract interface class ThisDevice {
 
   static const _arrived = 'foldbots.updated';
 
-  /// Loads the page again, which is then of another version, and says so once it is back.
-  static void loadNewPage(ThisDevice device) {
-    device.note(_arrived, '1');
+  /// Loads the page again. Only one that [isNew], of another version than this one, says so once it is back.
+  static void loadPage(ThisDevice device, {required bool isNew}) {
+    if (isNew) device.note(_arrived, '1');
     device.reload?.call();
   }
 
-  /// Whether this page came by [loadNewPage]. It says so once.
+  /// Whether this page came by [loadPage] as a new one. It says so once.
   static bool takeArrival(ThisDevice device) => device.takeNote(_arrived) != null;
 
   static ThisDevice of(BuildContext context) => context.getInheritedWidgetOfExactType<DeviceScope>()!.device;

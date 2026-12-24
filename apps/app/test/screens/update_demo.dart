@@ -5,6 +5,7 @@ import 'package:app/platform/device_native.dart' if (dart.library.js_interop) 'p
 import 'package:app/routes/history_memory.dart' if (dart.library.js_interop) 'package:app/routes/history_web.dart';
 import 'package:app/routes/route.dart';
 import 'package:app/routes/router.dart';
+import 'package:app/screens/deferred.dart';
 import 'package:app/screens/update/update_screen.dart';
 import 'package:app/shell/shell.dart';
 import 'package:app/words/time.dart';
@@ -96,6 +97,8 @@ const _states = {
   'demora-conversa': ('late', _Place.talk),
   'pronto': ('done', _Place.page),
   'pronto-texto': ('building', _Place.talk),
+  // Not in the React app: a part of the page is gone, and no other version came.
+  'falta-texto': ('current', _Place.talk),
   'falhou-espaco': ('failedNoRoom', _Place.page),
   'falhou-historico': ('historyChanged', _Place.page),
   'falhou-tres': ('failedThreeTimes', _Place.page),
@@ -144,5 +147,8 @@ Future<void> _reach(String name, _Place place, FakeClient client) async {
         ),
       );
   await _wait(300);
+  if (name == 'falta-texto') {
+    return GoneParts.maybeOf(find.byType(EditableText).evaluate().single)!.add(Part(() async {}));
+  }
   client.change((state) => state.copyWith(update: updates['done']!().copyWith(first: versionNow, hasArrived: false)));
 }

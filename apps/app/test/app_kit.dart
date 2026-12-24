@@ -27,6 +27,8 @@ final class TestDevice implements ThisDevice {
   @override
   String? read(String key) => kept[key];
   @override
+  String? stored(String key) => kept[key];
+  @override
   void keep(String key, String value) => kept[key] = value;
   @override
   void forget(String key) => kept.remove(key);
@@ -43,8 +45,14 @@ final class TestDevice implements ThisDevice {
 
   /// What this tab keeps, and a page loaded again still has.
   final notes = <String, String>{};
+
+  /// Whether the browser lets a page keep a note.
+  bool keepsNotes = true;
   @override
-  void note(String key, String value) => notes[key] = value;
+  void note(String key, String value) {
+    if (keepsNotes) notes[key] = value;
+  }
+
   @override
   String? takeNote(String key) => notes.remove(key);
 

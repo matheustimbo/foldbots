@@ -17,9 +17,9 @@ final class _Asked implements ThisDevice {
   final names = <String>{};
 
   @override
-  String? read(String key) {
+  String? stored(String key) {
     names.add(key);
-    return _device.read(key);
+    return _device.stored(key);
   }
 
   @override

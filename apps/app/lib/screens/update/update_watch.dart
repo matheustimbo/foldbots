@@ -230,16 +230,17 @@ class _UpdateWatchState extends State<UpdateWatch> {
     }
     _isLoading = true;
     _timer?.cancel();
-    ThisDevice.loadNewPage(_device);
+    ThisDevice.loadPage(_device, isNew: hasNewPage(state));
   }
 
   /// The owner said so: what is here goes, and without a connection it would go for nothing.
   void _reload() {
-    if (_client.state.status == ConnectionStatus.live) ThisDevice.loadNewPage(_device);
+    final state = _client.state;
+    if (state.status == ConnectionStatus.live) ThisDevice.loadPage(_device, isNew: hasNewPage(state));
   }
 
   BandKind? _kindOf(ClientState state) {
-    if (_waits) return BandKind.back;
+    if (_waits) return hasNewPage(state) ? BandKind.back : BandKind.lacks;
     if (!isChanging(state) || state.status == ConnectionStatus.outdated || _isHere(state)) return null;
     return state.update.isLate ? BandKind.late : BandKind.changing;
   }

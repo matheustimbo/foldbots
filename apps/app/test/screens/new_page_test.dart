@@ -1,3 +1,4 @@
+import 'package:app/platform/device.dart';
 import 'package:app/routes/route.dart';
 import 'package:app/screens/deferred.dart';
 import 'package:app/screens/home/home_screen.dart';
@@ -290,6 +291,20 @@ void main() {
     });
   });
 
+  testWidgets('a press on "Recarregar" as the connection goes loses nothing', (tester) async {
+    final client = await opened(tester, at: TalkRoute(talkWith('Bento')).hash);
+    await tester.enterText(find.byType(EditableText), 'Quase pronto');
+    await change(tester, client);
+    await press(tester, words.reload);
+    await tester.pump();
+    await tester.pump(second);
+    // The button is still on screen: no frame came since.
+    client.change((state) => state.copyWith(status: ConnectionStatus.offline));
+    await tester.tap(find.text(words.confirm));
+    await tester.pump();
+    expect(device.reloads, 0);
+  });
+
   group('does not take from the owner', () {
     const typed = 'o que eu escrevi';
     ClientState oficinaOn() => oficina().copyWith(update: building, clientId: (const ClientId('me'),));
@@ -458,7 +473,8 @@ void main() {
       await opened(tester, update: updates['current']!());
       goneIn(tester).add(part);
       await looks(tester);
-      expect((device.reloads, device.notes['foldbots.updated']), (1, '1'));
+      expect(device.reloads, 1);
+      expect(ThisDevice.takeArrival(device), isFalse, reason: 'no other version came');
       // The page that came does not have it either.
       await tester.pumpWidget(const SizedBox());
       await opened(tester, update: updates['current']!());
@@ -478,12 +494,38 @@ void main() {
       await tester.enterText(find.byType(EditableText), 'Quase pronto');
       GoneParts.maybeOf(tester.element(find.byType(EditableText)))!.add(part);
       await looks(tester);
-      expect((device.reloads, waits()), (0, true));
+      expect(device.reloads, 0);
+      expect((waits(), says(words.back.hint)), (false, true), reason: 'no other version came');
+      await press(tester, words.reload);
+      expect(says(words.back.loses), isTrue);
+      await press(tester, t.update.offer.cancel);
       await tester.enterText(find.byType(EditableText), '');
       // The service answered what the page read.
       for (final asked in client.state.pending.keys.toList()) {
         client.reject(asked, CommandRejectionKnown.notFound);
       }
+      await looks(tester);
+      expect(device.reloads, 1);
+    });
+
+    testWidgets('is for the owner to load anew where the browser keeps no note of it', (tester) async {
+      device.keepsNotes = false;
+      await opened(tester, update: updates['current']!());
+      goneIn(tester).add(part);
+      await looks(tester);
+      expect((device.reloads, goneIn(tester).stays), (0, true), reason: 'it would load for ever');
+    });
+
+    testWidgets('waits for the answer to what the owner asked for', (tester) async {
+      final state = updating(updates['current']!(), devices: [kit.device('Telefone azul')]);
+      final client = await opened(tester, state: state, update: state.update);
+      await tester.pump(second);
+      await press(tester, t.newcomer.mine);
+      final asked = client.idOf<NoticeDevice>();
+      goneIn(tester).add(part);
+      await looks(tester);
+      expect(device.reloads, 0);
+      client.accept(asked);
       await looks(tester);
       expect(device.reloads, 1);
     });
