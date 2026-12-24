@@ -1668,7 +1668,10 @@ async fn the_control_socket_is_its_owners_alone_and_bounded() {
             &wrong[..wrong.len().min(30)]
         );
     }
-    // Four wait for their links to end. A fifth is closed.
+    // Four say nothing yet, and have the time for it. A fifth is closed.
+    world.stop().await;
+    world.limits.control_within = HANG;
+    world.start().await;
     let mut calls = vec![];
     for _ in 0..4 {
         calls.push(Call::silent(&socket).await);
