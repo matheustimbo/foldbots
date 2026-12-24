@@ -86,13 +86,7 @@ class TalkHeader extends StatelessWidget {
               padding: EdgeInsets.fromLTRB(beside ? 16 : 2, 4 + safe.top, beside && canEdit ? 2 : 12, 4),
               child: Row(
                 children: [
-                  if (!beside)
-                    IconButtonOf(
-                      Pic.arrowLeft,
-                      label: t.conversation.back,
-                      onPress: RouterScope.of(context).up,
-                      size: 23,
-                    ),
+                  if (!beside) BackArrow(label: t.conversation.back, onPress: RouterScope.of(context).up),
                   if (hasFace)
                     Padding(
                       padding: const EdgeInsets.only(right: 9),
