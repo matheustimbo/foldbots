@@ -48,7 +48,7 @@ lab() {
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
-# Finds two hundred ports for this run, and keeps them from another run of this check for as long as this
+# Finds four hundred ports for this run, and keeps them from another run of this check for as long as this
 # one goes on: it holds the last of them. They are below those that the kernel gives to whoever asks
 # for any port, so no other program gets one by chance.
 hold_ports() {
@@ -59,12 +59,12 @@ hold_ports() {
       const server = net.createServer().on("error", () => yes(null)).listen(port, "127.0.0.1", () => yes(server));
     });
     (async () => {
-      const first = Math.floor(Math.random() * 100);
-      for (let tried = 0; tried < 100; tried++) {
-        const from = 12000 + 200 * ((first + tried) % 100);
-        const held = await free(from + 199);
+      const first = Math.floor(Math.random() * 50);
+      for (let tried = 0; tried < 50; tried++) {
+        const from = 12000 + 400 * ((first + tried) % 50);
+        const held = await free(from + 399);
         if (!held) continue;
-        const others = await Promise.all(Array.from({ length: 199 }, (_, at) => free(from + at)));
+        const others = await Promise.all(Array.from({ length: 399 }, (_, at) => free(from + at)));
         await Promise.all(others.map((server) => server && new Promise((done) => server.close(done))));
         if (others.every(Boolean)) {
           setInterval(() => process.ppid === parent || process.exit(), 500);
@@ -2675,7 +2675,7 @@ wanted="$*"
 hold_ports "$LAB/ports" &
 holder=$!
 until [ -s "$LAB/ports" ]; do
-  kill -0 "$holder" 2>/dev/null || { echo "this computer has no two hundred free ports" >&2; exit 1; }
+  kill -0 "$holder" 2>/dev/null || { echo "this computer has no four hundred free ports" >&2; exit 1; }
   sleep 0.05
 done
 ports="$(cat "$LAB/ports")"
