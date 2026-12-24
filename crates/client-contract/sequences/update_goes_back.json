@@ -316,10 +316,6 @@
             },
             "phase": "idle",
             "since": "2026-12-28T14:14:00Z",
-            "look": {
-              "at": "2026-12-28T14:01:00Z",
-              "failed": false
-            },
             "offer": {
               "offerId": "offer_28",
               "madeAt": "2026-12-28T12:00:00Z",
@@ -385,7 +381,7 @@
           "phase": "idle",
           "since": "2026-12-28T14:14:00Z",
           "run": null,
-          "look": "answered",
+          "look": null,
           "offer": {
             "offerId": "offer_28",
             "needsComputer": "failedThreeTimes"

@@ -483,6 +483,8 @@ pub fn goes_back() -> Sequence {
     let phase = |phase, minute| under_way(&offered, &run_by(3, THIS, 2), phase, minute);
     let changing = phase(UpdatePhase::Changing, 10);
     let back = Update {
+        // The service started again, and nobody looked since.
+        look: None,
         offer: Some(UpdateOffer {
             needs_computer: Some(NeedsComputer::FailedThreeTimes),
             ..offer(28)
@@ -521,6 +523,7 @@ pub fn goes_back() -> Sequence {
         reply("start-1", rejected(CommandRejection::NeedsComputer)),
         holds_update(json!({
             "since": "2026-12-28T14:14:00Z",
+            "look": null,
             "offer": { "offerId": "offer_28", "needsComputer": "failedThreeTimes" },
             "last": last,
         })),
