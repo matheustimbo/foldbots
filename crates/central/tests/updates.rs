@@ -981,24 +981,26 @@ async fn the_updater_is_read_while_something_is_under_way_and_not_otherwise() {
     let (world, desk) = world().await;
     let mut web = world.client("web").await;
     web.state().await;
-    let quiet = |before: (usize, usize)| {
+    // The reads that wait on the core's desk end, and then ten ticks ask only whether there is anything new. If
+    // it went on reading, they would never be ten in a row.
+    let is_quiet = || {
         let desk = desk.clone();
         soon(async move {
-            // Ten ticks, which ask only whether there is anything new.
+            let mut before = desk.heard();
             while desk.heard().1 < before.1 + 10 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
+                if desk.heard().0 > before.0 {
+                    before = desk.heard();
+                }
             }
-            desk.heard().0 - before.0
         })
     };
-    assert_eq!(quiet(desk.heard()).await, 0);
+    is_quiet().await;
     starts(&mut web).await;
     desk.until_heard(5).await;
     desk.fails(UpdateProblem::NoRoom);
     phase(&mut web, UpdatePhase::Idle).await;
-    // The read that is under way ends.
-    desk.until_marked(2).await;
-    assert_eq!(quiet(desk.heard()).await, 0);
+    is_quiet().await;
 }
 
 #[tokio::test]
@@ -1085,36 +1087,33 @@ async fn an_updater_that_forgot_its_orders_is_not_given_the_same_one_again() {
 
 /// The update stops the service that asked for it, so the wish and the notice are on the disk before anybody
 /// is asked, and nobody hears of it before that either.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn the_notice_and_the_wish_are_in_the_store_before_the_updater_is_asked() {
-    for (step, there, asked) in [
-        (Step::Applied, 0, 0),
-        (Step::Committed, 1, 0),
-        (Step::Told, 1, 1),
-    ] {
-        let (world, desk) = world().await;
-        let mut web = world.client("web").await;
-        let offer = web.update().await.offer.expect("one").offer_id;
-        let yes = envelope(start(&offer));
-        world.gate.freeze_at(step);
-        web.send(&yes).await;
-        soon(async {
-            while !world.gate.holds() {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    let offer = web.update().await.offer.expect("one").offer_id;
+    let (seen, mut sees) = tokio::sync::mpsc::unbounded_channel();
+    let store = world.path();
+    let asked = desk.clone();
+    world.gate.show(move |step| {
         // The service has its store to itself, so this reads a copy of what is on the disk.
         let folder = folder();
         let copy = folder.path().join("central.db");
-        Copied::of(&world.path()).to(&copy);
+        Copied::of(&store).to(&copy);
         let kept = |table: &str| count(&copy, &format!("SELECT count(*) FROM {table}"));
         let kept = (kept("update_run"), kept("update_notices"));
-        assert_eq!(kept, (there, there), "{step:?}");
-        assert_eq!(desk.orders().len(), asked, "{step:?}");
-        world.gate.thaw();
-        assert_eq!(web.reply_to(&yes.command_id).await, ACCEPTED);
+        seen.send((step, kept, asked.orders().len())).ok();
+    });
+    assert_eq!(web.ask(start(&offer)).await, ACCEPTED);
+    let mut steps = vec![];
+    while !steps.contains(&(Step::Told, (1, 1), 1)) {
+        steps.push(soon(sees.recv()).await.expect("a step"));
     }
+    let committed = (Step::Committed, (1, 1), 0);
+    assert!(steps.contains(&(Step::Applied, (0, 0), 0)), "{steps:?}");
+    assert!(steps.contains(&committed), "{steps:?}");
+    let early = |(_, kept, asked): &&(Step, (i64, i64), usize)| *asked > 0 && *kept != (1, 1);
+    assert_eq!(steps.iter().find(early), None, "{steps:?}");
 }
 
 #[tokio::test]

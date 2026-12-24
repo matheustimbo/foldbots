@@ -173,7 +173,11 @@ pub struct Gate {
     changed: Condvar,
     /// The core stands at the gate.
     holds: AtomicBool,
+    witness: Mutex<Option<Witness>>,
 }
+
+/// Looks at each step of the core, on its thread: nothing goes on meanwhile.
+type Witness = Box<dyn FnMut(Step) + Send>;
 
 impl Gate {
     pub fn freeze(&self) {
@@ -192,6 +196,11 @@ impl Gate {
         self.changed.notify_all();
     }
 
+    /// Has every step from here on looked at.
+    pub fn show(&self, witness: impl FnMut(Step) + Send + 'static) {
+        *self.witness.lock().unwrap_or_else(|e| panic!("{e}")) = Some(Box::new(witness));
+    }
+
     pub fn is_frozen(&self) -> bool {
         let frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
         frozen.is_some()
@@ -203,6 +212,9 @@ impl Gate {
     }
 
     fn pass(&self, step: Step) {
+        if let Some(witness) = &mut *self.witness.lock().unwrap_or_else(|e| panic!("{e}")) {
+            witness(step);
+        }
         let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
         while let Some(Frozen { at, begun }) = frozen.as_mut() {
             *begun |= step == Step::Begun;
