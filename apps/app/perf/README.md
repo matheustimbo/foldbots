@@ -86,6 +86,19 @@ milliseconds.
 A frame has 16.7 ms at 60 a second, and 8.3 at 120. An emulator is not a phone: no phone was measured. iOS has no profile
 build for a simulator, so it was not measured either. The limits of `frames.json` are about twice what Chrome gave.
 
+The first frame of the app itself (`lib/main.dart`, a device that is not in), before and after the safe place and the page
+that takes a link, the same day. Eight starts of each, by turns, after one that does not count. The first frame does not
+wait for the safe place. In milliseconds, the middle one and all from the shortest to the longest:
+
+| What | Before | After |
+|---|---|---|
+| macOS, profile | 212 (192 to 232) | 207 (181 to 258) |
+| Android emulator, profile | 336 (287 to 358) | 331 (323 to 371) |
+| iOS simulator, debug: there is no profile build for it, so only the difference says something | 1,838 (1,745 to 1,987) | 1,930 (1,756 to 2,004) |
+
+The two are as far apart as one start is from the next. A read of the safe place takes 1 to 2 ms on each. The Android app
+in profile grew by 527 bytes and the program for macOS by 89 KB before compression. No dependency came in.
+
 A conversation of 5,000 messages on the same Mac, in profile, at 120 a second. The middle, the 95th of 100 and the slowest
 frame. 8 of its 5,002 messages are built at a time.
 

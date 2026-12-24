@@ -173,6 +173,114 @@ async fn a_stop_early_in_the_start_is_heard_and_leaves_no_socket() {
     println!("{heard} of 60 heard it");
 }
 
+/// The instant that no timing hits for sure: the kernel already hands the signal to the program's handler, and
+/// the handler does not know yet what to do with it. The program is stopped there, and the signal sent.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_stop_in_the_instant_the_handler_is_set_is_heard() {
+    for signal in [Signal::TERM, Signal::INT] {
+        let install = Install::new();
+        let held = tokio::time::timeout(HANG, at_its_handler(&install, signal)).await;
+        let mut child = held.unwrap_or_else(|_| {
+            panic!("the program's first thread set no handler of {signal:?} within {HANG:?}")
+        });
+        let ended = tokio::time::timeout(Duration::from_secs(20), child.wait()).await;
+        let status = ended.unwrap_or_else(|_| panic!("{signal:?} was lost: it serves on"));
+        assert!(status.expect("ended").success(), "{signal:?}");
+        let socket = install.store().with_file_name("control.sock");
+        assert!(!socket.exists(), "{signal:?}: it left its socket");
+    }
+}
+
+/// Starts the program, stops it as it comes back from setting its handler of `signal`, sends it that signal, and
+/// lets it go. The calls of `ptrace` must all come from one thread, as those of a test of tokio's do.
+#[cfg(target_os = "linux")]
+async fn at_its_handler(install: &Install, signal: Signal) -> tokio::process::Child {
+    use nix::errno::Errno;
+    use nix::libc;
+    use nix::sys::ptrace::{self, Options};
+    use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+    use tokio::io::AsyncWriteExt;
+
+    // The shell waits for a line, so that it is held before the program is there.
+    let mut child = tokio::process::Command::new("/bin/sh")
+        .args(["-c", "read -r _ && exec \"$0\" --config \"$1\""])
+        .arg(env!("CARGO_BIN_EXE_foldbots-central"))
+        .arg(install.config())
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("it starts");
+    let pid = nix::unistd::Pid::from_raw(child.id().expect("it runs") as i32);
+    let options = Options::PTRACE_O_TRACESYSGOOD | Options::PTRACE_O_EXITKILL;
+    match ptrace::seize(pid, options) {
+        Err(why @ (Errno::EPERM | Errno::ENOSYS)) => {
+            let scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope");
+            let scope = scope.unwrap_or_else(|_| "not there".into());
+            panic!(
+                "this test needs ptrace on its own child: {why}. kernel.yama.ptrace_scope is {}. With 2: sudo \
+                 sysctl kernel.yama.ptrace_scope=1. With 3 the same, and only after a restart without what sets \
+                 it to 3. In a container: docker run --cap-add=SYS_PTRACE, or a seccomp profile that allows ptrace",
+                scope.trim()
+            )
+        }
+        seized => seized.expect("traced"),
+    }
+    // It never blocks, so whoever waits for this can give up.
+    let stops = async || loop {
+        match waitpid(pid, Some(WaitPidFlag::WNOHANG)).expect("it stops") {
+            WaitStatus::StillAlive => tokio::time::sleep(Duration::from_millis(1)).await,
+            stopped => return stopped,
+        }
+    };
+    ptrace::interrupt(pid).expect("interrupted");
+    stops().await;
+    let mut stdin = child.stdin.take().expect("piped");
+    stdin.write_all(b"\n").await.expect("written");
+
+    // The shell sets handlers too. Those of the program come after it is there.
+    let (mut is_program, mut sets) = (false, false);
+    let mut its_own = None;
+    loop {
+        ptrace::syscall(pid, its_own.take()).expect("it goes on");
+        match stops().await {
+            WaitStatus::PtraceSyscall(_) => {}
+            ended @ (WaitStatus::Exited(..) | WaitStatus::Signaled(..)) => {
+                panic!("it ended before it set a handler of {signal:?}: {ended:?}")
+            }
+            // A signal of its own, as that of a crash, goes on to it.
+            WaitStatus::Stopped(_, signal) => {
+                its_own = Some(signal);
+                continue;
+            }
+            _ => continue,
+        }
+        if sets {
+            break;
+        }
+        // The number of the call, and its arguments.
+        let call = std::fs::read_to_string(format!("/proc/{pid}/syscall")).expect("read");
+        let mut words = call.split_whitespace();
+        let number: i64 = words.next().and_then(|n| n.parse().ok()).expect("a number");
+        let args: Vec<&str> = words.collect();
+        is_program |= number == libc::SYS_execve;
+        // One with no new handler only asks for the one there is. The next stop is as this call ends.
+        sets = is_program
+            && number == libc::SYS_rt_sigaction
+            && args[0] == format!("{:#x}", signal.as_raw())
+            && args[1] != "0x0";
+    }
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(pid.as_raw()).expect("a pid"),
+        signal,
+    )
+    .expect("signalled");
+    ptrace::detach(pid, None).expect("let go");
+    child
+}
+
 /// The locks this process holds on a file through SQLite, as the kernel lists them for each open
 /// descriptor of it. `/proc/locks` lists the whole machine's in several reads, and a lock that comes
 /// or goes elsewhere between two of them hides a line of this file's or shows it twice.

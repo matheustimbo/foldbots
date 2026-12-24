@@ -65,7 +65,9 @@ void main() {
       final imports = RegExp(r'^(?:import|export)\s[^;]*;', multiLine: true);
       for (final each in imports.allMatches(File.fromUri(file).readAsStringSync())) {
         if (each[0]!.contains(' deferred as ')) continue;
-        for (final path in RegExp("'([^':]+)'").allMatches(each[0]!)) {
+        // Of a file for the web and one for the rest, the browser loads the first alone.
+        final loaded = each[0]!.replaceFirst(RegExp(r"'[^']+'\s+if \(dart\.library\.js_interop\)"), '');
+        for (final path in RegExp("'([^':]+)'").allMatches(loaded)) {
           reach(file.resolve(path[1]!), file);
         }
       }

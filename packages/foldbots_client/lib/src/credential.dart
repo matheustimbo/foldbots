@@ -148,6 +148,20 @@ final class DeviceCredential {
     return true;
   }
 
+  /// Reads the token that the store keeps now. Returns whether it is another than the one held.
+  Future<bool> readAgain() async {
+    final (store, service) = (_store, _service);
+    if (store == null || service == null) return false;
+    try {
+      final token = await store.readToken(service);
+      if (token == null || token == _token) return false;
+      _token = token;
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Throws when it is for another service than the one at [address], which is not to see it.
   void checkIsFor(Uri address) {
     if (_service != null && _service != httpOf(address).origin) {

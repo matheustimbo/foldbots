@@ -118,12 +118,134 @@ void main() {
     });
   });
 
+  group('an update that another device began', () {
+    UpdateNotice began(String id, {String by = 'Notebook', int minutes = 10}) => UpdateNotice(
+      noticeId: UpdateNoticeId(id),
+      clientId: ClientId('device-$by'),
+      deviceName: by,
+      at: minutesBefore(minutes),
+      waiting: 0,
+    );
+    ClientState told(List<UpdateNotice> notices, {List<Device> devices = const []}) => space([bot('Bento')]).copyWith(
+      devices: (devices,),
+      update: HeldUpdate(now: anUpdate(notices: notices)),
+    );
+
+    testWidgets('is told by its name and the time, until the owner knows it', (tester) async {
+      await show(tester, told([began('u1')]));
+      expect(find.bySemanticsLabel(t.update.notice.label), findsOneWidget);
+      expect(find.text(t.update.notice.began(isolate('Notebook'))), findsOneWidget);
+      expect(find.text('${t.time.today}, ${clockTime(minutesBefore(10))}'), findsOneWidget);
+      await press(tester, t.update.notice.mine);
+      expect(client.commandsOf<DismissUpdateNotice>().single.noticeId, const UpdateNoticeId('u1'));
+      expect(find.text(t.update.notice.mine), findsNothing);
+      expect(FocusManager.instance.primaryFocus!.debugLabel, 'the name of the space');
+    });
+
+    testWidgets('of a device with no name, on another day', (tester) async {
+      await show(tester, told([began('u1', by: ' ', minutes: 3 * 24 * 60)]));
+      expect(find.text(t.update.notice.began(isolate(t.devices.unnamed))), findsOneWidget);
+      expect(find.text(addedAt(minutesBefore(3 * 24 * 60), noon)), findsOneWidget);
+    });
+
+    testWidgets('counts the ones that wait behind it', (tester) async {
+      await show(tester, told([began('u1', minutes: 20), began('u2')], devices: [device('Tablet')]));
+      expect(find.textContaining(t.newcomer.oneOf(3)), findsOneWidget);
+    });
+
+    testWidgets('gives way to the next one of the same device', (tester) async {
+      await show(tester, told([began('u1', minutes: 20)]));
+      client.change(
+        (state) => state.copyWith(
+          update: HeldUpdate(now: anUpdate(notices: [began('u2')])),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.pump(answerGuard);
+      expect(find.text('${t.time.today}, ${clockTime(minutesBefore(10))}'), findsOneWidget);
+      await press(tester, t.update.notice.mine);
+      expect(client.commandsOf<DismissUpdateNotice>().single.noticeId, const UpdateNoticeId('u2'));
+    });
+
+    testWidgets('opens on the page of the devices when the owner does not know it', (tester) async {
+      await show(tester, told([began('u1')], devices: [device('Notebook', noticed: true)]), size: side);
+      final context = tester.element(find.byType(NoticesStrip));
+      await press(tester, t.newcomer.notMine);
+      expect(OpenDevice.of(context).value, const ClientId('device-Notebook'));
+      expect(client.commands, isEmpty);
+    });
+  });
+
+  group('how the update of this device ended', () {
+    ClientState ended(UpdateResult result, {UpdateOffer? offer}) => space([bot('Bento')]).copyWith(
+      update: HeldUpdate(
+        now: anUpdate(
+          offer: offer,
+          last: EndedUpdate(
+            run: UpdateRun(
+              runId: const UpdateRunId('run-1'),
+              by: const UpdateDevice(clientId: ClientId('me'), deviceName: 'Este'),
+              at: minutesBefore(20),
+            ),
+            offerId: const UpdateOfferId('offer-1'),
+            result: result,
+            at: minutesBefore(10),
+          ),
+        ),
+      ),
+    );
+
+    testWidgets('is told when it failed, and is not for the strip to dismiss', (tester) async {
+      await show(tester, ended(UpdateResultKnown.failed));
+      expect(find.text(t.update.notice.failed.says), findsOneWidget);
+      expect(find.text(t.update.notice.failed.hint), findsOneWidget);
+      for (final none in [t.update.notice.mine, t.newcomer.mine, t.newcomer.notMine]) {
+        expect(find.text(none), findsNothing);
+      }
+    });
+
+    testWidgets('is told when it went back, with the version that runs', (tester) async {
+      await show(tester, ended(UpdateResultKnown.wentBack));
+      expect(find.text(t.update.notice.wentBack.says), findsOneWidget);
+      final made = DateTime.parse(sampleAt.value).toLocal();
+      final said = tester
+          .widgetList<Text>(find.descendant(of: find.byType(NoticesStrip), matching: find.byType(Text)))
+          .map((text) => text.data)
+          .last!;
+      expect(said, matches(RegExp('^O FoldBots voltou para a de ${made.day}\u00A0de\u00A0[a-zç]+')));
+      expect(said, isNot(contains(':')));
+    });
+
+    testWidgets('with the hour too when the newer version is of the same day', (tester) async {
+      await show(tester, ended(UpdateResultKnown.wentBack, offer: anOffer()));
+      expect(find.textContaining(',\u00A0${clockTime(sampleAt)}'), findsOneWidget);
+    });
+  });
+
   testWidgets('nothing is cut at 200% text, at any width', (tester) async {
     final state = space([inFolder('Bento com um nome bem comprido', notice: leftIn('fotos-da-familia', waiting: 2))])
         .copyWith(devices: ([device('Telefone azul da sala de estar')],));
+    final update = HeldUpdate(
+      now: anUpdate(
+        notices: [
+          UpdateNotice(
+            noticeId: const UpdateNoticeId('u1'),
+            clientId: const ClientId('device-Notebook'),
+            deviceName: 'Notebook da sala de estar',
+            at: minutesBefore(10),
+            waiting: 0,
+          ),
+        ],
+      ),
+    );
     for (final size in [phone, halves, side, three]) {
-      await show(tester, state, size: size, textScale: 2);
-      expect(tester.takeException(), isNull, reason: '$size');
+      for (final each in [
+        state,
+        space([bot('Bento')]).copyWith(update: update),
+      ]) {
+        await show(tester, each, size: size, textScale: 2);
+        expect(tester.takeException(), isNull, reason: '$size');
+      }
     }
   });
 }

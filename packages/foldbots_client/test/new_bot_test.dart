@@ -492,6 +492,7 @@ void main() {
         switch (each) {
           DeviceNotice(:final device) => device.name,
           FolderNotices(:final held) => idsIn(held),
+          UpdateBegunNotice() || UpdateEndedNotice() => 'an update',
         },
     ];
 
