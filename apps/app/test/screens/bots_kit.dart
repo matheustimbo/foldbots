@@ -1,9 +1,10 @@
 import 'package:app/routes/route.dart';
 import 'package:app/routes/router.dart';
-// ignore: unused_import, for its loadLibrary
+import 'package:app/screens/new_bot/controls.dart';
 import 'package:app/ui/asking.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -271,7 +272,17 @@ Finder button(Pattern name) => find.byElementPredicate(
 );
 
 /// Whether a screen reader calls the only button of [name] off.
-bool isOff(WidgetTester tester, Pattern name) => tester.widget<Press>(button(name)).dim;
+bool isOff(WidgetTester tester, Pattern name) =>
+    tester.widget<Press>(button(name)).dim ||
+    tester
+        .widgetList<AskOrBusy>(find.ancestor(of: button(name), matching: find.byType(AskOrBusy)))
+        .any((each) => each.busy != null);
+
+/// That a screen reader finds [name] once, off, with the focus.
+void hearsBusy(String name) => expect(
+  find.semantics.byLabel(name).evaluate().single,
+  isSemantics(isButton: true, hasEnabledState: true, isEnabled: false, isFocusable: true, isFocused: true),
+);
 
 /// Whether the row of [name] says that it is open.
 bool isOpen(WidgetTester tester, Pattern name) => tester.widget<Press>(button(name)).expanded ?? false;
@@ -324,6 +335,14 @@ extension Does on WidgetTester {
 
   Future<void> enter() async {
     await testTextInput.receiveAction(TextInputAction.done);
+    await pumpAndSettle();
+  }
+
+  /// The keyboard comes to [control] and presses Enter.
+  Future<void> entersOn(Finder control) async {
+    Focus.of(element(find.descendant(of: control, matching: find.byType(MouseRegion)).first)).requestFocus();
+    await pump();
+    await sendKeyEvent(LogicalKeyboardKey.enter);
     await pumpAndSettle();
   }
 

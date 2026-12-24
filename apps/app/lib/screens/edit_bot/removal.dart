@@ -9,7 +9,6 @@ import '../../theme/theme.dart';
 import '../../ui/aloud.dart';
 import '../../ui/asking.dart';
 import '../../ui/card.dart';
-import '../../ui/press.dart';
 import '../../words/words.dart';
 import '../new_bot/controls.dart';
 import '../new_bot/making_words.dart';
@@ -70,6 +69,18 @@ class _RemovalState extends State<Removal> {
     return (a.name, a.working, a.status) == (b.name, b.working, b.status) && listEquals(a.channels, b.channels);
   }
 
+  /// All that the question says, so that it is of this and nothing else.
+  String _question(_Shows shows) =>
+      [widget.botId.value, shows.name, ...shows.channels, shows.working, _isBusy(shows.status)].join('\n');
+
+  static bool _isBusy(ActStatus? status) => status != null && status is! Failed;
+
+  /// [answered]: the question that this press is the owner's yes to. What came after the page was last drawn asks anew.
+  void _remove(String answered) {
+    final now = _shows(ClientScope.of(context).state);
+    if (now != null && _question(now) == answered) _client.removeBot(widget.botId);
+  }
+
   @override
   Widget build(BuildContext context) => Select(
     _shows,
@@ -91,8 +102,9 @@ class _RemovalState extends State<Removal> {
   Widget _inside(BuildContext context, _Shows shows) {
     final (:name, :working, :channels, :status) = shows;
     final words = t.editBot.remove;
-    final busy = status != null && status is! Failed;
-    _asking.about([widget.botId.value, name, ...channels, working, busy].join('\n'));
+    final question = _question(shows);
+    final busy = _isBusy(status);
+    _asking.about(busy ? null : question);
     final asks = _asking.isAsking;
     _follow(status is Failed || status is Unsure ? status : null);
     return Column(
@@ -121,27 +133,29 @@ class _RemovalState extends State<Removal> {
         FoldActions(
           key: _acts,
           children: [
-            if (busy)
-              Press(
-                onPress: () {},
-                dim: true,
-                color: context.fold.color.removeButton,
-                radius: foldRadius,
-                child: FoldAskFace(t.devices.removing, asks: false, busy: true),
-              )
-            else
-              AskPress(
+            AskOrBusy(
+              busy: busy ? t.devices.removing : null,
+              child: AskPress(
                 asking: _asking,
                 onAsk: () {
                   widget.onAsk();
                   _client.heardRemoval(widget.botId);
                   _bringUp(); // "Cancelar" comes with the question
                 },
-                onConfirm: () => _client.removeBot(widget.botId),
+                onConfirm: busy ? () {} : () => _remove(question),
                 color: asks ? null : context.fold.color.removeButton,
                 radius: foldRadius,
-                child: FoldAskFace(asks ? t.devices.confirm : words.ask(isolate(name)), asks: asks),
+                child: FoldAskFace(
+                  busy
+                      ? t.devices.removing
+                      : asks
+                      ? t.devices.confirm
+                      : words.ask(isolate(name)),
+                  asks: asks,
+                  busy: busy,
+                ),
               ),
+            ),
             if (asks) FoldButton(t.devices.cancel, quiet: true, onPress: _asking.cancel),
           ],
         ),

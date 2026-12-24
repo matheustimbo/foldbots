@@ -1,5 +1,7 @@
 import 'package:app/routes/history_memory.dart';
 import 'package:app/routes/route.dart';
+import 'package:app/screens/new_bot/bot_fields.dart';
+import 'package:app/store/select.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -171,6 +173,44 @@ void main() {
     sees(tester, 'Novo bot');
     expect(button(RegExp('^Pasta')), findsNothing);
     sees(tester, 'Uma pasta nova');
+  });
+
+  testWidgets('that exists is no place to move to, for a service that only makes new ones', (tester) async {
+    const abilities = {AbilityKnown.makeBots, AbilityKnown.editBots, AbilityKnown.changeFolder};
+    final (served, _) = await open(
+      tester,
+      at: moves,
+      state: oficina(abilities: abilities),
+    );
+    await writes(tester, served, 'Projetos/cartazes');
+    expect(writtenIn(tester, written), 'Projetos/cartazes');
+    expect(button(RegExp('^Usar')), findsNothing);
+    await writes(tester, served, 'Projetos/pinturas');
+    await tester.does(button('Criar “pinturas”'), served);
+    expect(button('Usar “pinturas”'), findsOneWidget);
+  });
+
+  testWidgets('that is written is a path, and the device corrects no word of it', (tester) async {
+    await open(tester);
+    final EditableText(:autocorrect, :enableSuggestions) = tester.widget(field(written));
+    expect((autocorrect, enableSuggestions), (false, false));
+  });
+
+  testWidgets('is read no more once the page that asked for it twice is gone', (tester) async {
+    final served = Served(oficina());
+    const path = FolderPath('Projetos');
+    Widget page({required bool reads}) => ClientScope(
+      client: served.client,
+      child: reads ? const ReadsFolders(paths: [path, path], child: SizedBox()) : const SizedBox(),
+    );
+    await tester.pumpWidget(page(reads: true));
+    await tester.pump();
+    while (served.answer()) {}
+    await tester.pumpWidget(page(reads: false));
+    final before = served.client.commandsOf<ReadFolders>().length;
+    served.client.forgetFolders();
+    expect(before, 1);
+    expect(served.client.commandsOf<ReadFolders>(), hasLength(before));
   });
 
   testWidgets('of a bot that moves is looked for beside the one it is in, which is marked', (tester) async {

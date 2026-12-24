@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/asking.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/press.dart';
@@ -171,14 +172,44 @@ class SmallButtons extends StatelessWidget {
   );
 }
 
-/// A row of a sheet that does nothing now, and says why at a press: [child] is a `SheetRow` with no press of its own.
-class OffRow extends StatelessWidget {
-  const OffRow({required this.onPress, required this.child, super.key});
-  final VoidCallback onPress;
-  final Widget child;
+/// An [AskPress] that stays in its place, with the focus, while what it did goes on. A screen reader then hears [busy],
+/// off. What it looks like, and that a press does nothing, is for who makes [child].
+///
+/// STAND-IN: an `AskPress` has no `dim`.
+class AskOrBusy extends StatefulWidget {
+  const AskOrBusy({required this.busy, required this.child, super.key});
+
+  /// Null: nothing goes on.
+  final String? busy;
+  final AskPress child;
 
   @override
-  Widget build(BuildContext context) => Press(onPress: onPress, dim: true, child: child);
+  State<AskOrBusy> createState() => _AskOrBusyState();
+}
+
+class _AskOrBusyState extends State<AskOrBusy> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = widget.busy;
+    final isBusy = busy != null;
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      includeSemantics: false,
+      onFocusChange: (focused) => setState(() => _focused = focused),
+      child: Semantics(
+        container: isBusy,
+        button: isBusy ? true : null,
+        enabled: isBusy ? false : null,
+        focusable: isBusy ? true : null,
+        focused: isBusy ? _focused : null,
+        label: busy,
+        child: ExcludeSemantics(excluding: isBusy, child: widget.child),
+      ),
+    );
+  }
 }
 
 /// Small print on a ground of its own.

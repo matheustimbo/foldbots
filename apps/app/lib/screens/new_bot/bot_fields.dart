@@ -88,7 +88,7 @@ class _ReadsFoldersState extends State<ReadsFolders> {
 
   void _hold() {
     final was = _held;
-    _held = {for (final path in widget.paths) path: was[path] ?? _shown.client.showFolder(path)};
+    _held = {for (final path in widget.paths.toSet()) path: was[path] ?? _shown.client.showFolder(path)};
     for (final MapEntry(key: path, value: release) in was.entries) {
       if (!_held.containsKey(path)) release();
     }

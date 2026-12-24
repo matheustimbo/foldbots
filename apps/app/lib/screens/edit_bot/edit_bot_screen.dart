@@ -63,6 +63,7 @@ typedef _Shows = ({
   Saving? saving,
   Pausing? pausing,
   Map<BotField, String> wrong,
+  String? question,
   bool edits,
   bool moves,
   bool pauses,
@@ -146,11 +147,28 @@ class _EditingState extends State<_Editing> {
     if (_tried.contains(field)) setState(() => _tried = {..._tried}..remove(field));
   }
 
-  void _save() {
+  /// What saving asks first, as [state] has it: the bot would forget its conversation. Null: nothing. The button asks
+  /// this, and the save looks at it again.
+  String? _question(ClientState state) {
+    final edit = state.edit;
+    final bot = botById(state, widget.route.botId);
+    if (edit == null || bot == null) return null;
+    final changes = readyIn(bot, changesOf(state, edit));
+    return changes.folder == null || wrongInEdit(state, edit).isNotEmpty ? null : _told(bot, changes);
+  }
+
+  /// What was typed is not taken back with one press.
+  static String? _typed(Bot bot, BotChanges changes) =>
+      changes.name == null && changes.job == null ? null : _told(bot, changes);
+
+  /// [answered]: the question that this press is the owner's yes to.
+  void _save(String? answered) {
     final state = ClientScope.of(context).state;
     final edit = state.edit;
     final bot = botById(state, widget.route.botId);
     if (edit == null || bot == null) return;
+    // Something came after the page was last drawn, and the button did not ask about this. It does once it is drawn.
+    if (_question(state) case final now? when now != answered) return _show(EditFold.folder);
     final wrongs = wrongInEdit(state, edit);
     if (wrongs.firstOrNull case final first?) {
       setState(() => _tried = {for (final wrong in wrongs) wrong.field});
@@ -166,7 +184,12 @@ class _EditingState extends State<_Editing> {
     };
   }
 
-  void _drop() {
+  void _drop(String? answered) {
+    final state = ClientScope.of(context).state;
+    final edit = state.edit;
+    final bot = botById(state, widget.route.botId);
+    if (edit == null || bot == null) return;
+    if (_typed(bot, changesOf(state, edit)) case final now? when now != answered) return;
     _client.dropEdit();
     setState(() => _tried = const {});
     Toaster.of(context).say(t.editBot.discarded);
@@ -196,6 +219,7 @@ class _EditingState extends State<_Editing> {
             if (_tried.contains(wrong.field)) wrong.field: wrongText(wrong, MakePage.quick),
         if (_failed(state, saving) case (:final field?, :final says, what: _)) field: says,
       },
+      question: _question(state),
       edits: mayEdit(state, bot),
       moves: mayMove(state, bot),
       pauses: mayPause(state),
@@ -213,6 +237,7 @@ class _EditingState extends State<_Editing> {
         a.saving == b.saving &&
         a.pausing == b.pausing &&
         sameWords(a.wrong, b.wrong) &&
+        a.question == b.question &&
         (a.edits, a.moves, a.pauses, a.removes, a.can, a.noticed) ==
             (b.edits, b.moves, b.pauses, b.removes, b.can, b.noticed);
   }
@@ -311,52 +336,55 @@ class _EditingState extends State<_Editing> {
 
   /// Null while nothing changed.
   Widget? _buttons(_Shows shows, BotChanges changes, Stopped? failed, {required bool side}) {
-    final _Shows(:bot, :saving, :edit) = shows;
+    final _Shows(:bot, :saving, :question) = shows;
     final words = t.editBot;
     final busy = isInAir(saving?.status);
-    final working = isAtWork(bot);
     // What the bot would forget is said before, in the row of the folder, and the button asks.
-    final asksFirst =
-        changes.folder != null && !working && !busy && wrongInEdit(ClientScope.of(context).state, edit).isEmpty;
-    final told = _told(changes);
-    _saves.about(asksFirst ? '${bot.botId.value}\n${bot.name}\n$told' : null);
+    _saves.about(busy ? null : question);
     final asks = _saves.isAsking;
-    // What was typed is not taken back with one press.
-    final hasTyped = changes.name != null || changes.job != null;
+    final typed = _typed(bot, changes);
     _drops.about(
-      hasTyped && !asks && !busy ? '${bot.botId.value}\n$told' : null,
+      asks || busy ? null : typed,
       // It is "Cancelar" while the other one asks.
       first: asks ? null : 'discard',
     );
     if (changes.isEmpty) return null;
     final asksToDrop = _drops.isAsking;
-    final save = busy
-        ? MainButton(words.saving, busy: true, inHeader: side, onPress: () {})
-        : AskPress(
-            asking: _saves,
-            onAsk: () {
-              _open.value = EditFold.folder;
-              _bringUp(EditFold.folder);
-            },
-            onConfirm: _save,
-            radius: MainFace.radius,
-            child: MainFace(
-              asks
-                  ? words.folder.confirm
-                  : failed != null && failed.field == null
-                  ? t.newBot.again
-                  : words.save,
-              look: asks ? MainLook.asks : MainLook.strong,
-              inHeader: side,
-            ),
-          );
+    final save = AskOrBusy(
+      busy: busy ? words.saving : null,
+      child: AskPress(
+        asking: _saves,
+        onAsk: () {
+          _open.value = EditFold.folder;
+          _bringUp(EditFold.folder);
+        },
+        onConfirm: busy ? () {} : () => _save(asks ? question : null),
+        radius: MainFace.radius,
+        child: MainFace(
+          busy
+              ? words.saving
+              : asks
+              ? words.folder.confirm
+              : failed != null && failed.field == null
+              ? t.newBot.again
+              : words.save,
+          look: busy
+              ? MainLook.faint
+              : asks
+              ? MainLook.asks
+              : MainLook.strong,
+          before: busy ? Dots(color: context.talk.answerText) : null,
+          inHeader: side,
+        ),
+      ),
+    );
     final drop = busy
         ? null
         : asks
         ? QuietButton(t.devices.cancel, inHeader: side, onPress: _saves.cancel)
         : AskPress(
             asking: _drops,
-            onConfirm: _drop,
+            onConfirm: () => _drop(asksToDrop ? typed : null),
             child: QuietFace(asksToDrop ? words.confirmDiscard : words.discard, inHeader: side),
           );
     final aloud = Aloud(
@@ -386,8 +414,10 @@ class _EditingState extends State<_Editing> {
           );
   }
 
-  /// All that the changes are, so that a question is of these and no others.
-  static String _told(BotChanges changes) => [
+  /// The bot, and all that the changes are, so that a question is of these and no others.
+  static String _told(Bot bot, BotChanges changes) => [
+    bot.botId.value,
+    bot.name,
     changes.look?.toJson(),
     changes.name,
     changes.job,
@@ -555,8 +585,7 @@ class _EditingState extends State<_Editing> {
     final _Shows(:bot, :pausing) = shows;
     final words = t.editBot;
     final paused = bot.paused ?? false;
-    void press() => _client.setPaused(bot.botId, paused: !paused);
-    Widget pause(VoidCallback? onPress) => PlateRow(
+    final pause = PlateRow(
       icon: paused ? Pic.play : Pic.pause,
       name: paused ? words.resume.name : words.pause.name,
       says: Text(
@@ -567,12 +596,13 @@ class _EditingState extends State<_Editing> {
             : words.pause.says,
       ),
       arrow: false,
-      onPress: onPress,
+      dim: pausing != null,
+      onPress: () => _client.setPaused(bot.botId, paused: !paused),
     );
     return SheetRows(
       under: 0,
       children: [
-        if (shows.pauses) pausing == null ? pause(press) : OffRow(onPress: press, child: pause(null)),
+        if (shows.pauses) pause,
         if (shows.removes)
           Fold(
             key: _rows[EditFold.remove],

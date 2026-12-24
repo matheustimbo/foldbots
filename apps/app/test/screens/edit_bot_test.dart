@@ -133,6 +133,27 @@ void main() {
       await tester.hushed();
     });
 
+    testWidgets('does not drop what was typed after the page was last drawn', (tester) async {
+      final (served, _) = await open(tester);
+      await faster(tester);
+      await tester.armed();
+      served.client.changeEdit((_, _) => const BotChanges(job: newJob));
+      await tester.tap(button('Descartar'));
+      await tester.pumpAndSettle();
+      expect(writtenIn(tester, 'Função'), newJob);
+    });
+
+    testWidgets('keeps the focus in the button that saves, while it does and after a refusal', (tester) async {
+      final (served, _) = await open(tester);
+      await rename(tester);
+      await tester.entersOn(button('Salvar'));
+      expect(isFocused(tester, button('Salvando')), isTrue);
+      hearsBusy('Salvando');
+      served.refuse<EditBot>(CommandRejectionKnown.computerUnreachable);
+      await tester.pumpAndSettle();
+      expect(isFocused(tester, button('Tentar de novo')), isTrue);
+    });
+
     testWidgets('asks again about Descartar when more was typed since', (tester) async {
       await open(tester);
       await rename(tester);
@@ -530,6 +551,83 @@ void main() {
       });
     }
 
+    testWidgets('is asked about once another device frees the name that stopped it', (tester) async {
+      final (served, _) = await open(tester);
+      await tester.write('Nome', 'Vega');
+      await moves(tester, served);
+      served.changesBot(botNamed('Vega'), (bot) => botLike(bot, name: 'Lira'));
+      await tester.pumpAndSettle();
+      await tester.does(button('Salvar'));
+      expect(asked(served), isEmpty);
+      await tester.armed();
+      await tester.does(button('Confirmar: trocar a pasta'));
+      expect(asked(served).single.name, 'Vega');
+      expect((asked(served).single.folder! as UseFolder).path, const FolderPath('Projetos/cartazes'));
+    });
+
+    for (final (what, before, change) in <(String, void Function(Served), void Function(Served))>[
+      (
+        'the name that stopped it is free',
+        (served) => served.client.changeEdit((_, _) => const BotChanges(name: 'Vega')),
+        (served) => served.changesBot(botNamed('Vega'), (bot) => botLike(bot, name: 'Lira')),
+      ),
+      (
+        'the bot stopped working',
+        (served) => served.does(BotActivityKnown.working),
+        (served) => served.does(BotActivityKnown.idle),
+      ),
+    ]) {
+      testWidgets('is not sent by a press that comes before the page shows that $what', (tester) async {
+        final (served, _) = await open(tester);
+        await moves(tester, served);
+        before(served);
+        await tester.pumpAndSettle();
+        change(served);
+        await tester.tap(button('Salvar'));
+        expect(asked(served), isEmpty);
+        await tester.pumpAndSettle();
+        sees(tester, 'Íris vai esquecer o que vocês conversaram.');
+        await tester.does(button('Salvar'));
+        expect(button('Confirmar: trocar a pasta'), findsOneWidget);
+        expect(asked(served), isEmpty);
+      });
+    }
+
+    for (final (what, change) in [
+      ('something else changed too', const BotChanges(acts: ActsKnown.asksFirst)),
+      ('the folder is another one', const BotChanges(folder: PlacePick(FolderPath('Projetos/loja'), isNew: false))),
+    ]) {
+      testWidgets('is asked about again when $what between the two presses', (tester) async {
+        final (served, _) = await open(tester);
+        await moves(tester, served);
+        await tester.does(button('Salvar'));
+        await tester.armed();
+        served.client.changeEdit((_, _) => change);
+        await tester.tap(button('Confirmar: trocar a pasta'));
+        expect(asked(served), isEmpty);
+        await tester.pumpAndSettle();
+        await tester.does(button('Salvar'));
+        await tester.armed();
+        served.client.changeEdit((_, _) => const BotChanges(strength: StrengthKnown.fastest));
+        await tester.pumpAndSettle();
+        expect(button('Confirmar: trocar a pasta'), findsNothing);
+        expect(asked(served), isEmpty);
+      });
+    }
+
+    testWidgets('is asked about no more once the owner asks to remove the bot', (tester) async {
+      final (served, _) = await open(tester);
+      await moves(tester, served);
+      await tester.does(button('Salvar'));
+      // As from the menu of the bot's row in the list.
+      openBotEdit(tester.element(find.byType(Press).first), iris, fold: EditFold.remove);
+      await tester.pumpAndSettle();
+      expect(button('Confirmar: trocar a pasta'), findsOneWidget);
+      await tester.does(button('Remover Íris'));
+      expect(button('Confirmar: remover'), findsOneWidget);
+      expect(button('Confirmar: trocar a pasta'), findsNothing);
+    });
+
     testWidgets('refused by the computer says so in its row', (tester) async {
       final (served, _) = await open(tester);
       await moves(tester, served);
@@ -648,6 +746,31 @@ void main() {
       });
     }
 
+    testWidgets('keeps the focus in its button, while it is removed and after a refusal', (tester) async {
+      final (served, _) = await open(tester);
+      await tester.does(button(row));
+      await tester.entersOn(button(button1));
+      await tester.armed();
+      await tester.entersOn(button('Confirmar: remover'));
+      expect(isFocused(tester, button('Removendo')), isTrue);
+      hearsBusy('Removendo');
+      served.refuse<RemoveBot>(CommandRejectionKnown.computerUnreachable);
+      await tester.pumpAndSettle();
+      expect(isFocused(tester, button(button1)), isTrue);
+    });
+
+    testWidgets('stays when what goes with it changed after the page was last drawn', (tester) async {
+      final (served, _) = await open(tester);
+      await tester.does(button(row));
+      await tester.does(button(button1));
+      await tester.armed();
+      served.does(BotActivityKnown.working);
+      await tester.tap(button('Confirmar: remover'));
+      expect(removals(served), isEmpty);
+      await tester.pumpAndSettle();
+      expect(button(button1), findsOneWidget);
+    });
+
     testWidgets('is said to be there still when the service refuses', (tester) async {
       final (served, _) = await open(tester);
       await tester.does(button(row));
@@ -711,6 +834,17 @@ void main() {
       served.changesBot(iris, (bot) => botLike(bot, paused: false));
       await tester.pumpAndSettle();
       sees(tester, 'Íris voltou.');
+      await tester.hushed();
+    });
+
+    testWidgets('keeps the focus in its row', (tester) async {
+      final (served, _) = await open(tester);
+      final row = button(RegExp('^Pausar'));
+      await tester.entersOn(row);
+      expect((isOff(tester, RegExp('^Pausar')), isFocused(tester, row)), (true, true));
+      served.refuse<PauseBot>(CommandRejectionKnown.computerUnreachable);
+      await tester.pumpAndSettle();
+      expect(isFocused(tester, row), isTrue);
       await tester.hushed();
     });
 

@@ -252,6 +252,7 @@ class _FolderState extends State<_Folder> {
                 value: _text,
                 wrong: trouble == null ? null : _troubleText(trouble, shows.names),
                 capitals: false,
+                corrects: false,
                 action: TextInputAction.done,
                 onChanged: _write,
                 onEnter: () {
@@ -432,8 +433,9 @@ class _FolderRow extends StatelessWidget {
       if (says != null) Toaster.of(context).say(says);
     }
 
-    Widget row(VoidCallback? onPress) => SheetRow(
-      onPress: onPress,
+    return SheetRow(
+      dim: closed,
+      onPress: closed ? tell : onOpen,
       face: const Padding(padding: EdgeInsets.only(left: 3), child: Plate(Pic.folder)),
       end: Padding(
         padding: const EdgeInsets.only(left: 10),
@@ -458,7 +460,6 @@ class _FolderRow extends StatelessWidget {
         ],
       ),
     );
-    return closed ? OffRow(onPress: tell, child: row(null)) : row(onOpen);
   }
 }
 
