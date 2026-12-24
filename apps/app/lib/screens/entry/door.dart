@@ -4,9 +4,9 @@ import 'dart:ui' show SemanticsRole;
 import 'package:flutter/widgets.dart';
 
 import '../../shell/layout.dart';
+import '../../shell/places.dart';
 import '../../theme/theme.dart';
 import '../../words/words.dart';
-import 'mark.dart';
 
 /// The door of the app, for a device that is not in: its mark, and one letter that says one sentence and one next step.
 class DoorPage extends StatelessWidget {

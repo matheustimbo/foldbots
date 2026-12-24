@@ -5,13 +5,13 @@ import '../../shell/layout.dart';
 import '../../theme/theme.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/press.dart';
 import '../../words/words.dart';
-import 'option.dart';
 import 'preview.dart';
 import 'theme_name.dart';
 
 const _darks = [ThemeChoice.dark, ThemeChoice.blue];
-const _themes = [ThemeChoice.light, ThemeChoice.dark, ThemeChoice.blue];
+const _themes = [ThemeChoice.dark, ThemeChoice.blue, ThemeChoice.light];
 
 /// "Aparência": the theme of the app on this device: `Look.tsx`. It follows the device, with the dark the owner prefers
 /// at night, or stays in the one the owner fixes. Each press is seen at once: there is nothing to save.
@@ -31,25 +31,23 @@ class LookScreen extends StatelessWidget {
         children: [
           ListenableBuilder(
             listenable: themes,
-            builder: (context, _) => RadioGroup<ThemeChoice>(
-              groupValue: themes.choice,
-              onChanged: (choice) => themes.choose(choice!),
-              child: Semantics(
-                label: t.theme.label,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _Follow(themes),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        spacing: width.placesAside ? 14 : 10,
-                        children: [for (final theme in _themes) Expanded(child: _ThemeCard(theme))],
-                      ),
+            builder: (context, _) => Radios<ThemeChoice>(
+              label: t.theme.label,
+              value: themes.choice,
+              onPick: themes.choose,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _Follow(themes),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: width.placesAside ? 14 : 10,
+                      children: [for (final theme in _themes) Expanded(child: _ThemeCard(theme))],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -81,10 +79,10 @@ class _Follow extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Option(
-                ThemeChoice.device,
-                radius: 12,
-                builder: (context, isChosen) => Padding(
+              RadioPress(
+                value: ThemeChoice.device,
+                radius: const BorderRadius.all(Radius.circular(12)),
+                builder: (context, {required chosen}) => Padding(
                   padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -94,7 +92,7 @@ class _Follow extends StatelessWidget {
                         child: DecoratedBox(
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            border: isChosen
+                            border: chosen
                                 ? Border.all(color: talk.strong, width: 6.5)
                                 : Border.all(color: color.line, width: 2),
                           ),
@@ -144,44 +142,42 @@ class _NightDarks extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = context.fold.color;
     final talk = context.talk;
-    return RadioGroup<ThemeChoice>(
-      groupValue: themes.darkChoice,
-      onChanged: (dark) => themes.chooseDark(dark!),
-      child: Semantics(
-        label: t.theme.night,
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: talk.background, borderRadius: const BorderRadius.all(Radius.circular(14))),
-          child: Padding(
-            padding: const EdgeInsets.all(3),
-            child: Row(
-              spacing: 3,
-              children: [
-                for (final dark in _darks)
-                  Expanded(
-                    child: Option(
-                      dark,
-                      radius: 11,
-                      builder: (context, isChosen) => DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: isChosen ? talk.answer : null,
-                          borderRadius: const BorderRadius.all(Radius.circular(11)),
-                          border: isChosen ? Border.all(color: color.line, width: 1.5) : null,
-                        ),
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: Sizes.touch),
-                          child: Center(
-                            heightFactor: 1,
-                            child: Text(
-                              dark.word,
-                              style: TextStyles.choice.copyWith(color: isChosen ? talk.answerText : talk.support),
-                            ),
+    return Radios<ThemeChoice>(
+      label: t.theme.night,
+      value: themes.darkChoice,
+      onPick: themes.chooseDark,
+      child: DecoratedBox(
+        decoration: BoxDecoration(color: talk.background, borderRadius: const BorderRadius.all(Radius.circular(14))),
+        child: Padding(
+          padding: const EdgeInsets.all(3),
+          child: Row(
+            spacing: 3,
+            children: [
+              for (final dark in _darks)
+                Expanded(
+                  child: RadioPress(
+                    value: dark,
+                    radius: const BorderRadius.all(Radius.circular(11)),
+                    builder: (context, {required chosen}) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: chosen ? talk.answer : null,
+                        borderRadius: const BorderRadius.all(Radius.circular(11)),
+                        border: chosen ? Border.all(color: color.line, width: 1.5) : null,
+                      ),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: Sizes.touch),
+                        child: Center(
+                          heightFactor: 1,
+                          child: Text(
+                            dark.word,
+                            style: TextStyles.choice.copyWith(color: chosen ? talk.answerText : talk.support),
                           ),
                         ),
                       ),
                     ),
                   ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -199,16 +195,16 @@ class _ThemeCard extends StatelessWidget {
     final color = context.fold.color;
     final talk = context.talk;
     const name = TextStyles.strong;
-    return Option(
-      theme,
-      radius: 14,
-      builder: (context, isChosen) => Stack(
+    return RadioPress(
+      value: theme,
+      radius: const BorderRadius.all(Radius.circular(14)),
+      builder: (context, {required chosen}) => Stack(
         children: [
           DecoratedBox(
             decoration: BoxDecoration(
               color: color.sheet,
               borderRadius: const BorderRadius.all(Radius.circular(14)),
-              border: isChosen ? Border.all(color: color.text, width: 2) : null,
+              border: chosen ? Border.all(color: color.text, width: 2) : null,
             ),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
@@ -228,7 +224,7 @@ class _ThemeCard extends StatelessWidget {
               ),
             ),
           ),
-          if (isChosen)
+          if (chosen)
             Positioned(
               top: 11,
               right: 11,

@@ -8,10 +8,9 @@ import '../../shell/spine.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/icon.dart';
-import '../../ui/press.dart';
+import '../../ui/rows.dart';
 import '../../words/words.dart';
 import '../look/theme_name.dart';
-import 'plate.dart';
 
 /// The owner's settings, where the list stands: `Settings.tsx`. Each is a row. What a row opens stands over it on a
 /// phone, and beside it with more room.
@@ -84,123 +83,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(Sizes.sheetMargin, 8, Sizes.sheetMargin, 10),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: context.fold.color.sheet,
-            borderRadius: const BorderRadius.all(Radius.circular(Sizes.sheetRadius)),
-          ),
-          child: Select(
-            (state) => state.devices?.length,
-            builder: (context, devices, _) => Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (devices != null)
-                  _Setting(
-                    pic: Pic.phone,
-                    name: t.settings.devices,
-                    says: t.settings.canOpen(devices),
-                    open: here == FixedRoute.devices,
-                    isLast: false,
-                    focus: _rows[FixedRoute.devices]!,
-                    onPress: () => open(FixedRoute.devices),
-                  ),
-                ListenableBuilder(
-                  listenable: context.themes,
-                  builder: (context, _) => _Setting(
-                    pic: Pic.theme,
-                    name: t.settings.look,
-                    says: context.themes.choice.word,
-                    open: here == FixedRoute.look,
-                    isFirst: devices == null,
-                    hasLine: devices != null && here == null,
-                    focus: _rows[FixedRoute.look]!,
-                    onPress: () => open(FixedRoute.look),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Setting extends StatelessWidget {
-  const _Setting({
-    required this.pic,
-    required this.name,
-    required this.says,
-    required this.open,
-    required this.focus,
-    required this.onPress,
-    this.isFirst = true,
-    this.isLast = true,
-    this.hasLine = false,
-  });
-  final Pic pic;
-  final String name;
-  final String says;
-
-  /// What it opens stands beside it.
-  final bool open;
-  final bool isFirst;
-  final bool isLast;
-
-  /// A line over it, from the row before.
-  final bool hasLine;
-  final FocusNode focus;
-  final VoidCallback onPress;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    const corner = Radius.circular(Sizes.sheetRadius);
-    final row = Press(
-      onPress: onPress,
-      focusNode: focus,
-      selected: open,
-      color: open ? context.fold.row(BotPaint.channel).selected : null,
-      hoverColor: open ? null : color.hover,
-      radius: BorderRadius.vertical(top: isFirst ? corner : Radius.zero, bottom: isLast ? corner : Radius.zero),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.row),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(13, 3, 12, 3),
-          child: Row(
+        padding: const EdgeInsets.only(top: 12, bottom: 16),
+        child: Select(
+          (state) => state.devices?.length,
+          builder: (context, devices, _) => SheetRows(
             children: [
-              Plate(pic, color: open ? color.sheet : color.plate),
-              const SizedBox(width: Sizes.rowTextStart - 13 - Plate.size),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(name, style: TextStyles.strong),
-                    Text(says, style: TextStyles.hint.copyWith(color: color.hintStrong)),
-                  ],
+              if (devices != null)
+                PlateRow(
+                  key: const ValueKey(FixedRoute.devices),
+                  icon: Pic.phone,
+                  picColor: context.fold.color.text,
+                  name: t.settings.devices,
+                  says: Text(t.settings.canOpen(devices)),
+                  selected: here == FixedRoute.devices,
+                  focusNode: _rows[FixedRoute.devices],
+                  onPress: () => open(FixedRoute.devices),
                 ),
+              PlateRow(
+                key: const ValueKey(FixedRoute.look),
+                icon: Pic.theme,
+                picColor: context.fold.color.text,
+                name: t.settings.look,
+                says: ListenableBuilder(
+                  listenable: context.themes,
+                  builder: (context, _) => Text(context.themes.choice.word),
+                ),
+                selected: here == FixedRoute.look,
+                focusNode: _rows[FixedRoute.look],
+                onPress: () => open(FixedRoute.look),
               ),
-              const SizedBox(width: 10),
-              PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: color.faint),
             ],
           ),
         ),
       ),
-    );
-    if (!hasLine) return row;
-    // Under the row, so that its ground hides it when the pointer is there.
-    return Stack(
-      children: [
-        Positioned(
-          top: 0,
-          left: Sizes.rowTextStart,
-          right: 12,
-          height: Sizes.border,
-          child: ColoredBox(color: color.divider),
-        ),
-        row,
-      ],
     );
   }
 }

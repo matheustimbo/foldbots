@@ -7,10 +7,9 @@ import '../../ui/answer.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/press.dart';
+import '../../ui/time_left.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
-import 'dots_of.dart';
-import 'seconds_left.dart';
 
 /// How long the service takes no more tries, from when it says so: it does not say how long is left.
 const _pause = Duration(minutes: 1);
@@ -213,15 +212,15 @@ class _AfterPauseState extends State<_AfterPause> {
   }
 
   @override
-  Widget build(BuildContext context) => SecondsLeft(
+  Widget build(BuildContext context) => CountDown(
     until: _until,
-    builder: (context, seconds) => seconds == 0
+    builder: (context, left) => left!.seconds == 0
         ? const _TryAgain()
         : _Only(
             DisabledAnswer(
               child: AnswerFace(
                 child: Text(
-                  t.entry.tryAgainIn(minutesLeft(seconds)),
+                  t.entry.tryAgainIn(minutesLeft(left.seconds)),
                   // A number that counts keeps its place.
                   style: AnswerFace.text.copyWith(
                     color: context.talk.answerText,
@@ -263,14 +262,7 @@ class NoContact extends StatelessWidget {
       focused: true,
       icon: Pic.network,
       head: words.head,
-      aside: Row(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 7,
-        children: [
-          const DotsOf(scale: 5 / 7),
-          Text(words.trying),
-        ],
-      ),
+      aside: Row(mainAxisSize: MainAxisSize.min, spacing: 7, children: [const Dots.small(), Text(words.trying)]),
       says: words.says,
       children: [
         const SizedBox(height: 8),

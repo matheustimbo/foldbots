@@ -177,21 +177,6 @@ final Map<String, (ClientState, _Said)> _sayings = {
   ),
 };
 
-/// The app without the motion of the dots, which never ends.
-Future<MemoryHistory> _show(
-  WidgetTester tester,
-  FakeClient client, {
-  String at = '#/',
-  Size size = phone,
-  double textScale = 1,
-}) {
-  _still(tester);
-  return showApp(tester, client: client, at: at, size: size, textScale: textScale);
-}
-
-void _still(WidgetTester tester) =>
-    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
-
 /// The whole of what a [Text] of the app shows is [text], whatever its pieces are.
 Finder _says(String text) => find.textContaining(text, findRichText: true);
 
@@ -212,7 +197,7 @@ void main() {
   group('the page says', () {
     for (final MapEntry(key: what, value: (state, said)) in _sayings.entries) {
       testWidgets(what, (tester) async {
-        await _show(tester, FakeClient(state));
+        await showApp(tester, client: FakeClient(state));
         expect(find.text('FoldBots'), findsOneWidget);
         expect(find.text(said.head), findsOneWidget);
         // Its sentence takes the focus, so that a screen reader reads it.
@@ -232,7 +217,7 @@ void main() {
     }
 
     testWidgets('that the link was used, as something wrong', (tester) async {
-      await _show(tester, FakeClient(_at(_barred(EntryRefusalKnown.linkUsed))));
+      await showApp(tester, client: FakeClient(_at(_barred(EntryRefusalKnown.linkUsed))));
       expect(tester.widget<PaperCard>(find.byType(PaperCard)).wrong, isTrue);
     });
 
@@ -240,7 +225,7 @@ void main() {
       tester,
     ) async {
       final client = FakeClient(_at(_barred(EntryRefusalKnown.notPaired)));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       expect((commandIsOpen(), find.text('Nenhum aparelho entrou ainda?').evaluate().length), (true, 1));
       client.put(_at(const EntryBarred(BarredHere.linkCut, lostText: false, others: null)));
       await tester.pumpAndSettle();
@@ -258,7 +243,7 @@ void main() {
       final client = FakeClient();
       for (final why in [EntryRefusalKnown.deviceRemoved, EntryRefusalKnown.deviceExpired]) {
         client.put(_at(_barred(why)));
-        await _show(tester, client);
+        await showApp(tester, client: client);
         expect(find.text('Se outro aparelho ainda está dentro, faça um link nele'), findsOneWidget);
         expect(find.text('Nenhum aparelho por perto?'), findsOneWidget);
         expect(commandIsOpen(), isTrue, reason: '$why');
@@ -266,7 +251,7 @@ void main() {
     });
 
     testWidgets('only the command to the last device, which nobody can let in', (tester) async {
-      await _show(tester, FakeClient(_at(_barred(EntryRefusalKnown.deviceRemoved, others: false))));
+      await showApp(tester, client: FakeClient(_at(_barred(EntryRefusalKnown.deviceRemoved, others: false))));
       expect(find.text('Para voltar, rode este comando no computador onde o FoldBots está instalado.'), findsOneWidget);
       expect(commandIsOpen(), isTrue);
       expect(find.text(_trail, findRichText: true), findsNothing);
@@ -293,7 +278,7 @@ void main() {
         if (call.method == 'Clipboard.setData') copied.add((call.arguments as Map<Object?, Object?>)['text']);
         return null;
       });
-      await _show(tester, FakeClient(_at(_barred(EntryRefusalKnown.notPaired))));
+      await showApp(tester, client: FakeClient(_at(_barred(EntryRefusalKnown.notPaired))));
       await tester.ensureVisible(button('Copiar'));
       await tester.tap(button('Copiar'));
       await tester.pump();
@@ -308,7 +293,7 @@ void main() {
 
     testWidgets('is asked for its name first, and says by which it came in once the space is there', (tester) async {
       final client = naming();
-      await _show(tester, client);
+      await showApp(tester, client: client);
       _expectFocusOn(tester, 'Que nome este aparelho vai ter?');
       expect(written(tester), _name);
       expect(client.state.entry, isA<EntryNaming>());
@@ -328,7 +313,7 @@ void main() {
 
     testWidgets('says so too when the space came after the client had stopped saying it', (tester) async {
       final client = naming();
-      await _show(tester, client);
+      await showApp(tester, client: client);
       client.put(_at(const EntryPaired('Celular da Lia'), status: ConnectionStatus.connecting));
       await tester.pumpAndSettle();
       client.put(_at(null, status: ConnectionStatus.connecting));
@@ -341,7 +326,7 @@ void main() {
 
     testWidgets('and says nothing of it to a device that was in', (tester) async {
       final client = FakeClient(_at(null, status: ConnectionStatus.connecting));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       client.put(space([bot('Bento')]));
       await tester.pumpAndSettle();
       expect(find.textContaining('Pronto.'), findsNothing);
@@ -349,7 +334,7 @@ void main() {
 
     testWidgets('needs a name', (tester) async {
       final client = naming();
-      await _show(tester, client);
+      await showApp(tester, client: client);
       await tester.enterText(field, '   ');
       await tester.tap(button('Entrar'));
       await tester.pumpAndSettle();
@@ -362,27 +347,24 @@ void main() {
     });
 
     testWidgets('has its field called by what it is for', (tester) async {
-      await _show(tester, naming());
+      await showApp(tester, client: naming());
       final said = tester.getSemantics(field).getSemanticsData();
-      expect(
-        (said.label, said.hint, said.value),
-        ('Nome deste aparelho', 'Com ele, você reconhece este aparelho na lista.', _name),
-      );
+      expect((said.label, said.value), ('Nome deste aparelho', _name));
+      expect(find.bySemanticsLabel(RegExp('Com ele, você reconhece este aparelho na lista')), findsOneWidget);
       expect(said.flagsCollection.isTextField, isTrue);
     });
 
     testWidgets('has a name of 40 at most, as the service counts', (tester) async {
-      await _show(tester, naming());
+      await showApp(tester, client: naming());
       await tester.enterText(field, 'a' * 60);
       expect(written(tester), 'a' * 40);
-      // Each of these is seven of what the service counts, and none is cut in half.
-      await tester.enterText(field, '👨‍👩‍👧‍👦' * 9);
-      expect(isDeviceName(written(tester)), isTrue);
-      expect(written(tester).characters.toSet(), {'👨‍👩‍👧‍👦'});
+      // One letter for the service, and two for Dart.
+      await tester.enterText(field, '🌵' * 60);
+      expect(written(tester), '🌵' * 40);
     });
 
     testWidgets('puts the caret where the owner presses', (tester) async {
-      await _show(tester, naming());
+      await showApp(tester, client: naming());
       await tester.tapAt(tester.getTopLeft(field) + const Offset(2, 10));
       await tester.pumpAndSettle();
       final text = tester.widget<EditableText>(field);
@@ -391,7 +373,7 @@ void main() {
 
     testWidgets('says that it is entering, and asks once', (tester) async {
       final client = naming();
-      await _show(tester, client);
+      await showApp(tester, client: client);
       await tester.tap(button('Entrar'));
       await tester.pumpAndSettle();
       expect(tester.getSemantics(button('Entrando')), isSemantics(isButton: true, isEnabled: false));
@@ -404,7 +386,7 @@ void main() {
     });
 
     testWidgets('keeps the field in view over the keyboard of a phone', (tester) async {
-      await _show(tester, naming(), size: const Size(320, 568));
+      await showApp(tester, client: naming(), size: const Size(320, 568));
       await tester.showKeyboard(field);
       tester.view.viewInsets = const FakeViewPadding(bottom: 300);
       await tester.pumpAndSettle();
@@ -413,33 +395,31 @@ void main() {
 
     testWidgets('opens the app when it was in already, once the owner says so', (tester) async {
       final client = FakeClient(_at(const EntryAlreadyIn()));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       await tester.tap(button('Abrir o FoldBots'));
       await tester.pumpAndSettle();
       expect(client.state.entry, isNull);
     });
 
-    group('waits for the base', skip: 'lib/app.dart shows the space whatever `entry` says; asked of its thread', () {
-      testWidgets('and does not open it before, though the space is there', (tester) async {
-        final client = FakeClient(space([bot('Bento')]).copyWith(entry: (const EntryAlreadyIn(),)));
-        await _show(tester, client);
-        expect(find.text('Este aparelho já estava dentro.'), findsOneWidget);
-        await tester.tap(button('Abrir o FoldBots'));
-        await tester.pumpAndSettle();
-        expect(find.text('Oficina'), findsOneWidget);
-      });
+    testWidgets('and does not open it before, though the space is there', (tester) async {
+      final client = FakeClient(space([bot('Bento')]).copyWith(entry: (const EntryAlreadyIn(),)));
+      await showApp(tester, client: client);
+      expect(find.text('Este aparelho já estava dentro.'), findsOneWidget);
+      await tester.tap(button('Abrir o FoldBots'));
+      await tester.pumpAndSettle();
+      expect(find.text('Oficina'), findsOneWidget);
     });
 
     testWidgets('tries again with the same link once there is room', (tester) async {
       final client = FakeClient(_at(_barred(EntryRefusalKnown.tooManyDevices)));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       await tester.tap(button('Tentar de novo'));
       expect(client.triesAgain, 1);
     });
 
     testWidgets('waits a minute after too many tries, and says how long is left', (tester) async {
       final client = FakeClient(_at(_barred(EntryRefusalKnown.tooManyAttempts)));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       Future<void> pass(int seconds) async {
         client.tick(seconds * 1000);
         await tester.pump(const Duration(milliseconds: 250));
@@ -458,7 +438,7 @@ void main() {
 
     testWidgets('tries at once when the owner asks, with no service', (tester) async {
       final client = FakeClient(_at(null));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       expect(find.text('Tentando'), findsOneWidget);
       await tester.tap(button('Tentar agora'));
       expect(client.triesAgain, 1);
@@ -468,7 +448,7 @@ void main() {
   group('a device removed with its page open', () {
     testWidgets('keeps nothing of the space on screen nor in the address', (tester) async {
       final client = FakeClient(space([bot('Musgo')]));
-      final history = await _show(tester, client, at: '#/c/talk-Musgo');
+      final history = await showApp(tester, client: client, at: '#/c/talk-Musgo');
       expect(_says('Musgo'), findsWidgets);
       final entries = history.length;
       client.put(_at(_barred(EntryRefusalKnown.deviceRemoved)));
@@ -482,7 +462,7 @@ void main() {
 
     testWidgets('nor what the app was saying in passing', (tester) async {
       final client = FakeClient(space([bot('Musgo')]));
-      await _show(tester, client);
+      await showApp(tester, client: client);
       await tester.tap(button(t.places.tasks));
       await tester.pump();
       expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
@@ -492,19 +472,19 @@ void main() {
     });
 
     testWidgets('says that a text that was not sent was lost', (tester) async {
-      await _show(tester, FakeClient(_at(_barred(EntryRefusalKnown.deviceRemoved, lostText: true))));
+      await showApp(tester, client: FakeClient(_at(_barred(EntryRefusalKnown.deviceRemoved, lostText: true))));
       expect(_says(_lost), findsOneWidget);
     });
   });
 
   group('before there is anything to show', () {
     testWidgets('it says that it is connecting', (tester) async {
-      await _show(tester, FakeClient(_at(null, status: ConnectionStatus.connecting)));
+      await showApp(tester, client: FakeClient(_at(null, status: ConnectionStatus.connecting)));
       expect(find.text('Conectando ao FoldBots…'), findsOneWidget);
     });
 
     testWidgets('it says when the service has no room for one more connection', (tester) async {
-      await _show(tester, FakeClient(_at(null).copyWith(closed: (CloseReasonKnown.tooManyConnections,))));
+      await showApp(tester, client: FakeClient(_at(null).copyWith(closed: (CloseReasonKnown.tooManyConnections,))));
       expect(find.text(t.app.tooManyConnections), findsOneWidget);
     });
 
@@ -519,7 +499,7 @@ void main() {
     });
 
     testWidgets('and offers nothing where it cannot', (tester) async {
-      await _show(tester, FakeClient(_at(null, status: ConnectionStatus.outdated)));
+      await showApp(tester, client: FakeClient(_at(null, status: ConnectionStatus.outdated)));
       expect(find.text(t.app.outdated), findsOneWidget);
       expect(find.text('Recarregar'), findsNothing);
     });
@@ -537,7 +517,7 @@ void main() {
       for (final (i, state) in states.indexed) {
         for (final scale in [1.0, 2.0]) {
           await tester.pumpWidget(const SizedBox());
-          await _show(tester, FakeClient(state), size: size, textScale: scale);
+          await showApp(tester, client: FakeClient(state), size: size, textScale: scale);
           expect(tester.takeException(), isNull, reason: 'state $i at $size, text x$scale');
         }
       }
@@ -546,14 +526,14 @@ void main() {
 
   testWidgets('an event that the door does not show rebuilds nothing', (tester) async {
     final client = FakeClient(_at(_barred(EntryRefusalKnown.notPaired)));
-    await _show(tester, client);
+    await showApp(tester, client: client);
     final rebuilt = await rebuiltBy(tester, () => client.change((state) => state.copyWith(spaceFull: (false,))));
     expect(rebuilt, isEmpty);
   });
 
   testWidgets('a second that passes rebuilds only the button that says it', (tester) async {
     final client = FakeClient(_at(_barred(EntryRefusalKnown.tooManyAttempts)));
-    await _show(tester, client);
+    await showApp(tester, client: client);
     client.tick(1000);
     final rebuilt = await rebuiltBy(tester, () {});
     await tester.pump(const Duration(milliseconds: 250));

@@ -4,6 +4,8 @@ import 'dart:ui' show CheckedState, SemanticsRole;
 // ignore: unused_import
 import 'package:app/screens/look/look_screen.dart' deferred as look;
 import 'package:app/theme/theme.dart';
+import 'package:app/ui/press.dart';
+import 'package:app/ui/rows.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -80,7 +82,7 @@ void main() {
 
   /// The radio of [name]. The dark for the night has the name of a theme, and comes before it.
   Finder radio(String name, {bool night = false}) {
-    final all = find.ancestor(of: find.text(name), matching: find.byWidgetPredicate((widget) => widget is RawRadio));
+    final all = find.ancestor(of: find.text(name), matching: find.byWidgetPredicate((widget) => widget is RadioPress));
     return night ? all.first : all.last;
   }
 
@@ -101,6 +103,12 @@ void main() {
   }
 
   group('the settings', () {
+    testWidgets('start 12 under the top, as the list does in the React app', (tester) async {
+      await open(tester, at: '#/ajustes');
+      final top = tester.getRect(find.byType(SheetRows)).top - tester.getRect(find.byType(SingleChildScrollView)).top;
+      expect(top, 12);
+    });
+
     testWidgets('say how many devices may open the app, and lead to them', (tester) async {
       final where = await open(tester, at: '#/ajustes');
       expect(find.text('4 podem abrir o FoldBots'), findsOneWidget);
@@ -269,6 +277,14 @@ void main() {
       expect(chosen(tester).last, 'Azul');
       expect(theme(), FoldTheme.blue);
       expect(focusIsIn(radio('Azul', night: true)), isTrue);
+    });
+
+    testWidgets('has the themes in the order of the React app, the dark ones first', (tester) async {
+      await open(tester);
+      final left = [
+        for (final name in ['Escuro', 'Azul', 'Claro']) tester.getTopLeft(find.text(name).last).dx,
+      ];
+      expect(left, [...left]..sort());
     });
 
     testWidgets('has each group called by what it asks', (tester) async {
