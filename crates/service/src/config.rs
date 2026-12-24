@@ -1398,6 +1398,11 @@ fn declared(bot: &BotFile) -> Result<(Vec<Place>, Vec<Link>), ConfigError> {
 /// holds it as that resolves and its own name. For a path [`leads_to`] took: the bound on links is
 /// the kernel's, which it met already.
 fn links_on(path: &Path) -> Vec<PathBuf> {
+    follow(path).0
+}
+
+/// The links of [`links_on`], and where `path` ends, whether that is there or not.
+pub(crate) fn follow(path: &Path) -> (Vec<PathBuf>, PathBuf) {
     let parts = |path: &Path| -> Vec<OsString> {
         path.components()
             .rev()
@@ -1425,7 +1430,7 @@ fn links_on(path: &Path) -> Vec<PathBuf> {
             _ => at = next,
         }
     }
-    links
+    (links, at)
 }
 
 /// Where `path` leads on disk, every link followed. What does not exist yet is named from the

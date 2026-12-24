@@ -24,25 +24,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::bot;
 use crate::config::{App, MAX_GENERATION, check_app_id, private_folder, read_private};
+use crate::folders::small_file;
 
 const FORMAT: u64 = 1;
 
-/// The owner's choice of what one bot may publish.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Publishes {
-    AsksAlways,
-    AsksToSend,
-    OnItsOwn,
-}
+/// The most bytes of a record whose folders are looked for though it is not read.
+const RECORD_MAX: u64 = 64 * 1024;
 
-impl Publishes {
-    pub(crate) fn mode(self) -> GitMode {
-        match self {
-            Publishes::AsksAlways => GitMode::Approve,
-            Publishes::AsksToSend => GitMode::ApprovePush,
-            Publishes::OnItsOwn => GitMode::OwnBranches,
-        }
+pub use node_protocol::Publishes;
+
+/// What the policy says of a bot with this rule.
+pub(crate) fn mode(publishes: Publishes) -> GitMode {
+    match publishes {
+        Publishes::AsksAlways => GitMode::Approve,
+        Publishes::AsksToSend => GitMode::ApprovePush,
+        Publishes::OnItsOwn => GitMode::OwnBranches,
     }
 }
 
@@ -184,6 +180,20 @@ impl Records {
         flush(&self.records)
     }
 
+    /// The folders that the record of `bot` names, though the node does not read it: a bot may have
+    /// worked in them, so no new one gets them. Whoever wrote the record, this only forbids. None of a
+    /// text that is no JSON at all.
+    pub(crate) fn names(&self, bot: &str) -> Vec<PathBuf> {
+        let text = small_file(rustix::fs::CWD, self.path(bot), RECORD_MAX).unwrap_or_default();
+        let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+        let folders = ["/now/folder", "/state/changing/before/folder"];
+        let folders = folders.iter().filter_map(|at| record.pointer(at)?.as_str());
+        folders
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .collect()
+    }
+
     /// The file of the record of `bot`.
     pub(crate) fn path(&self, bot: &str) -> PathBuf {
         self.records.join(format!("{bot}.json"))
@@ -220,32 +230,38 @@ impl Records {
         Ok(strays)
     }
 
-    /// The places of `bot` that are missing. The exit makes its own.
+    /// The places of `bot` that are missing, on the disk when this ends. The exit makes its own.
     pub(crate) fn make_places(&self, bot: &str, generation: u32) -> Result<(), String> {
-        let own = self.app.own(bot, generation);
-        for folder in [
-            self.places.join(bot),
-            own.clone(),
-            own.join("private"),
-            own.join("state"),
+        let (all, own) = (self.places.join(bot), self.app.own(bot, generation));
+        for (holder, name) in [
+            (&self.places, bot.to_owned()),
+            (&all, format!("g{generation}")),
+            (&own, "private".into()),
+            (&own, "state".into()),
         ] {
-            make(&folder)?;
+            make(&holder.join(name))?;
+            flush(holder)?;
             self.app.steps.done();
         }
         Ok(())
     }
 
-    /// Removes the places of `bot`, whatever it left in them. They are gone from the disk when this
-    /// ends, so a power cut later does not bring them back without their record.
-    pub(crate) fn remove_places(&self, bot: &str) -> Result<(), String> {
-        let at = self.places.join(bot);
-        match launch::asks::remove_tree(&at) {
+    /// What removes the places of `bot`, whatever it left in them. They are gone from the disk when it
+    /// ends, so a power cut later does not bring them back without their record. How long it takes is
+    /// up to what the bot left there, so it needs nothing of the node.
+    pub(crate) fn removal(
+        &self,
+        bot: &str,
+    ) -> impl FnOnce() -> Result<(), String> + Send + 'static {
+        let (places, steps) = (self.places.clone(), self.app.steps.clone());
+        let at = places.join(bot);
+        move || match launch::asks::remove_tree(&at) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(format!("cannot remove {}: {e}", at.display()))
             }
             _ => {
-                self.app.steps.done();
-                flush(&self.places)
+                steps.done();
+                flush(&places)
             }
         }
     }

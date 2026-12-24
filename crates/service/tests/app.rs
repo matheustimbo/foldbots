@@ -17,174 +17,16 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
+use node_protocol::{FolderProblem, Placed};
 use serde_json::{Value, json};
 use service::app::{Change, Make, No};
 use service::config::OwnerKind;
+use service::folders::Unfit;
 use service::records::{Publishes, State};
 use service::steps::Steps;
-use service::{Node, Room, StartError};
+use service::{Node, Room};
+use support::app::*;
 use support::*;
-
-const LOGIN: &str = "claude-login-in-jail";
-
-/// A lab whose configuration takes bots from the app.
-struct App {
-    lab: Lab,
-    file: Value,
-}
-
-impl App {
-    /// With the file's bots `bots`, each on the lab's key.
-    fn new(bots: &[&str]) -> App {
-        let lab = Lab::new();
-        private(&lab.root.join("fb"));
-        std::fs::create_dir_all(lab.root.join("owner")).unwrap();
-        let bots = bots.iter().map(|bot| lab.bot(bot)).collect();
-        let mut file = lab.file(bots, "http://127.0.0.1:9");
-        file["app"] = json!({
-            "home": lab.root.join("fb"),
-            "never": [lab.root.join("never")],
-            "models": {"strongest": "one", "fastest": "two"},
-            "bot": {"provider": "claude-code", "launch": {
-                "home": lab.root.join("owner"),
-                "provider": "/usr/bin/true",
-                "tools": {"bwrap": "/usr/bin/true", "gitfilter": "/usr/bin/true",
-                          "entry": "/usr/bin/true", "git": "/usr/bin/git",
-                          "fusermount": "/usr/bin/true"},
-            }},
-        });
-        App { lab, file }
-    }
-
-    /// The mould's bots on a made-up login of the owner's.
-    fn on_login(mut self) -> App {
-        let folder = self.lab.root.join("owner/.claude");
-        std::fs::create_dir_all(&folder).unwrap();
-        let login = folder.join(".credentials.json");
-        let text = json!({"claudeAiOauth": {"accessToken": "sk-ant-oat01-MADE-UP",
-                                            "refreshToken": "sk-ant-ort01-MADE-UP"}});
-        std::fs::write(&login, text.to_string()).unwrap();
-        std::fs::set_permissions(&login, PermissionsExt::from_mode(0o600)).unwrap();
-        self.file["app"]["bot"]["model_credential"] = json!(LOGIN);
-        self
-    }
-
-    async fn try_start(&self, engine: &LabEngine) -> Result<Node<LabEngine>, StartError> {
-        Node::start(self.lab.config(&self.file), engine.clone()).await
-    }
-
-    async fn start(&self, engine: &LabEngine) -> Node<LabEngine> {
-        self.try_start(engine).await.unwrap()
-    }
-
-    /// An ordinary folder of the owner's to work in.
-    fn folder(&self, name: &str) -> PathBuf {
-        let folder = self.lab.root.join("work").join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
-    fn ask(&self, bot: &str) -> Make {
-        self.ask_in(bot, &self.folder(bot))
-    }
-
-    fn ask_in(&self, bot: &str, folder: &Path) -> Make {
-        Make {
-            bot: bot.into(),
-            generation: 1,
-            folder: folder.to_str().unwrap().into(),
-            publishes: Publishes::AsksToSend,
-        }
-    }
-
-    fn record(&self, bot: &str) -> PathBuf {
-        self.lab.root.join(format!("fb/node/bots/{bot}.json"))
-    }
-
-    fn places(&self, bot: &str) -> PathBuf {
-        self.lab.root.join("fb/bots").join(bot)
-    }
-
-    fn socket(&self, bot: &str) -> PathBuf {
-        self.places(bot).join("g1/exit").join(node::SOCKET_NAME)
-    }
-
-    fn read(&self, bot: &str) -> Value {
-        serde_json::from_slice(&std::fs::read(self.record(bot)).unwrap()).unwrap()
-    }
-
-    /// Writes `record` over the bot's, as no step would.
-    fn write(&self, bot: &str, record: &str) {
-        private(&self.lab.root.join("fb/node"));
-        private(&self.lab.root.join("fb/node/bots"));
-        std::fs::write(self.record(bot), record).unwrap();
-        std::fs::set_permissions(self.record(bot), PermissionsExt::from_mode(0o600)).unwrap();
-    }
-
-    /// A kept record of `bot` in `folder`, with its places, as an earlier node left them.
-    fn kept(&self, bot: &str, folder: &Path) {
-        self.write(bot, &self.text(bot, folder, "asksToSend", &json!("kept")));
-        private(&self.lab.root.join("fb/bots"));
-        for at in ["", "g1", "g1/private", "g1/state"] {
-            private(&self.places(bot).join(at));
-        }
-    }
-
-    fn text(&self, bot: &str, folder: &Path, publishes: &str, state: &Value) -> String {
-        json!({"format": 1, "bot": bot, "state": state,
-               "now": {"generation": 1, "folder": folder, "made": false, "publishes": publishes}})
-        .to_string()
-    }
-
-    /// Nothing of `bot` is anywhere.
-    fn gone(&self, bot: &str, engine: &LabEngine) {
-        assert!(!self.record(bot).exists(), "{bot}'s record");
-        assert!(!self.places(bot).exists(), "{bot}'s places");
-        assert!(
-            !self.lab.root.join("run").join(bot).exists(),
-            "{bot}'s run folder"
-        );
-        assert!(
-            !engine.registered().contains_key(bot),
-            "{bot}'s registration"
-        );
-    }
-}
-
-/// Whether `bot` of the file answers with what its own project says.
-async fn answers(app: &App, bot: &str) -> bool {
-    let args = json!({"threadId": format!("t-p-{bot}")});
-    let answer = tool(&app.lab.socket(bot), "thread_read", args).await;
-    text(&answer).contains(&format!("secret of p-{bot}"))
-}
-
-/// Whether the bot from the app has an exit that answers, and reads nothing of the owner's.
-async fn answers_with_nothing(app: &App, bot: &str) -> bool {
-    let answer = tool(
-        &app.socket(bot),
-        "thread_read",
-        json!({"threadId": "t-p-a"}),
-    )
-    .await;
-    answer.status == 200 && !answer.body.contains("secret of")
-}
-
-fn why(node: &Node<LabEngine>, bot: &str) -> String {
-    let listed = node.list();
-    let listed = listed.iter().find(|l| l.bot == bot).expect("it is listed");
-    listed.runs.clone().expect_err("it does not run")
-}
-
-fn state(node: &Node<LabEngine>, bot: &str) -> State {
-    let listed = node.list();
-    let listed = listed.iter().find(|l| l.bot == bot).expect("it is listed");
-    listed.record.clone().expect("a record").state
-}
-
-fn refusal(node: &Node<LabEngine>, bot: &str) -> String {
-    let found = node.refused().iter().find(|r| r.bot == bot);
-    found.map(|r| r.reason.clone()).unwrap_or_default()
-}
 
 // The section.
 
@@ -220,7 +62,7 @@ async fn a_fault_in_the_section_refuses_the_file_and_names_the_section() {
         "HOME, which the node makes",
     );
     let at = |path: &str| json!(app.lab.root.join(path));
-    for inside in ["owner/.local/share/fb", "owner/.config/fb"] {
+    for inside in [".local/share/fb", ".config/fb"] {
         private(&app.lab.root.join(inside));
         refused(
             &|file| file["app"]["home"] = at(inside),
@@ -386,8 +228,13 @@ async fn a_third_bot_comes_and_goes_and_the_two_lose_no_call() {
     for _ in 0..3 {
         let before = answered.each_ref().map(|n| n.load(Ordering::Relaxed));
         let made = node.make(app.ask("c")).await.unwrap();
-        assert_eq!(made.program, app.lab.program("c"));
-        assert_eq!(engine.registered()["c"], made.program);
+        let there = Placed {
+            folder: "work/c".into(),
+            existed: true,
+            git: false,
+        };
+        assert_eq!(made, there);
+        assert_eq!(engine.registered()["c"], app.lab.program("c"));
         assert!(answers_with_nothing(&app, "c").await);
         node.keep("c", 1).await.unwrap();
         let publishes = Some(Publishes::AsksAlways);
@@ -505,20 +352,22 @@ async fn each_new_bot_counts_the_room_of_all_again() {
         memory: service::memory::PER_BOT * bots as u64,
         descriptors: 1_000_000,
     };
-    let full = node.make_within(app.ask("c"), room(1)).await;
+    let full = node.make_with(app.ask("c"), room(1), roomy()).await;
     assert!(
         matches!(&full, Err(No::Full(why)) if why.contains("memory")),
         "{full:?}"
     );
     app.gone("c", &engine);
-    node.make_within(app.ask("c"), room(2)).await.unwrap();
-    let full = node.make_within(app.ask("d"), room(2)).await;
+    node.make_with(app.ask("c"), room(2), roomy())
+        .await
+        .unwrap();
+    let full = node.make_with(app.ask("d"), room(2), roomy()).await;
     assert!(matches!(full, Err(No::Full(_))), "{full:?}");
     let descriptors = Room {
         descriptors: 1,
         ..room(9)
     };
-    let full = node.make_within(app.ask("d"), descriptors).await;
+    let full = node.make_with(app.ask("d"), descriptors, roomy()).await;
     assert!(
         matches!(&full, Err(No::Full(why)) if why.contains("descriptor limit")),
         "{full:?}"
@@ -538,44 +387,51 @@ async fn a_bot_that_touches_what_is_not_its_own_is_refused_alone() {
     app.file["app"]["bot"]["launch"]["read_only"] = json!([tools]);
     std::fs::create_dir_all(root.join("never/env")).unwrap();
     std::fs::create_dir_all(root.join("a-project/sub")).unwrap();
-    std::fs::create_dir_all(root.join("owner/.claude")).unwrap();
-    std::fs::write(root.join("owner/.claude/.credentials.json"), "made up").unwrap();
+    std::fs::create_dir_all(root.join(".claude")).unwrap();
+    std::fs::write(root.join(".claude/.credentials.json"), "made up").unwrap();
     std::os::unix::fs::symlink(app.folder("real"), root.join("work/link")).unwrap();
     let engine = LabEngine::default();
     let mut node = app.start(&engine).await;
     node.make(app.ask("c")).await.unwrap();
     std::fs::create_dir_all(app.folder("c").join("sub")).unwrap();
-    for (folder, says) in [
-        ("a-project", "a's project"),
-        ("a-project/sub", "a's project"),
-        ("a-private", "a's launcher folder"),
-        ("a-state", "a's state folder"),
-        ("exits/a", "a's"),
-        ("work/c", "c's project"),
-        ("work/c/sub", "c's project"),
-        ("work", "work"),
-        ("fb/bots/c/g1/state", "c's state folder"),
-        ("fb", "fb"),
-        ("fb/node", "records"),
-        ("run", "run"),
-        ("never", "forbids"),
-        ("never/env", "forbids"),
-        ("owner/.claude", "login"),
-        ("owner", "owner"),
-        ("work/link", "link"),
-        ("work/missing", "missing"),
-        ("key", "key"),
+    use FolderProblem::*;
+    for (folder, problem, says) in [
+        ("a-project", TakenByBot, "bot a works in it"),
+        ("a-project/sub", TakenByBot, "bot a works in it"),
+        ("a-private", NotAllowed, "a's launcher folder"),
+        ("a-state", NotAllowed, "a's state folder"),
+        ("exits/a", NotAllowed, "a's"),
+        ("work/c", TakenByBot, "bot c works in it"),
+        ("work/c/sub", TakenByBot, "bot c works in it"),
+        ("work", TopFolder, "first level"),
+        ("fb/bots/c/g1/state", NotAllowed, "node's own records"),
+        ("fb", NotAllowed, "node's own records"),
+        ("fb/node", NotAllowed, "node's own records"),
+        ("run", NotAllowed, "run"),
+        ("never", NotAllowed, "forbids"),
+        ("never/env", NotAllowed, "forbids"),
+        (".claude", NotAllowed, "hidden"),
+        ("work/link", NotAllowed, "link"),
+        ("work/tools", NotAllowed, "every bot from the app reads"),
+        ("work/missing", Missing, "missing"),
+        ("key", Missing, "key"),
     ] {
         let refused = node.make(app.ask_in("d", &root.join(folder))).await;
-        let Err(No::Refused(why)) = refused else {
+        let Err(No::Folder(Unfit {
+            problem: found,
+            why,
+            ..
+        })) = refused
+        else {
             panic!("{folder}: {refused:?}");
         };
+        assert_eq!(found, problem, "{folder}: {why}");
         assert!(why.contains(says), "{folder}: {why}");
         assert!(!why.contains("made up"), "{why}");
         app.gone("d", &engine);
     }
-    let relative = node.make(app.ask_in("d", Path::new("work/d"))).await;
-    assert!(matches!(relative, Err(No::Refused(_))), "{relative:?}");
+    let whole = node.make(app.ask_in("d", Path::new("/usr/share"))).await;
+    assert!(unfit(&whole).contains("no path from the home on"));
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
     node.make(app.ask("d")).await.expect("the control");
 }
@@ -584,7 +440,7 @@ async fn a_bot_that_touches_what_is_not_its_own_is_refused_alone() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_path_the_engine_said_is_the_owners_is_no_bots_folder() {
     let app = App::new(&["a"]);
-    let config = app.lab.config(&app.file);
+    let config = app.config();
     let owners = app.folder("engine-keeps");
     let engine = LabEngine::default();
     config
@@ -594,10 +450,7 @@ async fn a_path_the_engine_said_is_the_owners_is_no_bots_folder() {
         .unwrap();
     let mut node = Node::start(config, engine.clone()).await.unwrap();
     let refused = node.make(app.ask_in("c", &owners)).await;
-    assert!(
-        matches!(&refused, Err(No::Refused(why)) if why.contains("engine folder")),
-        "{refused:?}"
-    );
+    assert!(unfit(&refused).contains("engine folder"), "{refused:?}");
     app.gone("c", &engine);
 }
 
@@ -607,7 +460,8 @@ async fn a_name_the_file_has_or_no_bot_may_have_is_refused_before_anything_is_wr
     let mut file = app.file.clone();
     file["bots"][0]["id"] = json!("Ana");
     let engine = LabEngine::default();
-    let mut node = Node::start(app.lab.config(&file), engine).await.unwrap();
+    let config = unhurried(app.lab.config(&file));
+    let mut node = Node::start(config, engine).await.unwrap();
     assert_eq!(node.make(app.ask("ana")).await, Err(No::InFile));
     for id in [
         "",
@@ -767,7 +621,7 @@ async fn of_two_records_that_touch_the_kept_one_runs() {
     let node = app.start(&LabEngine::default()).await;
     for bot in ["ana", "bia"] {
         assert!(
-            refusal(&node, bot).contains("zoe's project"),
+            refusal(&node, bot).contains("bot zoe works in it"),
             "{:?}",
             node.refused()
         );
@@ -782,7 +636,7 @@ async fn a_record_that_touches_a_bot_of_the_file_loses() {
     app.kept("c", &app.lab.root.join("a-project"));
     let node = app.start(&LabEngine::default()).await;
     assert!(
-        refusal(&node, "c").contains("a's project"),
+        refusal(&node, "c").contains("bot a works in it"),
         "{:?}",
         node.refused()
     );
@@ -875,7 +729,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     ] {
         let mut file = app.file.clone();
         edit(&mut file, &at);
-        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
         let error = started.err().unwrap_or_else(|| panic!("{field} in {at:?}"));
         let error = error.to_string();
         let path = at.to_str().unwrap();
@@ -911,7 +765,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         // folder, so there it names only the first.
         let mut moved = app.file.clone();
         edit(&mut moved, &outside);
-        let started = Node::start(app.lab.config(&moved), LabEngine::default()).await;
+        let started = Node::start(unhurried(app.lab.config(&moved)), LabEngine::default()).await;
         started.unwrap_or_else(|e| panic!("{field} moved out: {e}"));
         let by_hand = [app.record(bot), app.places(bot)];
         let named = by_hand
@@ -933,7 +787,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
         for (path, aside) in by_hand.iter().zip(&aside) {
             std::fs::rename(path, aside).unwrap();
         }
-        let started = Node::start(app.lab.config(&file), LabEngine::default()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), LabEngine::default()).await;
         started.unwrap_or_else(|e| panic!("{field}, {bot} removed: {e}"));
         for (path, aside) in by_hand.iter().zip(&aside) {
             std::fs::rename(aside, path).unwrap();
@@ -967,7 +821,7 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     // The engine's folder in the bot's stops it too, with the secrets in it, and so does its
     // session. Around the bot's, it is not the bot's to write, and refuses that bot alone.
     let with = |field: &str, path: &Path, kind| {
-        let config = app.lab.config(&app.file);
+        let config = app.config();
         config.owner.check(field, path, kind).unwrap();
         Node::start(config, engine.clone())
     };
@@ -1001,12 +855,11 @@ async fn what_the_node_runs_reads_or_obeys_where_an_app_bot_writes_stops_the_sta
     std::fs::copy("/usr/bin/true", beside.join("program")).unwrap();
     let mut file = app.file.clone();
     launcher(&mut file, &beside);
-    let mut node = Node::start(app.lab.config(&file), engine).await.unwrap();
+    let mut node = Node::start(unhurried(app.lab.config(&file)), engine)
+        .await
+        .unwrap();
     let refused = node.make(app.ask_in("f", &beside)).await;
-    assert!(
-        matches!(&refused, Err(No::Refused(why)) if why.contains("launcher")),
-        "{refused:?}"
-    );
+    assert!(unfit(&refused).contains("launcher"), "{refused:?}");
     assert!(answers(&app, "a").await && answers_with_nothing(&app, "c").await);
 }
 
@@ -1024,7 +877,7 @@ async fn the_bots_the_engine_has_run_with_run_where_it_was() {
     private(&third);
     let mut file = app.file.clone();
     file["run"] = json!(third);
-    let node = Node::start(app.lab.config(&file), engine.clone()).await;
+    let node = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
     let node = node.unwrap();
     for bot in ["a", "c"] {
         let why = refusal(&node, bot);
@@ -1045,7 +898,7 @@ async fn a_make_refused_for_its_folder_writes_nothing() {
     std::fs::copy("/usr/bin/true", &git).unwrap();
     app.file["app"]["bot"]["launch"]["tools"]["git"] = json!(git);
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let done = Arc::new(AtomicUsize::new(0));
     let count = done.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1055,18 +908,14 @@ async fn a_make_refused_for_its_folder_writes_nothing() {
     node.make(app.ask("zed")).await.unwrap();
     let before = (done.load(Ordering::Relaxed), engine.seen.all());
     for (folder, says) in [
-        (app.folder("zed"), "zed's project"),
+        (app.folder("zed"), "bot zed works in it"),
         (app.folder("tools"), "app.bot.launch.tools.git"),
-        (app.lab.root.join("a-project"), "a's project"),
+        (app.lab.root.join("a-project"), "bot a works in it"),
         (app.lab.root.join("run"), "run"),
-        (app.lab.root.join("owner"), "app.bot.launch.home"),
     ] {
         let refused = node.make(app.ask_in("abc", &folder)).await;
-        assert!(
-            matches!(&refused, Err(No::Refused(why))
-                if why.contains(says) && !why.contains("not start")),
-            "{folder:?}: {refused:?}"
-        );
+        let why = unfit(&refused);
+        assert!(why.contains(says) && !why.contains("not start"), "{why}");
         let after = (done.load(Ordering::Relaxed), engine.seen.all());
         assert_eq!(after, before, "{folder:?}");
         app.gone("abc", &engine);
@@ -1128,10 +977,7 @@ async fn a_bot_being_undone_keeps_its_folder_until_it_is_gone() {
     session.lock().unwrap();
     let mut node = app.start(&engine).await;
     let taken = node.make(app.ask_in("d", &work)).await;
-    assert!(
-        matches!(&taken, Err(No::Refused(why)) if why.contains("abc's project")),
-        "{taken:?}"
-    );
+    assert!(unfit(&taken).contains("bot abc works in it"), "{taken:?}");
     drop(session);
     node.take_back("abc", 1).await.unwrap();
     node.make(app.ask_in("d", &work)).await.unwrap();
@@ -1191,7 +1037,7 @@ async fn only_a_bot_that_may_have_run_stops_the_start() {
             std::fs::set_permissions(own.join("private"), mode(0)).unwrap();
         }
         let engine = LabEngine::default();
-        let started = Node::start(app.lab.config(&file), engine.clone()).await;
+        let started = Node::start(unhurried(app.lab.config(&file)), engine.clone()).await;
         if there == closed {
             std::fs::set_permissions(own.join("private"), mode(0o700)).unwrap();
         }
@@ -1224,7 +1070,7 @@ async fn a_record_left_without_its_places_says_that_the_bot_ran() {
     app.write("c", &app.text("c", &work, "asksToSend", &undoing));
     private(&launch::settings::Private::at(&app.places("c").join("g1/private")).git());
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let left = Arc::new(Mutex::new(None));
     let (found, places, record) = (left.clone(), app.places("c"), app.record("c"));
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1240,7 +1086,7 @@ async fn a_record_left_without_its_places_says_that_the_bot_ran() {
     app.write("c", &left.expect("the record goes after the places"));
     let mut file = app.file.clone();
     file["policy"] = json!(work.join("rules"));
-    let started = Node::start(app.lab.config(&file), engine).await;
+    let started = Node::start(unhurried(app.lab.config(&file)), engine).await;
     let error = started.err().expect("the bot may have written the policy");
     assert!(error.to_string().starts_with("policy"), "{error}");
 }
@@ -1257,13 +1103,10 @@ async fn a_folder_with_a_link_on_the_way_to_a_file_bots_place_is_no_bots() {
     app.file["bots"][1]["launch"]["project"] = json!(work.join("way"));
     let engine = LabEngine::default();
     let mut node = app.start(&engine).await;
-    for (folder, says) in [("c", "a link in bot c's project"), ("to-b", "b's project")] {
+    for (folder, says) in [("c", "a link in bot c's project"), ("to-b", "is a link")] {
         let ask = app.ask_in("c", &app.lab.root.join("work").join(folder));
         let refused = node.make(ask).await;
-        assert!(
-            matches!(&refused, Err(No::Refused(why)) if why.contains(says)),
-            "{folder}: {refused:?}"
-        );
+        assert!(unfit(&refused).contains(says), "{folder}: {refused:?}");
         app.gone("c", &engine);
     }
     std::fs::remove_file(work.join("way")).unwrap();
@@ -1302,10 +1145,7 @@ async fn a_stopped_bots_folder_is_still_its_own() {
     node.stop("c", 1).await.unwrap();
     for _ in 0..2 {
         let taken = node.make(app.ask_in("d", &app.folder("c"))).await;
-        assert!(
-            matches!(&taken, Err(No::Refused(why)) if why.contains("c's project")),
-            "{taken:?}"
-        );
+        assert!(unfit(&taken).contains("bot c works in it"), "{taken:?}");
         drop(node);
         node = app.start(&engine).await;
     }
@@ -1319,7 +1159,7 @@ async fn a_stopped_bots_folder_is_still_its_own() {
 async fn a_bot_on_the_owners_login_that_publishes_by_itself_is_refused_alone() {
     let app = App::new(&["a"]).on_login();
     let engine = LabEngine::default();
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     let done = Arc::new(AtomicUsize::new(0));
     let count = done.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -1364,9 +1204,10 @@ async fn a_bot_on_the_owners_login_that_publishes_by_itself_is_refused_alone() {
     assert!(!app.socket("c").exists() && !engine.registered().contains_key("c"));
     assert!(answers(&app, "a").await, "the others' tools");
     let taken = node.make(app.ask_in("d", &app.folder("c"))).await;
+    let still = "refused, it still has its folder";
     assert!(
-        matches!(&taken, Err(No::Refused(why)) if why.contains("c's project")),
-        "refused, it still has its folder: {taken:?}"
+        unfit(&taken).contains("bot c works in it"),
+        "{still}: {taken:?}"
     );
     app.lab.policy(2, &["a"]);
     assert_eq!(node.reload_policy().unwrap(), 2);
@@ -1392,7 +1233,7 @@ async fn a_bot_on_the_owners_login_that_publishes_by_itself_is_refused_alone() {
         .as_object_mut()
         .unwrap()
         .remove("model_credential");
-    std::fs::remove_file(app.lab.root.join("owner/.claude/.credentials.json")).unwrap();
+    std::fs::remove_file(app.lab.root.join(".claude/.credentials.json")).unwrap();
     let mut node = app.start(&engine).await;
     node.keep("c", 1).await.unwrap();
     node.change("c", 1, change).await.unwrap();
@@ -1498,6 +1339,7 @@ async fn each_step_twice_is_once_and_a_step_out_of_turn_changes_nothing() {
         ..Change::default()
     };
     let open = |answer: Result<(), No>| matches!(answer, Err(No::Open(_)));
+    let done = |answer: Result<Placed, No>| answer.map(|_| ());
 
     assert_eq!(node.keep("c", 1).await, Err(No::Unknown));
     assert_eq!(node.take_back("c", 1).await, Ok(()));
@@ -1513,16 +1355,17 @@ async fn each_step_twice_is_once_and_a_step_out_of_turn_changes_nothing() {
         generation: 2,
         ..app.ask("c")
     };
-    assert_eq!(node.make(next).await, Err(No::Exists));
-    assert!(No::Exists.to_string().contains("generation"));
+    assert_eq!(node.make(next).await, Err(No::OtherGeneration(1)));
     assert!(open(node.stop("c", 1).await) && open(node.forget("c", 1).await));
-    assert!(open(node.change("c", 1, to(Publishes::AsksAlways)).await));
+    assert!(open(done(
+        node.change("c", 1, to(Publishes::AsksAlways)).await
+    )));
     for answer in [
         node.keep("c", 2).await,
         node.take_back("c", 2).await,
         node.stop("c", 2).await,
         node.forget("c", 2).await,
-        node.change("c", 2, to(Publishes::AsksAlways)).await,
+        done(node.change("c", 2, to(Publishes::AsksAlways)).await),
     ] {
         assert_eq!(answer, Err(No::OtherGeneration(1)));
     }
@@ -1550,14 +1393,16 @@ async fn each_step_twice_is_once_and_a_step_out_of_turn_changes_nothing() {
             "asksToSend"
         );
     }
-    assert!(open(node.change("c", 1, to(Publishes::OnItsOwn)).await));
+    assert!(open(done(
+        node.change("c", 1, to(Publishes::OnItsOwn)).await
+    )));
     assert!(open(node.stop("c", 1).await));
     for _ in 0..2 {
         node.take_back("c", 1).await.unwrap();
         assert_eq!(app.read("c")["now"]["publishes"], "asksToSend");
         assert_eq!(state(&node, "c"), State::Kept);
     }
-    let folder = Some(app.folder("other").to_str().unwrap().to_owned());
+    let folder = Some(app.there(&app.folder("other")));
     let moved = Change {
         folder,
         ..Change::default()
@@ -1761,7 +1606,10 @@ async fn a_bot_being_forgotten_does_not_come_back() {
     session.lock().unwrap();
     for _ in 0..2 {
         assert_eq!(node.forget("c", 1).await, Err(No::StillRuns));
-        assert_eq!(node.take_back("c", 1).await, Err(No::Forgotten));
+        assert_eq!(
+            node.take_back("c", 1).await,
+            Err(No::Open(State::Leaving { forgetting: true }))
+        );
         assert!(matches!(node.keep("c", 1).await, Err(No::Open(_))));
         assert!(matches!(node.make(app.ask("c")).await, Err(No::Open(_))));
         assert_eq!(state(&node, "c"), State::Leaving { forgetting: true });
@@ -1833,7 +1681,7 @@ async fn a_start_dropped_as_it_ends_a_removal_leaves_no_program() {
         hang_listing: Some(2),
         ..LabEngine::default()
     };
-    let starting = Node::start(app.lab.config(&app.file), engine.clone());
+    let starting = Node::start(app.config(), engine.clone());
     let hangs = async {
         let asked = || {
             engine
@@ -1867,7 +1715,7 @@ async fn no_session_can_start_while_the_places_go() {
     let (record, places) = (app.record("c"), app.places("c"));
     let (held, looks) = (Arc::new(OnceLock::<std::fs::File>::new()), Arc::default());
     let (mine, count): (_, Arc<AtomicUsize>) = (held.clone(), Arc::clone(&looks));
-    let mut config = app.lab.config(&app.file);
+    let mut config = app.config();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
         if let Some(lock) = mine.get()
             && !places.exists()
@@ -1959,9 +1807,12 @@ async fn what_a_bot_left_in_its_places_does_not_keep_them() {
 const KILL: &str = "FOLDBOTS_APP_KILL";
 
 /// A step under test: what comes before it, and it.
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 9] = [
     "make",
     "take_back make",
+    // The same, with a folder the node makes.
+    "make fresh",
+    "take_back make fresh",
     "keep",
     "change",
     "take_back change",
@@ -1977,8 +1828,9 @@ async fn step(app: &App, node: &mut Node<LabEngine>, step: &str) -> Result<(), N
     };
     match step {
         "make" => node.make(app.ask("c")).await.map(|_| ()),
+        "make fresh" => node.make(app.ask_fresh("c", "Tan Ação")).await.map(|_| ()),
         "keep" => node.keep("c", 1).await,
-        "change" => node.change("c", 1, change).await,
+        "change" => node.change("c", 1, change).await.map(|_| ()),
         "stop" => node.stop("c", 1).await,
         "forget" => node.forget("c", 1).await,
         _ => node.take_back("c", 1).await,
@@ -1987,7 +1839,8 @@ async fn step(app: &App, node: &mut Node<LabEngine>, step: &str) -> Result<(), N
 
 fn before(step: &str) -> &'static [&'static str] {
     match step {
-        "make" => &[],
+        "make" | "make fresh" => &[],
+        "take_back make fresh" => &["make fresh"],
         "keep" | "take_back make" => &["make"],
         "change" | "stop" => &["make", "keep"],
         "take_back change" => &["make", "keep", "change"],
@@ -2000,8 +1853,9 @@ async fn killed(root: PathBuf, name: &str, nth: usize) {
     let app = App {
         lab: Lab::at(root),
         file: Value::Null,
+        own: "fb",
     };
-    let mut config = Config::load(&app.lab.root.join("node.json")).unwrap();
+    let mut config = unhurried(Config::load(&app.lab.root.join("node.json")).unwrap());
     let (armed, count) = (Arc::new(AtomicBool::new(false)), AtomicUsize::new(0));
     let now = armed.clone();
     config.app.as_mut().unwrap().steps = Steps::new(move || {
@@ -2019,7 +1873,7 @@ async fn killed(root: PathBuf, name: &str, nth: usize) {
     std::process::exit(0);
 }
 
-/// Every place and every registration has a record that names its bot.
+/// Every place, every registration and every new folder has a record that names its bot.
 fn all_known(app: &App, engine: &LabEngine, at: &str) {
     let names = |folder: &str| -> BTreeSet<String> {
         let Ok(entries) = std::fs::read_dir(app.lab.root.join(folder)) else {
@@ -2034,6 +1888,16 @@ fn all_known(app: &App, engine: &LabEngine, at: &str) {
         .into_iter()
         .filter_map(|name| name.strip_suffix(".json").map(str::to_owned))
         .collect();
+    let named: BTreeSet<String> = known
+        .iter()
+        .map(|bot| PathBuf::from(app.read(bot)["now"]["folder"].as_str().unwrap()))
+        .map(|folder| folder.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let folders = names("FoldBots");
+    assert!(
+        folders.is_subset(&named),
+        "{at}: new folders {folders:?}, of records {named:?}"
+    );
     let places = names("fb/bots");
     assert!(
         places.is_subset(&known),
@@ -2073,6 +1937,8 @@ fn a_kill_at_any_point_leaves_nothing_nobody_knows() {
     let least = [
         ("make", 14),
         ("take_back make", 7),
+        ("make fresh", 15),
+        ("take_back make fresh", 8),
         ("keep", 2),
         ("change", 2),
         ("take_back change", 2),
@@ -2112,7 +1978,7 @@ fn killed_and_found_again(runtime: &tokio::runtime::Runtime, name: &str, nth: us
             all_known(&app, &engine, &at);
             assert!(answers(&app, "a").await, "{at}");
             // Once a removal is asked for on disk, the start alone ends it.
-            if matches!(name, "forget" | "take_back make") && nth >= 2 {
+            if (name == "forget" || name.starts_with("take_back make")) && nth >= 2 {
                 app.gone("c", &engine);
             }
             for listed in node.list() {
@@ -2140,11 +2006,11 @@ fn killed_and_found_again(runtime: &tokio::runtime::Runtime, name: &str, nth: us
 /// After the step was asked again and the node started again, its taking back.
 async fn undone(app: &App, node: &mut Node<LabEngine>, engine: &LabEngine, name: &str, at: &str) {
     match name {
-        "make" => {
+        "make" | "make fresh" => {
             node.take_back("c", 1).await.unwrap();
             app.gone("c", engine);
         }
-        "take_back make" | "forget" => app.gone("c", engine),
+        "take_back make" | "take_back make fresh" | "forget" => app.gone("c", engine),
         "keep" => assert_eq!(state(node, "c"), State::Kept, "{at}"),
         "change" => {
             assert_eq!(app.read("c")["now"]["publishes"], "asksAlways", "{at}");

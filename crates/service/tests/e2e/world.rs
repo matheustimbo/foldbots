@@ -175,7 +175,9 @@ pub fn git(dir: &Path, home: &Path, args: &[&str]) {
         .env("HOME", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .envs(IDENT)
-        .arg("-C")
+        // Git 2.56 starts maintenance in the background after a commit, which takes
+        // `objects/maintenance.lock` while a test looks at what the folder holds.
+        .args(["-c", "maintenance.auto=false", "-C"])
         .arg(dir)
         .args(args)
         .output()
