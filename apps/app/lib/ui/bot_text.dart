@@ -12,6 +12,7 @@ import '../text/address.dart';
 import '../text/marks.dart';
 import '../theme/theme.dart';
 import '../words/words.dart';
+import 'ring.dart';
 import 'said.dart';
 import 'scroll_box.dart';
 
@@ -385,7 +386,7 @@ class _Way {
   final tap = TapGestureRecognizer();
   final focus = FocusNode(debugLabel: 'a link in a message');
 
-  bool get hasRing => focus.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+  bool get hasRing => showsRing(focus);
 
   void dispose() {
     tap.dispose();

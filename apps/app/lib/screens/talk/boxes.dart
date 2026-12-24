@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/ring.dart';
 
 /// The height of the log, for the letters in it: a tall one scrolls inside itself.
 class LogHeight extends InheritedWidget {
@@ -169,7 +170,7 @@ class _KeyScrollState extends State<KeyScroll> {
   }
 
   void _focused() {
-    final ring = _node.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    final ring = showsRing(_node);
     if (ring != _ring) setState(() => _ring = ring);
   }
 

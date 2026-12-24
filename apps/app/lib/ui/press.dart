@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import 'ring.dart';
 
 /// What a press is for a screen reader.
 enum PressKind {
@@ -127,6 +128,8 @@ class _PressState extends State<Press> {
   bool get _isChecked => widget.kind == PressKind.radio || widget.kind == PressKind.check;
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
+    // Who pressed it with a mouse goes on by the keyboard.
+    _showRing();
     final key = event.logicalKey;
     final enter = key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
     // As in a browser, Enter chooses no radio and checks no box.
@@ -243,7 +246,7 @@ class _PressState extends State<Press> {
   static const _around = 1 + 2 * 2 / _ringWidth;
 
   void _showRing() {
-    final ring = _node.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    final ring = showsRing(_node);
     if (ring != _ring) setState(() => _ring = ring);
   }
 }

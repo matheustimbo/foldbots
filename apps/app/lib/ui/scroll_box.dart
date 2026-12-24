@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import 'ring.dart';
 
 /// What may be wider than its place and scrolls by itself, with a finger, a wheel or the arrows of the keyboard. It is as
 /// wide as its words ask, and narrows down to its longest one before it scrolls.
@@ -33,6 +34,7 @@ class ScrollBox extends StatefulWidget {
 class _ScrollBoxState extends State<ScrollBox> {
   static const _step = 40.0;
   final _scroll = ScrollController();
+  late final _node = FocusNode(debugLabel: widget.label);
   bool _ring = false;
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -53,6 +55,7 @@ class _ScrollBoxState extends State<ScrollBox> {
   @override
   void dispose() {
     _scroll.dispose();
+    _node.dispose();
     super.dispose();
   }
 
@@ -62,10 +65,9 @@ class _ScrollBoxState extends State<ScrollBox> {
     explicitChildNodes: true,
     label: widget.label,
     child: Focus(
-      debugLabel: widget.label,
+      focusNode: _node,
       onKeyEvent: _key,
-      onFocusChange: (focused) =>
-          setState(() => _ring = focused && FocusManager.instance.highlightMode == FocusHighlightMode.traditional),
+      onFocusChange: (_) => setState(() => _ring = showsRing(_node)),
       child: DecoratedBox(
         position: DecorationPosition.foreground,
         decoration: BoxDecoration(
