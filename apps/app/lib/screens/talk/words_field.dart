@@ -132,6 +132,7 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
     );
     return MergeSemantics(
       child: Semantics(
+        enabled: true,
         label: widget.label,
         hint: widget.hint,
         child: TextFieldTapRegion(

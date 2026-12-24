@@ -31,8 +31,12 @@ String _needed(String name) =>
 final class Service {
   Service._(this._folder, this.wire);
 
-  /// [updates]: it has an updater, which the test plays.
-  static Future<Service> start(String name, {bool updates = false}) async {
+  /// With [web], it serves the page in that folder too. [updates]: it has an updater, which the test plays.
+  static Future<Service> start(
+    String name, {
+    String? web,
+    bool updates = false,
+  }) async {
     final folder = Directory('${_needed('FOLDBOTS_LAB')}/$name');
     await folder.create();
     await Process.run('chmod', ['700', folder.path]);
@@ -51,6 +55,7 @@ final class Service {
         'listen': '127.0.0.1:0',
         'space': 'Casa',
         'machine': 'torre',
+        'web': ?web,
         if (updates) 'update': {'folder': updater.folder},
       }),
     );
@@ -219,7 +224,8 @@ final class Wire {
     final Socket service;
     try {
       service = await Socket.connect(InternetAddress.loopbackIPv4, leadsTo);
-    } on SocketException {
+    } on Object {
+      // A service on its way out. On macOS the error is a bare OSError, which is no exception.
       app.destroy();
       return;
     }
