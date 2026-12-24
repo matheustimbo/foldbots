@@ -4,7 +4,7 @@
 #
 #   tool/pair_loop.sh <program>     a debug or profile build of test/demo/pair_loop.dart: a release keeps under the real name
 #
-# On Linux with no session of its own: dbus-run-session, an unlocked keyring and Xvfb, as tool/keyring.sh does for the store.
+# On Linux with no session of its own, run it inside one: a bus, an unlocked keyring and a display (Xvfb).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tool/flutter.sh

@@ -14,10 +14,12 @@ To port a screen, read this page and the React screen.
 | `mise run app-web` | The release web build and its size budget |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
+| `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
+| `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, and against none |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
 
 Flutter is the version in `.fvmrc`. The scripts take it from PATH, from fvm, or from `FOLDBOTS_FLUTTER`, and
-refuse any other. Run the last three commands in `apps/app`.
+refuse any other. Run the commands that are not of `mise` in `apps/app`.
 
 ## The parts
 
@@ -38,14 +40,50 @@ navigator either: the router says where the app is, and the shell puts the page 
 
 The client is `packages/foldbots_client`; its README says what it knows and does. `platform/service_web.dart` and
 `platform/service_native.dart` open it. The web takes the service's address from the page that the service gave.
-The other platforms have no pairing page yet: for a try, `--dart-define=FOLDBOTS_SERVICE=<address>` names the
-service. Without TLS they say nothing to another computer, so `ws://` works with this computer's own
+The other platforms take it from the link that lets the device in, which the owner pastes or types
+(`screens/way_in/`). Without TLS they say nothing to another computer, so `http://` works with this computer's own
 names alone: `localhost`, `*.localhost`, `127.x.x.x` and `[::1]`. From an Android
 emulator the computer is another one: run `adb reverse tcp:<port> tcp:<port>` and name `localhost`, or use HTTPS.
+For a try, `dart run test/pair_service.dart` is a service that is made up, and prints a link to it.
+
+A link says where it leads before anything is asked there, and only the owner's press goes on. Keep it so for any other
+way that a link may come: it fills the field, and no more.
 
 One device may be paired with one service and then with another. What the client keeps is under the name of its service:
 the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
 address of the page keeps them apart.
+
+### The safe place
+
+Outside the web, the device's key and its token are one text for each service, in the safe place of the system
+(`platform/safe/`). The address of the service is no secret, and is in `kept.json`.
+
+| System | Where | File |
+|---|---|---|
+| iOS | The Keychain, this device only, never in iCloud | `ios/Runner/SafePlace.swift` |
+| macOS | A release: the data protection keychain, which only a build signed by a team has. Any other build: the login keychain, under a name for trials | `macos/Runner/SafePlace.swift` |
+| Android | A file that a key of the Keystore encrypts, out of the backups | `SafePlace.kt` |
+| Linux | The Secret Service, by libsecret when the system has it | `platform/safe/secret_service.dart` |
+| Windows | None yet | |
+
+Each file says which attributes it sets and why. The rules that they share:
+
+- A place that does not open is never taken for an empty one. The app says so, erases nothing, and offers to try again.
+- With no safe place the app says so before the link is used, keeps nothing on the disk, and asks for a link at each start.
+- A device that was removed, or whose login ended, leaves nothing in the place.
+- An error has a number and never a text of what was kept.
+
+`test/platform/safe_contract.dart` holds every place to the same cases. `flutter run -t test/demo/safe_check.dart` runs them
+on a device. An iOS simulator has a Keychain only for a build that is signed to run there, which `flutter build ios
+--simulator` does with no team. With `--no-codesign` the app says that it has no safe place.
+
+### Not ported yet
+
+1. A safe place on Windows: the Credential Manager, this computer only.
+2. A link read from a QR code by the camera. It needs the camera, its permission and a page of its own on each phone. It
+   fills the field, as a pasted link does.
+3. A link that opens the app: a scheme or an address of its own, on each system. Any page can open one, so it only fills
+   the field too.
 
 ## State
 
