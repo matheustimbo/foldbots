@@ -21,6 +21,9 @@ final class KeptFile {
   /// What this copy of the app changed and is not in the file. Null: forgotten.
   var _unwritten = <String, String?>{};
 
+  /// What each of those that are forgotten has to be in the file, for it to go.
+  final _onlyIf = <String, String>{};
+
   /// Whether the other copy stood still for [patience] and was not heard of since: then no write waits for it again.
   bool _isOtherStill = false;
   Future<void>? _writing;
@@ -30,11 +33,12 @@ final class KeptFile {
 
   String? read(String key) => _kept[key];
 
-  /// Changes [key] for [read] and in the file. Null: forgets it.
-  void change(String key, String? value) {
+  /// Changes [key] for [read] and in the file. Null: forgets it, and with [ifIs] only while the file has that.
+  void change(String key, String? value, {String? ifIs}) {
     _apply({key: value}, _kept);
     if (_file == null) return;
     _unwritten[key] = value;
+    ifIs == null ? _onlyIf.remove(key) : _onlyIf[key] = ifIs;
     if (_writing != null) return; // It goes with the write that waits for the other copy.
     if (!_write(_file)) _writing = _writeLater(_file).whenComplete(() => _writing = null);
   }
@@ -68,6 +72,7 @@ final class KeptFile {
       if (isLocked && _unwritten.containsValue(null)) _leftBy(file).forEach(_remove);
       _merge(file);
       _unwritten = {};
+      _onlyIf.clear();
     } on FileSystemException {
       // Still unwritten.
     } finally {
@@ -79,6 +84,13 @@ final class KeptFile {
   /// Changes these keys alone in what the file says now: the other copy has written what this one never read.
   void _merge(File file) {
     final there = _textsIn(file.readAsStringSync);
+    // What the other copy put there since stays, and this one has it from here on.
+    _unwritten.removeWhere((key, _) {
+      final now = there?[key];
+      final stays = now != null && _onlyIf.containsKey(key) && _onlyIf[key] != now;
+      if (stays) _kept[key] = now;
+      return stays;
+    });
     if (there != null && _unwritten.entries.every((it) => there[it.key] == it.value)) return;
     // Beside it first: an app closed halfway leaves the old file whole.
     File('${file.path}.$pid.new')

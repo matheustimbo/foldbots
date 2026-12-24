@@ -64,8 +64,8 @@ const say = async (page, text) => {
 };
 const answer = (page, words) => until(`the answer "${words}"`, async () => (await messages(page)).find(({ text, cut }) => cut === null && text.includes(words))?.text);
 /** Waits until the bot is done, and says what the page called its state since the last time this was asked. */
-const rests = async (page) => {
-  await page.locator(".conversation-header .situation").getByText("Terminou", { exact: true }).waitFor();
+const rests = async (page, word = /^Terminou$/) => {
+  await page.locator(".conversation-header .situation").getByText(word).waitFor();
   const seen = await page.evaluate(() => window.states.splice(0));
   tell(`     its states: ${seen.join(", ")}`);
   return seen;
@@ -325,7 +325,8 @@ try {
   await answer(page, "REHEARSAL-9");
   const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
   assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
-  await rests(page);
+  // A turn that ended before the new service began to read is no news to it, and the bot is "Livre" then.
+  await rests(page, /^(Terminou|Livre)$/);
   tell("     the bot was cut in the middle of an answer, and went on with it by itself in the new version");
   await say(page, "Are you still there, after the update?");
   const remembers = await until("the answer after the update", async () => (await answers(page, "REHEARSAL-7"))[1]);

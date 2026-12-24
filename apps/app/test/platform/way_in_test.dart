@@ -9,6 +9,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../app_kit.dart';
 import '../pair_service.dart';
 import 'memory_place.dart';
+import 'nobody.dart';
 
 /// An app that is opened again and again on one device, against a service behind a real port.
 void main() {
@@ -312,7 +313,7 @@ void main() {
         expect(clientOn(way).origin, 'https://$shown');
         await until(() => asked.isNotEmpty);
         close(way);
-      }, _Nobody(asked));
+      }, Nobody(asked));
       expect(asked.map((it) => it.authority).toSet(), {shown});
       expect(asked.map((it) => it.scheme).toSet(), {'https'});
     }
@@ -326,35 +327,4 @@ void main() {
     await until(() => clientOn(way).state.entry is EntryNaming);
     expect(service.asked, ['/session']);
   });
-}
-
-/// A network with nobody on it, which notes who is asked for. Nothing leaves this computer.
-final class _Nobody extends HttpOverrides {
-  _Nobody(this.asked);
-  final List<Uri> asked;
-
-  @override
-  HttpClient createHttpClient(SecurityContext? context) => _NobodyClient(asked);
-}
-
-final class _NobodyClient implements HttpClient {
-  _NobodyClient(this._asked);
-  final List<Uri> _asked;
-
-  @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) {
-    _asked.add(url);
-    return Future.error(const SocketException('nobody'));
-  }
-
-  @override
-  Future<HttpClientRequest> postUrl(Uri url) => openUrl('POST', url);
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) => openUrl('GET', url);
-  @override
-  void close({bool force = false}) {}
-
-  /// How it is set up is nothing here.
-  @override
-  Object? noSuchMethod(Invocation it) => null;
 }
