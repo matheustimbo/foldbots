@@ -10,8 +10,12 @@ final class MemoryPlace implements SafePlace {
   SafeTrouble? writeFails;
   SafeTrouble? forgetFails;
 
+  /// What any of the three throws that is no answer of a safe place: a fault of a program.
+  Error? breaks;
+
   void _ask(String what, SafeTrouble? fails) {
     asked.add(what);
+    if (breaks case final breaks?) throw breaks;
     if (fails != null) throw SafeFailure(fails, -1);
   }
 

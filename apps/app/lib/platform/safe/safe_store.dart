@@ -22,10 +22,9 @@ final class SafeCredentialStore implements CredentialStore {
   /// Fails when this device has no safe place at all.
   Future<void> check() => _inTurn(() async {
     try {
-      await _place.read('https://nothing.invalid').timeout(patience);
+      await _ask(() => _place.read('https://nothing.invalid').timeout(patience));
     } on SafeFailure catch (failed) {
       if (failed.trouble == SafeTrouble.noPlace) rethrow;
-    } on Exception {
       // It has one, and what is wrong with it is told when it is needed.
     }
   });
@@ -50,26 +49,32 @@ final class SafeCredentialStore implements CredentialStore {
 
   /// Keeps nothing of [service] any more: this device was removed there.
   Future<void> forget(String service) => _inTurn(() async {
-    await _place.forget(service);
+    await _ask(() => _place.forget(service));
     _read[service] = null;
   });
 
   Future<_Login?> _login(String service) async {
     if (_read.containsKey(service)) return _read[service];
-    final String? text;
-    try {
-      text = await _place.read(service).timeout(patience);
-    } on SafeFailure {
-      rethrow;
-    } on Exception {
-      throw const SafeFailure(SafeTrouble.shut);
-    }
+    final text = await _ask(() => _place.read(service).timeout(patience));
     return _read[service] = text == null ? null : _Login.of(text);
   }
 
   Future<void> _write(String service, _Login login) async {
-    await _place.write(service, login.text);
+    await _ask(() => _place.write(service, login.text));
     _read[service] = login;
+  }
+
+  /// Whatever the place throws, a fault of its own included, is a [SafeFailure] from here on: the app has a page for that
+  /// one alone.
+  Future<T> _ask<T>(Future<T> Function() run) async {
+    try {
+      return await run();
+    } on SafeFailure {
+      rethrow;
+    } on Object {
+      // Its text could have something of what is kept.
+      throw const SafeFailure(SafeTrouble.shut);
+    }
   }
 
   /// One at a time: two that settle at once get one key.

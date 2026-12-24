@@ -161,6 +161,40 @@ void main() {
     expect(place.texts, before);
   });
 
+  test('a fault in the place is one that did not open, and never leaves the app connecting', () async {
+    await pair();
+    final before = {...place.texts};
+    place.breaks = StateError('secret');
+    for (final link in [null, service.link('D' * 22)]) {
+      final way = made();
+      await way.start();
+      if (link != null) await way.use(readPairingLink(link)!);
+      expect(way.now, isA<WayShut>().having((it) => it.trouble, 'trouble', SafeTrouble.shut));
+      expect(place.texts, before);
+      expect(device.kept[WayIn.serviceKey], service.origin);
+    }
+    place.breaks = null;
+    final way = made();
+    await way.start();
+    await until(() => clientOn(way).state.space != null);
+  });
+
+  test('a fault in the place of a new device lets it ask for a link', () async {
+    place.breaks = StateError('secret');
+    final way = made();
+    await way.start();
+    expect(way.now, isA<WayAsking>());
+  });
+
+  test('an address that is none, in a file that somebody broke, asks for a link', () async {
+    for (final kept in ['//machine', 'file:///etc', 'oi', '']) {
+      device.kept[WayIn.serviceKey] = kept;
+      final way = made();
+      await way.start();
+      expect(way.now, isA<WayAsking>(), reason: kept);
+    }
+  });
+
   test('a link waits for the place to open, and is not used before', () async {
     final way = made();
     await way.start();

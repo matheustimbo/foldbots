@@ -65,7 +65,8 @@ final class WayIn extends ChangeNotifier {
 
   Future<void> start() async {
     final service = Uri.tryParse(_device.read(serviceKey) ?? '');
-    await (service == null || service.host.isEmpty ? _ask() : _open(service, null));
+    final isOne = service != null && (service.isScheme('https') || service.isScheme('http')) && service.host.isNotEmpty;
+    await (isOne ? _open(service, null) : _ask());
   }
 
   /// Uses a link, which the owner pressed the button for. The service is asked nothing before that.
