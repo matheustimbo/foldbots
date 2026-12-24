@@ -339,6 +339,8 @@ hand_over() {
   now="$(current)" || exit 1
   script="$(script_of "$now")"
   [ "$script" != "$self" ] || return 0
+  # The other script may be from before anybody asked, and only this one is in the folder where the owner types.
+  case "$command" in start | update) note_typed || true ;; esac
   exec 9>&-
   exec "$BASH" "$script" "$command" ${typed[@]+"${typed[@]}"}
 }
@@ -1007,6 +1009,8 @@ wrap_engine() {
 # --- Bots made in the app ---------------------------------------------------------------------------
 
 # Every version has the same ones: what is each one's own is in `app`, and where they may not work in `never`.
+# `sure` is there once it was known where every program of the owner's is: a terminal of theirs told, or each
+# shell did.
 
 # Where shell $1 of the owner's looks for programs, when it is started with $2. Its startup files run as in a
 # new terminal, but with no network, nothing of this environment, and ten seconds at most. What they
@@ -1033,52 +1037,151 @@ shells() {
   } | grep '^/' | sort -u
 }
 
-# Adds to `never` the folders of the owner's home where a shell looks for programs: what a bot writes there
-# runs as the owner. It takes none away, since another terminal may not know of one, and the owner can write
-# more. It fails when nobody can tell.
-note_programs() {
-  local all='' shell at added='' never="$folder/never" real_home
+# Whether the owner typed this, and neither an update nor the updater runs it: then the environment is theirs.
+is_typed() { [ -z "${FOLDBOTS_UPDATE-}${FOLDBOTS_UPDATER-}" ]; }
+
+# The folder with the scripts that the owner types. A version's own script is not there, but was started there.
+checkout() {
+  local at
+  for at in "$root" "$PWD" "$PWD/.."; do
+    at="$(realpath -m -- "$at")"
+    case "$at/" in "$folder"/*) continue ;; esac
+    [ -f "$at/scripts/first-bot.sh" ] || continue
+    say "$at"
+    return
+  done
+  return 1
+}
+
+# The whole path that $1 is, as the owner writes one and as bash reads one in PATH. Nothing, if it is none.
+whole_path() {
+  local at="$1" user
+  user="$(id -un)"
+  # shellcheck disable=SC2016,SC2088 # They are the owner's words, and no shell reads them here.
+  case "$at/" in
+    '~/'*) at="$home${at:1}" ;;
+    "~$user/"*) at="$home${at:$((${#user} + 1))}" ;;
+    '$HOME/'*) at="$home${at:5}" ;;
+    '${HOME}/'*) at="$home${at:7}" ;;
+  esac
+  [[ "$at" != /* ]] || say "$at"
+}
+
+# The folders that `never` names, one in a line. With $1, the lines there that close none instead.
+of_never() {
+  local line at
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    case "$line" in '' | '#'*) continue ;; esac
+    at="$(whole_path "$line")"
+    [[ "$at" != *[[:cntrl:]]* ]] || at=
+    if [ -z "${1-}" ]; then
+      [ -z "$at" ] || say "$at"
+    # A pattern, or a remark behind the path, is a name like any other here, and mostly of no folder.
+    elif [ -z "$at" ] || { [[ "$at" = *[*?#]* ]] && [ ! -e "$at" ]; }; then
+      say "$line"
+    fi
+  done < <(cat -- "$folder/never" 2>/dev/null; echo)
+}
+
+never_list() {
+  local at list
+  list="$(json "$folder")"
+  while IFS= read -r at; do list+=", $(json "$at")"; done < <(of_never)
+  say "[$list]"
+}
+
+# Adds to `never` each folder on standard input that is in the owner's home, and says which were not there. It
+# takes none away, since another terminal may not know of one, and the owner can write more.
+keep_out() {
+  local at has added='' never="$folder/never" real_home
   real_home="$(realpath -m -- "$home")"
-  all="$(while IFS= read -r shell; do path_of "$shell" -ic & path_of "$shell" -lic & done < <(shells); wait)"
-  # In an update this is not the owner's.
-  [ -n "${FOLDBOTS_UPDATE-}" ] || all+=":$PATH"
-  [ -n "$all" ] || [ -e "$never" ] || return 1
-  [ -e "$never" ] || write "$never" <<'END'
+  [ -e "$never" ] || write "$never" <<'END' || return 1
 # No bot made in the app works in these folders, in one inside them, or in one that holds them.
-# Write more below, one whole path in a line. They count from the next setup or update on.
+# Write more below, one whole path in a line. They count from the next start on.
 END
+  has=$'\n'"$(<"$never")"$'\n'
   while IFS= read -r at; do
-    [[ "$at" = /* ]] || continue
+    at="$(whole_path "$at")"
+    [ -n "$at" ] || continue
     at="$(realpath -ms -- "$at")"
     # Not the home itself: no bot can have that, and with it on the list none would have any folder.
     case "$at/" in "$home"/?* | "$real_home"/?*) ;; *) case "$(realpath -m -- "$at")/" in "$real_home"/?*) ;; *) continue ;; esac ;; esac
-    grep -qxF -- "$at" "$never" || added+="$at"$'\n'
-  done < <(tr ':' '\n' <<<"$all" | sort -u)
+    [[ "$has$added" = *$'\n'"$at"$'\n'* ]] || added+="$at"$'\n'
+  done
+  [ -n "$added" ] || return 0
   # An editor may have left no end of line.
   # shellcheck disable=SC1003 # It is sed's own.
-  [ -z "$added" ] || { sed '$a\' "$never" && printf '%s' "$added"; } | write "$never"
+  { sed '$a\' "$never" && printf '%s' "$added"; } | write "$never" || return 1
+  printf '%s' "$added"
+}
+
+# Keeps what only a terminal of the owner's can tell: where it looks for programs, and where they type this.
+note_typed() {
+  local new
+  is_typed || return 0
+  new="$({ tr ':' '\n' <<<"$PATH"; checkout || true; } | keep_out)" || return 1
+  ! checkout >/dev/null || : >"$folder/sure" || return 1
+  [ "$command" != start ] || [ -z "$new" ] ||
+    say "No bot made in the app works in these folders from now on, since you run programs from there: $(shown <<<"$new" | paste -sd, | sed 's/,/, /g'). The list is $folder/never"
+}
+
+# Adds to `never` where every shell of the owner's looks for programs: what a bot writes there runs as the
+# owner. Where it cannot be known, `no-app` says so.
+note_programs() {
+  local told silent shell how why='' cure="To cure it: git pull, and then $ME stop, setup and start."
+  told="$({
+    while IFS= read -r shell; do
+      for how in -ic -lic; do { path_of "$shell" "$how" | grep . || say "silent:${shell##*/}"; } & done
+    done < <(shells)
+    wait
+  } 2>/dev/null)"
+  silent="$(sed -n 's/^silent://p' <<<"$told" | sort -u | paste -sd, | sed 's/,/, /g')"
+  [ -z "$silent" ] || say "$silent" >"$here/silent" || return 1
+  note_typed || return 1
+  if [ ! -e "$folder/sure" ]; then
+    if [ -z "$told" ] || [ -n "$silent" ]; then
+      why="${silent:-No shell of yours} did not say where it looks for programs, and a bot that works there could change what you run."
+    elif ! checkout >/dev/null; then
+      why="It is not known in which folder you type these commands, and a bot that works there could change what you run."
+    fi
+    [ -z "$why" ] || { say "$why $cure" >"$here/no-app"; return; }
+  fi
+  { sed '/^silent:/d' <<<"$told" | tr ':' '\n'; checkout || true; } | keep_out >/dev/null || return 1
+  : >"$folder/sure"
+}
+
+# Gives the version in use the list as it is now.
+use_never() {
+  local file="$here/node.json" line
+  line="    \"never\": $(never_list),"
+  { grep -q '^    "never": \[' "$file" && ! grep -qxF -- "$line" "$file"; } || return 0
+  LINE="$line" awk '/^    "never": \[/ { print ENVIRON["LINE"]; next } { print }' "$file" >"$file.new" &&
+    sync -- "$file.new" && mv -fT -- "$file.new" "$file"
 }
 
 # The `app` part of node.json. Where there can be none, `no-app` says why, and the rest runs as before there
 # was one: with a part that it refuses, the node would not start at all.
 app_part() {
-  local never at
+  local at
+  # The jail lets no bot write there, wherever it works.
+  for at in "$home"/.local "$home"/.config "$(realpath -m -- "$home")"/.local "$(realpath -m -- "$home")"/.config; do
+    case "$folder/" in "$at"/*) ;; *) continue ;; esac
+    say "The test folder is in $at, where no bot can write. To have them, set up another test, with a folder in another place in FOLDBOTS_TEST." >"$here/no-app"
+    return
+  done
   # The longest path of a bot's socket: 107 bytes, less /app/bots/<32>/g9999/exit/egress.sock.
   if [ "$(LC_ALL=C && say "${#folder}")" -gt 42 ]; then
     say "The path $folder is too long for them: 42 characters is the most. To have them, set up another test, with a shorter path in FOLDBOTS_TEST." >"$here/no-app"
     return
   fi
-  note_programs || {
-    say "No shell of yours said where it looks for programs, and a bot that works there could change what you run. To cure it: git pull, and then $ME stop, setup and start." >"$here/no-app"
-    return
-  }
-  never="$(json "$folder")"
-  while IFS= read -r at; do never+=", $(json "$at")"; done \
-    < <(sed 's/[[:space:]]*$//' "$folder/never" | grep -ax '/.*' | grep -av '[[:cntrl:]]')
+  note_programs || return 1
+  [ ! -s "$here/no-app" ] || return 0
   cat <<END
   "app": {
     "home": $(json "$folder/app"),
-    "never": [$never],
+    "never": $(never_list),
     "models": { "strongest": "claude-opus-5-6", "fastest": "claude-sonnet-5-6" },
     "bot": {
       "provider": "claude-code",
@@ -1102,12 +1205,24 @@ app_part() {
 END
 }
 
-say_no_app() { [ ! -s "$here/no-app" ] || say "This version makes no bots in the app. $(cat -- "$here/no-app")"; }
+# What the owner may have to know of where the app's bots may work: why there are none, or what this cannot tell.
+say_limits() {
+  local lines
+  if [ -s "$here/no-app" ]; then
+    say "This version makes no bots in the app. $(cat -- "$here/no-app")"
+    return
+  fi
+  [ ! -s "$here/silent" ] ||
+    say "$(cat -- "$here/silent") did not say where it looks for programs, so the app may show a folder that has some. If you know of one, write it in $folder/never"
+  lines="$(of_never misread | shown | head -n 10 | paste -sd';' | sed 's/;/; /g')"
+  [ -z "$lines" ] || say "These lines of $folder/never close nothing, since each has to be the whole path of one folder: $lines"
+}
 
 # What the owner may want to know of the app's bots, once they can be made.
 say_app() {
   local open
-  if [ -s "$here/no-app" ]; then say_no_app; return; fi
+  say_limits
+  [ ! -s "$here/no-app" ] || return 0
   say "The app can make more bots. Each works in a new folder in $home/FoldBots, or in a folder of yours, on the files themselves."
   open="$(find "$home" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -perm /022 -printf '%f\n' 2>/dev/null | sort | shown | head -n 10 | paste -sd, | sed 's/,/, /g')"
   [ -z "$open" ] ||
@@ -1548,6 +1663,7 @@ start() {
     fail "The test is running already. For another link: $ME link. To see what runs: $ME status. To end it: $ME stop"
   fi
   may_start
+  { note_typed && use_never; } || fail "$folder/never could not be read again. Is the disk full? Nothing was started."
   ! on_trial || start_on_trial
   # An SSH connection that drops is one of these too.
   trap 'cut_short 130' INT TERM HUP PIPE
@@ -1598,7 +1714,7 @@ status() {
   local piece pid
   need_set_up
   show_version
-  say_no_app
+  say_limits
   show_update
   for piece in $PIECES updater; do
     if pid="$(piece_pid "$piece")"; then

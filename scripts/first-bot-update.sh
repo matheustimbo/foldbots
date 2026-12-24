@@ -379,6 +379,7 @@ update() {
   need_set_up
   mkdir -p "$updates/home"
   [ -n "$(known address)" ] || note_source
+  note_typed || true
   # What an update that was killed left comes to its end first: a version that never ran is none to go back to.
   trap let_go INT TERM HUP PIPE
   mend || fail "The last update was cut off while it changed the version, and nothing starts now. Every conversation is there. Why is in $folder/logs/update.log. When it is cured: $ME start"

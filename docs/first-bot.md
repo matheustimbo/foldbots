@@ -232,7 +232,7 @@ cat ~/FoldBots/textos/hello.txt
 - Nothing is started again, and the other bot goes on meanwhile.
 - A bot made in the app has your Claude login's token too, and all that [the start of this page](#what-to-know-before-you-start) says of a bot is true of it. Under `Como trabalha` you choose its model, and whether it acts directly or asks first. That choice stays after an `update`.
 - **In a folder of yours it works on the files themselves, not on a copy.** What it changes or deletes does not come back by itself. Have a copy.
-- Nothing pauses or removes one yet, alone. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
+- You cannot pause or remove just one of them yet. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
 
 If the plus button offers no bot, `scripts/first-bot.sh status` says why, below the version.
 
@@ -241,11 +241,13 @@ If the plus button offers no bot, `scripts/first-bot.sh status` says why, below 
 The app shows the folders of your home by name, and never a file. It does not show, and gives to no bot:
 
 - hidden folders, such as `.ssh` and `.config`, and what your hidden files are links to;
-- the folders where your shells look for programs, `bin`, `go` and `snap`, and the folder of this test;
+- the folders where your shells look for programs, `bin`, `go` and `snap`, the folder of this test, and the folder of this repository where you type its commands;
 - the folder of your Claude login, and a folder that looks like a copy of a home;
 - links, other disks, and folders that others on this computer can change.
 
-A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too. It counts from the next `setup` or `update` on.
+A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too: `~/Private`, or the whole path. Then type `stop` and `start`: from there on it counts, and a bot that works in such a folder already does not start again. `scripts/first-bot.sh status` says which lines close nothing, and which shell did not say where it looks for programs. `start` adds the folders that your terminal looks in, and names them.
+
+This finds the folders of programs, and not a file that your shell reads from another folder, such as with `source ~/dotfiles/aliases`. Write such a folder in the list yourself.
 
 So **whoever holds a device of yours, unlocked, can put a bot in any other folder of your home, one after another**. Such a bot can:
 
@@ -263,7 +265,7 @@ If a phone is lost:
 3. Look at the folders the notices name before you run or open anything in them. FoldBots cannot bring a file back.
 4. Do what [section 9](#9-if-you-think-the-token-got-out) says about the token.
 
-Do not put a bot in the folder of this repository: you run its scripts.
+Do not put a bot in another copy of this repository whose scripts you run: only the one where you typed a command is on the list.
 
 ## 6. When something does not answer
 
