@@ -93,12 +93,21 @@ class _PaperCardState extends State<PaperCard> {
                   painter: DashedUnder(talk.border),
                   child: Padding(
                     padding: const EdgeInsets.only(right: 8, bottom: 12),
-                    child: Row(
+                    // Each keeps its words together: what does not fit beside the title goes under it.
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       spacing: 7,
                       children: [
-                        PicIcon(widget.icon, size: 17, stroke: 1.9, color: headColor),
-                        Expanded(
-                          child: Text(widget.head, style: TextStyles.noteStrong.copyWith(color: headColor)),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          spacing: 7,
+                          children: [
+                            PicIcon(widget.icon, size: 17, stroke: 1.9, color: headColor),
+                            Flexible(
+                              child: Text(widget.head, style: TextStyles.noteStrong.copyWith(color: headColor)),
+                            ),
+                          ],
                         ),
                         if (widget.aside case final aside?)
                           DefaultTextStyle.merge(
