@@ -14,7 +14,7 @@ Future<FoldClient?> openClient(ThisDevice device) async {
   final said = _document.querySelector('meta[name="foldbots-service"]')?.getAttribute('content');
   final address = serviceAddress([said, const String.fromEnvironment('FOLDBOTS_SERVICE')], Uri.base);
   if (address == null) return null;
-  final credential = await DeviceCredential.open(const BrowserCredentialStore());
+  final credential = await DeviceCredential.open(const BrowserCredentialStore(), address);
   return FoldClient(
     webSocketTransport(address, credential),
     origin: httpOf(address).origin,

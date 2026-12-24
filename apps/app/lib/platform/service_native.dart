@@ -9,13 +9,18 @@ import 'kept_text.dart';
 /// `--dart-define=FOLDBOTS_SERVICE=<address>` names a service for a try, with a key that lasts until the app closes.
 Future<FoldClient?> openClient(ThisDevice device) async {
   final address = serviceAddress(const [String.fromEnvironment('FOLDBOTS_SERVICE')], Uri.parse('https://localhost'));
-  if (address == null) return null;
-  final credential = await DeviceCredential.open(MemoryCredentialStore());
+  return address == null ? null : clientOf(address, device, MemoryCredentialStore());
+}
+
+/// The client of the service at [address]. An app may be paired with one service and then with another, so what it keeps
+/// is under the name of the service: what one did not answer is never asked of the other.
+Future<FoldClient> clientOf(Uri address, ThisDevice device, CredentialStore store) async {
+  final origin = httpOf(address).origin;
   return FoldClient(
-    webSocketTransport(address, credential),
-    origin: httpOf(address).origin,
-    removed: keptText(device, 'foldbots.removedDevices'),
-    newBot: keptText(device, 'foldbots.newBot'),
-    newChannel: keptText(device, 'foldbots.newChannel'),
+    webSocketTransport(address, await DeviceCredential.open(store, address)),
+    origin: origin,
+    removed: keptText(device, 'foldbots.removedDevices $origin'),
+    newBot: keptText(device, 'foldbots.newBot $origin'),
+    newChannel: keptText(device, 'foldbots.newChannel $origin'),
   );
 }
