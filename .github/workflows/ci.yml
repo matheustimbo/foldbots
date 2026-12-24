@@ -459,3 +459,44 @@ jobs:
       - run: scripts/client-contract-golden-frozen.sh "origin/$BASE_REF"
         env:
           BASE_REF: ${{ github.base_ref }}
+
+  foldies-flutter:
+    name: Foldies avatars in Flutter
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The task installs the Flutter, Node and pnpm pinned in its template.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-flutter
+      - run: mise run foldies-flutter
+
+  client-dart:
+    name: Client in Dart, alone and against the central service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Installs Rust, for the central service. The tasks install the Dart pinned in them.
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Chromium's own sandbox needs a user namespace, which Ubuntu's AppArmor refuses to
+      # unprivileged users by default. This turns off a host-wide protection: only on hosted,
+      # single-use runners, never on a self-hosted one.
+      - name: Allow unprivileged user namespaces
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: mise run client-dart
+      - run: mise run client-central
+        env:
+          CARGO_TERM_COLOR: always

@@ -1288,6 +1288,7 @@ END
   "web": $(json "$here/web"),
   "space": "My space",
   "machine": "Desktop",
+  "update": { "folder": $(json "$updates") },
   "bots": [{
     "id": "$BOT",
     "name": $(json "$name"),

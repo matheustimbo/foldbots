@@ -1,5 +1,5 @@
 {
-  "contractVersion": 5,
+  "contractVersion": 6,
   "about": "The owner makes a bot and the answer is lost. After the reload the client sends the same envelope and hears which bot it made: one bot, not two. A new command for the same name is refused.",
   "steps": [
     {
@@ -11,7 +11,7 @@
         "commandId": "hello-1-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 5
+          "contractVersion": 6
         }
       }
     },
@@ -22,7 +22,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 5,
+          "contractVersion": 6,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -161,7 +161,7 @@
         "commandId": "hello-2-7c1e44b09a2d4f63",
         "command": {
           "type": "hello",
-          "contractVersion": 5
+          "contractVersion": 6
         }
       }
     },
@@ -172,7 +172,7 @@
         "at": "2026-12-21T07:45:00Z",
         "reply": {
           "type": "welcome",
-          "contractVersion": 5,
+          "contractVersion": 6,
           "oldestContractVersion": 2,
           "clientId": "client_web_1"
         }
@@ -362,6 +362,7 @@
     "links": {},
     "removedBots": [],
     "notices": {},
+    "update": null,
     "made": {
       "make-1-7c1e44b09a2d4f63": "bot_pipa ch_pipa"
     },

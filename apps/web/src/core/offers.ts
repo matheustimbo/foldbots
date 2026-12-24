@@ -1,7 +1,8 @@
-// What a service does of a command, by its version and by the parts of version 5 that it names. The contract's own
+// What a service does of a command, by its version and by the parts of version 5 and 6 that it names. The contract's own
 // cases say the same (`offers` in crates/client-contract/cases.json). Pure.
 import type { Command } from "@foldbots/client-contract";
 import { ABILITIES_SINCE, offers, type ClientState, type KnownAbility } from "./model.ts";
+import { UPDATES_SINCE } from "./update.ts";
 
 /** What the command takes. Null: a service of version 5 does it whatever it names. */
 function needs(command: Command): readonly KnownAbility[] | null {
@@ -38,11 +39,14 @@ const ofFolder = (kind: string): readonly KnownAbility[] => (kind === "use" ? ["
 const ofWork = ({ acts, publishes }: { readonly acts?: unknown; readonly publishes?: unknown }): readonly KnownAbility[] => [...(acts === "asksFirst" ? (["asksFirst"] as const) : []), ...(publishes === "onItsOwn" ? (["publishOnItsOwn"] as const) : [])];
 
 const since5: ReadonlySet<Command["type"]> = new Set(["noticeBots", "readFolderNotices", "readRemovedBotNotices"]);
+/** Those of an update are of version 6. All but the last take a service that updates: a notice outlives its updater. */
+const ofUpdates: ReadonlySet<Command["type"]> = new Set(["lookForUpdate", "startUpdate", "leaveUpdate", "dismissUpdateNotice"]);
 
 /** Whether the service does what the command asks. One of an older version ends the connection over a command that it cannot read. */
 export function takes(state: ClientState, command: Command): boolean {
   const abilities = needs(command);
   if (abilities !== null) return abilities.every((ability) => offers(state, ability));
+  if (ofUpdates.has(command.type)) return (state.serviceVersion ?? 0) >= UPDATES_SINCE && (command.type === "dismissUpdateNotice" || state.abilities.has("updates"));
   const isOf5 = since5.has(command.type) || (command.type === "postMessage" && command.to !== undefined);
   return !isOf5 || (state.serviceVersion ?? 0) >= ABILITIES_SINCE;
 }

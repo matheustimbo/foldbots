@@ -189,8 +189,8 @@ for (let length = 0; length <= 5; length++) {
 
 // ---------- a field left out ----------
 
-// Each frame that version 5 recorded and version 4 did not, with each member of its command, event,
-// or reply left out once. It is refused, but for the members written here, which may be absent.
+// Each frame that version 5 recorded and version 4 did not, or 6 and not 5, with each member of its
+// command, event, or reply left out once. It is refused, but for the members written here, which may be absent.
 const MAY_BE_ABSENT = [
   /^postMessage\.to$/,
   /^makeBot\.role$/,
@@ -204,10 +204,11 @@ const MAY_BE_ABSENT = [
   /^(messagesRead|endedRequestsRead)\.removedBots(\[\]\.job)?$/,
   /^endedRequestsRead\.requests\[\]\.request\.(kind|place)$/,
   /^(channelChanged\.channel|stateRead\.channels\[\])\.spaceId$/,
-  /^stateRead\.(spaceFull|spaces|removedBots|olderRemovedBots|removedBotNotices|olderRemovedBotNotices|hadBots|computer|abilities)$/,
+  /^stateRead\.(spaceFull|spaces|removedBots|olderRemovedBots|removedBotNotices|olderRemovedBotNotices|hadBots|computer|abilities|update)$/,
   /^devicesChanged\.devices\[\]\.(addedBy|authorRemoved)$/,
   /^commandRejected\.(folderProblem|botId)$/,
   /^foldersRead\.folders\[\]\.botId$/,
+  /^(updateChanged|stateRead)\.update\.(run|look|offer|last|left|offer\.needsComputer|last\.problem|left\.by|(run|last\.run|left\.run)\.by)$/,
 ];
 const golden = path.join(import.meta.dirname, "../crates/client-contract/golden");
 const framesOf = (version) => fs.readdirSync(path.join(golden, version)).filter((f) => /^(cmd|evt|rpl)_/.test(f));
@@ -219,18 +220,20 @@ const membersOf = (value, at, keys = []) =>
         const inside = membersOf(value[key], here, [...keys, key]);
         return Array.isArray(value) ? inside : [{ at: here, keys: [...keys, key] }, ...inside];
       });
-const older = new Set(framesOf("v4"));
-for (const file of framesOf("v5")) {
-  // The frames at their bounds have the same members, and an unknown member is kept as it comes.
-  if (older.has(file) || /_(bounds|unknown)/.test(file)) continue;
-  const text = fs.readFileSync(path.join(golden, "v5", file), "utf8");
-  const envelope = { cmd: "command", evt: "event", rpl: "reply" }[file.slice(0, 3)];
-  const { [envelope]: body } = JSON.parse(text);
-  for (const { at, keys } of membersOf(body, body.type)) {
-    const frame = JSON.parse(text);
-    const holder = keys.slice(0, -1).reduce((value, key) => value[key], frame[envelope]);
-    delete holder[keys.at(-1)];
-    add("left out", envelope, JSON.stringify(frame), MAY_BE_ABSENT.some((shape) => shape.test(at)));
+for (const [version, before] of [["v5", "v4"], ["v6", "v5"]]) {
+  const older = new Set(framesOf(before));
+  for (const file of framesOf(version)) {
+    // The frames at their bounds have the same members, and an unknown member is kept as it comes.
+    if (older.has(file) || /_(bounds|unknown)/.test(file)) continue;
+    const text = fs.readFileSync(path.join(golden, version, file), "utf8");
+    const envelope = { cmd: "command", evt: "event", rpl: "reply" }[file.slice(0, 3)];
+    const { [envelope]: body } = JSON.parse(text);
+    for (const { at, keys } of membersOf(body, body.type)) {
+      const frame = JSON.parse(text);
+      const holder = keys.slice(0, -1).reduce((value, key) => value[key], frame[envelope]);
+      delete holder[keys.at(-1)];
+      add("left out", envelope, JSON.stringify(frame), MAY_BE_ABSENT.some((shape) => shape.test(at)));
+    }
   }
 }
 
