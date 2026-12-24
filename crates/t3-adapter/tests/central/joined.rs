@@ -656,6 +656,16 @@ async fn no_bot_gets_the_folder_of_the_page() {
     two.keeps_bots_out(two.lab.server().await).await;
 }
 
+/// Who writes there asks the updater for another version in the owner's place.
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_the_update_files() {
+    let two = Two::new().await;
+    let folder = two.folder_of_its_own().join("in");
+    two.central(json!({ "update": { "folder": folder } }));
+    let _node = two.node().await;
+    two.keeps_bots_out(two.lab.server().await).await;
+}
+
 #[tokio::test]
 async fn no_bot_gets_the_folder_of_the_central_services_program() {
     let two = Two::new().await;

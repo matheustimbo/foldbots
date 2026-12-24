@@ -125,6 +125,7 @@ where
             Some(config.store.clone()),
             Some(path.clone()),
             config.web.clone(),
+            config.update.as_ref().map(|update| update.folder.clone()),
         ];
         let computer = |options: &mut Options, store: &Path| {
             if let Some((node, programs)) = node {
