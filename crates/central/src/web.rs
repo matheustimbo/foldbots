@@ -1,16 +1,28 @@
-//! The built web app, read whole into memory at the start. A request is looked up among the names
-//! found then, so none can lead to another file.
+//! The built web app, read whole at the start. A request is looked up among the names found then, so
+//! none can lead to another file.
+//!
+//! A build of up to `web_held` bytes stays in memory. Of a larger one, as Flutter makes, only the page
+//! does. Its other files are read again from the disk for each request, by the names found at the start
+//! and through the handle of the folder judged then, and each must still be the file that was read then.
+//!
+//! A build may bring its files compressed. `<file>.<h>.br` and `<file>.<h>.gz` are forms of `<file>` when
+//! `<h>` is the first 16 hexadecimal digits of the SHA-256 of what `<file>` holds. So one that an earlier
+//! build left there is a form of nothing.
 
 use crate::http::SERVICE;
 use crate::limits::Limits;
 use hyper::body::Bytes;
+use hyper::header::HeaderValue;
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, Stat, fstat, openat};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fmt::Write;
 use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Folders inside folders. A build has one level.
 const DEPTH: usize = 8;
@@ -18,19 +30,197 @@ const DEPTH: usize = 8;
 /// What the page says when no one told it where the service is, and what the service puts there.
 const NO_ADDRESS: &str = r#"<meta name="foldbots-service" content="" />"#;
 
+/// Where a page says that its program puts styles in it, and the service the nonce that lets it.
+const NO_NONCE: &str = r#"<meta name="foldbots-nonce" content="" />"#;
+
+/// How the page names a manifest.
+const MANIFEST: &str = r#"rel="manifest""#;
+
+const INDEX: &str = "/index.html";
+
+/// The most bytes of a file read from the disk at once, which is what a connection holds of it.
+const READ: usize = 64 << 10;
+
 /// The files of the web app, by the path a request names them with.
 pub struct Web {
     files: HashMap<String, File>,
     index: File,
+    needs: Needs,
 }
 
 #[derive(Clone)]
 pub(crate) struct File {
-    pub bytes: Bytes,
     /// Its `Content-Type`.
     pub kind: &'static str,
     /// Its `Cache-Control`.
     pub cache: &'static str,
+    pub plain: Form,
+    /// The same compressed, the smaller coding first.
+    pub coded: Vec<(Coding, Form)>,
+    /// Where in the page the nonce goes, a new one each time it is sent.
+    pub nonce_at: Option<usize>,
+}
+
+/// One way to send a file.
+#[derive(Clone)]
+pub(crate) struct Form {
+    pub body: Body,
+    /// Its `ETag`: the SHA-256 of the file, and the coding of a compressed form. Two builds that hold the
+    /// same file give it the same. The page has none, since the service writes in it and no one keeps it.
+    pub tag: Option<HeaderValue>,
+}
+
+#[derive(Clone)]
+pub(crate) enum Body {
+    Held(Bytes),
+    OnDisk(Arc<Placed>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Coding {
+    Brotli,
+    Gzip,
+}
+
+impl Coding {
+    /// The smaller first.
+    const ALL: [Self; 2] = [Self::Brotli, Self::Gzip];
+
+    /// Its name in HTTP.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gzip",
+        }
+    }
+
+    fn ending(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gz",
+        }
+    }
+}
+
+/// What the page must be let do beyond what every page of ours may.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Needs {
+    /// The build has WebAssembly, which a browser compiles only for a page that may.
+    pub wasm: bool,
+    /// The page names a manifest.
+    pub manifest: bool,
+}
+
+/// A file of a build that is read from the disk when it is asked for.
+pub(crate) struct Placed {
+    folder: Arc<OwnedFd>,
+    /// The way from the folder, a slash before each name.
+    asked: String,
+    seen: Seen,
+}
+
+/// Which file it was at the start. A write changes the time, and another in its place is another inode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Seen {
+    device: u64,
+    inode: u64,
+    size: u64,
+    written: (i64, i64),
+}
+
+impl Seen {
+    #[allow(clippy::unnecessary_cast)] // The types of the fields differ by system.
+    fn of(found: &Stat) -> Self {
+        Self {
+            device: found.st_dev as u64,
+            inode: found.st_ino as u64,
+            size: found.st_size as u64,
+            written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
+        }
+    }
+}
+
+impl Placed {
+    /// Reads all of it, for the SHA-256 in hexadecimal digits, and keeps the bytes when it `holds` them.
+    fn read(&self, root: &Path, holds: bool) -> Result<(String, Option<Bytes>), WebError> {
+        let failed = |e| WebError::Io(root.join(&self.asked[1..]), e);
+        let mut opened = self.open()?;
+        let mut hash = Sha256::new();
+        let mut held = holds.then(Vec::new);
+        while opened.left() > 0 {
+            let piece = opened.read().map_err(failed)?;
+            hash.update(&piece);
+            if let Some(held) = &mut held {
+                held.extend_from_slice(&piece);
+            }
+        }
+        let mut sum = String::new();
+        for byte in hash.finalize() {
+            write!(sum, "{byte:02x}").unwrap_or_else(|_| unreachable!("a string takes all"));
+        }
+        Ok((sum, held.map(Bytes::from)))
+    }
+
+    pub fn path(&self) -> PathBuf {
+        PathBuf::from(&self.asked)
+    }
+
+    /// Opens it, if it is still the file it was. This waits for the disk.
+    pub fn open(&self) -> Result<Opened, WebError> {
+        let at = self.path();
+        let mut folder: Option<OwnedFd> = None;
+        for name in self.asked.split('/').skip(1) {
+            let from = folder.as_ref().unwrap_or(&self.folder);
+            let (next, found) = open(from, OsStr::new(name), &at)?;
+            judge(&at, &found, false)?;
+            folder = Some(next);
+        }
+        let file = folder.unwrap_or_else(|| unreachable!("a path has a name"));
+        let opened = Opened {
+            file: file.into(),
+            seen: self.seen,
+            left: self.seen.size,
+        };
+        if opened
+            .is_the_same()
+            .map_err(|e| WebError::Io(at.clone(), e))?
+        {
+            Ok(opened)
+        } else {
+            Err(WebError::Unsafe(at, "changed since the service started"))
+        }
+    }
+}
+
+/// A file on its way from the disk.
+pub(crate) struct Opened {
+    file: std::fs::File,
+    seen: Seen,
+    left: u64,
+}
+
+impl Opened {
+    /// Bytes still to be read.
+    pub fn left(&self) -> u64 {
+        self.left
+    }
+
+    fn is_the_same(&self) -> io::Result<bool> {
+        Ok(Seen::of(&fstat(&self.file)?) == self.seen)
+    }
+
+    /// The next bytes, none at the end. The last ones come only from a file that did not change
+    /// meanwhile, so nobody gets a whole file that is a part of one and a part of another. This waits
+    /// for the disk.
+    pub fn read(&mut self) -> io::Result<Bytes> {
+        let mut piece = vec![0; usize::try_from(self.left).map_or(READ, |left| left.min(READ))];
+        self.file.read_exact(&mut piece)?;
+        self.left -= piece.len() as u64;
+        if self.left == 0 && !self.is_the_same()? {
+            return Err(io::Error::other("the file changed on its way"));
+        }
+        Ok(piece.into())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -54,21 +244,47 @@ impl Web {
     /// this process's user or to root, and be closed to the writes of others. No link is followed,
     /// on the way or inside.
     pub fn read(path: &Path, limits: &Limits) -> Result<Self, WebError> {
-        let mut reading = Reading {
+        let folder = Arc::new(open_folder(path)?);
+        let mut finding = Finding {
             root: path,
-            files: HashMap::new(),
-            left: limits.web_bytes,
+            folder: folder.clone(),
+            found: vec![],
+            bytes: 0,
             limits,
         };
-        let folder = open_folder(path)?;
-        reading.folder(&folder, path, "/", DEPTH)?;
-        let mut files = reading.files;
-        let no_index = || WebError::NoIndex(path.to_owned());
-        let index = files.get_mut("/index.html").ok_or_else(no_index)?;
-        index.bytes = told_where(&index.bytes);
+        finding.folder(&folder, path, "/", DEPTH)?;
+        let holds = finding.bytes <= limits.web_held as u64;
+        let mut read = HashMap::new();
+        for placed in finding.found {
+            let asked = placed.asked.clone();
+            let (sum, bytes) = placed.read(path, holds || asked == INDEX)?;
+            let body = bytes.map_or_else(|| Body::OnDisk(Arc::new(placed)), Body::Held);
+            read.insert(asked, (sum, body));
+        }
+        let mut files = pair(read);
+        let index = files.get_mut(INDEX);
+        let index = index.ok_or_else(|| WebError::NoIndex(path.to_owned()))?;
+        let Body::Held(page) = &index.plain.body else {
+            unreachable!("the page is always held")
+        };
+        let needs = Needs {
+            wasm: false,
+            manifest: std::str::from_utf8(page).is_ok_and(|page| page.contains(MANIFEST)),
+        };
+        let page = told_where(page);
+        index.nonce_at = nonce_at(&page);
+        index.plain = Form {
+            body: Body::Held(page),
+            tag: None,
+        };
+        // What the service wrote is in none of them.
+        index.coded.clear();
+        let index = index.clone();
+        let wasm = files.keys().any(|name| name.ends_with(".wasm"));
         Ok(Self {
-            index: index.clone(),
+            index,
             files,
+            needs: Needs { wasm, ..needs },
         })
     }
 
@@ -79,6 +295,49 @@ impl Web {
     pub(crate) fn file(&self, path: &str) -> Option<&File> {
         self.files.get(path)
     }
+
+    pub(crate) fn needs(&self) -> Needs {
+        self.needs
+    }
+}
+
+/// Puts the compressed forms with the files they are of.
+fn pair(mut read: HashMap<String, (String, Body)>) -> HashMap<String, File> {
+    let mut coded = HashMap::new();
+    for (asked, (sum, _)) in &read {
+        for coding in Coding::ALL {
+            let form = format!("{asked}.{}.{}", &sum[..16], coding.ending());
+            if read.contains_key(&form) {
+                coded.insert(form, (asked.clone(), coding));
+            }
+        }
+    }
+    let mut forms: HashMap<String, Vec<(Coding, Body)>> = HashMap::new();
+    for (form, (asked, coding)) in coded {
+        if let Some((_, body)) = read.remove(&form) {
+            forms.entry(asked).or_default().push((coding, body));
+        }
+    }
+    let file = |(asked, (sum, body)): (String, (String, Body))| {
+        let mut coded = forms.remove(&asked).unwrap_or_default();
+        coded.sort_by_key(|(coding, _)| *coding);
+        let form = |body, more: &str| Form {
+            body,
+            tag: HeaderValue::from_str(&format!("\"{sum}{more}\"")).ok(),
+        };
+        let coded = coded.into_iter();
+        let coded =
+            coded.map(|(coding, body)| (coding, form(body, &format!("-{}", coding.name()))));
+        let file = File {
+            kind: kind(&asked),
+            cache: cache(&asked),
+            coded: coded.collect(),
+            plain: form(body, ""),
+            nonce_at: None,
+        };
+        (asked, file)
+    };
+    read.into_iter().map(file).collect()
 }
 
 /// The page, told that the service is on its own host. A build that names a service keeps it.
@@ -90,6 +349,12 @@ fn told_where(page: &Bytes) -> Bytes {
         }
         _ => page.clone(),
     }
+}
+
+/// Where the page has its place for a nonce: between the last two quotes of it.
+fn nonce_at(page: &Bytes) -> Option<usize> {
+    let at = std::str::from_utf8(page).ok()?.find(NO_NONCE)?;
+    Some(at + NO_NONCE.rfind('"')?)
 }
 
 /// Opens the folder at `path` from the root down, one name at a time, each through the handle of the
@@ -151,16 +416,17 @@ fn judge(path: &Path, found: &Stat, on_the_way: bool) -> Result<(), WebError> {
     Err(WebError::Unsafe(path.to_owned(), why))
 }
 
-struct Reading<'a> {
+struct Finding<'a> {
     root: &'a Path,
-    files: HashMap<String, File>,
-    /// Bytes the files still to come may hold.
-    left: usize,
+    folder: Arc<OwnedFd>,
+    found: Vec<Placed>,
+    /// Bytes of all of them.
+    bytes: u64,
     limits: &'a Limits,
 }
 
-impl Reading<'_> {
-    /// Reads what `folder` holds. `asked` is what a request names it with, a slash at the end.
+impl Finding<'_> {
+    /// Finds what `folder` holds. `asked` is what a request names it with, a slash at the end.
     fn folder(
         &mut self,
         folder: &OwnedFd,
@@ -193,37 +459,32 @@ impl Reading<'_> {
                 FileType::Directory => {
                     self.folder(&file, &path, &format!("{asked}/"), depth - 1)?;
                 }
-                FileType::RegularFile => self.file(file, &path, asked)?,
+                FileType::RegularFile => self.file(&found, asked)?,
                 _ => return Err(WebError::Unsafe(path, "is neither a file nor a folder")),
             }
         }
         Ok(())
     }
 
-    fn file(&mut self, file: OwnedFd, path: &Path, asked: String) -> Result<(), WebError> {
+    fn file(&mut self, found: &Stat, asked: String) -> Result<(), WebError> {
         let Limits {
             web_files,
             web_bytes,
             ..
         } = *self.limits;
-        if self.files.len() == web_files {
+        if self.found.len() == web_files {
             return Err(WebError::TooMany(self.root.to_owned(), web_files));
         }
-        let mut bytes = vec![];
-        std::fs::File::from(file)
-            .take(self.left as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| WebError::Io(path.to_owned(), e))?;
-        self.left = self
-            .left
-            .checked_sub(bytes.len())
-            .ok_or_else(|| WebError::TooLarge(self.root.to_owned(), web_bytes))?;
-        let file = File {
-            bytes: bytes.into(),
-            kind: kind(&asked),
-            cache: cache(&asked),
-        };
-        self.files.insert(asked, file);
+        let seen = Seen::of(found);
+        self.bytes = self.bytes.saturating_add(seen.size);
+        if self.bytes > web_bytes as u64 {
+            return Err(WebError::TooLarge(self.root.to_owned(), web_bytes));
+        }
+        self.found.push(Placed {
+            folder: self.folder.clone(),
+            asked,
+            seen,
+        });
         Ok(())
     }
 }
@@ -244,6 +505,8 @@ fn kind(asked: &str) -> &'static str {
         "ico" => "image/x-icon",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
         "wasm" => "application/wasm",
         _ => "application/octet-stream",
     }
@@ -260,7 +523,7 @@ fn cache(asked: &str) -> &'static str {
         .and_then(|(stem, _)| stem.split_at_checked(stem.len().checked_sub(9)?))
         .and_then(|(_, end)| end.strip_prefix('-'))
         .is_some_and(|hash| hash.bytes().any(|b| b.is_ascii_uppercase()));
-    if asked == "/index.html" {
+    if asked == INDEX {
         "no-store"
     } else if hashed {
         "public, max-age=31536000, immutable"
@@ -313,7 +576,10 @@ mod tests {
         let mut names: Vec<_> = read.files.keys().map(String::as_str).collect();
         names.sort_unstable();
         assert_eq!(names, ["/assets/index-8lZb2NOX.js", "/index.html"]);
-        assert_eq!(&read.index().bytes[..], b"<html>");
+        let Body::Held(page) = &read.index().plain.body else {
+            panic!("the page is not held")
+        };
+        assert_eq!(&page[..], b"<html>");
     }
 
     #[test]
@@ -390,21 +656,40 @@ mod tests {
     }
 
     #[test]
-    fn a_build_holds_512_files_and_16_mib_and_not_one_more() {
+    fn a_build_is_as_large_as_the_limits_and_not_one_more() {
         let (_dir, web) = build();
-        for n in 2..512 {
-            write(&web.join(format!("{n}.txt")), "");
-        }
-        assert_eq!(read(&web).expect("512 files").files.len(), 512);
+        let limits = Limits {
+            web_files: 4,
+            web_bytes: 100,
+            ..Limits::default()
+        };
+        let refused = || Web::read(&web, &limits).err().expect("taken").to_string();
+        write(&web.join("2.txt"), "");
+        let rest = 100 - "<html>1".len();
+        write(&web.join("3.txt"), vec![b'a'; rest]);
+        assert_eq!(Web::read(&web, &limits).expect("4, of 100").files.len(), 4);
+        write(&web.join("3.txt"), vec![b'a'; rest + 1]);
+        assert!(refused().contains("more than 100 bytes"));
+        write(&web.join("3.txt"), "");
         write(&web.join("one-more.txt"), "");
-        assert!(refused(&web).contains("more than 512 files"));
-        fs::remove_file(web.join("one-more.txt")).expect("removed");
+        assert!(refused().contains("more than 4 files"));
+    }
 
+    #[test]
+    fn a_build_past_16_mib_is_on_the_disk_and_its_page_is_not() {
+        let (_dir, web) = build();
+        let held = |web: &Web| {
+            let is_held = |file: &File| matches!(file.plain.body, Body::Held(_));
+            let held = web.files.iter().filter(|(_, file)| is_held(file));
+            let mut held: Vec<_> = held.map(|(name, _)| name.clone()).collect();
+            held.sort_unstable();
+            held
+        };
         let rest = (16 << 20) - "<html>1".len();
         write(&web.join("2.txt"), vec![b'a'; rest]);
-        read(&web).expect("16 MiB");
+        assert_eq!(held(&read(&web).expect("16 MiB")).len(), 3);
         write(&web.join("2.txt"), vec![b'a'; rest + 1]);
-        assert!(refused(&web).contains("more than 16777216 bytes"));
+        assert_eq!(held(&read(&web).expect("a byte more")), [INDEX]);
     }
 
     #[test]
