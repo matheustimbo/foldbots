@@ -111,6 +111,7 @@ extension _Connecting on FoldClient {
         }
         return _Goes.open;
       case VerdictRefused(:final why):
+        _dropAsked();
         // Let in, and not in: another tab's older credential came last, and this one asks again, by
         // the same link. Or the device keeps none, or was removed at once.
         final isUnpaired = why == EntryRefusalKnown.notPaired;
@@ -122,6 +123,22 @@ extension _Connecting on FoldClient {
         }
         return _pair(entry, held, isCurrent);
     }
+  }
+
+  /// This device is not in, so what an earlier run of the app asked for is of another time, or of
+  /// another service at the same address: the end of a tunnel can lead to one computer after the
+  /// other. None of it goes to the service that the link lets this device into. What the owner filled
+  /// in stays, because it goes only when they press.
+  void _dropAsked() {
+    if (_state.pending.isEmpty) return;
+    _state.pending.keys.forEach(_forget);
+    _set(
+      _state.copyWith(
+        pending: const {},
+        making: (null,),
+        channelActs: const {},
+      ),
+    );
   }
 
   /// Uses the link, once the owner named this device.

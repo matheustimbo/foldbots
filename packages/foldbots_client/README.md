@@ -37,6 +37,10 @@ client.start();
   the last service that let it in, and opens that one. The first service lists this device until the
   owner removes it there. What the app keeps for `removed`, `newBot` and `newChannel` is of one service
   too: keep each under its origin, or a bot asked of the first is asked of the second.
+- **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door
+  finds out that this device is no longer in, says so in `slices.door`, and lets go of what `newBot`
+  and `newChannel` kept. An address can lead to another computer than before, as the end of a tunnel
+  does, and what was asked of the first is not for the second.
 - Nothing is sent without TLS to another computer. In a browser there is no such check here, and no
   token either: the login is a cookie of the page's own origin that no script reads, the key is kept
   for each service apart, and the browser lets a page that came over HTTPS reach another
