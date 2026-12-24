@@ -6,6 +6,12 @@ cd "$(dirname "$0")/.."
 source tool/flutter.sh
 
 flutter pub get
+echo "== no Apple team in the projects"
+# Xcode and Flutter write the team of whoever builds into the project.
+if grep -rnE 'DEVELOPMENT_TEAM|PROVISIONING_PROFILE' ios macos --include='*.pbxproj' --include='*.xcconfig'; then
+  echo "Take the lines above out: a team is of the computer that builds, and not of this project." >&2
+  exit 1
+fi
 echo "== format"
 dart format --output none --set-exit-if-changed lib test tool
 echo "== analyze"
