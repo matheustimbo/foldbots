@@ -57,6 +57,7 @@ final class FakeService implements Transport {
     int? version,
     Five five = const Five(),
     UpdateSeed? update,
+    this.clientId = thisClient,
   }) : _time = clock ?? (() => 0),
        _schedule = schedule ?? ((_, _) {}),
        _bots = seed.bots,
@@ -79,7 +80,7 @@ final class FakeService implements Transport {
         seed.devices ??
         [
           Device(
-            clientId: thisClient,
+            clientId: clientId,
             name: 'This one',
             addedAt: _at,
             lastSeenAt: _at,
@@ -105,6 +106,9 @@ final class FakeService implements Transport {
   /// What the computer does about versions, and what the other devices ask of it. Null: the service
   /// tells nothing of an update.
   FakeUpdater? updater;
+
+  /// Who the device that connects is here: each service draws its own.
+  final ClientId clientId;
 
   final int Function() _time;
 
@@ -506,7 +510,7 @@ final class FakeService implements Transport {
         return Welcome(
           contractVersion: version,
           oldestContractVersion: _oldestVersion,
-          clientId: thisClient,
+          clientId: clientId,
         );
       case CommandPing() when version >= 3:
         return _accepted;

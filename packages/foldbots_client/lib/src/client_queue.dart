@@ -270,6 +270,7 @@ extension _Queue on FoldClient {
 
   void _forget(CommandId commandId) {
     _texts.remove(commandId);
+    _askedAs.remove(commandId);
     _busyTries.remove(commandId);
   }
 

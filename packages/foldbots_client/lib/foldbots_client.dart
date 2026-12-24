@@ -8,7 +8,10 @@ export 'src/address.dart';
 export 'src/bots.dart'
     hide
         decodeKept,
+        decodeKeptChannel,
         encodeKept,
+        encodeKeptChannel,
+        KeptAsked,
         KeptDraft,
         Random,
         madeBy,

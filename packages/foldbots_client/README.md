@@ -39,10 +39,19 @@ client.start();
   too: keep each under its origin, or a bot asked of the first is asked of the second.
 - **Two copies of the app** on one device, as two tabs or two windows, share what is kept. `KeptText.read`
   has to give what is kept now, and not a copy of the start: by it a copy leaves alone what the other
-  wrote. A draft is of the copy that typed last. What a copy asked for stays until it is answered. While
-  it waits, what another copy asks for or fills in is in the memory of that copy alone, and
-  `mayLoadAgain` counts it. Pass `watch` for `removed`, or the list of one copy takes the place of the
-  other's.
+  wrote. A draft is of the copy that typed last. What a copy asked for stays until it is answered. From
+  then until its own next change after that answer, what another copy asks for or fills in is in the
+  memory of that copy alone: to close it loses it. `client.losesOnClosing` says so, as does
+  `leaveDraft()`, which returns false. Nothing tells of what the other copy does, so ask
+  `losesOnClosing` as the app closes, and warn. Pass `watch` for `removed`, or the list of one copy takes
+  the place of the other's.
+- **What is kept of a command** has the `clientId` that this device had at the service it was asked of,
+  because one address can lead to another service later, also while the app is open. As a service says
+  who this device is, what was asked under another `clientId` ends as `Failed(Unheard.noAnswer)`, and is
+  not sent. What the owner wrote stays: the draft, and the text of a message, which `takeBack` gives.
+  The two apps share the shape. A bot is `{"version":1,"draft":…,"asked":{"text":…,"clientId":…}}`, and a
+  channel is `{"version":1,"asked":{"text":…,"clientId":…}}`, where `text` is the exact command. With no
+  `clientId`, or for a channel the bare command, it is of an app of before, and goes on.
 - **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door
   finds out that this device is no longer in, says so in `slices.door`, and lets go of what `newBot`
   and `newChannel` kept. An address can lead to another computer than before, as the end of a tunnel
@@ -190,7 +199,9 @@ if (ready == 2) {
 
 While it is `LoadAgain.losesUnsent`, tell the owner that a new version waits for them to send or give up
 what they wrote. Every field whose text the client does not have must be told of by
-`client.holdsUnsent`, or it is lost. On the next start take the note away and pass `arrived: true`: the
+`client.holdsUnsent`, or it is lost. Hold that for as long as the app has the text, and not only while
+the screen is open: a text that the app keeps in memory after its screen closed is lost too. On the
+next start take the note away and pass `arrived: true`: the
 page then says that the new version runs. `client.knowArrival()` ends that. An installed app does none
 of this: its own version comes another way.
 

@@ -189,7 +189,9 @@ class FoldClient {
       ),
     );
     _restoreNewBot(_newBot?.takeUp(_canReadBot));
-    _restore<MakeChannel>(_newChannel?.takeUp(_holdsChannel));
+    _restore<MakeChannel>(
+      decodeKeptChannel(_newChannel?.takeUp(_holdsChannel)),
+    );
     _store = SliceStore(_state);
     slices = Slices(_store);
     removed?.watch?.call(() {
@@ -276,6 +278,10 @@ class FoldClient {
 
   /// The exact text of each command that may be sent again.
   final _texts = <CommandId, String>{};
+
+  /// Who this device was to the service that each command was asked of, for those of an earlier run
+  /// of the app. The others were asked as `_state.clientId`.
+  final _askedAs = <CommandId, ClientId>{};
   final _busyTries = <CommandId, int>{};
 
   /// Commands a busy service gets again after a wait.
@@ -740,21 +746,29 @@ class FoldClient {
   /// a text may be about to write another. [holdsUnsent] says what the screens hold.
   LoadAgain mayLoadAgain() {
     if (!hasNewPage(_state)) return LoadAgain.notNeeded;
-    if (_holdsUnsent || _losesDraft) return LoadAgain.losesUnsent;
+    if (losesOnClosing) return LoadAgain.losesUnsent;
     // An answer on its way is not a text, and would be lost with no word.
     return _reading((c) => !isRead(c))
         ? LoadAgain.awaitsAnswer
         : LoadAgain.ready;
   }
 
+  /// Whether to close this app now would lose something that the owner wrote or asked for: a text that
+  /// was not sent, or a bot or a channel that the device does not keep, as while it keeps what another
+  /// copy of the app asked for. No listener hears of what that copy does, so ask as the app closes.
+  bool get losesOnClosing => _holdsUnsent || _losesDraft;
+
   bool get _holdsUnsent =>
       hasUnsentText(_state) || _unsent.any((check) => check());
 
-  /// What is filled in for a bot, which this device does not keep, or for a channel, or changed of a
-  /// bot, which none keeps.
+  /// A bot filled in or asked for, or a channel asked for, which this device does not keep. Or a
+  /// channel filled in, or a bot changed, which none keeps.
   bool get _losesDraft {
     final channel = _state.channelDraft;
-    return (_state.draft?.touched == true && _newBot?.holdsOwn != true) ||
+    return ((_state.draft?.touched == true || _isMakingBot) &&
+            _newBot?.holdsOwn != true) ||
+        (_state.channelActs[null]?.status is Sending &&
+            _newChannel?.holdsOwn != true) ||
         (channel != null && isChannelChanged(channel)) ||
         hasBotEdit(_state);
   }
@@ -898,16 +912,20 @@ class FoldClient {
     );
   }
 
-  /// The owner leaves the page. Only what they changed is kept. Returns whether something was.
+  /// The owner leaves the page. Only what they changed is kept. Returns whether something was, which is
+  /// false while the device keeps what another copy of the app asked for: this one holds it then, for
+  /// as long as it is open.
   bool leaveDraft() {
     final draft = _state.draft;
     if (draft == null) return false;
-    if (_isMakingBot) return true;
+    if (_isMakingBot) return _keepsBot;
     _set(
       _state.copyWith(making: (null,), draft: draft.touched ? null : (null,)),
     );
-    return draft.touched;
+    return draft.touched && _keepsBot;
   }
+
+  bool get _keepsBot => _newBot?.holdsOwn ?? true;
 
   /// The owner begins again. Returns whether they do: a bot that is being made comes all the same.
   bool dropDraft() {
@@ -917,7 +935,7 @@ class FoldClient {
   }
 
   /// Asks for the bot. The service answers a second time under the same id with the same bot, so the
-  /// command waits for a connection, and for the app to start again. [role]: what it is for, in a
+  /// command waits for a connection, and for the app to start again unless [losesOnClosing]. [role]: what it is for, in a
   /// sentence the owner saw. Returns whether it was made.
   bool makeBot({String? role}) {
     final draft = _state.draft;
@@ -944,20 +962,30 @@ class FoldClient {
   }
 
   /// What was asked for before the app started again goes again, the same and under the same id.
-  void _restore<C extends Command>(String? text) {
-    final envelope = _envelopeOf<C>(text);
+  void _restore<C extends Command>(KeptAsked? asked) {
+    final envelope = _envelopeOf<C>(asked?.text);
     // Written by another version of the app: what was asked for shows in the space, if it was made.
-    if (text == null || envelope == null) return;
+    if (asked == null || envelope == null) return;
+    final (:text, :clientId) = asked;
     _texts[envelope.commandId] = text;
+    if (clientId != null) _askedAs[envelope.commandId] = clientId;
     _state = sent(_state, envelope);
   }
 
   /// The device keeps what is filled in, and the exact text of a bot that has no answer yet.
   String? _keptNewBot(ClientState state) {
     final making = state.making;
-    final text = making?.status is Sending ? _texts[making?.commandId] : null;
-    final isKept = state.draft?.touched == true || text != null;
-    return encodeKept((draft: isKept ? state.draft : null, asked: text));
+    final asked = _asked(making?.commandId, making?.status);
+    final isKept = state.draft?.touched == true || asked != null;
+    return encodeKept((draft: isKept ? state.draft : null, asked: asked));
+  }
+
+  /// What the device keeps of a command, while it has no answer.
+  KeptAsked? _asked(CommandId? commandId, ActStatus? status) {
+    final text = status is Sending ? _texts[commandId] : null;
+    return text == null
+        ? null
+        : (text: text, clientId: _askedAs[commandId] ?? _state.clientId);
   }
 
   // The channel the owner makes, changes or removes
@@ -1307,7 +1335,7 @@ class FoldClient {
   void _keep(ClientState before) {
     final act = _state.channelActs[null];
     if (!identical(act, before.channelActs[null])) {
-      _newChannel?.keep(act?.status is Sending ? _texts[act?.commandId] : null);
+      _newChannel?.keep(encodeKeptChannel(_asked(act?.commandId, act?.status)));
     }
     if (!identical(_state.draft, before.draft) ||
         !identical(_state.making, before.making)) {

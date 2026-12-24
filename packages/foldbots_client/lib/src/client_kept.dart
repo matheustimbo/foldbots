@@ -73,6 +73,7 @@ String? _withoutAskedBot(String text) =>
     encodeKept((draft: decodeKept(text).draft, asked: null));
 
 bool _holdsBot(String? text) =>
-    _envelopeOf<MakeBot>(decodeKept(text).asked) != null;
+    _envelopeOf<MakeBot>(decodeKept(text).asked?.text) != null;
 
-bool _holdsChannel(String? text) => _envelopeOf<MakeChannel>(text) != null;
+bool _holdsChannel(String? text) =>
+    _envelopeOf<MakeChannel>(decodeKeptChannel(text)?.text) != null;

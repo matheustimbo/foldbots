@@ -74,7 +74,7 @@ extension _Connecting on FoldClient {
   /// Null once the connection is not the current one.
   Future<_Next?> _knock(EntryOptions entry, bool Function() isCurrent) async {
     final credential = entry.credential;
-    final session = judgeSession(
+    Future<Verdict> ask() async => judgeSession(
       await _ask(
         entry.door,
         DoorPath.session,
@@ -82,6 +82,13 @@ extension _Connecting on FoldClient {
         token: credential.token,
       ),
     );
+    var session = await ask();
+    if (!isCurrent()) return null;
+    // Another instance of the app may have paired again since this one read the token.
+    if (session is VerdictRefused && await credential.readAgain()) {
+      if (!isCurrent()) return null;
+      session = await ask();
+    }
     if (!isCurrent()) return null;
     // The credential would be good for this run alone, and the link spent.
     if (session is VerdictRefused && !credential.isKept) {
@@ -231,6 +238,7 @@ extension _Connecting on FoldClient {
     if (!canPass(why)) _link = null;
     for (final held in <Map<Object?, Object?>>[
       _texts,
+      _askedAs,
       _busyTries,
       _shownChannels,
       _shownRequests,
@@ -369,7 +377,11 @@ extension _Connecting on FoldClient {
       _busy(commandId, command);
       return;
     }
-    _set(received(_state, frame, _now()));
+    final asked = reply is Welcome ? _withoutOthers(reply.clientId) : _state;
+    final next = received(asked, frame, _now());
+    // What is not to go on this connection leaves as the state turns live: a listener that hears of it
+    // may ask for more, and all that waits goes with that.
+    _set(reply is StateRead ? _withoutLate(_withoutUnreadable(next)) : next);
     _forget(commandId);
     if (command is Hello) {
       if (_state.status == ConnectionStatus.outdated) {
@@ -389,50 +401,71 @@ extension _Connecting on FoldClient {
         return;
       }
       _connectionTimer ??= _timer(() => _stable = true, stableMs);
-      if ((_state.serviceVersion ?? 0) < abilitiesSince) _dropUnreadable();
-      _letGoOfUpdates();
     }
     _pump();
+  }
+
+  /// The state without what was asked of another service, which the address of this one led to before.
+  /// A device keeps its `clientId` at a service, also when it is paired again, and each draws its own.
+  /// It ends as what was never sent does, and what the owner wrote stays.
+  ClientState _withoutOthers(ClientId now) {
+    final before = _state.clientId;
+    if (before != null && before != now) {
+      _marked.clear();
+      _toMark.clear();
+    }
+    var state = _state;
+    for (final MapEntry(key: commandId, value: command)
+        in _state.pending.entries.toList()) {
+      final asked = _askedAs[commandId] ?? before;
+      if (command is Hello || asked == null || asked == now) continue;
+      state = refused(state, commandId, const Failed(Unheard.noAnswer));
+      _forget(commandId);
+    }
+    return state;
   }
 
   /// The service would close the connection over a command it cannot read. One of version 5 that
   /// offers less is asked again: it can have made the bot or the channel before, and then gives the
   /// answer it kept.
-  void _dropUnreadable() {
+  ClientState _withoutUnreadable(ClientState read) {
+    if ((read.serviceVersion ?? 0) >= abilitiesSince) return read;
+    var state = read;
     for (final MapEntry(key: asked, value: command)
-        in _state.pending.entries.toList()) {
+        in read.pending.entries.toList()) {
       if (command is! MakeBot &&
           command is! MakeChannel &&
           command is! EditChannel) {
         continue;
       }
-      _set(
-        refused(
-          _state,
-          asked,
-          const Failed(Rejected(CommandRejectionKnown.notOffered)),
-        ),
+      state = refused(
+        state,
+        asked,
+        const Failed(Rejected(CommandRejectionKnown.notOffered)),
       );
       _forget(asked);
     }
+    return state;
   }
 
   /// What was asked of an update on an older connection, and is not to go on this one.
-  void _letGoOfUpdates() {
+  ClientState _withoutLate(ClientState read) {
+    var state = read;
     // It would close the connection over a command it cannot read.
-    final isOld = (_state.serviceVersion ?? 0) < updatesSince;
+    final isOld = (read.serviceVersion ?? 0) < updatesSince;
     final isLate = serviceNow() - _startedAt > startLastsMs;
     for (final MapEntry(key: commandId, value: command)
-        in _state.pending.entries.toList()) {
+        in read.pending.entries.toList()) {
       final goes = switch (command) {
         StartUpdate() => !isOld && !isLate,
         LeaveUpdate() || DismissUpdateNotice() => !isOld,
         _ => true,
       };
       if (goes) continue;
-      _set(refused(_state, commandId, const Failed(Unheard.noAnswer)));
+      state = refused(state, commandId, const Failed(Unheard.noAnswer));
       _forget(commandId);
     }
+    return state;
   }
 
   /// Between half and all of [ms], so clients that lost the service together do not return together.

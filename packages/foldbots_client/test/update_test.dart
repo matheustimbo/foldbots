@@ -382,6 +382,27 @@ void main() {
       expect(run.page(), 'offer_28');
     });
 
+    test('does not begin late for a screen that opens as the service comes '
+        'back', () async {
+      final run = await _open(UpdateName.offer);
+      run.service.hold(StartUpdate);
+      run.client.startUpdate(offered);
+      await run.settle();
+      await run.cut();
+      run.service.loseHeld();
+      await run.pass(startLastsMs);
+      var isOpen = false;
+      run.client.listen(() {
+        if (isOpen || run.state.status != ConnectionStatus.live) return;
+        isOpen = true;
+        run.client.show(bentoTalk);
+      });
+      await run.back();
+      expect(isOpen, isTrue);
+      expect(run.service.received<StartUpdate>(), hasLength(1));
+      expect(run.refusal, Unheard.noAnswer);
+    });
+
     test('does not begin either after a night in which the clock of this '
         'device stood still', () async {
       final run = await _open(UpdateName.offer);

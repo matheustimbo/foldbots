@@ -124,6 +124,28 @@ void main() {
     expect(kept.kept, contains('Lia'));
   });
 
+  test('a copy whose bot or draft is in memory alone never says that it is '
+      'kept, and that to close it loses it', () async {
+    final kept = Memory();
+    final (one, other) = (await _copy(kept), await _copy(kept));
+    expect(other.client.losesOnClosing, isFalse);
+    _type(other, 'Lia');
+    expect(other.client.losesOnClosing, isFalse);
+    expect(other.client.leaveDraft(), isTrue);
+
+    await _ask(one, 'Nuno');
+    expect(one.client.losesOnClosing, isFalse);
+    expect(one.client.leaveDraft(), isTrue);
+    other.client.changeDraft((d, _) => d.copyWith(name: 'Lia Maria'));
+    expect(other.client.losesOnClosing, isTrue);
+    expect(other.client.leaveDraft(), isFalse);
+    expect(other.state.draft?.name, 'Lia Maria');
+
+    await _ask(other, 'Lia Rosa');
+    expect(other.client.losesOnClosing, isTrue);
+    expect(other.client.leaveDraft(), isFalse);
+  });
+
   test('a copy that hears late that a bot was made leaves the next draft of '
       'the other', () async {
     final kept = Memory();
@@ -168,6 +190,10 @@ void main() {
       expect(kept.kept, contains('abertura'));
       await _askChannel(other, 'vendas');
       expect(kept.kept, contains('abertura'));
+      other.client.leaveChannel(null);
+      one.client.leaveChannel(null);
+      expect(other.client.losesOnClosing, isTrue);
+      expect(one.client.losesOnClosing, isFalse);
       other.service.letGo();
       await other.clock.settle();
       other.client.endChannelAct(null);

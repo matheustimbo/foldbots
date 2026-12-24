@@ -195,7 +195,10 @@ DoorAnswer _refused(int status, EntryRefusalKnown why) =>
   );
   return (
     newBot: Memory()
-      ..kept = encodeKept((draft: null, asked: text('command-bot', bot))),
+      ..kept = encodeKept((
+        draft: null,
+        asked: (text: text('command-bot', bot), clientId: null),
+      )),
     newChannel: Memory()..kept = text('command-channel', channel),
   );
 }
@@ -270,6 +273,33 @@ void main() {
       await run.clock.settle();
       _expectBarred(run, _by(deviceRemoved), others: false);
       expect((mine.kept, myChannel.kept), (null, null));
+    });
+
+    test('stays when another instance of the app paired again, and this one '
+        'held the token of before', () async {
+      final door = FakeDoor();
+      final device = FakeDevice(door, isIn: true);
+      final (newBot, newChannel) = (Memory(), Memory());
+      final stale = await _open(
+        device: device,
+        newBot: newBot,
+        newChannel: newChannel,
+      );
+      stale.lose();
+      await stale.clock.advance(reconnectFirstMs); // a try that never opened
+      door.leave(deviceExpired);
+      final again = await _open(device: device, link: door.link());
+      expect(again.status, ConnectionStatus.live);
+      final asked = _askedBefore();
+      newBot.kept = asked.newBot.kept;
+      newChannel.kept = asked.newChannel.kept;
+
+      stale.service.refuseConnections(refuse: false);
+      await stale.clock.advance(reconnectMaxMs);
+      expect(stale.status, ConnectionStatus.live);
+      expect(stale.state.entry, isNull);
+      expect(newBot.kept, asked.newBot.kept);
+      expect(newChannel.kept, asked.newChannel.kept);
     });
 
     test(
