@@ -13,7 +13,8 @@ abstract interface class ThisDevice {
   /// A device that keeps nothing still has it until the app closes.
   void keep(String key, String value);
 
-  void forget(String key);
+  /// [ifIs]: only while that is what is kept, which another copy of the app may have changed since this one read it.
+  void forget(String key, {String? ifIs});
 
   /// Ends when what was kept until now would still be there after the app closed.
   Future<void> get written;

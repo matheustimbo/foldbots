@@ -77,7 +77,7 @@ class _EntryScreenState extends State<EntryScreen> {
         EntryPaired(:final name) => DoorPage(
           child: withWayBack(context, namingLetter(name: name, entering: true), entering: true),
         ),
-        null when status == ConnectionStatus.offline || isWritingLink(context) => DoorPage(
+        null when status == ConnectionStatus.offline || staysAtDoor(context) => DoorPage(
           child: withLink(context, const NoContact()),
         ),
         null => SplashText(t.app.connecting),

@@ -24,6 +24,9 @@ final class PairService {
   late final _device = FakeDevice(door);
   final asked = <String>[];
 
+  /// What it answers to every question at its door, whoever asks: one that is no FoldBots, or an old one.
+  int? always;
+
   String get origin => 'http://localhost:${_server.port}';
 
   /// A new link, for one use.
@@ -46,6 +49,10 @@ final class PairService {
     asked.add(path);
     if (WebSocketTransformer.isUpgradeRequest(request)) return _socket(request);
     final response = request.response;
+    if (always case final always?) {
+      response.statusCode = always;
+      return unawaited(response.close());
+    }
     if (request.method == 'POST' && (path == '/pair' || path == '/session')) {
       final said = request.headers.value(HttpHeaders.authorizationHeader);
       final answer = await _device.post(

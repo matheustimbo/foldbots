@@ -31,7 +31,8 @@ final class _BrowserDevice implements ThisDevice {
   }
 
   @override
-  void forget(String key) {
+  void forget(String key, {String? ifIs}) {
+    if (ifIs != null && read(key) != ifIs) return;
     _unkept.remove(key);
     try {
       _storage.removeItem(key);

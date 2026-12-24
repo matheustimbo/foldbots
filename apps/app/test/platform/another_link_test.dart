@@ -1,6 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:app/platform/device.dart';
+import 'package:app/platform/device_native.dart';
 import 'package:app/platform/safe/safe_place.dart';
+import 'package:app/platform/safe/safe_store.dart';
 import 'package:app/platform/service_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -17,8 +22,8 @@ void main() {
   late MemoryPlace place;
   final open = <WayIn>{};
 
-  WayIn made({TestDevice? on, MemoryPlace? at}) {
-    final way = WayIn(on ?? device, at ?? place, name: 'FoldBots no iPhone');
+  WayIn made({ThisDevice? on, MemoryPlace? at, Duration patience = SafeCredentialStore.patienceOfOwner}) {
+    final way = WayIn(on ?? device, at ?? place, name: 'FoldBots no iPhone', patience: patience);
     open.add(way);
     return way;
   }
@@ -200,6 +205,222 @@ void main() {
     await until(() => isIn(next, other.origin));
   });
 
+  for (final (what, byLink) in [('the way back', false), ('a third link', true)]) {
+    test('$what does not end the move with a login that is in memory alone', () async {
+      final before = place.texts[first.origin];
+      final way = made(patience: const Duration(milliseconds: 100));
+      await way.start();
+      await useLink(way, other.link());
+      other.service.refuseConnections(refuse: true);
+      place.hangs.add('write');
+      clientOn(way)!.enter('iPhone da Lia');
+      await until(() => way.now is WayOpen && (way.now as WayOpen).mustSay, 'the word that nothing is kept');
+      place.hangs.clear();
+      if (byLink) {
+        final third = await PairService.open();
+        addTearDown(third.close);
+        await useLink(way, third.link());
+        await pumpEventQueue();
+      } else {
+        await way.goBack();
+        await until(() => isIn(way, first.origin), 'the first space');
+      }
+      expect(place.texts[first.origin], before);
+      expect(device.kept[WayIn.serviceKey], first.origin);
+      close(way);
+      final next = made();
+      await next.start();
+      await until(() => isIn(next, first.origin), 'the first space, opened again');
+    });
+  }
+
+  for (final (what, status) in [('says that anyone is in', 204), ('has no door, and gives a space', 404)]) {
+    test('an address that $what, and gives no login, takes nothing from the first', () async {
+      other.always = status;
+      final before = {...place.texts};
+      final way = made();
+      await way.start();
+      await way.use(readPairingLink(other.link())!);
+      await until(() => status == 204 ? entryOn(way) is EntryAlreadyIn : isIn(way, other.origin));
+      if (status == 204) {
+        clientOn(way)!.goOn();
+        await until(() => isIn(way, other.origin));
+      }
+      await pumpEventQueue();
+      expect(place.texts[first.origin], before[first.origin]);
+      expect(device.kept[WayIn.serviceKey], first.origin);
+      close(way);
+      final next = made();
+      await next.start();
+      await until(() => isIn(next, first.origin), 'the first space');
+      expect(place.texts, before);
+    });
+  }
+
+  group('let in, and the space did not come yet:', () {
+    /// The other service lets the device in, and then does not answer.
+    Future<WayIn> letIn() async {
+      final way = made();
+      await way.start();
+      await useLink(way, other.link());
+      other.service.refuseConnections(refuse: true);
+      clientOn(way)!.enter('iPhone da Lia');
+      await until(() => hasToken(place, other.origin) && entryOn(way) is EntryPaired, 'the login');
+      await pumpEventQueue();
+      return way;
+    }
+
+    Future<void> goesBack(WayIn way) async {
+      expect(way.canGoBack, isTrue);
+      await way.goBack();
+      await until(() => isIn(way, first.origin), 'the first space');
+      expect(place.texts.keys, [first.origin]);
+      expect(device.kept, {WayIn.serviceKey: first.origin});
+    }
+
+    test('the way back leads to the first service, and forgets the other', () async {
+      final way = await letIn();
+      expect(device.kept[WayIn.serviceKey], first.origin);
+      expect(hasToken(place, first.origin), isTrue);
+      await goesBack(way);
+    });
+
+    test('the way back holds when the other login could not be erased', () async {
+      final way = await letIn();
+      place.forgetFails = SafeTrouble.shut;
+      await way.goBack();
+      await until(() => isIn(way, first.origin), 'the first space');
+      close(way);
+      place.forgetFails = null;
+      final next = made();
+      await next.start();
+      await until(() => isIn(next, first.origin), 'the first space, opened again');
+      expect(place.texts.keys, [first.origin]);
+      expect(device.kept, {WayIn.serviceKey: first.origin});
+    });
+
+    test('killed, it goes on with the link that is spent, and still has the way back', () async {
+      close(await letIn());
+      final next = made();
+      await next.start();
+      expect(clientOn(next)!.origin, other.origin);
+      expect(hasToken(place, first.origin), isTrue);
+      await goesBack(next);
+    });
+
+    test('killed, it moves as soon as the space comes', () async {
+      close(await letIn());
+      other.service.refuseConnections(refuse: false);
+      final next = made();
+      await next.start();
+      await until(() => isIn(next, other.origin));
+      await until(() => !place.texts.containsKey(first.origin), 'the end of the old login');
+      expect(device.kept, {WayIn.serviceKey: other.origin});
+      expect(next.canGoBack, isFalse);
+    });
+  });
+
+  for (final note in ['', 'x', 'a b c', 'a b']) {
+    test('a note that says nothing, "$note", is no move', () async {
+      final texts = {...place.texts};
+      device.keep(WayIn.movingKey, note);
+      final way = made();
+      await way.start();
+      await until(() => isIn(way, first.origin));
+      expect(place.texts, texts);
+      expect(device.kept, {WayIn.serviceKey: first.origin});
+      device.keep(WayIn.movingKey, note);
+      await comeIn(way, other.link(), other.origin);
+    });
+  }
+
+  test('a broken login of the other service does not stop the start at the first', () async {
+    device.keep(WayIn.movingKey, '${first.origin} ${other.origin}');
+    place.texts[other.origin] = 'broken';
+    final way = made();
+    await way.start();
+    await until(() => isIn(way, first.origin));
+    expect(hasToken(place, first.origin), isTrue);
+    await comeIn(way, other.link(), other.origin);
+  });
+
+  test('the space of the other, with its login in memory alone, takes nothing from the first', () async {
+    final before = place.texts[first.origin];
+    final way = made(patience: const Duration(milliseconds: 100));
+    await way.start();
+    await useLink(way, other.link());
+    place.hangs.add('write');
+    clientOn(way)!.enter('iPhone da Lia');
+    await until(() => isIn(way, other.origin));
+    await pumpEventQueue();
+    expect(place.texts[first.origin], before);
+    expect(device.kept[WayIn.serviceKey], first.origin);
+  });
+
+  test('an old login at the other service does not stand for a link that it refused', () async {
+    place.texts[other.origin] = '{"key":"${'k' * 64}","token":"${'t' * 43}"}';
+    final (texts, keeps) = ({...place.texts}, {...device.kept});
+    final way = made();
+    await way.start();
+    await useLink(way, '${other.origin}/pair#${'X' * 22}');
+    clientOn(way)!.enter('iPhone da Lia');
+    await until(() => entryOn(way) is EntryBarred, 'the refusal');
+    await way.goBack();
+    await until(() => isIn(way, first.origin), 'the first space');
+    expect(place.texts, texts);
+    expect(device.kept, keeps);
+  });
+
+  test('the old login is not erased before the new address is written', () async {
+    final written = Completer<void>();
+    device.written = written.future;
+    final way = made();
+    await way.start();
+    await comeIn(way, other.link(), other.origin);
+    await pumpEventQueue();
+    expect(hasToken(place, first.origin), isTrue);
+    written.complete();
+    await until(() => !place.texts.containsKey(first.origin), 'the end of the old login');
+  });
+
+  test('a bot filled in for the other service is not written over', () async {
+    await askAway();
+    final own = kept('foldbots.newBot', first.origin)!.replaceAll('Lina', 'Rosa');
+    device.keep('foldbots.newBot ${other.origin}', jsonEncode((jsonDecode(own) as Map)..remove('asked')));
+    first.service.refuseConnections(refuse: false);
+    first.door.answersAgain();
+    // It asks nothing of the first on the way.
+    first.service.refuseConnections(refuse: true);
+    final way = made();
+    await way.start();
+    await comeIn(way, other.link(), other.origin);
+    await until(() => !place.texts.containsKey(first.origin));
+    expect(kept('foldbots.newBot', other.origin), allOf(contains('Rosa'), isNot(contains('Lina'))));
+    expect(kept('foldbots.newBot', first.origin), contains('Lina'));
+  });
+
+  test('a copy that is still at the first service does not take the new address away', () async {
+    final folder = await Directory.systemTemp.createTemp('foldbots-copies');
+    addTearDown(() => folder.delete(recursive: true));
+    final file = File('${folder.path}/kept.json')..writeAsStringSync(jsonEncode(device.kept));
+    final stays = made(on: NativeDevice(file));
+    await stays.start();
+    await until(() => isIn(stays, first.origin));
+    final goes = made(on: NativeDevice(file));
+    await goes.start();
+    await comeIn(goes, other.link(), other.origin);
+    await until(() => !place.texts.containsKey(first.origin), 'the end of the old login');
+    // The owner removes the old device where it was.
+    first.remove();
+    await until(() => entryOn(stays) is EntryBarred, 'the removal');
+    await pumpEventQueue();
+    close(stays);
+    close(goes);
+    final next = made(on: NativeDevice(file));
+    await next.start();
+    await until(() => isIn(next, other.origin), 'the new space');
+  });
+
   test('an old login that could not be erased is erased at the next start', () async {
     final way = made();
     await way.start();
@@ -324,6 +545,10 @@ void main() {
         () => isIn(next, origin),
         'step $index: the space of ${origin == first.origin ? 'the first' : 'the other'}',
       );
+      await until(
+        () => at.texts.length == 1 && !on.kept.containsKey(WayIn.movingKey),
+        'step $index: the end of the move',
+      );
       expect(at.texts.keys, [origin], reason: 'step $index');
       expect(on.kept[WayIn.serviceKey], origin, reason: 'step $index');
       expect(on.kept, isNot(contains(WayIn.movingKey)), reason: 'step $index');
@@ -369,19 +594,19 @@ void main() {
 }
 
 final class _Watched extends TestDevice {
-  _Watched(super.kept, this.note);
-  final void Function() note;
+  _Watched(super.kept, this.onChange);
+  final void Function() onChange;
 
   @override
   void keep(String key, String value) {
     super.keep(key, value);
-    note();
+    onChange();
   }
 
   @override
-  void forget(String key) {
-    super.forget(key);
-    note();
+  void forget(String key, {String? ifIs}) {
+    super.forget(key, ifIs: ifIs);
+    onChange();
   }
 }
 

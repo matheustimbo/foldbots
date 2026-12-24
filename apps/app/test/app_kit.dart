@@ -29,7 +29,10 @@ base class TestDevice implements ThisDevice {
   @override
   void keep(String key, String value) => kept[key] = value;
   @override
-  void forget(String key) => kept.remove(key);
+  void forget(String key, {String? ifIs}) {
+    if (ifIs == null || kept[key] == ifIs) kept.remove(key);
+  }
+
   @override
   Future<void> written = Future.value();
   @override

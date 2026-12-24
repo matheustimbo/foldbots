@@ -58,6 +58,7 @@ class NativeApp extends StatelessWidget {
         askForLink: way.askForLink,
         canGoBack: () => way.canGoBack,
         goBack: _goBack,
+        isUnanswered: () => way.isUnanswered,
         wasIn: device.read(WayIn.serviceKey) == client.origin,
         child: FoldBotsApp(client: client, history: history(), device: device),
       ),

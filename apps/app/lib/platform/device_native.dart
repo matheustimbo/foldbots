@@ -55,7 +55,7 @@ final class NativeDevice implements ThisDevice {
   @override
   void keep(String key, String value) => _kept.change(key, value);
   @override
-  void forget(String key) => _kept.change(key, null);
+  void forget(String key, {String? ifIs}) => _kept.change(key, null, ifIs: ifIs);
   @override
   Future<void> get written => _kept.written;
   @override

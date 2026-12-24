@@ -40,9 +40,13 @@ List<Widget> _back(WayScope way) => [
   if (way case WayScope(:final goBack?) when way.canGoBack?.call() ?? false) UnderLetters.back(onPress: goBack),
 ];
 
-/// Whether the owner has something written in the field that [withLink] shows while nothing answers. Then the page stays as
-/// the app tries again: what is being written would lose its place, and its keyboard, at each try.
-bool isWritingLink(BuildContext context) {
+/// Whether the page of [withLink] stays while the app tries again. With something written in its field, what is being written
+/// would lose its place, and its keyboard, at each try. With a button for another way in, the button would be gone for as
+/// long as a computer that is off takes to not answer, which is nearly all the time.
+bool staysAtDoor(BuildContext context) {
   final way = WayScope.maybeOf(context);
-  return way != null && !way.wasIn && way.typed.text.isNotEmpty;
+  if (way == null) return false;
+  if (!way.wasIn && way.typed.text.isNotEmpty) return true;
+  final hasButton = way.wasIn && way.askForLink != null || (way.canGoBack?.call() ?? false);
+  return hasButton && (way.isUnanswered?.call() ?? false);
 }

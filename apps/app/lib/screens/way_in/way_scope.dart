@@ -12,6 +12,7 @@ class WayScope extends InheritedWidget {
     this.askForLink,
     this.canGoBack,
     this.goBack,
+    this.isUnanswered,
     super.key,
   });
   final void Function(PairingLink link) use;
@@ -27,6 +28,9 @@ class WayScope extends InheritedWidget {
   /// Whether there is a service of before, which [goBack] opens again. It ends as the link lets the device in.
   final bool Function()? canGoBack;
   final VoidCallback? goBack;
+
+  /// The service did not answer once, and gave no space yet.
+  final bool Function()? isUnanswered;
 
   static WayScope? maybeOf(BuildContext context) => context.getInheritedWidgetOfExactType<WayScope>();
 

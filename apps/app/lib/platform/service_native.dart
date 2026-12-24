@@ -59,9 +59,10 @@ final class WayIn extends ChangeNotifier {
   /// The origin of the last service that let this device in.
   static const serviceKey = 'foldbots.service';
 
-  /// The origins of the service that this device is in at and of the one that a link leads to, with a space between them:
-  /// from before the link is used until only one of the two has a login here. An app that was killed in between goes on
-  /// from it at its next start, by [_finishMove].
+  /// The origins of two services with a space between them: this device goes from the first to the second. It is there from
+  /// before a link is used until only one of the two has a login here, and an app that was killed goes on from it at its
+  /// next start. The address of this device is still the first until the space of the second came. From then on, what is
+  /// left to do is to erase the login of the first. The way back turns the two around.
   static const movingKey = 'foldbots.moving';
 
   final ThisDevice _device;
@@ -86,6 +87,10 @@ final class WayIn extends ChangeNotifier {
   /// The service that is being opened, or is open.
   String? _origin;
   bool _asksForLink = false;
+
+  /// The service that is open did not answer once, and gave no space yet.
+  bool get isUnanswered => _isUnanswered;
+  bool _isUnanswered = false;
 
   Way get now => _now;
 
@@ -113,23 +118,32 @@ final class WayIn extends ChangeNotifier {
     _tried = null;
     _origin = null;
     if (_now is! WayOpening) _go(const WayOpening());
-    try {
-      await _finishMove();
-    } on SafeFailure catch (failed) {
-      return _go(WayShut(failed.trouble));
+    if (_noted case (from: _, :final to) when to != _home) {
+      switch (await _hasLogin(to)) {
+        // Its link is spent, and the space did not come yet. Until it does, there is the way back.
+        case true:
+          return _open(Uri.parse(to), null);
+        case false when _home == null:
+          await _leave(to);
+        case false:
+          _turnBack();
+        case null: // It did not open. The one of before may.
+      }
     }
     final service = Uri.tryParse(_home ?? '');
     final isOne = service != null && (service.isScheme('https') || service.isScheme('http')) && service.host.isNotEmpty;
     await (isOne ? _open(service, null) : _ask());
+    if (_noted case (:final from, :final to) when to == _home) await _leave(from);
   }
 
   /// Uses a link, which the owner pressed the button for. The service is asked nothing before that.
   Future<void> use(PairingLink link) => _open(link.service, link.link);
 
-  /// Gives the link up, as an app that is closed and opened again does. A login that was kept in that instant stays.
+  /// Gives the link up, also one that let this device in: until its space came, the service of before is this device's.
   Future<void> goBack() async {
     if (!canGoBack || _now is WayOpening) return;
     _leaveClient();
+    _turnBack();
     await start();
   }
 
@@ -159,6 +173,7 @@ final class WayIn extends ChangeNotifier {
     _leaveClient();
     _origin = service.origin;
     _asksForLink = false;
+    _isUnanswered = false;
     _tried = link == null ? null : (service: service, link: link);
     _go(const WayOpening());
     final origin = service.origin;
@@ -176,7 +191,7 @@ final class WayIn extends ChangeNotifier {
       if (failed.trouble != SafeTrouble.noPlace || link == null) return _go(WayShut(failed.trouble));
       store = MemoryCredentialStore();
       // Nothing was kept, and nothing will be.
-      if (_device.read(movingKey)?.endsWith(' $origin') ?? false) _device.forget(movingKey);
+      if (_home != origin && _noted?.to == origin && !_store.keepsLogin(origin)) _device.forget(movingKey);
     }
     bool keeps() => identical(store, _store) && _store.isKept(origin);
     final client = await clientOf(_socketOf(service), _device, store, name: name, link: link);
@@ -190,7 +205,8 @@ final class WayIn extends ChangeNotifier {
 
   void _heard(FoldClient client, String origin, {required bool Function() keeps}) {
     if (!identical(client, _client)) return;
-    final ClientState(:entry, :space) = client.state;
+    final ClientState(:entry, :space, :status) = client.state;
+    _isUnanswered = space == null && (_isUnanswered || status == ConnectionStatus.offline);
     switch (entry) {
       case EntryBarred(
         why: BarredByService(refusal: EntryRefusalKnown.deviceRemoved || EntryRefusalKnown.deviceExpired),
@@ -201,7 +217,7 @@ final class WayIn extends ChangeNotifier {
       case _ when !keeps():
         break; // The next start would find no login beside the address.
       case EntryPaired() || EntryAlreadyIn():
-        _remember(client, origin);
+        _remember(client, origin, isPaired: entry is EntryPaired);
       case _ when space != null:
         _remember(client, origin);
       case _:
@@ -213,32 +229,59 @@ final class WayIn extends ChangeNotifier {
     if (_now case WayOpen(:final client) when client.origin == origin && !_isSaid) _go(WayOpen(client, mustSay: true));
   }
 
-  /// The service let this device in, and the login is kept.
-  void _remember(FoldClient client, String origin) {
+  /// The service let this device in. It takes the place of another only with its space here and its login in the safe place:
+  /// one that says that this device was in already may have given none.
+  void _remember(FoldClient client, String origin, {bool isPaired = false}) {
     final home = _home;
-    if (home == origin) return;
+    if (home == origin || !_store.keepsLogin(origin)) return;
     if (home == null) return _device.keep(serviceKey, origin);
-    unawaited(_moved(client, home, origin, carries: _move(home, origin)));
+    if (client.state.space != null) {
+      unawaited(_moved(client, home, origin, carries: _move(home, origin)));
+    } else if (isPaired && _noted == null) {
+      _device.keep(movingKey, '$home $origin'); // There was a login of before, and this one is of the link.
+    }
+  }
+
+  /// What [movingKey] says. Something else there is no move, and goes.
+  ({String from, String to})? get _noted {
+    final note = _device.read(movingKey);
+    if (note == null) return null;
+    if (note.split(' ') case [final from, final to]
+        when from != to && (_home == null || _home == from || _home == to)) {
+      return (from: from, to: to);
+    }
+    _device.forget(movingKey);
+    return null;
   }
 
   /// Notes that a link is about to be used. A login that is at [to] already is of an earlier time and says nothing of this
-  /// link, so then nothing is noted before the service answers.
+  /// link, so then nothing is noted before the link lets this device in.
   Future<void> _beginMove(String home, String to) async {
-    await _finishMove();
-    if (_device.read(movingKey) != null) throw const SafeFailure(SafeTrouble.shut); // There is one place for the note.
+    // Let in there by the link of before.
+    if (_noted == (from: home, to: to) && _store.keepsLogin(to)) return;
+    _turnBack();
+    if (_noted case (:final from, to: _)) {
+      await _leave(from);
+      // There is one place for the note, and this one still has a login to erase.
+      if (_noted != null && _store.keepsLogin(home)) throw const SafeFailure(SafeTrouble.shut);
+    }
     if (home == to || await _store.readToken(to) != null) return;
     _device.keep(movingKey, '$home $to');
   }
 
-  /// Ends what [movingKey] says. The login of the new service in the safe place is the sign that its link did it: this
-  /// device goes there. Without it, the link came to nothing.
-  Future<void> _finishMove() async {
-    if (_device.read(movingKey)?.split(' ') case [final from, final to]) {
-      if (_home != to) {
-        if (await _store.readToken(to) == null) return _leave(to);
-        _move(from, to);
-      }
-      await _leave(from);
+  /// This device stays at the service of its address, and what is left to erase is the login of the other.
+  void _turnBack() {
+    final home = _home;
+    if (_noted case (from: _, :final to) when home != null && to != home) _device.keep(movingKey, '$to $home');
+  }
+
+  /// Whether the safe place keeps a login of [service]. Null: it did not say.
+  Future<bool?> _hasLogin(String service) async {
+    try {
+      await _store.readToken(service);
+      return _store.keepsLogin(service);
+    } on SafeFailure {
+      return null;
     }
   }
 
@@ -267,17 +310,20 @@ final class WayIn extends ChangeNotifier {
     await _leave(from);
   }
 
-  /// Erases the login of a service that is not this device's. One that stays is tried again at the next start.
+  /// Erases the login of a service that is not this device's, and ends the move with it. This is the one place where a login
+  /// goes for another, so it asks that the safe place keeps the other. One that stays is tried again at the next start.
   Future<void> _leave(String origin) async {
+    final note = _device.read(movingKey);
     await _device.written; // Never before the address of the other is kept.
+    final home = _home;
+    if (home == origin || home != null && !_store.keepsLogin(home) || _device.read(movingKey) != note) return;
     try {
       await _store.forget(origin);
     } on SafeFailure {
       return;
     }
-    _device
-      ..forget('foldbots.removedDevices $origin')
-      ..forget(movingKey);
+    _device.forget('foldbots.removedDevices $origin');
+    if (_device.read(movingKey) == note) _device.forget(movingKey);
   }
 
   /// The address goes last: while it is there, the next start asks the service again, hears the same, and forgets.
@@ -287,7 +333,8 @@ final class WayIn extends ChangeNotifier {
     } on Object {
       return;
     }
-    if (_device.read(serviceKey) == origin) _device.forget(serviceKey);
+    // Another copy of the app may have moved to another service since this one read it.
+    if (_home == origin) _device.forget(serviceKey, ifIs: origin);
   }
 
   void _leaveClient() {

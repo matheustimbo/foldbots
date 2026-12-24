@@ -6,4 +6,4 @@ Widget withLink(BuildContext context, Widget letter, {EntryBarred? barred}) => l
 
 Widget withWayBack(BuildContext context, Widget letter, {required bool entering}) => letter;
 
-bool isWritingLink(BuildContext context) => false;
+bool staysAtDoor(BuildContext context) => false;

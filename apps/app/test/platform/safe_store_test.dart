@@ -49,6 +49,23 @@ void main() {
     });
   });
 
+  test('a login is kept once the place said so, and neither a key nor one in memory alone is', () async {
+    final place = MemoryPlace();
+    final store = SafeCredentialStore(place, patience: const Duration(milliseconds: 20));
+    expect(store.keepsLogin(_service), isFalse);
+    await store.settle(_service, drawnKey());
+    expect(store.keepsLogin(_service), isFalse);
+    place.hangs.add('write');
+    await store.writeToken(_service, _token);
+    expect(await store.readToken(_service), _token);
+    expect(store.keepsLogin(_service), isFalse);
+    place.hangs.clear();
+    await store.writeToken(_service, _token);
+    expect(store.keepsLogin(_service), isTrue);
+    await store.forget(_service);
+    expect(store.keepsLogin(_service), isFalse);
+  });
+
   test('a text that is not ours is left as it is, and is not in what the failure says', () async {
     for (final text in ['', 'secret', '[]', '{}', '{"key":"secret"}', '{"key":7}', '{"key":"${'k' * 64}","token":7}']) {
       final place = MemoryPlace()..texts[_service] = text;

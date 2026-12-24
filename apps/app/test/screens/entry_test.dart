@@ -600,7 +600,7 @@ final class _Browser implements ThisDevice {
   @override
   void keep(String key, String value) {}
   @override
-  void forget(String key) {}
+  void forget(String key, {String? ifIs}) {}
   @override
   Future<void> get written => Future.value();
   @override

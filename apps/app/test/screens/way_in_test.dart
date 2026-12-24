@@ -62,6 +62,7 @@ void main() {
     TestDevice? device,
     double textScale = 1,
     bool settles = true,
+    bool disposes = true,
   }) async {
     resize(tester, phone);
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
@@ -69,7 +70,9 @@ void main() {
     await tester.runAsync(() => everyPart.map((part) => part.fetch()).wait);
     final on = device ?? TestDevice();
     final way = WayIn(on, place, name: 'FoldBots no iPhone');
-    addTearDown(way.dispose);
+    addTearDown(() {
+      if (disposes) way.dispose();
+    });
     await tester.pumpWidget(NativeApp(way: way, device: on, history: () => MemoryHistory('#/')));
     expect(find.text(t.app.connecting), findsOneWidget, reason: 'the first frame waits for nothing');
     expect(place.asked, isEmpty);
@@ -285,10 +288,14 @@ void main() {
     });
     tearDown(() => HttpOverrides.global = before);
 
-    Future<(WayIn, TestDevice, MemoryPlace)> away(WidgetTester tester, {double textScale = 1}) async {
+    Future<(WayIn, TestDevice, MemoryPlace)> away(
+      WidgetTester tester, {
+      double textScale = 1,
+      bool disposes = true,
+    }) async {
       final device = TestDevice({WayIn.serviceKey: origin});
       final place = MemoryPlace()..texts[origin] = login;
-      final way = await start(tester, place, device: device, textScale: textScale, settles: false);
+      final way = await start(tester, place, device: device, textScale: textScale, settles: false, disposes: disposes);
       return (way, device, place);
     }
 
@@ -348,6 +355,36 @@ void main() {
       expect(find.text(_n.anotherLink), findsOneWidget);
       expect(place.texts, {origin: login});
       expect(device.kept, {WayIn.serviceKey: origin});
+    });
+
+    testWidgets('keeps both ways in sight while it tries again a computer that never answers', (tester) async {
+      HttpOverrides.global = Nobody([], hangs: true);
+      final (way, _, _) = await away(tester, disposes: false);
+      expect(find.text(t.app.connecting), findsOneWidget, reason: 'the first time, nothing is known yet');
+      Future<void> staysInSight(String button) async {
+        // The question at the door has its time, and then the connection.
+        await tester.pump(const Duration(seconds: 15));
+        await tester.pump(const Duration(seconds: 15));
+        await tester.pump();
+        for (var i = 0; i < 120; i++) {
+          expect(find.text(button), findsOneWidget, reason: '$button, ${i / 2} s after the first try');
+          expect(find.text(t.entry.noContact.says), findsOneWidget);
+          await tester.pump(const Duration(milliseconds: 500));
+        }
+      }
+
+      await staysInSight(_n.anotherLink);
+      way.askForLink();
+      await settle(tester);
+      way.leaveLink();
+      await settle(tester);
+      expect(find.text(_n.anotherLink), findsOneWidget, reason: 'back from the page of the link');
+      await way.use(readPairingLink('$other/pair#$_code')!);
+      await tester.pump();
+      await staysInSight(t.newBot.back);
+      // Its timers go with it.
+      await tester.pumpWidget(const SizedBox());
+      way.dispose();
     });
 
     testWidgets('can go back when the safe place does not take the new link', (tester) async {

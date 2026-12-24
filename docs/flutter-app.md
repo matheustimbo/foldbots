@@ -56,11 +56,12 @@ address of the page keeps them apart.
 A device that was in and gets no answer has a button for another link. The page that it opens is over the app, which goes on
 trying behind it, and to open or leave it changes nothing. When a link leads to another address:
 
-- The address and the login of before stay until the new link let the device in and its login is in the safe place. Until
-  then the way back is on the page. Then the old login is erased. The old service lists the old device until the owner
-  removes it there.
-- `foldbots.moving` in `kept.json` names both addresses from before the link is used. An app that was killed goes on from it:
-  to the new service if its login was kept, and back to the old one if not.
+- The address and the login of before stay until the space of the new service came and its login is in the safe place. Until
+  then the way back is on the page, and leads to the service of before. Then the old login is erased, in one place of
+  the code, which asks for both. The old service lists the old device until the owner removes it there.
+- `foldbots.moving` in `kept.json` names both services from before the link is used. An app that was killed goes on from it:
+  with the new service if its login was kept, as the link is spent, with the way back still there; and with the old one if
+  not.
 - What the owner filled in for a bot or a channel comes along. What was asked and had no answer comes as not done, and is
   sent to nobody: no service says that it is the same one as before.
 
