@@ -4,7 +4,7 @@
 mod support;
 
 use central::computer::State;
-use central::{Limits, Step, Timing};
+use central::{Limits, Seed, Step, Timing};
 use client_contract::CommandRejection as Why;
 use client_contract::*;
 use std::time::Duration;
@@ -161,7 +161,9 @@ async fn the_owner_makes_renames_and_removes_a_space() {
     assert_eq!(client.ask_with(&asked).await, answer);
     let not_found = rejected(Why::NotFound);
     assert_eq!(client.ask(remove(&work)).await, not_found);
-    assert_eq!(client.ask(rename(&work, "Outro")).await, not_found);
+    for name in ["Outro", "Lar", ""] {
+        assert_eq!(client.ask(rename(&work, name)).await, not_found, "{name:?}");
+    }
 }
 
 #[tokio::test]
@@ -250,7 +252,9 @@ async fn no_space_is_made_or_renamed_that_the_service_could_not_remember() {
     assert_eq!(told(&client.frames), [["Casa", "Trabalho"]]);
     assert_eq!(names(&spaces(&mut client).await), ["Casa", "Trabalho"]);
     // An id is never given twice, so to remove one a second time does nothing.
-    assert_eq!(client.ask(remove(&work)).await, ACCEPTED);
+    let gone = envelope(remove(&work));
+    assert_eq!(client.ask_with(&gone).await, ACCEPTED);
+    assert_eq!(client.ask_with(&gone).await, rejected(Why::NotFound));
 }
 
 /// Without a computer that makes bots nothing could be put in another space.
@@ -343,6 +347,27 @@ async fn a_space_with_a_bot_and_the_last_one_are_not_removed() {
     assert_eq!(state.spaces.expect("spaces")[0].space_id, work);
 }
 
+/// A store can be filled with a bot that has no conversation. It is there all the same.
+#[tokio::test]
+async fn a_bot_with_no_conversation_holds_its_space() {
+    let bots_alone = Seed {
+        channels: vec![],
+        ..seed()
+    };
+    let mut world = World::with(bots_alone, Limits::default(), timing()).await;
+    world.stop().await;
+    world.tower = Some(Tower::default());
+    world.start().await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert!(!state.bots.is_empty() && state.channels.is_empty());
+    let of_the_bots = first(&mut client).await;
+    made(client.ask(make("Trabalho")).await);
+    let answer = client.ask(remove(&of_the_bots)).await;
+    assert_eq!(answer, rejected(Why::SpaceNotEmpty));
+    assert_eq!(client.state().await.bots, state.bots);
+}
+
 /// What a bot that is there or a channel does to the space it is in, once the owner removed the bot. No
 /// command removes one yet, so the store is told.
 #[tokio::test]
@@ -363,8 +388,11 @@ async fn a_space_with_a_removed_bot_goes_and_its_conversation_is_read_in_the_fir
     world.stop().await;
     let sql = rusqlite::Connection::open(world.path()).expect("the store");
     let at = timestamp(&world);
-    sql.execute("UPDATE bots SET removed_at = ?1", [&at.0])
-        .expect("both removed");
+    sql.execute(
+        "UPDATE bots SET removed_seq = ord, removed_at = ?1",
+        [&at.0],
+    )
+    .expect("both removed");
     // One leaves a channel behind, which the owner made and which has no bot any more.
     sql.execute(
         "INSERT INTO channels (channel_id, name, space_id) VALUES ('ch_team', 'Equipe', ?1)",
@@ -425,6 +453,101 @@ async fn a_space_with_a_removed_bot_goes_and_its_conversation_is_read_in_the_fir
     );
 }
 
+/// The ones removed first are left out, and the state says that there are others. All leave within one second:
+/// the service writes no zero at the end of a fraction, so their times as text are in another order.
+#[tokio::test]
+async fn the_state_has_the_thirty_bots_removed_last_in_the_order_they_left() {
+    for (count, others) in [(30, false), (32, true)] {
+        let mut world = world(&Tower::default()).await;
+        let mut client = world.client("web").await;
+        let state = client.state().await;
+        assert_eq!(state.had_bots, Some(false));
+        assert_eq!(state.older_removed_bots, Some(false));
+        let casa = first(&mut client).await;
+        drop(client);
+        world.stop().await;
+        let sql = rusqlite::Connection::open(world.path()).expect("the store");
+        let look = serde_json::to_string(&a_bot("b", "b", BotActivity::Idle).look).expect("json");
+        // The one made last is removed first.
+        for n in (0..count).rev() {
+            let (bot, channel) = (format!("bot_{n}"), format!("ch_{n}"));
+            let fraction = format!(".{:03}", n * 10);
+            let fraction = fraction.trim_end_matches('0').trim_end_matches('.');
+            let at = format!("2026-12-23T10:00:05{fraction}Z");
+            sql.execute(
+                "INSERT INTO bots
+                   (bot_id, name, role, look, pinned, activity, space_id, removed_seq, removed_at)
+                 VALUES (?1, ?1, 'Lab', ?2, FALSE, '\"idle\"', ?3, ?4, ?5)",
+                rusqlite::params![bot, look, casa.0, 100 + n, at],
+            )
+            .expect("a removed bot");
+            sql.execute(
+                "INSERT INTO channels (channel_id, space_id) VALUES (?1, ?2)",
+                [&channel, &casa.0],
+            )
+            .expect("its conversation");
+            sql.execute(
+                "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES (?1, 0, ?2)",
+                [&channel, &bot],
+            )
+            .expect("is in it");
+        }
+        drop(sql);
+        world.start().await;
+        let state = world.client("web").await.state().await;
+        let removed = state.removed_bots.expect("a list");
+        let removed: Vec<_> = removed.iter().map(|b| b.bot_id.0.clone()).collect();
+        let last: Vec<_> = (count - 30..count).map(|n| format!("bot_{n}")).collect();
+        assert_eq!(removed, last);
+        assert_eq!(state.older_removed_bots, Some(others));
+        assert!(state.bots.is_empty() && state.channels.is_empty());
+        assert_eq!(state.had_bots, Some(true));
+    }
+}
+
+#[tokio::test]
+async fn a_removed_bot_keeps_what_it_is_and_is_none_for_a_command() {
+    let mut world = world(&Tower::default()).await;
+    let mut client = world.client("web").await;
+    let casa = first(&mut client).await;
+    let Command::MakeBot(mut asked) = a_bot_in(&casa, "Pipa") else {
+        unreachable!()
+    };
+    // A folder that was there leaves a notice.
+    asked.folder = FolderChoice::Use(UseFolder {
+        path: FolderPath("Projetos/cartazes".into()),
+    });
+    let answer = client.ask(Command::MakeBot(asked)).await;
+    assert!(matches!(answer, Reply::BotMade(_)), "{answer:?}");
+    let was = client.state().await.bots[0].clone();
+    assert!(was.job.is_some() && was.folder_notice.is_some());
+    drop(client);
+    world.stop().await;
+    let at = timestamp(&world);
+    rusqlite::Connection::open(world.path())
+        .and_then(|sql| {
+            let leaves = "UPDATE bots SET removed_seq = 1, removed_at = ?1";
+            sql.execute(leaves, [&at.0])
+        })
+        .expect("removed");
+    world.start().await;
+    let mut client = world.client("web").await;
+    let state = client.state().await;
+    assert!(state.bots.is_empty());
+    let [removed] = state.removed_bots.as_deref().expect("a list") else {
+        panic!("not one: {:?}", state.removed_bots);
+    };
+    assert_eq!(removed.bot_id, was.bot_id);
+    assert_eq!((&removed.name, &removed.job), (&was.name, &was.job));
+    assert_eq!(removed.look, was.look);
+    assert_eq!(removed.folder_notice, was.folder_notice);
+    let renames = Command::RenameBot(RenameBot {
+        bot_id: was.bot_id,
+        name: text("Nina"),
+    });
+    assert_eq!(client.ask(renames).await, rejected(Why::NotFound));
+}
+
 #[tokio::test]
 async fn a_bot_is_not_made_in_a_space_that_is_not_there() {
     let tower = Tower::default();
@@ -463,6 +586,40 @@ async fn a_bot_whose_space_is_removed_on_its_way_is_not_made() {
     // Its name is free, in a space that is there.
     let casa = first(&mut client).await;
     makes_bot(&mut client, &casa, "Pipa").await;
+}
+
+/// The next run asks for the bot again, or nobody would hear what became of it. A computer that says nothing
+/// in its time is told of as one, whatever became of the space.
+#[tokio::test]
+async fn a_restart_ends_the_making_of_a_bot_whose_space_is_gone() {
+    for (near, hears) in [(true, Why::NotFound), (false, Why::ComputerUnreachable)] {
+        let tower = Tower::default();
+        let mut world = world(&tower).await;
+        let mut client = world.client("web").await;
+        let work = made(client.ask(make("Trabalho")).await);
+        tower.makes(Makes::Mute);
+        let asked = envelope(a_bot_in(&work, "Pipa"));
+        client.send(&asked).await;
+        let bot = tower.until_made(1).await;
+        assert_eq!(client.ask(remove(&work)).await, ACCEPTED);
+        drop(client);
+        world.stop().await;
+        assert_eq!(world.count("SELECT count(*) FROM wishes WHERE NOT off"), 1);
+        tower.makes(Makes::Says);
+        if !near {
+            tower.go();
+            world.timing.computer = Duration::from_millis(200);
+        }
+        world.start().await;
+        let mut client = world.client("web").await;
+        let answer = client.ask_with(&asked).await;
+        assert_eq!(answer, rejected(hears.clone()));
+        tower.come();
+        tower.until_asked(&Question::TakeBack(bot), 1).await;
+        tower.until(|_| tower.bots().is_empty()).await;
+        assert_eq!(client.ask_with(&asked).await, rejected(hears));
+        assert!(client.state().await.bots.is_empty());
+    }
 }
 
 /// Which space is on the screen is the device's own, and the service does not know it: it keeps no event from
@@ -513,6 +670,7 @@ async fn two_devices_in_two_spaces_hear_of_both() {
 }
 
 /// The bots of the file are in the space that is the first when they come, whatever its name, and stay there.
+/// The first is the oldest, also when its name comes last.
 #[tokio::test]
 async fn the_bots_of_the_file_are_in_the_first_space_whatever_its_name() {
     let of_file = |ids: &[&str]| {
@@ -532,7 +690,7 @@ async fn the_bots_of_the_file_are_in_the_first_space_whatever_its_name() {
     let casa = first(&mut client).await;
     let work = made(client.ask(make("Trabalho")).await);
     let pipa = makes_bot(&mut client, &work, "Pipa").await.bot_id;
-    assert_eq!(client.ask(rename(&casa, "Lar")).await, ACCEPTED);
+    assert_eq!(client.ask(rename(&casa, "Vila")).await, ACCEPTED);
     // One of the file holds its space as any other does, also once it left the file.
     assert_eq!(
         client.ask(remove(&casa)).await,

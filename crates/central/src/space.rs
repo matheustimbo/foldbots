@@ -489,7 +489,7 @@ impl<'a> Tx<'a> {
             .sql
             .prepare(
                 "SELECT bots.*, channel_id FROM bots JOIN channel_bots USING (bot_id)
-                 WHERE removed_at IS NOT NULL ORDER BY removed_at DESC, bots.ord DESC LIMIT ?1",
+                 WHERE removed_at IS NOT NULL ORDER BY removed_seq DESC LIMIT ?1",
             )?
             .query_map([REMOVED_BOTS_MAX as i64 + 1], |r| {
                 let (bot, space_id) = (read_bot(r)?, SpaceId(r.get("space_id")?));

@@ -13,9 +13,11 @@ UPDATE bots SET space_id = (SELECT space_id FROM space);
 ALTER TABLE channels ADD COLUMN space_id TEXT REFERENCES spaces (space_id);
 UPDATE channels SET space_id = (SELECT space_id FROM space);
 
--- When the owner removed the bot. Its row stays, because its messages name it, and so does its own
--- conversation, the one channel it is still in.
-ALTER TABLE bots ADD COLUMN removed_at TEXT;
+-- When the owner removed the bot: the `seq` of the event that told of it, which is the order they left in, and
+-- the time to show. A time as text does not sort, and a clock can be set back. The bot's row stays, because its
+-- messages name it, and so does its own conversation, the one channel it is still in.
+ALTER TABLE bots ADD COLUMN removed_seq INTEGER;
+ALTER TABLE bots ADD COLUMN removed_at TEXT CHECK ((removed_at IS NULL) = (removed_seq IS NULL));
 
 -- What is said in one place alone.
 ALTER TABLE space DROP COLUMN space_id;

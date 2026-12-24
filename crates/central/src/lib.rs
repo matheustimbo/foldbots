@@ -190,10 +190,14 @@
 //! Capitals, accents and extra spaces make no other name, as for a bot. A bot and a space may have the same.
 //!
 //! **A bot on its way holds no space.** Nobody sees it there yet, so its space can be removed. The bot is then
-//! not made: whoever asked for it hears `notFound`, and the computer takes back what it did.
+//! not made, and the computer takes back what it did. Whoever asked for it hears `notFound` once the computer
+//! made it. When the computer does not make it, the answer is the computer's, as for any bot:
+//! `computerUnreachable` when it says nothing in its time. A service that starts again asks for this bot too, and
+//! ends it in the same way.
 //!
-//! **A channel takes only bots of its own space.** The store itself refuses another, whichever command asks.
-//! Nothing moves a bot to another space.
+//! **A channel takes only bots of its own space.** The store itself refuses another when it comes to the
+//! channel, whichever command adds it. It does not look again when a bot or a channel moves to another space.
+//! Only the removal of a space moves any: the removed bots left in it, each with its conversation.
 //!
 //! **Which space is on the screen is the device's own to remember.** No command says it, and the service sends
 //! every event to every client, of whichever space it is.
@@ -342,7 +346,7 @@
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post, a new name, a new bot and a new space are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a space `notFound`. A post, a new name, a new bot and a new space are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |

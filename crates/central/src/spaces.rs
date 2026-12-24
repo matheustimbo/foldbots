@@ -93,11 +93,12 @@ pub(crate) fn rename(tx: &mut Tx<'_>, rename: &RenameSpace) -> Sql<Reply> {
     Ok(accepted(false))
 }
 
-/// Whether a bot or a channel is in the space, but for the removed bots and their conversations. A bot that
-/// is there has its own conversation in the same space, so the channels say it all.
+/// Whether a bot or a channel is in the space, but for the removed bots and their conversations. A store can
+/// be filled with a bot that is in no channel ([`Seed`](crate::Seed)), so the channels do not say it all.
 fn is_in_use(tx: &Tx<'_>, space: &SpaceId) -> Sql<bool> {
     let used = format!(
-        "SELECT EXISTS (SELECT 1 FROM channels
+        "SELECT EXISTS (SELECT 1 FROM bots WHERE space_id = ?1 AND removed_at IS NULL)
+             OR EXISTS (SELECT 1 FROM channels
                         WHERE space_id = ?1 AND channel_id NOT IN ({OF_REMOVED_BOTS}))"
     );
     tx.sql.query_row(&used, [&space.0], |r| r.get(0))

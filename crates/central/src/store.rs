@@ -724,6 +724,39 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_in_a_space_that_does_not_exist() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let store = lab.open().expect("the recorded store");
+        for of_none in [
+            "INSERT INTO bots (bot_id, name, role, look, pinned, activity, space_id)
+             VALUES ('b', 'b', 'r', '{}', FALSE, '{}', 'sp_none')",
+            "INSERT INTO channels (channel_id, space_id) VALUES ('ch_b', 'sp_none')",
+            "UPDATE bots SET space_id = 'sp_none'",
+            "UPDATE channels SET space_id = 'sp_none'",
+            "DELETE FROM spaces",
+        ] {
+            let refused = store.sql.execute(of_none, []).expect_err(of_none);
+            assert!(refused.to_string().contains("FOREIGN KEY"), "{refused}");
+        }
+    }
+
+    /// One without its place among the others would be out of the order they left in.
+    #[test]
+    fn a_removed_bot_has_a_time_and_a_place() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let store = lab.open().expect("the recorded store");
+        for half in ["removed_at = ''", "removed_seq = 1"] {
+            let half = format!("UPDATE bots SET {half}");
+            let refused = store.sql.execute(&half, []).expect_err(&half);
+            assert!(refused.to_string().contains("CHECK"), "{refused}");
+        }
+        let both = "UPDATE bots SET removed_at = '', removed_seq = 1";
+        store.sql.execute(both, []).expect("removed");
+    }
+
+    #[test]
     fn a_store_the_second_version_wrote_opens_with_all_it_held() {
         let lab = Lab::new();
         version_two(&lab);

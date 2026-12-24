@@ -203,8 +203,9 @@ impl Bots {
     }
 
     /// Makes the space's bots those of the list, whatever an earlier run left. A bot the space does
-    /// not have is added to the first space, with a channel of its own. One it has gets what the list says of it. One
-    /// that is not on the list stays with all it holds, and is paused. Returns how many those are.
+    /// not have is added to the first space, with a channel of its own. One it has gets what the list
+    /// says of it. One that is not on the list stays with all it holds, and is paused. Returns how many
+    /// those are.
     ///
     /// An id the space has with other capitals is refused: the owner means the bot it has, or would
     /// have two that the node service takes for one.
