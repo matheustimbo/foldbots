@@ -88,6 +88,8 @@ Future<T> oneTabAtATime<T>(Future<T> Function() run) async {
   // A browser has no locks in a page that did not come over HTTPS or from the computer itself.
   if (!web.window.navigator.has('locks')) return run();
   final result = Completer<T>();
+  // It can fail before the lock is let go, when nobody waits for it yet.
+  result.future.ignore();
   final turn = web.window.navigator.locks.request(
     'foldbots.entry',
     web.LockOptions(signal: web.AbortSignal.timeout(_turnWaitMs)),

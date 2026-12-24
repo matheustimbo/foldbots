@@ -59,6 +59,9 @@ final class ServerConnection {
   bool _isOver = false;
   bool _isDropped = false;
 
+  /// This side asked for the end, so the client's word of it is the answer.
+  bool _isClosing = false;
+
   /// The headers of its first request, by their names in small letters.
   final headers = <String, String>{};
 
@@ -132,7 +135,7 @@ final class ServerConnection {
       _held = _held.sublist(from + length);
       if (code == 1) _handlers!.text(utf8.decode(body));
       if (code == 8) {
-        _frame(0x88, const []);
+        if (!_isClosing) _frame(0x88, const []);
         _over();
         return;
       }
@@ -175,8 +178,10 @@ final class ServerConnection {
     }
   }
 
-  void close(int code, String reason) =>
-      _frame(0x88, [code >> 8, code & 0xff, ...utf8.encode(reason)]);
+  void close(int code, String reason) {
+    _frame(0x88, [code >> 8, code & 0xff, ...utf8.encode(reason)]);
+    _isClosing = true;
+  }
 
   /// Cuts the connection once what was written is out. Nothing is written after it.
   void drop() {
@@ -230,13 +235,14 @@ typedef Asked = ({
   String body,
 });
 
-/// Answers every request alike.
+/// Answers every request alike, or sends every POST to another place.
 final class DoorServer {
   DoorServer._(this._server);
   static Future<DoorServer> serve(
     int status, {
     Map<String, String> headers = const {},
     String body = '',
+    Uri? redirectsTo,
   }) async {
     final server = DoorServer._(
       await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
@@ -249,8 +255,12 @@ final class DoorServer {
         authorization: request.headers.value('authorization'),
         body: await utf8.decodeStream(request),
       ));
-      request.response.statusCode = status;
       headers.forEach(request.response.headers.set);
+      if (redirectsTo != null && request.method == 'POST') {
+        await request.response.redirect(redirectsTo, status: 307);
+        return;
+      }
+      request.response.statusCode = status;
       request.response.write(body);
       await request.response.close().then((_) {}, onError: (_) {});
     });

@@ -158,6 +158,8 @@ The test must show that:
 | `ScrollBox` | What may be wider than its place |
 | `PicIcon` | The icons of `Icon.tsx` |
 | `Avatar` | A bot's face, alive. `Avatar.still` is the small one beside a name. A look that no bot has yet goes to `Foldie(look: lookOf(look))` |
+| `ChannelFaces` | A channel, by the faces of its bots in the box of one |
+| `Sign`, `Ring` | What a bot needs or does, in a word with a paper tag or a ring |
 | `BotReactions.of(context)` | Plays a reaction on every face of a bot, or holds one while something lasts |
 | `Motion.isReduced(context)` | Whether the owner asked for less motion. Ask here, never `MediaQuery` |
 | `Said` | A name or a text that somebody else chose |

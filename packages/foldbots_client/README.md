@@ -33,6 +33,8 @@ client.start();
 - `client.slices.door` says what to show before the space: `entry` is `EntryNaming` (ask for a name,
   then `client.enter(name)`), `EntryPairing`, `EntryPaired`, `EntryAlreadyIn` (then `client.goOn()`)
   or `EntryBarred` (with `why`). When it is null, show the space once `hasSpace` is true.
+- A link for another device is in `client.slices.link` after `client.askForLink()`. `linkAt` gives its
+  text, and `qrSquare(text)` the rows of its QR code, true for dark. Leave `qrMargin` white around it.
 - Call `client.tryAgain()` when the app comes back to the front. Call `client.stop()` when it ends.
 
 ## Read the state
@@ -144,5 +146,7 @@ client.tick(1000); // time passes only here
 ## Checks
 
 ```bash
-mise run client-dart   # format, analyzer, tests, and a build for the browser
+mise run client-dart     # format, analyzer, tests, and the browser's part in headless Chromium
+mise run client-central  # this client against the real central service, over a restart and a kill
+dart compile exe tool/measure.dart -o /tmp/measure && /tmp/measure  # time and memory with 5,000 messages
 ```

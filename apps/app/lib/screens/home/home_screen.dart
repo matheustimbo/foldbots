@@ -1,23 +1,25 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:foldbots_client/foldbots_client.dart';
 
-import '../../routes/route.dart';
-import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../shell/notices.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
-import '../../store/groups.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
-import '../../ui/avatar.dart';
+import '../../ui/icon.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
+import '../../words/words.dart';
+import 'home_list.dart';
+import 'search_field.dart';
 
-/// The list: `Home.tsx`.
+/// The list, with the name of the space or the search over it: `Home.tsx`.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({this.list, super.key});
+
+  /// For the shell to reach the list.
+  final GlobalKey<HomeListState>? list;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -25,11 +27,32 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _title = FocusNode(debugLabel: 'the name of the space', skipTraversal: true);
+  final _searchButton = FocusNode(debugLabel: 'the search');
+
+  /// What the owner looks for. Null: the name of the space is there instead.
+  String? _query;
 
   @override
   void dispose() {
     _title.dispose();
+    _searchButton.dispose();
     super.dispose();
+  }
+
+  void _closeSearch() {
+    setState(() => _query = null);
+    _focusAfter(_searchButton);
+  }
+
+  /// The place that takes the focus may be built only now.
+  void _focusAfter(FocusNode node) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted) node.requestFocus();
+  });
+
+  KeyEventResult _searchKey(FocusNode _, KeyEvent event) {
+    if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) _closeSearch();
+    return KeyEventResult.handled;
   }
 
   @override
@@ -37,15 +60,7 @@ class _HomeScreenState extends State<HomeScreen> {
     strip: NoticesStrip(onLast: _title.requestFocus),
     top: Row(
       children: [
-        Expanded(
-          child: Select(
-            (state) => state.space?.name ?? '',
-            builder: (context, name, _) => Focus(
-              focusNode: _title,
-              child: Semantics(header: true, child: Said(name, style: TextStyles.space, lines: 1)),
-            ),
-          ),
-        ),
+        Expanded(child: _query == null ? _name() : _search()),
         if (context.shellWidth.placesAside)
           const Padding(
             padding: EdgeInsets.only(left: 4, right: 14),
@@ -53,65 +68,69 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
       ],
     ),
-    child: Select(
-      _channels,
-      same: listEquals<ChannelId>,
-      builder: (context, channels, _) => ListView.builder(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        itemCount: channels.length,
-        itemBuilder: (context, i) => _Row(channels[i], key: ValueKey(channels[i])),
+    // While it searches, the name is not there to take the focus.
+    child: HomeList(
+      key: widget.list,
+      query: _query,
+      onLost: () => _focusAfter(_query == null ? _title : _searchButton),
+    ),
+  );
+
+  Widget _name() => Row(
+    children: [
+      Expanded(
+        child: Select(
+          (state) => state.space?.name ?? '',
+          builder: (context, name, _) => Focus(
+            focusNode: _title,
+            child: Semantics(header: true, child: Said(name, style: TextStyles.space, lines: 1)),
+          ),
+        ),
       ),
+      _BarButton(
+        Pic.search,
+        label: t.home.openSearch,
+        focusNode: _searchButton,
+        onPress: () => setState(() => _query = ''),
+      ),
+    ],
+  );
+
+  Widget _search() => Focus(
+    canRequestFocus: false,
+    skipTraversal: true,
+    onKeyEvent: _searchKey,
+    child: Row(
+      children: [
+        const PicIcon(Pic.search, size: 20),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SearchField(label: t.home.search, onChanged: (query) => setState(() => _query = query)),
+        ),
+        const SizedBox(width: 10),
+        _BarButton(Pic.close, label: t.home.closeSearch, onPress: _closeSearch),
+      ],
     ),
   );
 }
 
-List<ChannelId> _channels(ClientState state) {
-  final groups = groupsOf(state);
-  return [
-    for (final group in RowGroup.values)
-      for (final row in groups.of(group)) row.channelId,
-  ];
-}
-
-/// One conversation. It reads itself from the state, so an event of another one does not rebuild it.
-class _Row extends StatelessWidget {
-  const _Row(this.channelId, {super.key});
-  final ChannelId channelId;
+class _BarButton extends StatelessWidget {
+  const _BarButton(this.pic, {required this.label, required this.onPress, this.focusNode});
+  final Pic pic;
+  final String label;
+  final VoidCallback onPress;
+  final FocusNode? focusNode;
 
   @override
-  Widget build(BuildContext context) => Select(
-    (state) => talkIn(state, channelId),
-    builder: (context, talk, _) {
-      if (talk == null) return const SizedBox.shrink();
-      final color = context.fold.color;
-      return Press(
-        onPress: () => RouterScope.of(context).go(TalkRoute(channelId), beside: context.shellWidth.beside),
-        hoverColor: color.hover,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-          child: Select(
-            (state) => directBot(state, talk),
-            builder: (context, bot, _) => Row(
-              spacing: 12,
-              children: [
-                if (bot != null) Avatar(bot, size: Sizes.rowBot),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      bot == null
-                          ? Said(talk.name ?? '', style: TextStyles.strong, lines: 1)
-                          : Said.bot(bot, style: TextStyles.strong, lines: 1),
-                      if (talk.lastMessage case final last?)
-                        Said(last.text, style: TextStyles.hint.copyWith(color: color.hint), lines: 1),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    },
+  Widget build(BuildContext context) => Press(
+    onPress: onPress,
+    label: label,
+    focusNode: focusNode,
+    focusColor: context.fold.color.focusTop,
+    radius: const BorderRadius.all(Radius.circular(12)),
+    child: SizedBox.square(
+      dimension: Sizes.touch,
+      child: Center(child: PicIcon(pic, size: 22)),
+    ),
   );
 }
