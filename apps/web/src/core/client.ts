@@ -606,7 +606,7 @@ export class FoldClient {
     if (draft === null || making?.status === "sending") return;
     const next = change(draft, this.#random);
     const work = next.acts !== draft.acts || next.publishes !== draft.publishes || next.strength !== draft.strength;
-    this.#set({ ...this.#state, draft: { ...next, touched: true, follows: work ? null : next.follows }, making: null });
+    this.#set({ ...this.#state, draft: { ...next, touched: true, follows: work ? null : next.follows }, making: null }, "now", true);
   }
 
   /** The owner leaves the page. Only what they changed is kept. Returns whether something was. */
@@ -1541,8 +1541,8 @@ export class FoldClient {
     for (const commandId of before.keys()) if (!this.#state.pending.has(commandId)) this.#forget(commandId);
   }
 
-  /** `soon`: the listeners hear of it with whatever else arrives in the next `PUBLISH_MS`. */
-  #set(state: ClientState, when: "now" | "soon" = "now"): void {
+  /** `soon`: the listeners hear of it with whatever else arrives in the next `PUBLISH_MS`. `isTyped`: the owner changed the draft of a bot. */
+  #set(state: ClientState, when: "now" | "soon" = "now", isTyped = false): void {
     if (state === this.#state) return;
     for (const [requestId, { status }] of this.#state.answers) {
       // The answered request leaves, and what is below it moves up.
@@ -1553,8 +1553,9 @@ export class FoldClient {
     if (state.update.seen !== update.seen) this.#keepSeen(state.update.seen);
     if (state.update.now !== update.now) this.#timeChange();
     const channel = state.channelActs.get(null);
-    if (channel !== channelActs.get(null)) this.#newChannel.write(encodeChannel(channel?.status === "sending" && channel.commandId !== null ? this.#asked(channel.commandId) : null));
-    if (state.draft !== draft || state.making !== making) this.#newBot.write(this.#keptNewBot(state));
+    const before = channelActs.get(null);
+    if (channel !== before) this.#newChannel.write(encodeChannel(channel?.status === "sending" && channel.commandId !== null ? this.#asked(channel.commandId) : null), channel?.commandId !== before?.commandId);
+    if (state.draft !== draft || state.making !== making) this.#newBot.write(this.#keptNewBot(state), isTyped || (state.making?.status === "sending" && state.making.commandId !== making?.commandId));
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
     const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);
     if (endsAt(state.link) !== endsAt(link)) {

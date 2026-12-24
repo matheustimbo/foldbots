@@ -21,7 +21,7 @@ export interface Store {
 
 /**
  * A text that the tabs share. This one erases only what it wrote itself or loaded with, and never writes over what
- * another asked the service for and has no answer to. Of two texts with no request, the last one written stays.
+ * another asked the service for and has no answer to. Of two texts with no request, the last one that the owner typed stays.
  */
 export class Kept {
   readonly #store: Store | undefined;
@@ -51,21 +51,23 @@ export class Kept {
     return now !== null && now === this.#own;
   }
 
-  /** Null: this tab has nothing to keep any more. */
-  write(text: string | null): void {
+  /**
+   * Null: this tab has nothing to keep any more. `byOwner`: the owner typed or pressed here. What a service said, or that
+   * it is another one, is no reason to write over what the owner did since in another tab.
+   */
+  write(text: string | null, byOwner: boolean): void {
     if (text === this.#own) return; // nothing new, and another tab may have written since
     const now = this.read();
-    if (now !== null && now !== this.#own && (text === null || this.#asks(now))) return;
-    this.#replace(text);
-  }
-
-  /** Whoever wrote what is kept: for a browser that the service refused, which is every tab of it. */
-  force(text: string | null): void {
-    if (this.read() !== text) this.#replace(text);
-  }
-
-  #replace(text: string | null): void {
+    if (now !== null && now !== this.#own && (text === null || !byOwner || this.#asks(now))) return;
     this.#store?.write(text);
     if (this.read() === text) this.#own = text; // a browser that is full keeps what it had
+  }
+
+  /** Whoever wrote what is kept, whose it stays: for a browser that the service refused, which is every tab of it. */
+  force(text: string | null): void {
+    const now = this.read();
+    if (now === text) return;
+    this.#store?.write(text);
+    if (now === this.#own && this.read() === text) this.#own = text;
   }
 }

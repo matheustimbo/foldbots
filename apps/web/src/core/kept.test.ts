@@ -194,6 +194,39 @@ describe("a browser that is refused", () => {
     expect([asked(), draft()]).toEqual([null, "Lia"]);
   });
 
+  it("lets go of its own request, and leaves the draft that another tab typed and did not ask for", async () => {
+    const { open, draft } = browser();
+    askBot(await open(), "Nuno");
+    const door = new MockDoor();
+    const answer = door.holdNext("/session");
+    const a = await open({ entry: entry(door, door.link(MOCK_CODE)) });
+    const b = await open();
+    expect(b.state().making?.status).toBe("made");
+    b.client.leaveMade();
+    fill(b, "Lia");
+    answer();
+    await a.clock.settle();
+    expect([draft(), a.client.losesDraft(), b.client.losesDraft()]).toEqual(["Lia", true, false]);
+    a.client.changeDraft((own) => ({ ...own, job: "Outros textos" }));
+    expect(draft(), "until the owner types here again").toBe("Nuno");
+  });
+
+  it("does not take for its own the draft of a request it dropped of another tab", async () => {
+    const { open, asked, draft } = browser();
+    const door = new MockDoor();
+    const answer = door.holdNext("/session");
+    const a = await open({ entry: entry(door, door.link(MOCK_CODE)) });
+    askBot(await open(), "Lia");
+    answer();
+    await a.clock.settle();
+    expect(a.client.enter("Celular")).toBe(true);
+    await a.clock.settle();
+    expect([a.state().status, asked(), draft()]).toEqual(["live", null, "Lia"]);
+    a.client.openDraft();
+    a.client.dropDraft();
+    expect(draft()).toBe("Lia");
+  });
+
   it("with no link keeps nothing of any tab", async () => {
     const { open, newBot, newChannel } = browser();
     const b = await open();
@@ -234,6 +267,19 @@ describe("an address that leads to another computer, where this browser is in to
     await tab.clock.settle();
     expect(owners(second), "nor by a press on the old one").toEqual([]);
     expect(tab.client.takeBack(textId)).toBe(TYPED);
+  });
+
+  it("ends a request there without writing over the draft that another tab typed since", async () => {
+    const { open, draft } = browser();
+    const a = await open();
+    askBot(a, "Nuno");
+    const b = await open();
+    b.client.leaveMade();
+    fill(b, "Lia");
+    a.address.transport = another().transport;
+    a.service.dropConnections();
+    await a.clock.advance(RECONNECT_MAX_MS);
+    expect([a.state().making?.status, a.state().draft?.name, draft()]).toEqual(["failed", "Nuno", "Lia"]);
   });
 
   it("gets no mark of what was read while nobody was there", async () => {
@@ -386,20 +432,20 @@ describe("a text the tabs share", () => {
     const store = memory();
     let isFull = false;
     const kept = new Kept({ read: store.read, write: (text) => (isFull && text !== null ? undefined : store.write(text)) }, asks);
-    kept.write("asked: one");
+    kept.write("asked: one", true);
     isFull = true;
-    kept.write("a longer draft");
+    kept.write("a longer draft", true);
     expect([store.read(), kept.isOwn]).toEqual(["asked: one", true]);
-    kept.write(null);
+    kept.write(null, true);
     expect(store.read()).toBeNull();
   });
 
   it("is not written again, over what another tab wrote since, when nothing is new", () => {
     const store = memory();
     const [a, b] = [new Kept(store, asks), new Kept(store, asks)];
-    a.write("one");
-    b.write("two");
-    a.write("one");
+    a.write("one", true);
+    b.write("two", true);
+    a.write("one", true);
     expect(store.read()).toBe("two");
   });
 });
