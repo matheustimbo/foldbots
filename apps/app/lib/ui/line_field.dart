@@ -191,6 +191,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
 
     final field = Semantics(
       container: true,
+      enabled: true,
       label: [?widget.label ?? widget.aloud, if (widget.label != null && counted != '') counted].join(' '),
       hint: widget.wrong ?? widget.described ?? widget.hint ?? placeholder,
       validationResult: widget.wrong == null ? SemanticsValidationResult.none : SemanticsValidationResult.invalid,

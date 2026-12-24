@@ -27,8 +27,11 @@ pub struct Limits {
     pub request_head: usize,
     /// Files the folder of the web app may hold. The service does not start with more.
     pub web_files: usize,
-    /// Bytes they may hold together. All of them are in memory while the service runs.
+    /// Bytes they may hold together. The service reads all of them when it starts.
     pub web_bytes: usize,
+    /// Bytes up to which all of them stay in memory while the service runs. Of a larger build only the page
+    /// does.
+    pub web_held: usize,
     /// How long a connection may take to be welcomed, counted from its upgrade. How long it may take to
     /// ask for one is bounded apart: [`Timing::asks_within`] and [`Timing::request_within`].
     pub hello_within: Duration,
@@ -148,8 +151,9 @@ impl Default for Limits {
             handshakes_kept: 128,
             handshakes_kept_per_device: 16,
             request_head: 16 << 10,
-            web_files: 512,
-            web_bytes: 16 << 20,
+            web_files: 2_048,
+            web_bytes: 128 << 20,
+            web_held: 16 << 20,
             hello_within: Duration::from_secs(10),
             frames_per_second: 50,
             commands_in_flight: 16,

@@ -2,18 +2,21 @@
 //! connection carries one request, so its stages follow one another and never come back.
 
 use crate::called::Called;
-use crate::web::{File, Web};
+use crate::space::base64url;
+use crate::web::{Body as Kept, Coding, File, Form, Needs, Opened, Placed, Web, WebError};
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{Method, Response, StatusCode};
 use serde::Serialize;
-use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
+use tokio::task::{JoinHandle, spawn_blocking};
 
 /// Where clients open the WebSocket.
 pub(crate) const SERVICE: &str = "/service";
@@ -71,18 +74,121 @@ fn asks_for_socket(headers: &HeaderMap) -> bool {
         .is_some_and(|to| to.as_bytes().eq_ignore_ascii_case(b"websocket"))
 }
 
-/// The answer that gives a file of the web app.
-pub(crate) fn file(file: &File) -> Response<Answer> {
-    let mut response = Response::new(Answer(file.bytes.clone()));
+/// The answer that gives a file of the web app, in the smallest form the request takes, or says that the
+/// client has it already.
+pub(crate) async fn file(file: &File, asked: &HeaderMap) -> Response<Answer> {
+    let (coding, form) = chosen(file, asked);
+    let nonce = file.nonce_at.and_then(|at| Some((at, Nonce::new()?)));
+    let has_it = form.tag.as_ref().is_some_and(|tag| names(asked, tag));
+    let body = match &form.body {
+        _ if has_it => Ok(Answer::empty()),
+        Kept::Held(bytes) => Ok(Answer::held(match &nonce {
+            Some((at, nonce)) => [&bytes[..*at], nonce.0.as_bytes(), &bytes[*at..]]
+                .concat()
+                .into(),
+            None => bytes.clone(),
+        })),
+        Kept::OnDisk(placed) => Answer::on_disk(placed.clone()).await,
+    };
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return refusal(StatusCode::SERVICE_UNAVAILABLE, unserved(&error)),
+    };
+    let mut response = Response::new(body);
+    if has_it {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+    }
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
+    if !has_it {
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(file.kind));
+        if let Some(coding) = coding {
+            let coding = HeaderValue::from_static(coding.name());
+            headers.insert(header::CONTENT_ENCODING, coding);
+        }
+    }
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(file.cache));
+    if let Some(tag) = &form.tag {
+        headers.insert(header::ETAG, tag.clone());
+    }
+    if !file.coded.is_empty() {
+        let by = HeaderValue::from_static("accept-encoding");
+        headers.insert(header::VARY, by);
+    }
+    if let Some((_, nonce)) = nonce {
+        response.extensions_mut().insert(nonce);
+    }
     response
+}
+
+/// Why a file of the build is not served. The owner is told on the standard error at the first of each kind.
+fn unserved(error: &WebError) -> &'static str {
+    static TOLD: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    let passes = error.may_pass();
+    let why = if passes {
+        "this file of the page cannot be opened now: ask again later"
+    } else {
+        "this file of the page changed since the service started: start the service again"
+    };
+    if !TOLD[usize::from(passes)].swap(true, Ordering::Relaxed) {
+        eprintln!("foldbots-central: {why} ({error}). Told once, whatever file is next");
+    }
+    why
+}
+
+/// Lets a page put in it a style with nothing inside. Flutter's text that can be selected does, with no nonce,
+/// and then fills it by script, which no policy stops. Without it that text throws.
+const EMPTY_STYLE: &str = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
+
+/// What the styles that the program of a page puts in it must carry. Each answer with a page has another, so
+/// that nothing written before knows it.
+#[derive(Clone)]
+struct Nonce(String);
+
+impl Nonce {
+    /// None when the system has no randomness: the styles are then refused.
+    fn new() -> Option<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        Some(Self(base64url(&bytes)))
+    }
+}
+
+/// The first compressed form that the request takes, or the file as it is.
+fn chosen<'a>(file: &'a File, asked: &HeaderMap) -> (Option<Coding>, &'a Form) {
+    let coded = file.coded.iter().find(|(coding, _)| {
+        listed(asked, &header::ACCEPT_ENCODING).any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let named = parts.next().unwrap_or_default();
+            // `q=0` refuses it, in as many zeros as it likes.
+            let refused = |part: &str| {
+                let q = part.strip_prefix("q=").or_else(|| part.strip_prefix("Q="));
+                q.is_some_and(|q| q.parse::<f32>().is_ok_and(|q| q <= 0.0))
+            };
+            named.eq_ignore_ascii_case(coding.name()) && !parts.any(refused)
+        })
+    });
+    match coded {
+        Some((coding, form)) => (Some(*coding), form),
+        None => (None, &file.plain),
+    }
+}
+
+/// Whether the client says that it has what goes by this tag.
+fn names(asked: &HeaderMap, tag: &HeaderValue) -> bool {
+    listed(asked, &header::IF_NONE_MATCH)
+        .any(|named| named == "*" || named.strip_prefix("W/").unwrap_or(named).as_bytes() == tag)
+}
+
+/// What a header lists, over all the times it is there.
+fn listed<'a>(headers: &'a HeaderMap, name: &HeaderName) -> impl Iterator<Item = &'a str> {
+    let all = headers.get_all(name).iter();
+    let all = all.filter_map(|value| value.to_str().ok());
+    all.flat_map(|value| value.split(',')).map(str::trim)
 }
 
 /// An answer that is not what was asked for, and says why.
 pub(crate) fn refusal(status: StatusCode, why: &'static str) -> Response<Answer> {
-    let mut response = Response::new(Answer(Bytes::from_static(why.as_bytes())));
+    let mut response = Response::new(Answer::held(Bytes::from_static(why.as_bytes())));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     let text = HeaderValue::from_static("text/plain; charset=utf-8");
@@ -108,7 +214,7 @@ pub(crate) fn not_allowed(allowed: &'static str) -> Response<Answer> {
 pub(crate) fn json(status: StatusCode, body: &impl Serialize) -> Response<Answer> {
     let body = serde_json::to_vec(body)
         .unwrap_or_else(|e| unreachable!("a contract type is always JSON: {e}"));
-    let mut response = Response::new(Answer(body.into()));
+    let mut response = Response::new(Answer::held(body.into()));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     let kind = HeaderValue::from_static("application/json");
@@ -126,14 +232,31 @@ pub(crate) fn done() -> Response<Answer> {
     response
 }
 
-/// Puts on an answer what every one carries. `called` is none when the service has no such name.
-pub(crate) fn guard(headers: &mut HeaderMap, called: Option<Called<'_>>) {
+/// Puts on an answer what every one carries. `called` is none when the service has no such name. `needs` is
+/// what the page has to be let do.
+pub(crate) fn guard(response: &mut Response<Answer>, called: Option<Called<'_>>, needs: Needs) {
+    let style = response.extensions_mut().remove();
+    let style = style.map_or(String::new(), |Nonce(nonce)| {
+        format!(" 'nonce-{nonce}' {EMPTY_STYLE}")
+    });
+    let headers = response.headers_mut();
     // Some browsers do not take 'self' for the WebSocket of the page's own host.
     let socket = called.and_then(Called::socket);
     let socket = socket.map_or(String::new(), |socket| format!(" {socket}"));
+    // An engine in WebAssembly draws its own letters: the browser loads no font for the page.
+    let (wasm, font) = if needs.wasm {
+        (" 'wasm-unsafe-eval'", "")
+    } else {
+        ("", " font-src 'self';")
+    };
+    let manifest = if needs.manifest {
+        " manifest-src 'self';"
+    } else {
+        ""
+    };
     let policy = format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; \
-         connect-src 'self'{socket}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'{wasm}; style-src 'self'{style};{font} img-src 'self'; \
+         connect-src 'self'{socket};{manifest} base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
     // A name of the service holds nothing a header may not.
     if let Ok(policy) = HeaderValue::from_str(&policy) {
@@ -158,7 +281,7 @@ pub(crate) fn unreadable(too_large: bool) -> Vec<u8> {
         (StatusCode::BAD_REQUEST, "this is not an HTTP request")
     };
     let mut response = refusal(status, why);
-    guard(response.headers_mut(), None);
+    guard(&mut response, None, Needs::default());
     let mut head = format!("HTTP/1.1 {status}\r\n").into_bytes();
     for (name, value) in response.headers() {
         head.extend([name.as_str().as_bytes(), b": ", value.as_bytes(), b"\r\n"].concat());
@@ -169,32 +292,87 @@ pub(crate) fn unreadable(too_large: bool) -> Vec<u8> {
 }
 
 /// The body of an answer, handed over in pieces.
-pub(crate) struct Answer(Bytes);
+pub(crate) struct Answer {
+    ready: Bytes,
+    /// What is still on the disk.
+    rest: Option<Rest>,
+}
+
+struct Rest {
+    left: u64,
+    reading: JoinHandle<io::Result<(Bytes, Opened)>>,
+}
+
+impl Rest {
+    /// Reads on, away from the threads that serve everyone.
+    fn of(mut opened: Opened) -> Option<Self> {
+        let left = opened.left();
+        (left > 0).then(|| Self {
+            left,
+            reading: spawn_blocking(move || Ok((opened.read()?, opened))),
+        })
+    }
+}
 
 impl Answer {
     pub fn empty() -> Self {
-        Self(Bytes::new())
+        Self::held(Bytes::new())
+    }
+
+    fn held(ready: Bytes) -> Self {
+        Self { ready, rest: None }
+    }
+
+    /// A file, once it is open and its first bytes are there.
+    async fn on_disk(placed: Arc<Placed>) -> Result<Self, WebError> {
+        let failed = |e| WebError::Io(placed.path(), e);
+        let first = {
+            let placed = placed.clone();
+            spawn_blocking(move || {
+                let mut opened = placed.open()?;
+                let ready = opened.read();
+                Ok((ready, opened))
+            })
+        };
+        let (ready, opened) = first.await.map_err(|e| failed(e.into()))??;
+        Ok(Self {
+            ready: ready.map_err(failed)?,
+            rest: Rest::of(opened),
+        })
     }
 }
 
 impl Body for Answer {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        let piece = self.0.len().min(PIECE);
-        Poll::Ready((piece > 0).then(|| Ok(Frame::data(self.0.split_to(piece)))))
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        if self.ready.is_empty()
+            && let Some(rest) = &mut self.rest
+        {
+            let read = ready!(Pin::new(&mut rest.reading).poll(cx));
+            match read.map_err(io::Error::from).flatten() {
+                Ok((piece, opened)) => {
+                    self.ready = piece;
+                    self.rest = Rest::of(opened);
+                }
+                Err(e) => return Poll::Ready(Some(Err(e))),
+            }
+        }
+        let piece = self.ready.len().min(PIECE);
+        Poll::Ready((piece > 0).then(|| Ok(Frame::data(self.ready.split_to(piece)))))
     }
 
     fn is_end_stream(&self) -> bool {
-        self.0.is_empty()
+        self.ready.is_empty() && self.rest.is_none()
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.0.len() as u64)
+        let left = self.rest.as_ref().map_or(0, |rest| rest.left);
+        SizeHint::with_exact(self.ready.len() as u64 + left)
     }
 }
 
