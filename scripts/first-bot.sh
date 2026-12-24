@@ -267,17 +267,24 @@ copy_data() {
   sync -- "$to"
 }
 
-# Deletes what a setup or an update that did not end left of a version.
+# Deletes what a setup or an update that did not end left of a version. That one never got the data, so there is
+# nothing in it that anybody said. The one in use, and one with data, stay even when they do not look whole.
 drop_halves() {
-  local at
-  for at in "$folder"/v/*; do is_whole "${at##*/}" || rm -rf --one-file-system -- "${at:?}"; done
+  local at number
+  for at in "$folder"/v/*; do
+    number="${at##*/}"
+    if [ "$number" = "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; then continue; fi
+    is_whole "$number" || rm -rf --one-file-system -- "${at:?}"
+  done
 }
 
-# Deletes every version but those named, half ones too.
+# Deletes every version but those named, half ones too: see `drop_halves` for which.
 prune() {
   local at part
+  drop_halves
   for at in "$folder"/v/*; do
-    case " $* " in *" ${at##*/} "*) ;; *) rm -rf --one-file-system -- "${at:?}" ;; esac
+    case " $* " in *" ${at##*/} "*) continue ;; esac
+    ! is_whole "${at##*/}" || rm -rf --one-file-system -- "${at:?}"
   done
   case " $* " in *" 0 "*) return ;; esac
   # First what says that version 0 is there.

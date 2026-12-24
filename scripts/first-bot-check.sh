@@ -2185,6 +2185,32 @@ start_finds_the_version_when_current_is_lost() {
   done
 }
 
+# The file that says that a version is whole is lost, and with it which one was in use. What was said is there.
+update_and_setup_keep_what_was_said_in_a_version_that_does_not_look_whole() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run stop
+  is 0
+  rm "$test/v/2/version"
+  publish 3
+  run update --yes
+  is 0
+  grep -qx "a later message" "$test/v/2/central/said" || die "update deleted what was said"
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  run stop
+  is 0
+  rm "$test"/v/*/version "$test/current"
+  echo "the last message" >>"$test/v/3/central/said"
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  grep -qx "the last message" "$test/v/3/central/said" || die "setup deleted what was said"
+  grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what was said"
+}
+
 # Nobody knows which version runs, and it cannot be written down again.
 stop_and_clean_need_no_current() {
   talked
