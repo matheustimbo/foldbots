@@ -10,6 +10,7 @@ import '../../ui/press.dart';
 import '../../ui/time_left.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
+import 'no_contact.dart';
 
 /// How long the service takes no more tries, from when it says so: it does not say how long is left.
 const _pause = Duration(minutes: 1);
@@ -174,18 +175,6 @@ class _CommandState extends State<_Command> {
   }
 }
 
-/// The one button of a letter.
-class _Only extends StatelessWidget {
-  const _Only(this.button);
-  final Widget button;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 16),
-    child: Answers(children: [button]),
-  );
-}
-
 class _TryAgain extends StatelessWidget {
   const _TryAgain({this.left = 0});
 
@@ -197,7 +186,7 @@ class _TryAgain extends StatelessWidget {
     final talk = context.talk;
     final waits = left > 0;
     final client = ClientScope.of(context).client;
-    return _Only(
+    return OnlyButton(
       Press(
         onPress: waits ? () {} : client.tryAgain,
         dim: waits,
@@ -255,29 +244,7 @@ class AlreadyIn extends StatelessWidget {
       icon: Pic.check,
       head: words.head,
       says: words.says,
-      children: [_Only(AnswerButton(words.goOn, strong: true, onPress: ClientScope.of(context).client.goOn))],
-    );
-  }
-}
-
-/// The device may be in: nothing answers it.
-class NoContact extends StatelessWidget {
-  const NoContact({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final words = t.entry.noContact;
-    return PaperCard(
-      focused: true,
-      icon: Pic.network,
-      head: words.head,
-      aside: Row(mainAxisSize: MainAxisSize.min, spacing: 7, children: [const Dots.small(), Text(words.trying)]),
-      says: words.says,
-      children: [
-        const SizedBox(height: 8),
-        Text(words.hint),
-        _Only(AnswerButton(words.tryNow, strong: true, onPress: ClientScope.of(context).client.tryAgain)),
-      ],
+      children: [OnlyButton(AnswerButton(words.goOn, strong: true, onPress: ClientScope.of(context).client.goOn))],
     );
   }
 }

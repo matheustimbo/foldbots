@@ -6,10 +6,9 @@ import 'package:flutter/widgets.dart';
 import '../routes/allowed.dart';
 import '../routes/route.dart';
 import '../routes/router.dart';
+import '../screens/deferred.dart';
 import '../screens/home/home_list.dart';
 import '../screens/home/home_screen.dart';
-import '../screens/panel/panel_screen.dart';
-import '../screens/settings/settings_screen.dart';
 import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
@@ -49,6 +48,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _router.addListener(_moved);
     _tellSystem();
+    WidgetsBinding.instance.addPostFrameCallback((_) => Part.prefetch(besideTheList));
   }
 
   @override
@@ -169,7 +169,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                           ),
                   ),
                 ),
-              if (talk != null) LayoutId(id: _Part.panel, child: PanelScreen(talk.channelId)),
+              if (talk != null) LayoutId(id: _Part.panel, child: panelOf(talk.channelId)),
             ],
           ),
         ),
@@ -212,7 +212,7 @@ class _ListSide extends StatelessWidget {
                 ),
               ),
             ),
-            if (inSettings) const SettingsScreen(),
+            if (inSettings) settingsPage(),
             if (width.placesAside)
               Positioned(
                 left: 0,

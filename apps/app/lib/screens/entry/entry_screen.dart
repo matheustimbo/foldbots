@@ -9,9 +9,9 @@ import '../../ui/press.dart';
 import '../../ui/toast.dart';
 import '../../words/sentences.dart';
 import '../../words/words.dart';
+import '../table.dart';
 import 'door.dart';
-import 'naming.dart';
-import 'refused.dart';
+import 'no_contact.dart';
 
 /// What the app says instead of the space, while it has none: `EntryPage.tsx`, and `Screen` and `Splash` of `App.tsx`.
 class EntryScreen extends StatefulWidget {
@@ -60,16 +60,16 @@ class _EntryScreenState extends State<EntryScreen> {
     builder: (context, at, _) {
       final (entry, status, closed) = at;
       return switch (entry) {
-        EntryNaming(:final name) => DoorPage(child: Naming(name: name, entering: false)),
-        EntryPairing(:final name) => DoorPage(child: Naming(name: name, entering: true)),
-        EntryAlreadyIn() => const DoorPage(child: AlreadyIn()),
-        EntryBarred() => DoorPage(child: Refused(entry, key: ValueKey(entry.why))),
+        EntryNaming(:final name) => DoorPage(child: namingLetter(name: name, entering: false)),
+        EntryPairing(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
+        EntryAlreadyIn() => DoorPage(child: alreadyInLetter()),
+        EntryBarred() => DoorPage(child: refusedLetter(entry)),
         EntryPaired() || null when status == ConnectionStatus.outdated => SplashText(
           t.app.outdated,
           reload: ThisDevice.of(context).reload,
         ),
         EntryPaired() || null when closedText(closed) != null => SplashText(closedText(closed)!),
-        EntryPaired(:final name) => DoorPage(child: Naming(name: name, entering: true)),
+        EntryPaired(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
         null when status == ConnectionStatus.offline => const DoorPage(child: NoContact()),
         null => SplashText(t.app.connecting),
       };

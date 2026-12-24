@@ -123,7 +123,8 @@ Every route already has its folder and a line in `screens/table.dart`. The scree
 5. Put its tests in `test/screens/<name>_test.dart`. `test/app_kit.dart` has `showApp`, which shows the whole app
    at a width, a route and a text size, and `rebuiltBy`, which says what an event rebuilt. The service is a
    `FakeClient` (`package:foldbots_client/testing.dart`): `put` gives it a state, and `commandsOf<PostMessage>()` has
-   what was asked of it. `test/kit.dart` makes up bots and conversations.
+   what was asked of it. `test/kit.dart` makes up bots and conversations. `showApp` has every part in already, so a page
+   is there in the first frame.
 6. Look at it with `test/demo/main.dart` on a phone, an emulator and a browser, beside the React app's picture.
 
 The test must show that:
@@ -215,7 +216,10 @@ are read and built again.
 
 - The build is WebAssembly, with the JavaScript that Flutter emits for browsers without it. The engine and the
   fonts are in the build. Nothing is asked of another host.
-- Screens that are rarely opened are deferred imports in `screens/table.dart`.
+- The first load has the shell, the door and the list. Every other screen is a `Part` in `screens/table.dart`, a
+  deferred import, and that file is the only one that may import it. So is a letter or a field that the first load does
+  not need: Flutter's text field alone is 67 KB. `Deferred` shows a part, and asks for it again while there is no
+  connection. Once the list is on screen the shell fetches what one press from it shows (`besideTheList`).
 - Flutter 3.50.1 can put a hash in the names of the files (`--web-content-hash`), but refuses to do so with
   deferred parts. So no name has a hash today, and a server must have every file asked for again.
 - The page needs `'wasm-unsafe-eval'` in the `script-src` of its policy, and `connect-src 'self'` for the files

@@ -11,8 +11,8 @@ import '../../ui/icon.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../words/words.dart';
+import '../table.dart';
 import 'home_list.dart';
-import 'search_field.dart';
 
 /// The list, with the name of the space or the search over it: `Home.tsx`.
 class HomeScreen extends StatefulWidget {
@@ -107,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> {
         const PicIcon(Pic.search, size: 20),
         const SizedBox(width: 10),
         Expanded(
-          child: SearchField(label: t.home.search, onChanged: (query) => setState(() => _query = query)),
+          child: searchField(label: t.home.search, onChanged: (query) => setState(() => _query = query)),
         ),
         const SizedBox(width: 10),
         _BarButton(Pic.close, label: t.home.closeSearch, onPress: _closeSearch),

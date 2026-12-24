@@ -2,6 +2,7 @@ import 'package:app/app.dart';
 import 'package:app/platform/device.dart';
 import 'package:app/routes/history_memory.dart';
 import 'package:app/routes/router.dart';
+import 'package:app/screens/table.dart';
 import 'package:app/store/select.dart';
 import 'package:app/theme/theme.dart';
 import 'package:app/ui/toast.dart';
@@ -59,6 +60,8 @@ Future<MemoryHistory> showApp(
     tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
   }
   addTearDown(tester.platformDispatcher.clearAllTestValues);
+  // With the real clock: a part that a test waits for on its own comes to no test after it.
+  await tester.runAsync(() => everyPart.map((part) => part.fetch()).wait);
   final history = MemoryHistory(at);
   await tester.pumpWidget(FoldBotsApp(client: client, history: history, device: device ?? TestDevice()));
   moves ? await tester.pump(const Duration(seconds: 1)) : await tester.pumpAndSettle();
