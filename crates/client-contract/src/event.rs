@@ -15,6 +15,7 @@ use crate::scalar::{
     AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, TaskId,
     Timestamp, Uint64,
 };
+use crate::update::Update;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -75,6 +76,7 @@ pub enum Event {
     BotRemoved(BotRemoved),
     SpacesChanged(SpacesChanged),
     ComputerChanged(ComputerChanged),
+    UpdateChanged(UpdateChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -445,6 +447,14 @@ pub struct ComputerChanged {
     pub computer: ComputerState,
 }
 
+/// Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update
+/// moved on, was left, or ended, or a notice came or went. Replaces what the client held, whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateChanged {
+    pub update: Box<Update>,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -493,6 +503,7 @@ impl<'de> Deserialize<'de> for Event {
             "botRemoved" => Self::BotRemoved(member.known()?),
             "spacesChanged" => Self::SpacesChanged(member.known()?),
             "computerChanged" => Self::ComputerChanged(member.known()?),
+            "updateChanged" => Self::UpdateChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

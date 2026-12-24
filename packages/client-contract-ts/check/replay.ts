@@ -14,7 +14,11 @@ import {
   encodeDevice,
   encodeFailureReason,
   encodeMessageState,
+  encodeNeedsComputer,
   encodeRequestKind,
+  encodeUpdatePhase,
+  encodeUpdateProblem,
+  encodeUpdateResult,
   type Channel,
   type Device,
   type DeviceLinkEnding,
@@ -26,6 +30,9 @@ import {
   type RemovedBot,
   type RequestPlace,
   type RequestSummary,
+  type Update,
+  type UpdateDevice,
+  type UpdateRun,
 } from "../src/index.ts";
 
 interface HeldMessage {
@@ -80,6 +87,41 @@ interface Notices {
   all: Map<string, readonly FolderNotice[]>;
 }
 
+/** Null in place of one is somebody at the computer. */
+interface DeviceLine {
+  name: string;
+  /** It is this client's. */
+  own: boolean;
+}
+
+interface RunLine {
+  runId: string;
+  by: DeviceLine | null;
+  at: string;
+}
+
+interface UpdateLine {
+  /** The version that runs. */
+  version: string;
+  /** Another version ran when the page read its first state. */
+  newPage: boolean;
+  phase: string;
+  since: string;
+  run: RunLine | null;
+  look: "answered" | "failed" | null;
+  offer: { offerId: string; needsComputer: string | null } | null;
+  /** The last one that was not left. `ended` holds its problem after a space. */
+  last: { run: RunLine; ended: string } | null;
+  left: { run: RunLine; by: DeviceLine | null } | null;
+  notice: { noticeId: string; device: string; waiting: number } | null;
+}
+
+/** What the client holds of an update. A lost connection leaves it as it is. */
+interface HeldUpdate {
+  first: string | undefined;
+  now: Update | undefined;
+}
+
 /** The channels whose page of ended requests says that older ones exist. */
 type OlderEnded = Set<string>;
 
@@ -106,6 +148,8 @@ export interface ReplayState {
   removedBots: RemovedLine[] | null;
   /** The notices the client shows, by the id of their bot. */
   notices: Record<string, NoticeLine>;
+  /** Null while no service said. */
+  update: UpdateLine | null;
   /** The ids of what a command made, by the command's. */
   made: Record<string, string>;
   /** The outcome of each command, by its id. */
@@ -152,6 +196,32 @@ const noticesOf = (bots: readonly Pick<RemovedBot, "botId" | "folderNotice">[] =
   for (const bot of bots) setNotice(notices, bot);
   return notices;
 };
+const setUpdate = (held: HeldUpdate, update: Update | undefined): void => {
+  held.first ??= update?.running.versionId;
+  held.now = update;
+};
+const updateOf = ({ first, now }: HeldUpdate, me: string | null): UpdateLine | null => {
+  if (now === undefined) return null;
+  const { running, run, look, offer, last, left } = now;
+  const deviceOf = (by: UpdateDevice | undefined): DeviceLine | null => (by === undefined ? null : { name: by.deviceName, own: by.clientId === me });
+  const runOf = ({ runId, by, at }: UpdateRun): RunLine => ({ runId, by: deviceOf(by), at });
+  const notice = now.notices.find((n) => n.clientId !== me);
+  return {
+    version: running.versionId,
+    newPage: running.versionId !== first,
+    phase: encodeUpdatePhase(now.phase),
+    since: now.since,
+    run: run === undefined ? null : runOf(run),
+    look: look === undefined ? null : look.failed ? "failed" : "answered",
+    offer: offer === undefined ? null : { offerId: offer.offerId, needsComputer: offer.needsComputer === undefined ? null : encodeNeedsComputer(offer.needsComputer) },
+    last:
+      last === undefined
+        ? null
+        : { run: runOf(last.run), ended: [encodeUpdateResult(last.result), ...(last.problem === undefined ? [] : [encodeUpdateProblem(last.problem)])].join(" ") },
+    left: left === undefined ? null : { run: runOf(left.run), by: deviceOf(left.by) },
+    notice: notice === undefined ? null : { noticeId: notice.noticeId, device: notice.deviceName, waiting: notice.waiting },
+  };
+};
 const codePoints = (s: string): number => [...s].length;
 
 export function replay(steps: readonly unknown[]): ReplayState {
@@ -171,6 +241,7 @@ export function replay(steps: readonly unknown[]): ReplayState {
     links: {},
     removedBots: null,
     notices: {},
+    update: null,
     made: {},
     commands: {},
   };
@@ -186,6 +257,7 @@ export function replay(steps: readonly unknown[]): ReplayState {
   let patience = GIVE_UP_AFTER_MS;
   const stale = new Set<string>();
   const olderEnded: OlderEnded = new Set();
+  const update: HeldUpdate = { first: undefined, now: undefined };
   const notices: Notices = { live: new Map(), removed: new Map(), apart: new Map(), all: new Map() };
   // What the next `readRemovedBotNotices` sends as `before`, and none when there is no more to read,
   // with the pages asked since the last state.
@@ -253,6 +325,7 @@ export function replay(steps: readonly unknown[]): ReplayState {
           state.requests = reply.requests.map((r) => ({ ...asked(r), detail: null }));
           for (const r of reply.requests) openedAt.set(r.requestId, r.openedAt);
           state.spaceFull = reply.spaceFull ?? null;
+          setUpdate(update, reply.update);
           state.devices = devicesOf(reply.devices);
           // A link held as open that the state does not name ended while the client was away.
           for (const [id, how] of Object.entries(state.links)) if (how === "open") state.links[id] = "over";
@@ -333,10 +406,12 @@ export function replay(steps: readonly unknown[]): ReplayState {
       continue;
     }
     position = seq;
+    if (event.type === "updateChanged") setUpdate(update, event.update);
     apply(state, stale, openedAt, olderEnded, notices, event);
   }
   state.position = position === null ? "" : position.toString();
   state.stale = [...stale].sort();
+  state.update = updateOf(update, state.clientId);
   for (const id of notices.removed.keys()) if (!state.removedBots?.some((b) => b.botId === id)) notices.removed.delete(id);
   for (const [botId, { noticeId, clientId, folderName, waiting }] of [...notices.apart, ...notices.live, ...notices.removed])
     if (clientId !== state.clientId || waiting > 0) {

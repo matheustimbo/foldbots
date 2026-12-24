@@ -66,7 +66,8 @@ const until = <T>(check: () => T) => vi.waitFor(check, { timeout: 4000, interval
 describe("the recorded sequences over a socket", () => {
   /**
    * Commands of the sequences this client cannot make: it checks them itself before sending. It removes no device that already
-   * left, and no bot that did.
+   * left, and no bot that did. It asks for nothing of an update that the state already says no to: a look within a minute, an
+   * offer that is gone, a notice of its own.
    */
   const neverMade = new Set([
     "answer-1 approve_with_token",
@@ -74,6 +75,17 @@ describe("the recorded sequences over a socket", () => {
     "unknown-1 lost_piece",
     "remove-2 device_chain",
     "remove-1 bot_removed_while_read",
+    "look-2 update_changes_while_away",
+    "look-1 update_at_the_computer",
+    "start-1 update_at_the_computer",
+    "leave-2 update_fails_and_nothing_changed",
+    "leave-3 update_fails_and_nothing_changed",
+    "leave-4 update_fails_and_nothing_changed",
+    "start-1 update_goes_back",
+    "leave-1 update_offer_gone",
+    "look-1 update_two_devices",
+    "dismiss-2 update_two_devices",
+    "dismiss-3 update_two_devices",
   ]);
 
   it.each(Object.entries(sequences))("%s: the client sends each command of it, and ends in its recorded state", async (path, { steps, expected }) => {
@@ -201,6 +213,18 @@ describe("the recorded sequences over a socket", () => {
         return;
       case "readFolderNotices":
         client.showNotices(command.botId);
+        return;
+      case "lookForUpdate":
+        client.lookForUpdate();
+        return;
+      case "startUpdate":
+        client.startUpdate(command.offerId);
+        return;
+      case "leaveUpdate":
+        client.leaveUpdate(command.runId);
+        return;
+      case "dismissUpdateNotice":
+        client.dismissUpdateNotice(command.noticeId);
         return;
       case "removeBot":
         client.removeBot(command.botId);

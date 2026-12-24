@@ -88,6 +88,10 @@ pub enum AskError {
     TooManyLinks,
     #[error("no device has this id. See them with: {0} devices")]
     NotFound(String),
+    #[error(
+        "an update is being put in place, so every device stays for now. Run the command again in a moment"
+    )]
+    Updating,
     #[error("the service could not do it: its store failed, and it said why where it runs")]
     Failed,
     #[error("the output: {0}")]
@@ -318,6 +322,7 @@ impl Asked {
             Told::TooManyDevices => return Err(AskError::TooManyDevices),
             Told::TooManyLinks => return Err(AskError::TooManyLinks),
             Told::NotFound => return Err(AskError::NotFound(program.clone())),
+            Told::Updating => return Err(AskError::Updating),
             Told::Failed => return Err(AskError::Failed),
             Told::Link { .. } => return Err(AskError::Unknown),
         };
@@ -512,6 +517,21 @@ mod tests {
         for service in ["--config /c", "--config pair", "--config /c --lab"] {
             assert_eq!(order(service), None, "{service}");
         }
+    }
+
+    /// The owner must not take a device for removed that stays.
+    #[test]
+    fn a_removal_during_an_update_is_refused_and_says_when_to_type_it_again() {
+        let asked = asked("central", &args("remove --all --store /s")).flatten();
+        let mut out = vec![];
+        let told = asked
+            .expect("whole")
+            .finish(Told::Updating, Path::new("/s"), &mut out);
+        assert_eq!(out, b"");
+        assert_eq!(
+            told.expect_err("refused").to_string(),
+            "an update is being put in place, so every device stays for now. Run the command again in a moment"
+        );
     }
 
     /// Where a device stands is no proof of who let it in: its author may have left the list.

@@ -1,0 +1,37 @@
+{
+  "seq": "160",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "updateChanged",
+    "update": {
+      "running": {
+        "versionId": "version_28",
+        "madeAt": "2026-12-28T12:00:00Z"
+      },
+      "phase": "idle",
+      "since": "2026-12-28T14:40:00Z",
+      "last": {
+        "run": {
+          "runId": "update_run_1",
+          "by": {
+            "clientId": "cl_phone",
+            "deviceName": "Chrome on Android"
+          },
+          "at": "2026-12-28T14:20:00Z"
+        },
+        "offerId": "offer_28",
+        "result": "updated",
+        "at": "2026-12-28T14:40:00Z"
+      },
+      "notices": [
+        {
+          "noticeId": "update_notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Chrome on Android",
+          "at": "2026-12-28T14:20:00Z",
+          "waiting": 0
+        }
+      ]
+    }
+  }
+}
