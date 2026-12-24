@@ -85,6 +85,9 @@ async fn a_client_keeps_its_id_across_connections_and_restarts() {
 #[tokio::test]
 async fn a_command_sent_again_is_applied_once_and_says_so() {
     let mut world = World::new().await;
+    // The engine takes nothing before the restart: what it took and the service had not written down when
+    // it stopped would come again, and rightly.
+    world.hand.down(true);
     let mut client = world.client("web").await;
     let post = with_id("post", post("ch_bento", "Once"));
     assert_eq!(client.ask_with(&post).await, ACCEPTED);
@@ -95,6 +98,7 @@ async fn a_command_sent_again_is_applied_once_and_says_so() {
     let mut client = world.client("web").await;
     assert_eq!(client.ask_with(&post).await, ALREADY);
     assert_eq!(client.page("ch_bento", None).await.messages.len(), 2);
+    world.hand.down(false);
     assert_eq!(world.hand.wait(1).await.len(), 1);
 }
 
