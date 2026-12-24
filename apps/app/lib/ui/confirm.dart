@@ -136,6 +136,7 @@ class _ConfirmState extends State<Confirm> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _asking,
     builder: (context, _) => Stack(
+      fit: StackFit.passthrough,
       children: [
         _look(context),
         Positioned(
