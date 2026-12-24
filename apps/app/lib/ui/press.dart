@@ -1,8 +1,20 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+
+/// What a press is for a screen reader.
+enum PressKind {
+  button,
+
+  /// One of a few, of which one is chosen. See [RadioPress].
+  radio,
+
+  /// What shows one part of a page. Around its tabs goes a `Semantics` with the role of a tab bar.
+  tab,
+}
 
 /// What every button of the app is made of: a press with a finger, a mouse, Enter, Space or a screen
 /// reader; the ring of the focus when the keyboard is in use; and the ground under the pointer.
@@ -13,11 +25,14 @@ class Press extends StatefulWidget {
     required this.onPress,
     required this.child,
     this.label,
+    this.hint,
+    this.kind = PressKind.button,
     this.selected,
     this.expanded,
     this.dim = false,
     this.onBegan,
     this.onHold,
+    this.onGround,
     this.focusNode,
     this.color,
     this.hoverColor,
@@ -33,7 +48,11 @@ class Press extends StatefulWidget {
   /// What a screen reader says instead of the words inside.
   final String? label;
 
-  /// It is the one open, of its list.
+  /// What a screen reader says after the words.
+  final String? hint;
+  final PressKind kind;
+
+  /// It is the one open, of its list; or the one chosen, of its radios or tabs.
   final bool? selected;
 
   /// It opens and closes something: whether that is open.
@@ -48,6 +67,9 @@ class Press extends StatefulWidget {
 
   /// Held, or pressed with the other button of a mouse: what opens its menu.
   final VoidCallback? onHold;
+
+  /// The pointer came over it or a finger went down on it, and it has its [hoverColor]; or no more.
+  final ValueChanged<bool>? onGround;
 
   final FocusNode? focusNode;
   final Color? color;
@@ -81,9 +103,9 @@ class _PressState extends State<Press> {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     final key = event.logicalKey;
-    if (key != LogicalKeyboardKey.enter && key != LogicalKeyboardKey.numpadEnter && key != LogicalKeyboardKey.space) {
-      return KeyEventResult.ignored;
-    }
+    final enter = key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter;
+    // As in a browser, Enter chooses no radio.
+    if (enter ? widget.kind == PressKind.radio : key != LogicalKeyboardKey.space) return KeyEventResult.ignored;
     // A key that is held is one press.
     if (event is KeyDownEvent) {
       widget.onBegan?.call(event.timeStamp);
@@ -100,7 +122,14 @@ class _PressState extends State<Press> {
     _fingers.add(event.pointer);
   }
 
-  void _pressed(bool down) => setState(() => _down = down);
+  void _pressed(bool down) => _ground(() => _down = down);
+
+  void _ground(VoidCallback change) {
+    final was = _over || _down;
+    setState(change);
+    final has = _over || _down;
+    if (has != was) widget.onGround?.call(has);
+  }
 
   void _tap() {
     // As a browser does. A finger leaves the focus where it was, and nothing takes it from what is being written.
@@ -119,12 +148,17 @@ class _PressState extends State<Press> {
     final hover = widget.hoverColor;
     final ground = hover != null && (_over || _down) ? hover : widget.color;
     final hold = widget.onHold;
+    final radio = widget.kind == PressKind.radio;
     return Semantics(
       container: true,
-      button: true,
+      button: widget.kind == PressKind.button ? true : null,
+      role: widget.kind == PressKind.tab ? SemanticsRole.tab : null,
+      inMutuallyExclusiveGroup: radio ? true : null,
+      checked: radio ? widget.selected ?? false : null,
       enabled: !widget.dim,
       label: widget.label,
-      selected: widget.selected,
+      hint: widget.hint,
+      selected: radio ? null : widget.selected,
       expanded: widget.expanded,
       excludeSemantics: widget.label != null,
       onTap: _tapAloud,
@@ -135,8 +169,8 @@ class _PressState extends State<Press> {
         onFocusChange: (_) => _showRing(),
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
-          onEnter: (_) => setState(() => _over = true),
-          onExit: (_) => setState(() => _over = false),
+          onEnter: (_) => _ground(() => _over = true),
+          onExit: (_) => _ground(() => _over = false),
           child: Listener(
             onPointerDown: _fingerDown,
             onPointerUp: (event) => _fingers.remove(event.pointer),
@@ -185,5 +219,98 @@ class _PressState extends State<Press> {
   void _showRing() {
     final ring = _node.hasPrimaryFocus && FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
     if (ring != _ring) setState(() => _ring = ring);
+  }
+}
+
+/// Around the [RadioPress]es of one choice. The arrows of the keyboard choose, and Tab comes to the one chosen.
+class Radios<T extends Object> extends StatelessWidget {
+  const Radios({required this.label, required this.value, required this.onPick, required this.child, super.key});
+
+  /// What the choice is about, for a screen reader.
+  final String label;
+
+  /// Null: none is chosen.
+  final T? value;
+  final ValueChanged<T> onPick;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => RadioGroup<T>(
+    groupValue: value,
+    onChanged: (value) {
+      if (value != null && value != this.value) onPick(value);
+    },
+    child: Semantics(label: label, child: child),
+  );
+}
+
+/// One of the choices of a [Radios].
+class RadioPress<T extends Object> extends StatefulWidget {
+  const RadioPress({
+    required this.value,
+    required this.builder,
+    this.label,
+    this.color,
+    this.chosenColor,
+    this.hoverColor,
+    this.radius = BorderRadius.zero,
+    super.key,
+  });
+
+  final T value;
+  final Widget Function(BuildContext context, {required bool chosen}) builder;
+
+  /// What a screen reader says instead of the words inside.
+  final String? label;
+  final Color? color;
+
+  /// Its ground while it is the one chosen. Null: [color].
+  final Color? chosenColor;
+  final Color? hoverColor;
+  final BorderRadius radius;
+
+  @override
+  State<RadioPress<T>> createState() => _RadioPressState<T>();
+}
+
+class _RadioPressState<T extends Object> extends State<RadioPress<T>> with RadioClient<T> {
+  @override
+  final focusNode = FocusNode(debugLabel: 'a choice');
+  @override
+  bool get tristate => false;
+  @override
+  bool get enabled => true;
+  @override
+  T get radioValue => widget.value;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    registry = RadioGroup.maybeOf<T>(context);
+  }
+
+  @override
+  void dispose() {
+    registry = null;
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = RadioGroup.maybeOf<T>(context)!;
+    final chosen = group.groupValue == widget.value;
+    return Press(
+      kind: PressKind.radio,
+      selected: chosen,
+      onPress: () => group.onChanged(widget.value),
+      label: widget.label,
+      focusNode: focusNode,
+      focusColor: context.talk.strong,
+      color: chosen ? widget.chosenColor ?? widget.color : widget.color,
+      hoverColor: chosen ? null : widget.hoverColor,
+      radius: widget.radius,
+      child: widget.builder(context, chosen: chosen),
+    );
   }
 }

@@ -41,7 +41,8 @@ const halves = Size(720, 800);
 const side = Size(1000, 800);
 const three = Size(1300, 900);
 
-/// The whole app in a window of [size], on [client].
+/// The whole app in a window of [size], on [client]. With [moves] the faces move and the pages slide, and
+/// `pumpAndSettle` never ends: such a test pumps the time it needs.
 Future<MemoryHistory> showApp(
   WidgetTester tester, {
   required FakeClient client,
@@ -49,13 +50,17 @@ Future<MemoryHistory> showApp(
   String at = '#/',
   TestDevice? device,
   double textScale = 1,
+  bool moves = false,
 }) async {
   resize(tester, size);
   tester.platformDispatcher.textScaleFactorTestValue = textScale;
+  if (!moves) {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+  }
   addTearDown(tester.platformDispatcher.clearAllTestValues);
   final history = MemoryHistory(at);
   await tester.pumpWidget(FoldBotsApp(client: client, history: history, device: device ?? TestDevice()));
-  await tester.pumpAndSettle();
+  moves ? await tester.pump(const Duration(seconds: 1)) : await tester.pumpAndSettle();
   return history;
 }
 

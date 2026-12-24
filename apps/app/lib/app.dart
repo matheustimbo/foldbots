@@ -59,8 +59,9 @@ class _FoldBotsAppState extends State<FoldBotsApp> {
                 behavior: const AppScrolls(),
                 child: Overlay.wrap(
                   child: Select(
-                    (state) => state.space != null,
-                    builder: (context, hasSpace, _) => hasSpace ? const Shell() : const EntryScreen(),
+                    // What the door still has to say of a link stays until the owner goes on, with the space there too.
+                    (state) => state.space != null && (state.entry == null || state.entry is EntryPaired),
+                    builder: (context, isIn, _) => isIn ? const Shell() : const EntryScreen(),
                   ),
                 ),
               ),
