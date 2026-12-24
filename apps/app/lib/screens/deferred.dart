@@ -1,8 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
+import '../store/memory.dart';
+import '../store/select.dart';
 import '../theme/theme.dart';
+import '../ui/notice.dart';
 import '../words/words.dart';
 
 /// A part of the build that the web fetches apart from the first load, given the `loadLibrary` of its import. Elsewhere
@@ -36,6 +40,33 @@ final class Part {
   }
 }
 
+/// The parts that the pages on screen wait for, and that the service does not give though it is there: they went with the
+/// build they were of. Another version runs, and the page has to be loaded again.
+final class GoneParts extends ChangeNotifier {
+  final _parts = <Part>{};
+  bool get isEmpty => _parts.isEmpty;
+
+  /// The page was loaded again for this, and it did not help. The owner says when to do it again.
+  bool get stays => _stays;
+  bool _stays = false;
+  set stays(bool stays) {
+    if (stays == _stays) return;
+    _stays = stays;
+    notifyListeners();
+  }
+
+  void add(Part part) {
+    if (_parts.add(part)) notifyListeners();
+  }
+
+  void remove(Part part) {
+    if (_parts.remove(part)) notifyListeners();
+  }
+
+  /// Null at the door.
+  static GoneParts? maybeOf(BuildContext context) => PageMemory.maybeOf(context)?.one(GoneParts.new);
+}
+
 /// What a [Part] builds, once it is in. When it is in already, that is in the same frame.
 class Deferred extends StatefulWidget {
   const Deferred(this.part, this.child, {this.meanwhile = const _Page(), super.key});
@@ -51,11 +82,17 @@ class Deferred extends StatefulWidget {
 
 class _DeferredState extends State<Deferred> {
   static const _again = Duration(seconds: 3);
+
+  /// Of this many in a row with a connection, the part is gone. One may be the network, before the client hears of it.
+  static const _isGone = 2;
   bool _failed = false;
+  int _failures = 0;
+  late final GoneParts? _gone;
 
   @override
   void initState() {
     super.initState();
+    _gone = GoneParts.maybeOf(context);
     unawaited(_fetch(widget.part));
   }
 
@@ -64,8 +101,23 @@ class _DeferredState extends State<Deferred> {
   void didUpdateWidget(Deferred old) {
     super.didUpdateWidget(old);
     if (old.part == widget.part) return;
+    _noLonger(old.part);
     _failed = false;
     unawaited(_fetch(widget.part));
+  }
+
+  @override
+  void dispose() {
+    _noLonger(widget.part);
+    super.dispose();
+  }
+
+  /// Nobody waits for [part] here now. Told after the frame: what hears of it may be in the one being built.
+  void _noLonger(Part part) {
+    _failures = 0;
+    final gone = _gone;
+    if (gone == null || gone.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => gone.remove(part));
   }
 
   Future<void> _fetch(Part part) async {
@@ -75,24 +127,50 @@ class _DeferredState extends State<Deferred> {
       try {
         await part.fetch();
       } on Object {
-        if (isWanted()) setState(() => _failed = true);
+        if (mounted && widget.part == part) {
+          setState(() => _failed = true);
+          final isLive = ClientScope.of(context).state.status == ConnectionStatus.live;
+          _failures = isLive ? _failures + 1 : 0;
+          if (_failures >= _isGone) _gone?.add(part);
+        }
         await Future<void>.delayed(_again);
       }
     }
-    if (isWanted()) setState(() {});
+    if (!isWanted()) return;
+    _noLonger(part);
+    setState(() {});
   }
 
   @override
-  Widget build(BuildContext context) => widget.part.isIn
-      ? widget.child()
-      : _failed
-      ? Center(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(t.app.reconnecting, textAlign: TextAlign.center),
-          ),
-        )
-      : widget.meanwhile;
+  Widget build(BuildContext context) {
+    if (widget.part.isIn) return widget.child();
+    if (!_failed) return widget.meanwhile;
+    final gone = _gone;
+    if (gone == null) return _Says(Text(t.app.reconnecting, textAlign: TextAlign.center));
+    // With a connection it is no lost one: the page is loaded again for it. While the version changes, the band says why.
+    return ListenableBuilder(
+      listenable: gone,
+      builder: (context, _) => Select(
+        (state) => (isToTellOfConnection(state), state.status == ConnectionStatus.live),
+        builder: (context, connection, _) => switch (connection) {
+          (true, _) => _Says(Text(t.app.reconnecting, textAlign: TextAlign.center)),
+          (_, true) when gone.stays => const _Says(Outdated()),
+          _ => widget.meanwhile,
+        },
+      ),
+    );
+  }
+}
+
+/// In the place of a part, why it is not there.
+class _Says extends StatelessWidget {
+  const _Says(this.child);
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Padding(padding: const EdgeInsets.all(16), child: child),
+  );
 }
 
 /// The ground of a page.

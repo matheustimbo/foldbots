@@ -90,7 +90,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     switch (_router.value) {
       case FixedRoute.home:
         return KeyEventResult.ignored;
-      case FixedRoute.devices || FixedRoute.look when beside:
+      case FixedRoute.devices || FixedRoute.look || FixedRoute.update when beside:
         _placeHere.requestFocus();
         _router.go(FixedRoute.home, beside: true);
       case FixedRoute.settings:

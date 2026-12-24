@@ -8,6 +8,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
+import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
@@ -81,13 +82,21 @@ class _FolderState extends State<_Folder> {
   final _named = <FolderPath>{};
   bool _naming = false;
 
+  /// What of it nothing else keeps.
+  late final Typed _typed;
+  static const _pathField = 'folder path';
+  static const _namedField = 'folders named';
+  FolderPath? _chosen;
+
   @override
   void initState() {
     super.initState();
+    _typed = Typed.of(context);
     final state = ClientScope.of(context).state;
     final pick = widget.moves == null ? state.draft!.folder : state.edit!.changes.folder;
     final from = state.settings[widget.moves]?.settings?.folder ?? homeFolder;
     final chosen = pick is PlacePick ? pick.path : null;
+    _chosen = chosen;
     _text = (chosen ?? homeFolder).value;
     // A bot that moves starts from beside where it is.
     _written = WrittenPath(chosen ?? above(from));
@@ -97,11 +106,15 @@ class _FolderState extends State<_Folder> {
   @override
   void dispose() {
     _reading?.cancel();
+    _typed.texts
+      ..remove(_pathField)
+      ..remove(_namedField);
     _ground.dispose();
     super.dispose();
   }
 
   void _write(String text) {
+    _typed.texts[_pathField] = text;
     setState(() => _text = text);
     _reading?.cancel();
     _reading = Timer(_readAfter, _read);
@@ -116,6 +129,7 @@ class _FolderState extends State<_Folder> {
   }
 
   void _go(FolderPath path) {
+    _typed.texts.remove(_pathField);
     _reading?.cancel();
     setState(() {
       _text = path.value;
@@ -128,6 +142,10 @@ class _FolderState extends State<_Folder> {
 
   void _make(FolderPath path) {
     _named.add(path);
+    _typed.texts[_namedField] = [
+      for (final each in _named)
+        if (each != _chosen) each.value,
+    ].join('\n');
     _go(path);
   }
 
@@ -477,6 +495,13 @@ class _NameFolderState extends State<_NameFolder> {
   static const _max = 80;
   final _field = FocusNode(debugLabel: 'the name of a new folder');
   String _name = '';
+  late final Typed _typed;
+  static const _nameField = 'folder name';
+
+  void _write(String name) {
+    _typed.texts[_nameField] = name;
+    setState(() => _name = name);
+  }
 
   void _done() => widget.onName(_name);
 
@@ -484,11 +509,13 @@ class _NameFolderState extends State<_NameFolder> {
   @override
   void initState() {
     super.initState();
+    _typed = Typed.of(context);
     _field.requestFocus();
   }
 
   @override
   void dispose() {
+    _typed.texts.remove(_nameField);
     _field.dispose();
     super.dispose();
   }
@@ -510,7 +537,7 @@ class _NameFolderState extends State<_NameFolder> {
             focusNode: _field,
             height: 48,
             color: context.talk.background,
-            onChanged: (name) => setState(() => _name = name),
+            onChanged: _write,
             onEnter: _done,
           ),
         ),
