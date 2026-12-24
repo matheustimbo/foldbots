@@ -1,15 +1,19 @@
-// The file of what the owner notices from one version to the next. Nothing in the app reads it: the updater does.
+// The file of what the owner notices from one version to the next. Nothing in the app reads it: the updater does, by
+// the rules of docs/update-files.md, and a file that breaks one of them offers a version with no sentence at all.
 import { expect, it } from "vitest";
 import changes from "../../changes.pt-BR.json" with { type: "json" };
 
-it("each change has an id of its own, and one short sentence for the owner", () => {
-  expect(new Set(changes.map(({ id }) => id)).size).toBe(changes.length);
+it("each change is one short sentence for the owner, as the updater reads them", () => {
+  expect(changes.length).toBeGreaterThan(0);
+  expect(new Set(changes).size).toBe(changes.length);
   for (const change of changes) {
-    expect(Object.keys(change)).toEqual(["id", "text"]);
-    expect(change.id).toMatch(/^[a-z0-9]+(-[a-z0-9]+)*$/);
-    expect(change.text).toBe(change.text.trim());
-    expect(change.text).toMatch(/\.$/);
-    expect(Array.from(change.text).length).toBeLessThanOrEqual(200);
-    expect(change.text).not.toMatch(/[\p{Cc}\p{Cf}<>]/u);
+    expect(typeof change).toBe("string");
+    expect(change).toBe(change.trim());
+    expect(change).toMatch(/\.$/);
+    expect(Array.from(change).length).toBeGreaterThanOrEqual(1);
+    expect(Array.from(change).length).toBeLessThanOrEqual(200);
+    expect(change).not.toMatch(/[\p{Cc}\p{Cf}<>]/u);
+    // No path and no address, as far as a program can tell, and nothing that needs an escape the updater does not read.
+    expect(change).not.toMatch(/:\/\/|www\.|@|\.\p{L}|\\/u);
   }
 });

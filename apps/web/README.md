@@ -297,15 +297,16 @@ settings, and nothing is looked for. No command of version 6 goes to an older se
 ### What changed, for the owner
 
 `changes.pt-BR.json` holds what the owner notices from one version to the next. Whoever changes something that the owner sees adds
-one sentence at the end, in the same change. Nothing in the app reads it: the updater takes from the new version the entries whose `id` the
-running version does not have.
+one sentence at the top, in the same change. Nothing in the app reads it: the updater shows the sentences of the new version that the
+running version does not have, compared letter by letter.
 
 ```json
-[{ "id": "aparelhos", "text": "Em Ajustes, Aparelhos mostra quem pode abrir o FoldBots." }]
+["Em Ajustes, Aparelhos mostra quem pode abrir o FoldBots."]
 ```
 
-The oldest comes first. An `id` is of small letters, digits and hyphens, belongs to one entry, and never changes. A `text` is one or two plain sentences in the owner's
-language, of 200 characters at most, with no markup. An entry is never taken out. `src/core/changes.test.ts` checks the format. A change the owner does not notice adds nothing.
+It is one JSON array of strings, the newest first. The rules of a sentence are in `docs/update-files.md` ("What changed"), and the
+updater holds them: a file that breaks one offers a version with no sentence at all. `src/core/changes.test.ts` checks the ones a
+program can tell here. A change the owner does not notice adds nothing.
 
 ## The service's address
 
