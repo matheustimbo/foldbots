@@ -101,6 +101,8 @@ jobs:
       - run: mise run contract
         env:
           T3_BINS: stable=${{ steps.t3.outputs.bin }}
+          # Each test has its own server, port and home, and mostly waits. One after the other they took 15 minutes.
+          FOLDBOTS_CONTRACT_AT_ONCE: "3"
           CARGO_TERM_COLOR: always
 
   # The jail against a hostile probe. Runs on every pull request and push, with no path filter,
