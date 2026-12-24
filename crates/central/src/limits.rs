@@ -250,6 +250,10 @@ pub struct Timing {
     pub update_again: Duration,
     /// How long it goes on with that before the update counts as failed.
     pub update_begins_within: Duration,
+    /// How long the updater has to take the order to begin an update. Then the update counts as failed, and
+    /// another order takes the place of that one. The updater needs seconds, and minutes when the update before
+    /// was killed. Whoever said yes is no longer there to see everything stop hours later.
+    pub update_taken_within: Duration,
 }
 
 impl Default for Timing {
@@ -276,6 +280,7 @@ impl Default for Timing {
             look_every: Duration::from_secs(60),
             update_again: Duration::from_secs(5),
             update_begins_within: Duration::from_secs(120),
+            update_taken_within: Duration::from_secs(600),
         }
     }
 }

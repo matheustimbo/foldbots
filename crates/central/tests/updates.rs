@@ -72,7 +72,11 @@ async fn starts_and_leaves(client: &mut Client) -> UpdateRunId {
 }
 
 fn needs(update: &Update) -> Option<NeedsComputer> {
-    update.offer.as_ref()?.needs_computer.clone()
+    needs_of(&update.offer)
+}
+
+fn needs_of(offer: &Option<UpdateOffer>) -> Option<NeedsComputer> {
+    offer.as_ref()?.needs_computer.clone()
 }
 
 /// The numbers and the first words of the orders.
@@ -721,6 +725,206 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     assert_eq!(after.left.expect("one").run.run_id, run);
 }
 
+// ---------- a yes that the updater did not read ----------
+
+/// Somebody who comes back after the updater went, before it read the order to begin.
+async fn unread() -> (World, Desk, Client, UpdateRunId) {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    desk.is_quick(false);
+    let run = starts(&mut web).await;
+    desk.comes(false);
+    assert_eq!(web.closed().await, going_away());
+    let mut web = world.client("web").await;
+    assert_eq!(web.update().await.phase, UpdatePhase::Fetching);
+    (world, desk, web, run)
+}
+
+#[tokio::test]
+async fn a_yes_that_nobody_read_is_taken_back_while_the_updater_is_away() {
+    let (world, desk, mut web, run) = unread().await;
+    assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+    assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
+    // The order to leave stands in the place of the one to begin.
+    assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
+    desk.until_heard(3).await;
+    world.pass(MINUTE - Duration::from_secs(1));
+    desk.until_heard(3).await;
+    assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
+    world.pass(Duration::from_secs(1));
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    let left = update.left.expect("one");
+    assert_eq!((left.run.run_id, left.at), (run.clone(), desk.now()));
+    assert_eq!(left.by.expect("a device").device_name.as_str(), "web");
+    assert_eq!((update.last, needs_of(&update.offer)), (None, None));
+    assert_eq!(web.ask(leave(&run)).await, ALREADY);
+    desk.comes(true);
+    assert_eq!(web.closed().await, going_away());
+    desk.reads();
+    let mut web = world.client("web").await;
+    assert_eq!(web.update().await.phase, UpdatePhase::Idle);
+    assert_eq!(desk.begun(), []);
+}
+
+/// The updater read the order just before another took its place, and says so when it is back.
+#[tokio::test]
+async fn an_update_that_did_begin_is_told_as_one_whoever_took_the_yes_back() {
+    let (world, desk, mut web, run) = unread().await;
+    assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+    desk.comes(true);
+    assert_eq!(web.closed().await, going_away());
+    let mut web = world.client("web").await;
+    desk.read(1);
+    desk.until_heard(3).await;
+    world.pass(5 * MINUTE);
+    desk.until_heard(3).await;
+    assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
+    desk.reads();
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    let left = update.left.expect("one");
+    assert_eq!((left.run.run_id, left.by.is_some()), (run, true));
+    // Another time it is too late, whatever was told before.
+    let run = starts(&mut web).await;
+    assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+    desk.read(3);
+    desk.goes(UpdatePhase::Changing);
+    desk.reads();
+    phase(&mut web, UpdatePhase::Changing).await;
+    desk.goes_back();
+    let last = phase(&mut web, UpdatePhase::Idle).await.last.expect("one");
+    assert_eq!(
+        (last.run.run_id, last.result),
+        (run, UpdateResult::WentBack)
+    );
+}
+
+#[tokio::test]
+async fn a_yes_that_nobody_reads_in_ten_minutes_fails_and_begins_nothing_later() {
+    let (world, desk, mut web, run) = unread().await;
+    world.pass(10 * MINUTE - Duration::from_secs(1));
+    desk.until_heard(3).await;
+    assert_eq!(desk.orders().len(), 1);
+    world.pass(Duration::from_secs(1));
+    let orders = desk.until_ordered(2).await;
+    assert_eq!(words(&orders), [(1, "start"), (2, "leave")]);
+    desk.until_heard(3).await;
+    // The updater may have read it just before, so nobody hears yet that it came to nothing.
+    assert_eq!(web.update().await.phase, UpdatePhase::Fetching);
+    world.pass(MINUTE);
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    let last = update.last.expect("an end");
+    assert_eq!(
+        (last.run.run_id, last.problem),
+        (run, Some(UpdateProblem::Interrupted))
+    );
+    assert_eq!((update.left, needs_of(&update.offer)), (None, None));
+    desk.comes(true);
+    assert_eq!(web.closed().await, going_away());
+    desk.reads();
+    assert_eq!(desk.begun(), []);
+    let mut web = world.client("web").await;
+    starts(&mut web).await;
+    desk.reads();
+    assert_eq!(desk.begun().len(), 1);
+}
+
+/// The same when the updater did read it, at the last moment: it is an update like any other from there.
+#[tokio::test]
+async fn an_update_that_began_after_all_goes_on_or_ends_as_one() {
+    for too_late in [true, false] {
+        let (world, desk, mut web, run) = unread().await;
+        world.pass(10 * MINUTE);
+        desk.until_ordered(2).await;
+        desk.comes(true);
+        assert_eq!(web.closed().await, going_away());
+        desk.read(1);
+        let mut web = world.client("web").await;
+        let result = if too_late {
+            desk.goes(UpdatePhase::Changing);
+            phase(&mut web, UpdatePhase::Changing).await;
+            desk.reads();
+            desk.updated();
+            (UpdateResult::Updated, None)
+        } else {
+            // Nobody left it but the service.
+            desk.reads();
+            (UpdateResult::Failed, Some(UpdateProblem::Interrupted))
+        };
+        let update = phase(&mut web, UpdatePhase::Idle).await;
+        let last = update.last.expect("an end");
+        assert_eq!((last.run.run_id, update.left), (run, None));
+        assert_eq!((last.result, last.problem), result);
+    }
+}
+
+#[tokio::test]
+async fn an_old_wish_is_not_given_again_when_the_service_starts() {
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    desk.is_quick(false);
+    let run = starts(&mut web).await;
+    world.stop().await;
+    world.pass(DAY);
+    world.start().await;
+    assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
+    desk.reads();
+    let mut web = world.client("web").await;
+    let update = web.update().await;
+    assert_eq!(update.phase, UpdatePhase::Idle);
+    assert_eq!(update.last.expect("an end").run.run_id, run);
+    assert_eq!(desk.begun(), []);
+}
+
+/// The folder is not to be written, before the order to begin or after it.
+#[tokio::test]
+async fn a_yes_is_taken_back_while_no_order_can_be_given() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    desk.is_quick(false);
+    desk.shuts(true);
+    let run = starts(&mut web).await;
+    assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+    desk.until_heard(3).await;
+    world.pass(MINUTE);
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(update.left.expect("one").run.run_id, run);
+    desk.shuts(false);
+    let run = starts(&mut web).await;
+    desk.shuts(true);
+    assert_eq!(words(&desk.orders()), [(3, "start")]);
+    assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+    desk.until_heard(3).await;
+    world.pass(20 * MINUTE);
+    desk.until_heard(3).await;
+    // The order to begin stands there still, so this one is not over.
+    assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
+    desk.shuts(false);
+    assert_eq!(words(&desk.until_ordered(2).await)[1..], [(4, "leave")]);
+    desk.reads();
+    phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(desk.begun(), []);
+}
+
+/// Whoever took it back has what they asked for, also when the updater would not have begun it.
+#[tokio::test]
+async fn a_yes_that_was_taken_back_and_then_refused_is_left() {
+    for answer in [
+        OrderAnswer::Busy,
+        OrderAnswer::UpdateOpen,
+        OrderAnswer::OfferGone,
+    ] {
+        let (world, desk) = world().await;
+        let mut web = world.client("web").await;
+        desk.is_quick(false);
+        let run = starts(&mut web).await;
+        assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+        desk.says(|state| (state.order, state.answer) = (1, Some(answer)));
+        let update = phase(&mut web, UpdatePhase::Idle).await;
+        assert_eq!(update.left.expect("one").run.run_id, run);
+        assert_eq!((update.last, desk.begun().len()), (None, 0));
+    }
+}
+
 // ---------- three times, and other reasons ----------
 
 #[tokio::test]
@@ -1160,7 +1364,7 @@ async fn an_order_without_an_answer_is_given_again_after_a_stop_and_begins_one_u
     let mut web = world.client("web").await;
     let run = starts(&mut web).await;
     // Minutes without an answer say nothing of the updater.
-    world.pass(10 * MINUTE);
+    world.pass(9 * MINUTE);
     desk.until_heard(5).await;
     assert_eq!(web.update().await.run.expect("open").run_id, run);
     assert_eq!(desk.orders().len(), 1);

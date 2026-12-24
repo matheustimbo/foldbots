@@ -41,7 +41,8 @@ CREATE TABLE update_run (
   began TEXT,
   -- The updater took that order.
   taken INTEGER NOT NULL DEFAULT 0,
-  -- The order to leave it, and the device that asked for that.
+  -- The order to leave it, and the device that asked for that. Null when none did: the updater did not take the
+  -- order to begin, and this one stands in its place so that it never does.
   leave INTEGER,
   leave_client_id TEXT,
   leave_device_name TEXT

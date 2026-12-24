@@ -41,6 +41,10 @@ pub(crate) struct Watch {
     looked: Option<UpdateLook>,
     /// No phase that has no update is told to begin before this.
     not_before: Option<Timestamp>,
+    /// An order to begin waits for the updater to take it, or for the time it has to.
+    unread: bool,
+    /// The space's age when another order was first seen in the place of that one.
+    replaced: Option<i64>,
     /// The space's age when an order that was refused for now is given again.
     again: Option<i64>,
     /// What the clients were last told.
@@ -105,6 +109,7 @@ impl Watch {
         };
         !same
             || self.asked != asked
+            || self.unread
             || self.garbled.is_some()
             || self.look.is_some()
             || self.again.is_some()
@@ -141,10 +146,11 @@ impl Run {
     }
 }
 
-/// An order to leave the update, with the device that asked for it.
+/// An order to leave the update, with the device that asked for it. Without one the service gave the update up,
+/// because the updater did not take the order to begin.
 struct Leave {
     number: u64,
-    by: UpdateDevice,
+    by: Option<UpdateDevice>,
 }
 
 /// The rest of what the store holds.
@@ -191,7 +197,7 @@ fn open(tx: &Tx<'_>) -> Sql<Option<Run>> {
                 asked: number(r, "asked")?.map(i64::unsigned_abs),
                 taken: r.get("taken")?,
                 began: r.get::<_, Option<String>>("began")?.map(Timestamp),
-                leave: leave.zip(by).map(|(number, by)| Leave {
+                leave: leave.map(|number| Leave {
                     number: number.unsigned_abs(),
                     by,
                 }),
@@ -235,6 +241,19 @@ fn set_phase(tx: &Tx<'_>, phase: &UpdatePhase, since: &Timestamp) -> Sql<()> {
         .execute(
             "UPDATE update_run SET phase = ?1, since = ?2",
             [&json(phase)?, &since.0],
+        )
+        .map(drop)
+}
+
+fn set_leave(tx: &Tx<'_>, number: u64, by: Option<&UpdateDevice>) -> Sql<()> {
+    tx.sql
+        .execute(
+            "UPDATE update_run SET leave = ?1, leave_client_id = ?2, leave_device_name = ?3",
+            params![
+                crate::space::signed(number),
+                by.map(|by| &by.client_id.0),
+                by.map(|by| by.device_name.as_str()),
+            ],
         )
         .map(drop)
 }
@@ -633,7 +652,10 @@ fn end_look(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<()> {
 }
 
 fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
-    let Some(open) = open(tx)? else {
+    if let Some(watch) = tx.watch_mut() {
+        watch.unread = false;
+    }
+    let Some(mut open) = open(tx)? else {
         return match &state.run {
             Some(run) => begin_unasked(tx, state, run).map(|()| false),
             None => unseen(tx, state),
@@ -644,17 +666,22 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
     let ended = state.ended.as_ref().filter(|ended| open.is(&ended.run));
     let was_left = state.left.as_ref().is_some_and(|left| open.is(&left.run));
     let answer = |number| state.answer.filter(|_| state.order == number);
-    let waits = !open.taken && open.phase != UpdatePhase::Leaving;
-    if let Some(asked) = open.asked.filter(|_| waits) {
-        // However long it takes. It may be at work with something else, or away.
-        if state.order < asked {
-            return Ok(false);
+    if let Some(asked) = open.asked.filter(|_| !open.taken) {
+        let is_told = under_way || ended.is_some() || was_left;
+        if !is_told && state.order < asked {
+            return unread(tx, open, timing);
         }
-        match answer(asked) {
-            None | Some(OrderAnswer::Taken) => {
-                tx.sql.execute("UPDATE update_run SET taken = 1", [])?;
+        match answer(asked).filter(|_| !is_told) {
+            Some(why) if why != OrderAnswer::Taken => {
+                // Whoever asked to leave it has what they asked for.
+                if open.phase != UpdatePhase::Leaving {
+                    return refused(tx, open, state, why, timing);
+                }
             }
-            Some(why) => return refused(tx, open, state, why, timing),
+            _ => {
+                tx.sql.execute("UPDATE update_run SET taken = 1", [])?;
+                open.taken = true;
+            }
         }
     }
     if let Some(leave) = open
@@ -663,9 +690,21 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
         .filter(|leave| state.order >= leave.number)
     {
         match answer(leave.number) {
-            _ if open.phase == UpdatePhase::Leaving => {}
             // It ended before the updater read this.
             _ if !under_way && ended.is_some() => {}
+            // It was told as being left before the updater was asked, and that was too late all the same.
+            Some(OrderAnswer::TooLate) if open.phase == UpdatePhase::Leaving => {
+                set_phase(
+                    tx,
+                    &UpdatePhase::Changing,
+                    &after(&state.since, &open.since)?,
+                )?;
+                forget_leave(tx)?;
+                return Ok(true);
+            }
+            _ if open.phase == UpdatePhase::Leaving => {}
+            // Nobody left it. It ends as one that never began.
+            Some(OrderAnswer::Taken) if leave.by.is_none() => {}
             // Another order came after it, from a copy of the store that is newer than this one.
             None if !under_way => {}
             Some(OrderAnswer::Taken) => {
@@ -701,6 +740,45 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
     }
     end_open(tx, open, state)?;
     // An end of another one may stand there still.
+    Ok(true)
+}
+
+/// The updater did not take the order to begin yet. It may be at work with something else, or away. The update
+/// is over once another order stands in the place of that one, so that the updater never takes it, and the
+/// updater had the time to say so if it did just before.
+fn unread(tx: &mut Tx<'_>, open: Run, timing: &Timing) -> Sql<bool> {
+    let age = tx.age;
+    if open.leave.is_none()
+        && open.waited >= millis(timing.update_taken_within)
+        && let Some(number) = next_number(tx)?
+    {
+        // The order goes out with this, and the updater is heard again soon.
+        set_leave(tx, number, None)?;
+    }
+    let Some(watch) = tx.watch_mut() else {
+        return Ok(false);
+    };
+    watch.unread = true;
+    if open.leave.is_none() || watch.asked == open.asked {
+        watch.replaced = None;
+        return Ok(false);
+    }
+    let since = *watch.replaced.get_or_insert(age);
+    if age.saturating_sub(since) < millis(timing.updater_silent) {
+        return Ok(false);
+    }
+    watch.replaced = None;
+    forget_run(tx)?;
+    if open.phase == UpdatePhase::Leaving {
+        let told = LeftUpdate {
+            at: after(&now(tx), &open.since)?,
+            run: open.run,
+            by: open.leave.and_then(|leave| leave.by),
+        };
+        keep_left(tx, &told, None)?;
+    } else {
+        came_to_nothing(tx, open, UpdateProblem::Interrupted)?;
+    }
     Ok(true)
 }
 
@@ -782,11 +860,6 @@ fn refused(
     timing: &Timing,
 ) -> Sql<bool> {
     let age = tx.age;
-    if open.leave.is_some() {
-        // Whoever asked to leave it has what they asked for.
-        set_phase(tx, &UpdatePhase::Leaving, &after(&now(tx), &open.since)?)?;
-        return Ok(true);
-    }
     if why == OrderAnswer::Busy && open.waited < millis(timing.update_begins_within) {
         let again = tx.watch().and_then(|w| w.again);
         let due = again.is_some_and(|again| age >= again);
@@ -832,7 +905,9 @@ fn came_to_nothing(tx: &Tx<'_>, open: Run, problem: UpdateProblem) -> Sql<()> {
 fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
     forget_run(tx)?;
     let was_left = open.phase == UpdatePhase::Leaving;
-    if let Some(ended) = state.ended.clone().filter(|e| open.is(&e.run) && !was_left) {
+    // One that failed as it was being left is told as left.
+    let is_end = |e: &Ended| open.is(&e.run) && !(was_left && e.result == UpdateResult::Failed);
+    if let Some(ended) = state.ended.clone().filter(is_end) {
         let at = after(&ended.at, &open.since)?;
         return end(tx, open.run, ended, at);
     }
@@ -852,6 +927,13 @@ fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
         return end(tx, open.run, ended, at);
     }
     let left = state.left.as_ref().filter(|left| open.is(&left.run));
+    let given_up = open.leave.as_ref().filter(|leave| leave.by.is_none());
+    if given_up.is_some_and(|leave| left.is_none_or(|left| left.order == Some(leave.number))) {
+        if let Some(left) = left {
+            take_down_left(tx, &left.run)?;
+        }
+        return came_to_nothing(tx, open, UpdateProblem::Interrupted);
+    }
     if left.is_none() && !was_left {
         // An updater that knows less than it did, or that took this order and says that it did not, lost what
         // it had to say.
@@ -869,7 +951,7 @@ fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
     // The updater says which order left it. Without one, that was at the computer, whoever asked as well.
     let by = |leave: &Leave| left.is_none_or(|left| left.order == Some(leave.number));
     let told = LeftUpdate {
-        by: open.leave.filter(by).map(|leave| leave.by),
+        by: open.leave.filter(by).and_then(|leave| leave.by),
         at: after(left.map_or(&state.since, |left| &left.at), &open.since)?,
         run: open.run,
     };
@@ -877,6 +959,12 @@ fn end_open(tx: &mut Tx<'_>, open: Run, state: &State) -> Sql<()> {
         take_down(tx, &ended.run)?;
     }
     keep_left(tx, &told, left)
+}
+
+fn take_down_left(tx: &Tx<'_>, run: &Began) -> Sql<()> {
+    tx.sql
+        .execute("UPDATE updates SET left_down = ?1", [mark_of(run)])
+        .map(drop)
 }
 
 fn take_down(tx: &Tx<'_>, run: &Began) -> Sql<()> {
@@ -887,11 +975,11 @@ fn take_down(tx: &Tx<'_>, run: &Began) -> Sql<()> {
 
 /// Tells that an update was left, which `said` is the updater's word for, if it has one.
 fn keep_left(tx: &Tx<'_>, told: &LeftUpdate, said: Option<&Left>) -> Sql<()> {
+    if let Some(left) = said {
+        take_down_left(tx, &left.run)?;
+    }
     tx.sql
-        .execute(
-            "UPDATE updates SET gone = ?1, left_down = ?2",
-            params![json(told)?, said.map(|left| mark_of(&left.run))],
-        )
+        .execute("UPDATE updates SET gone = ?1", [json(told)?])
         .map(drop)
 }
 
@@ -960,7 +1048,7 @@ pub(crate) fn due(tx: &Tx<'_>) -> Sql<Option<Order>> {
     let order = match open(tx)? {
         // One that was taken is never given again, also when the updater forgot that it took it.
         Some(open) => match (open.leave, open.asked) {
-            _ if open.phase == UpdatePhase::Leaving => None,
+            _ if open.taken && open.phase == UpdatePhase::Leaving => None,
             (Some(leave), _) => Some((leave.number, Word::Leave(open.commit))),
             (None, Some(asked)) if !open.taken => Some((asked, Word::Start(open.commit))),
             _ => None,
@@ -1099,6 +1187,9 @@ pub(crate) fn start(
         leave: None,
     };
     begin(tx, &begun)?;
+    if let Some(watch) = tx.watch_mut() {
+        watch.unread = true;
+    }
     tell(tx)?;
     Ok(accepted(false))
 }
@@ -1170,22 +1261,28 @@ pub(crate) fn leave(tx: &mut Tx<'_>, device: &Authorised, leave: &LeaveUpdate) -
         UpdatePhase::Changing => return now(rejected(CommandRejection::UpdateChanging)),
         _ => {}
     }
-    if open.leave.is_some() {
-        return Ok(Heeded::WithRun(run));
-    }
-    let number = if heard(tx).1 { next_number(tx)? } else { None };
+    let number = match &open.leave {
+        Some(leave) if leave.by.is_some() => return Ok(Heeded::WithRun(run)),
+        // The service gave it up already, and the order stands there.
+        Some(leave) => Some(leave.number),
+        // One that the updater did not take is left also while it is away: this order takes the place of that.
+        None if heard(tx).1 || !open.taken => next_number(tx)?,
+        None => None,
+    };
     let Some(number) = number else {
         return now(rejected(CommandRejection::ComputerUnreachable));
     };
-    let by = named(tx, device)?;
-    tx.sql.execute(
-        "UPDATE update_run SET leave = ?1, leave_client_id = ?2, leave_device_name = ?3",
-        params![
-            crate::space::signed(number),
-            by.client_id.0,
-            by.device_name.as_str()
-        ],
-    )?;
+    set_leave(tx, number, Some(&named(tx, device)?))?;
+    if !open.taken {
+        // Nothing began, as far as anybody knows, so nothing can have begun to change.
+        set_phase(
+            tx,
+            &UpdatePhase::Leaving,
+            &after(&self::now(tx), &open.since)?,
+        )?;
+        tell(tx)?;
+        return now(accepted(false));
+    }
     // Nothing to tell yet, and an order to give.
     tx.watch_mut();
     Ok(Heeded::WithRun(run))

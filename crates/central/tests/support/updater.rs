@@ -252,6 +252,13 @@ impl Desk {
         self.takes(&last.expect("an order"));
     }
 
+    /// Reads this order, which another took the place of since.
+    pub fn read(&self, number: u64) {
+        let orders = self.orders();
+        let order = orders.iter().find(|order| order.number == number);
+        self.takes(order.expect("an order"));
+    }
+
     /// Answers the order that waits so, and does nothing.
     pub fn answers(&self, answer: OrderAnswer) {
         let last = self.has().orders.last().map(|order| order.number);
