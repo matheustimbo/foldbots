@@ -50,7 +50,7 @@ void main() {
       await tester.enter();
       await settle(tester, served);
       sees(tester, 'Onde Nuno vai trabalhar?');
-      sees(tester, 'FoldBots›textos');
+      sees(tester, 'FoldBots › textos');
       await tester.does(button('Continuar'));
       sees(tester, 'Nuno já pode começar.');
       await tester.does(button('Criar Nuno'));
@@ -179,6 +179,8 @@ void main() {
       expect(history.hash, newBot);
       await tester.go(FixedRoute.botFace);
       expect(button('Criando'), findsOneWidget, reason: 'an address does not lead away from it');
+      // From the address of the face to that of the page, and from there home.
+      await tester.does(button('Voltar'));
       await tester.does(button('Voltar'));
       served.makes();
       await tester.pumpAndSettle();
@@ -259,8 +261,9 @@ void main() {
     });
 
     testWidgets('is not on a service that makes none: the address leads home', (tester) async {
-      final (_, history) = await open(tester, state: oficina(abilities: const {}));
-      expect(history.hash, '#/');
+      await open(tester, state: oficina(abilities: const {}));
+      expect(find.byKey(const ValueKey('making a bot')), findsNothing);
+      sees(tester, 'Vega');
     });
 
     testWidgets('draws another face, and keeps how it moves', (tester) async {

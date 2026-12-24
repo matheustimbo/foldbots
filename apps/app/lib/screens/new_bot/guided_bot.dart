@@ -13,7 +13,11 @@ import '../../theme/theme.dart';
 import '../../ui/card.dart';
 import '../../ui/folded.dart';
 import '../../ui/icon.dart';
+import '../../ui/line_field.dart';
+import '../../ui/page_buttons.dart';
+import '../../ui/picks.dart';
 import '../../ui/press.dart';
+import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../ui/shared_width.dart';
 import '../../words/words.dart';
@@ -24,7 +28,6 @@ import 'bot_fields.dart';
 import 'controls.dart';
 import 'make_frame.dart';
 import 'making_words.dart';
-import 'picks.dart';
 import 'quick_bot.dart';
 import 'work.dart';
 
@@ -43,8 +46,7 @@ typedef _Shows = ({
 
 /// The first bot of all: one question at a time, with an answer ready in each, and what was answered still in sight.
 class GuidedBot extends StatefulWidget {
-  const GuidedBot({required this.pages, required this.onBack, super.key});
-  final BotPages pages;
+  const GuidedBot({required this.onBack, super.key});
   final VoidCallback onBack;
 
   @override
@@ -68,7 +70,7 @@ class _GuidedBotState extends State<GuidedBot> {
   WorkPart? _part;
   MakeStep? _at;
   String? _refusal;
-  late AppRoute? _from = widget.pages.last;
+  late AppRoute? _from = BotPages.of(context).last;
 
   @override
   void dispose() {
@@ -317,16 +319,16 @@ class _GuidedBotState extends State<GuidedBot> {
           _ideas(words.name.ideas, draft.name, (idea) => _change((draft, _) => draft.copyWith(name: idea))),
           _inCard(
             top: 12,
-            Line(
+            LineField(
               key: const ValueKey(MakeStep.name),
-              isAsked: true,
-              label: words.name.asks,
+              color: context.talk.background,
+              aloud: words.name.asks,
               placeholder: words.name.other,
               value: draft.name,
               max: nameMax,
               near: nameNear,
               wrong: wrong,
-              isFixed: isSending,
+              fixed: isSending,
               focusNode: _line,
               onChanged: (value) {
                 _typing.typed();
@@ -344,17 +346,17 @@ class _GuidedBotState extends State<GuidedBot> {
           ),
           _inCard(
             top: 12,
-            Line(
+            LineField(
               key: const ValueKey(MakeStep.job),
-              isAsked: true,
-              label: words.job.asks(name),
+              color: context.talk.background,
+              aloud: words.job.asks(name),
               placeholder: words.job.other,
               value: draft.job,
               max: jobMax,
               near: jobNear,
               wrong: wrong,
               hint: ideaOf(draft.job)?.does ?? '',
-              isFixed: isSending,
+              fixed: isSending,
               focusNode: _line,
               onChanged: (value) {
                 _typing.typed();
@@ -368,8 +370,7 @@ class _GuidedBotState extends State<GuidedBot> {
         MakeStep.rest => [
           Padding(
             padding: const EdgeInsets.only(top: 12),
-            child: SheetRows(
-              inCard: true,
+            child: SheetRows.inCard(
               children: workFolds(
                 work: draft.work,
                 can: can,
@@ -477,10 +478,10 @@ class _GuidedBotState extends State<GuidedBot> {
         child: Picks<bool>(
           label: words.asks(spokenOf(shows.draft)),
           value: folder is FreshPick,
-          ground: ground,
+          chosenColor: ground,
           picks: [
-            (value: true, name: words.fresh, says: FolderTrail(shows.fresh), locked: null),
-            if (shows.existing) (value: false, name: words.existing, says: Text(words.existingHint), locked: null),
+            Pick(value: true, name: words.fresh, says: writtenPath(shows.fresh)),
+            if (shows.existing) Pick(value: false, name: words.existing, says: words.existingHint),
           ],
           onPick: (fresh) => _change((draft, _) => draft.copyWith(folder: (fresh ? const FreshPick() : null,))),
         ),

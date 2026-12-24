@@ -10,9 +10,9 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
+import '../../ui/press.dart';
 import '../../words/words.dart';
 import '../new_bot/make_frame.dart';
-import '../new_bot/picks.dart';
 
 /// The parts that are chosen among faces. The options and their names are the package's own.
 enum FacePart { shape, eyes, mouth, cheek }
@@ -243,8 +243,12 @@ class FaceGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final drawn = lookOf(look);
+    final hover = context.fold.color.hover;
+    final option = FaceGround.of(context) ?? context.fold.color.sheet;
     return switch (part) {
       FacePart.shape => _of(
+        option,
+        hover,
         FoldieShape.values,
         ptBR.shapes,
         drawn.shape,
@@ -252,6 +256,8 @@ class FaceGrid extends StatelessWidget {
         (each) => _with(look, shape: ShapeKnown.values.byName(each.name)),
       ),
       FacePart.eyes => _of(
+        option,
+        hover,
         FoldieEyes.values,
         ptBR.eyes,
         drawn.eyes,
@@ -259,6 +265,8 @@ class FaceGrid extends StatelessWidget {
         (each) => _with(look, eyes: EyesKnown.values.byName(each.name)),
       ),
       FacePart.mouth => _of(
+        option,
+        hover,
         FoldieMouth.values,
         ptBR.mouths,
         drawn.mouth,
@@ -266,6 +274,8 @@ class FaceGrid extends StatelessWidget {
         (each) => _with(look, mouth: MouthKnown.values.byName(each.name)),
       ),
       FacePart.cheek => _of(
+        option,
+        hover,
         FoldieCheek.values,
         ptBR.cheeks,
         drawn.cheek,
@@ -276,12 +286,14 @@ class FaceGrid extends StatelessWidget {
   }
 
   Widget _of<T extends Enum>(
+    Color option,
+    Color hover,
     List<T> values,
     List<String> names,
     T chosen,
     FoldieLook Function(T) drawn,
     Look Function(T) taken,
-  ) => Choices<T>(
+  ) => Radios<T>(
     label: partTitle(part),
     value: chosen,
     onPick: (value) => onLook(taken(value)),
@@ -290,12 +302,15 @@ class FaceGrid extends StatelessWidget {
       gap: 8,
       children: [
         for (final value in values)
-          PickOne<T>(
+          RadioPress<T>(
             key: ValueKey(value),
             value: value,
             label: names[value.index],
-            builder: (context, {required isChosen, required isOver}) =>
-                _FaceCell(isChosen: isChosen, isOver: isOver, least: 62, child: _still(drawn(value), 50)),
+            color: option,
+            hoverColor: hover,
+            radius: _cell,
+            builder: (context, {required chosen}) =>
+                _FaceCell(isChosen: chosen, least: 62, child: _still(drawn(value), 50)),
           ),
       ],
     ),
@@ -305,10 +320,11 @@ class FaceGrid extends StatelessWidget {
 Widget _still(FoldieLook look, double size) =>
     FoldieStill(look: look, state: FoldieState.idle, name: '', size: size, decorative: true);
 
+const _cell = BorderRadius.all(Radius.circular(12));
+
 class _FaceCell extends StatelessWidget {
-  const _FaceCell({required this.isChosen, required this.isOver, required this.least, required this.child});
+  const _FaceCell({required this.isChosen, required this.least, required this.child});
   final bool isChosen;
-  final bool isOver;
   final double least;
   final Widget child;
 
@@ -317,8 +333,7 @@ class _FaceCell extends StatelessWidget {
     final color = context.fold.color;
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: isOver ? color.hover : FaceGround.of(context) ?? color.sheet,
-        borderRadius: const BorderRadius.all(Radius.circular(12)),
+        borderRadius: _cell,
         border: isChosen ? Border.all(color: color.text, width: 2) : null,
       ),
       child: ConstrainedBox(
@@ -370,7 +385,7 @@ class PaintGrid extends StatelessWidget {
   final bool wide;
 
   @override
-  Widget build(BuildContext context) => Choices<FoldiePaint>(
+  Widget build(BuildContext context) => Radios<FoldiePaint>(
     label: ptBR.partTitles.paint,
     value: lookOf(look).paint,
     onPick: (paint) => onLook(_with(look, color: BotColorKnown.values.byName(paint.name))),
@@ -379,13 +394,14 @@ class PaintGrid extends StatelessWidget {
       gap: 4,
       children: [
         for (final paint in FoldiePaint.values)
-          PickOne<FoldiePaint>(
+          RadioPress<FoldiePaint>(
             key: ValueKey(paint),
             value: paint,
             label: ptBR.paints[paint.index],
-            builder: (context, {required isChosen, required isOver}) => SizedBox(
+            radius: _cell,
+            builder: (context, {required chosen}) => SizedBox(
               height: 46,
-              child: Center(child: _Paint(paint, isChosen: isChosen)),
+              child: Center(child: _Paint(paint, isChosen: chosen)),
             ),
           ),
       ],
@@ -427,10 +443,11 @@ class TemperGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final color = context.fold.color;
     final drawn = lookOf(look);
     // Under 360, or with letters as large as there, one in a line and no face beside it.
     final narrow = MediaQuery.widthOf(context) < 22.5 * MediaQuery.textScalerOf(context).scale(16);
-    return Choices<FoldieTemperament>(
+    return Radios<FoldieTemperament>(
       label: ptBR.partTitles.temperament,
       value: drawn.temperament,
       onPick: (temper) => onLook(_with(look, temperament: _known(temper))),
@@ -439,13 +456,15 @@ class TemperGrid extends StatelessWidget {
         gap: 8,
         children: [
           for (final temper in FoldieTemperament.values)
-            PickOne<FoldieTemperament>(
+            RadioPress<FoldieTemperament>(
               key: ValueKey(temper),
               value: temper,
               label: '${_named(temper)}: ${t.face.tempers(_known(temper))}',
-              builder: (context, {required isChosen, required isOver}) => _FaceCell(
-                isChosen: isChosen,
-                isOver: isOver,
+              color: FaceGround.of(context) ?? color.sheet,
+              hoverColor: color.hover,
+              radius: _cell,
+              builder: (context, {required chosen}) => _FaceCell(
+                isChosen: chosen,
                 least: 60,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(9, 6, 8, 6),

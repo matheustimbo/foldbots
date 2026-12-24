@@ -1,4 +1,5 @@
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show TextInputAction;
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
@@ -9,7 +10,11 @@ import '../../shell/layout.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
+import '../../ui/fold.dart';
 import '../../ui/icon.dart';
+import '../../ui/line_field.dart';
+import '../../ui/page_buttons.dart';
+import '../../ui/rows.dart';
 import '../../words/words.dart';
 import '../bot_face/face_parts.dart';
 import '../edit_bot/bot_pages.dart';
@@ -34,8 +39,7 @@ typedef _Shows = ({
 
 /// A new bot from the second one on: all in sight, and a name and what it does are enough.
 class QuickBot extends StatefulWidget {
-  const QuickBot({required this.pages, required this.onBack, super.key});
-  final BotPages pages;
+  const QuickBot({required this.onBack, super.key});
   final VoidCallback onBack;
 
   @override
@@ -55,7 +59,7 @@ class _QuickBotState extends State<QuickBot> {
   Set<BotField> _tried = const {};
   bool _works = false;
   WorkPart? _part;
-  late final FocusNode? _first = switch (widget.pages.last) {
+  late final FocusNode? _first = switch (BotPages.of(context).last) {
     FixedRoute.botFace => _face,
     FixedRoute.botFolder => _folder,
     _ => hasPointer() ? _name : null,
@@ -193,7 +197,7 @@ class _QuickBotState extends State<QuickBot> {
           : words.make,
       busy: isSending,
       faint: missing != null,
-      low: side,
+      inHeader: side,
       onPress: _make,
     );
     final router = RouterScope.of(context);
@@ -215,9 +219,9 @@ class _QuickBotState extends State<QuickBot> {
             )
           : null,
       foot: side ? null : Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [?hint, button]),
-      first: [
-        if (stopped != null && stopped.field == null) NotMade(children: [Trouble(stopped.says), Hint(stopped.what)]),
-      ],
+      first: stopped != null && stopped.field == null
+          ? NotMade(children: [Trouble(stopped.says), Hint(stopped.what)])
+          : null,
       bot: (context, stage, {required two}) => BotOnTop(
         look: draft.look,
         stage: stage,
@@ -258,13 +262,13 @@ class _QuickBotState extends State<QuickBot> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Line(
+              LineField(
                 label: words.name.label,
                 value: draft.name,
                 max: nameMax,
                 near: nameNear,
                 wrong: wrong[BotField.name],
-                isFixed: isSending,
+                fixed: isSending,
                 focusNode: _name,
                 onChanged: (value) {
                   _typing.typed();
@@ -273,14 +277,14 @@ class _QuickBotState extends State<QuickBot> {
                 onEnter: _job.requestFocus,
               ),
               const SizedBox(height: 15),
-              Line(
+              LineField(
                 label: words.job.label,
                 value: draft.job,
                 max: jobMax,
                 near: jobNear,
                 wrong: wrong[BotField.job],
-                isFixed: isSending,
-                isLast: true,
+                fixed: isSending,
+                action: TextInputAction.done,
                 focusNode: _job,
                 onChanged: (value) {
                   _typing.typed();
@@ -327,15 +331,14 @@ class _QuickBotState extends State<QuickBot> {
           child: SheetRows(
             children: [
               Fold(
-                pic: Pic.acts,
+                icon: Pic.acts,
                 name: t.work.title,
                 says: Text(workInShort(draft.work)),
-                isOpen: _works,
+                open: _works,
                 onToggle: () => setState(() {
                   _works = !_works;
                   _part = null;
                 }),
-                child: null,
               ),
               if (_works)
                 ...workFolds(

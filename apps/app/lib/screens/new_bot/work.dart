@@ -1,10 +1,11 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../ui/fold.dart';
 import '../../ui/icon.dart';
+import '../../ui/picks.dart';
 import '../../words/words.dart';
 import 'controls.dart';
-import 'picks.dart';
 
 /// How a bot works: its strength, how it acts and what it publishes. A value that a newer service sends has no words
 /// here, and shows as none chosen.
@@ -66,21 +67,20 @@ List<Widget> workFolds({
     final picks = Picks<T>(
       label: name,
       value: value,
-      ground: ground,
+      chosenColor: ground,
       onPick: onPick,
       picks: [
         for (final each in of)
-          (value: each, name: choices(each).name, says: Text(choices(each).says), locked: each == locked ? why : null),
+          Pick(value: each, name: choices(each).name, says: choices(each).says, locked: each == locked ? why : null),
       ],
     );
     return Fold(
       key: ValueKey(part),
-      pic: pic,
+      icon: pic,
       name: phrased ? phrase?.name ?? name : name,
       says: Text(phrased ? phrase?.says ?? '' : (value == null ? '' : choices(value).name)),
       locked: lock != null,
-      inCard: phrased,
-      isOpen: open == part,
+      open: open == part,
       onToggle: () => onOpen(open == part ? null : part),
       child:
           lock ??

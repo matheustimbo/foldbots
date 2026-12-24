@@ -6,29 +6,15 @@ import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
+import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
 import '../../words/words.dart';
-import '../edit_bot/bot_pages.dart';
-import 'controls.dart';
 import 'guided_bot.dart';
 import 'quick_bot.dart';
 
 /// Makes a bot: led by the hand for the first one of all, and all in sight from the second on.
-class NewBotScreen extends StatefulWidget {
+class NewBotScreen extends StatelessWidget {
   const NewBotScreen({super.key});
-
-  @override
-  State<NewBotScreen> createState() => _NewBotScreenState();
-}
-
-class _NewBotScreenState extends State<NewBotScreen> {
-  late final BotPages _pages;
-
-  @override
-  void initState() {
-    super.initState();
-    _pages = BotPages.of(context);
-  }
 
   @override
   Widget build(BuildContext context) => KeyedSubtree(
@@ -44,8 +30,8 @@ class _NewBotScreenState extends State<NewBotScreen> {
         final back = RouterScope.of(context).up;
         if (full != null) return _Full(full, removes: removes, onBack: back);
         return switch (page) {
-          MakePage.guided => GuidedBot(pages: _pages, onBack: back),
-          MakePage.quick => QuickBot(pages: _pages, onBack: back),
+          MakePage.guided => GuidedBot(onBack: back),
+          MakePage.quick => QuickBot(onBack: back),
           // It opens in a moment, or the bot was made and the app goes to it.
           null => PageFrame(title: t.newBot.title, back: t.newBot.back, onBack: back, child: const SizedBox.shrink()),
         };

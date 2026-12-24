@@ -13,9 +13,6 @@ import '../../words/words.dart';
 /// One of the owner's names, inside a sentence.
 String named(String name) => isolate(displayName(name));
 
-/// The bot's situation, under its name.
-String situationText(Bot bot) => isWithoutFolder(bot) ? t.noFolder.situation : activityText(bot.activity);
-
 String _taken(NameHolder? holder) => switch (holder) {
   null => t.refusal(CommandRejectionKnown.nameTaken),
   (by: HolderKind.bot, :final name) => t.newBot.wrong.taken.bot(named(name)),
@@ -45,20 +42,11 @@ String folderText(FolderProblem? why, String? bot) => switch (why) {
 /// What stopped a bot from being made or saved: by which field it is said, or what to do about it.
 typedef Stopped = ({BotField? field, String says, String what});
 
-/// Why the service, or this client, did nothing.
-String reasonText(Reason reason) => switch (reason) {
-  Rejected(:final rejection) => refusalText(rejection),
-  Unheard.noAnswer => t.devices.noAnswer,
-  Unheard.neverKnown => t.editBot.neverKnown,
-  // STAND-IN: the React app has a sentence for each of the two, which `words/` has not.
-  Unheard.undecodable || Unheard.unknownReply => t.unknownRefusal,
-};
-
 const _unreachable = Rejected(CommandRejectionKnown.computerUnreachable);
 
 /// Why something was not done to a bot. A computer that did not answer is the same to the owner as a service that did
 /// not.
-String notDone(Reason reason) => reasonText(reason == _unreachable ? Unheard.noAnswer : reason);
+String notDone(Reason reason) => whyNot(reason == _unreachable ? Unheard.noAnswer : reason);
 
 String? _holder(ClientState state, Failed failed) => switch (failed.botId) {
   null => null,
@@ -90,7 +78,7 @@ Stopped failedText(ClientState state, MakeBot asked, Failed failed, MakePage pag
     ),
     Rejected(rejection: CommandRejectionKnown.computerFull) => (
       field: null,
-      says: reasonText(failed.reason),
+      says: whyNot(failed.reason),
       what: removes ? '$kept ${words.full}' : kept,
     ),
     Rejected(rejection: CommandRejectionKnown.tooMany) => (
@@ -100,7 +88,7 @@ Stopped failedText(ClientState state, MakeBot asked, Failed failed, MakePage pag
     ),
     Rejected(rejection: CommandRejectionKnown.notOffered) => (field: null, says: words.notOffered, what: kept),
     Rejected(rejection: CommandRejectionKnown.notFound) => (field: null, says: words.noSpace, what: kept),
-    _ => (field: null, says: reasonText(failed.reason), what: kept),
+    _ => (field: null, says: whyNot(failed.reason), what: kept),
   };
 }
 
@@ -124,6 +112,6 @@ Stopped failedEditText(ClientState state, EditBot asked, Failed failed) {
     Unheard.neverKnown => (field: null, says: words.neverKnown, what: words.checkFirst),
     _unreachable ||
     Unheard.noAnswer => (field: null, says: notDone(failed.reason), what: '${words.failed} ${words.isItOn}'),
-    _ => (field: null, says: reasonText(failed.reason), what: words.failed),
+    _ => (field: null, says: whyNot(failed.reason), what: words.failed),
   };
 }

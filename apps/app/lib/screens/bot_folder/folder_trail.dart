@@ -30,3 +30,6 @@ TextSpan trailOf(BuildContext context, FolderPath path) => TextSpan(
 
 /// As a label reads it.
 String spokenPath(FolderPath path) => namesIn(path).map(displayName).join(', ');
+
+/// As one text, where there is no room for a [FolderTrail].
+String writtenPath(FolderPath path) => namesIn(path).map((name) => isolate(displayName(name))).join('\u00a0\u203a ');
