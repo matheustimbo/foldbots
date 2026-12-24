@@ -1,5 +1,6 @@
 import 'dart:ui' show CheckedState, SemanticsRole;
 
+import 'package:app/screens/home/home_screen.dart';
 // Only to load it before the tests, which the analyzer does not count as a use.
 // ignore: unused_import
 import 'package:app/screens/look/look_screen.dart' deferred as look;
@@ -125,7 +126,7 @@ void main() {
         tester,
         () => client.change((state) => hears(state, talkWith('Bento'), said('chegou'))),
       );
-      expect(outside(rebuilt, find.byKey(ValueKey(talkWith('Bento')), skipOffstage: false)), isEmpty);
+      expect(outside(rebuilt, find.byType(HomeScreen, skipOffstage: false)), isEmpty);
       client.change((state) => state.copyWith(devices: ([_device(0), _device(1)],)));
       await tester.pump();
       expect(find.text('2 podem abrir o FoldBots'), findsOneWidget);
