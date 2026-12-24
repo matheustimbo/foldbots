@@ -822,6 +822,12 @@ stop_unmounts_in_a_folder_with_a_space_in_its_name() {
   # The kernel writes a space as \040.
   local kernels="$at/a\\040test/run/mounted"
   grep -qF -- " $kernels " /proc/self/mountinfo || die "the case made no mount"
+  # Another program has a view of the disk of its own, with a copy of the mount in it, for a moment.
+  unshare -Urm sleep 3 &
+  local other=$!
+  apart() { [ "$(readlink "/proc/$other/ns/mnt")" != "$(readlink /proc/self/ns/mnt)" ]; }
+  until_true apart
+  grep -qF -- " $kernels " "/proc/$other/mountinfo" || die "the case is another one"
   run stop
   if grep -qF -- " $kernels " /proc/self/mountinfo; then
     fusermount3 -uz -- "$test/run/mounted"

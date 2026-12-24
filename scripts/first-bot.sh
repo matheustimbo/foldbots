@@ -417,6 +417,7 @@ mounts() {
   { grep -haF -- " $at" /proc/[0-9]*/mountinfo 2>/dev/null || true; } |
     at="$at" awk 'index($5, ENVIRON["at"]) == 1 { print $5 }' | sort -ru
 }
+no_mounts() { [ -z "$(mounts)" ]; }
 plain() { printf '%b' "$1"; }
 
 # Runs a command with nothing of the caller's environment. It leads a session of its own, so it stays
@@ -482,6 +483,8 @@ stop_all() {
   while IFS= read -r mount; do
     fusermount3 -uz -- "$(plain "$mount")" </dev/null 2>/dev/null || true
   done < <(mounts)
+  # A program that has just made a view of the disk for itself has a copy of each, and is over in a moment.
+  within 10 no_mounts || true
   for pid in $(marked); do
     say "Still running: process $pid ($(tr '\0\n' '  ' 2>/dev/null <"/proc/$pid/comm" | shown || true))"
     left=1
