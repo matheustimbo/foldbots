@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
 
 import '../../routes/route.dart';
 import '../../routes/router.dart';
@@ -17,7 +18,6 @@ import '../../ui/said.dart';
 import '../../ui/shared_width.dart';
 import '../../words/words.dart';
 import '../bot_face/face_parts.dart';
-import '../bot_face/part_names.dart';
 import '../bot_folder/folder_trail.dart';
 import '../edit_bot/bot_pages.dart';
 import 'bot_fields.dart';
@@ -60,6 +60,7 @@ class _GuidedBotState extends State<GuidedBot> {
   final _scroll = ScrollController();
   final _card = GlobalKey();
   final _bot = GlobalKey();
+  final _typing = Typing();
   int _drawn = 0;
 
   /// The owner tried to go on from this question without what it needs.
@@ -74,6 +75,7 @@ class _GuidedBotState extends State<GuidedBot> {
     for (final node in [_question, _line, _folder, _face]) {
       node.dispose();
     }
+    _typing.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -227,7 +229,8 @@ class _GuidedBotState extends State<GuidedBot> {
           look: draft.look,
           stage: stage,
           drawn: _drawn,
-          activity: isSending ? BotActivityKnown.thinking : BotActivityKnown.idle,
+          state: isSending ? FoldieState.thinking : FoldieState.idle,
+          typing: _typing,
           space: two
               ? const EdgeInsets.only(top: 8)
               : stays
@@ -325,7 +328,10 @@ class _GuidedBotState extends State<GuidedBot> {
               wrong: wrong,
               isFixed: isSending,
               focusNode: _line,
-              onChanged: (value) => _change((draft, _) => draft.copyWith(name: value)),
+              onChanged: (value) {
+                _typing.typed();
+                _change((draft, _) => draft.copyWith(name: value));
+              },
               onEnter: _next,
             ),
           ),
@@ -350,7 +356,10 @@ class _GuidedBotState extends State<GuidedBot> {
               hint: ideaOf(draft.job)?.does ?? '',
               isFixed: isSending,
               focusNode: _line,
-              onChanged: (value) => _change((draft, _) => draft.copyWith(job: value)),
+              onChanged: (value) {
+                _typing.typed();
+                _change((draft, _) => draft.copyWith(job: value));
+              },
               onEnter: _next,
             ),
           ),

@@ -1,31 +1,81 @@
+import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart';
 
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
 import '../../words/words.dart';
 import '../new_bot/make_frame.dart';
 import '../new_bot/picks.dart';
-import 'look_face.dart';
-import 'part_names.dart';
+
+/// The parts that are chosen among faces. The options and their names are the package's own.
+enum FacePart { shape, eyes, mouth, cheek }
+
+String partTitle(FacePart part) => switch (part) {
+  FacePart.shape => ptBR.partTitles.shape,
+  FacePart.eyes => ptBR.partTitles.eyes,
+  FacePart.mouth => ptBR.partTitles.mouth,
+  FacePart.cheek => ptBR.partTitles.cheek,
+};
 
 /// "Menta, curioso".
 String lookInWords(Look look) {
-  final drawn = drawnParts(look);
-  return t.face.both(paintName(drawn.color), temperName(drawn.temperament));
+  final drawn = lookOf(look);
+  return t.face.both(ptBR.paints[drawn.paint.index], ptBR.temperaments[drawn.temperament.index].name);
+}
+
+/// [look] with some of its parts others.
+Look _with(
+  Look look, {
+  Shape? shape,
+  BotColor? color,
+  Eyes? eyes,
+  Mouth? mouth,
+  Cheek? cheek,
+  Temperament? temperament,
+}) => Look(
+  shape: shape ?? look.shape,
+  color: color ?? look.color,
+  eyes: eyes ?? look.eyes,
+  mouth: mouth ?? look.mouth,
+  cheek: cheek ?? look.cheek,
+  temperament: temperament ?? look.temperament,
+);
+
+/// Whether the owner is writing: the bot looks at it, and for a while after.
+final class Typing extends ValueNotifier<bool> {
+  Typing() : super(false);
+  static const quiet = Duration(milliseconds: 3000);
+  Timer? _over;
+
+  void typed() {
+    value = true;
+    _over?.cancel();
+    _over = Timer(quiet, () => value = false);
+  }
+
+  @override
+  void dispose() {
+    _over?.cancel();
+    super.dispose();
+  }
 }
 
 /// The bot over what is said of it, drawn as it will be. [drawn] counts the faces drawn at random: each comes in with a
 /// hop.
-class BotOnTop extends StatelessWidget {
+class BotOnTop extends StatefulWidget {
   const BotOnTop({
     required this.look,
     required this.stage,
     required this.name,
-    this.activity = BotActivityKnown.idle,
+    this.state = FoldieState.idle,
+    this.typing,
     this.drawn = 0,
     this.under,
     this.space = const EdgeInsets.fromLTRB(16, 2, 16, 14),
@@ -34,32 +84,62 @@ class BotOnTop extends StatelessWidget {
   final Look look;
   final Stage stage;
   final Widget name;
-  final BotActivity activity;
+  final FoldieState state;
+  final ValueListenable<bool>? typing;
   final int drawn;
   final Widget? under;
   final EdgeInsets space;
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: space,
-    child: Column(
-      children: [
-        SizedBox(
-          width: stage.width,
-          height: stage.height,
-          child: Center(
-            child: _Hop(
-              key: ValueKey(drawn),
-              hops: drawn > 0,
-              child: LookFace(look, size: stage.face, activity: activity),
+  State<BotOnTop> createState() => _BotOnTopState();
+}
+
+class _BotOnTopState extends State<BotOnTop> {
+  static const _never = AlwaysStoppedAnimation(false);
+  final _face = FoldieController();
+
+  @override
+  void didUpdateWidget(BotOnTop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.look != widget.look) _face.react(FoldieReaction.tap);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final BotOnTop(:look, :stage, :state, :drawn) = widget;
+    return Padding(
+      padding: widget.space,
+      child: Column(
+        children: [
+          SizedBox(
+            width: stage.width,
+            height: stage.height,
+            child: Center(
+              child: _Hop(
+                key: ValueKey(drawn),
+                hops: drawn > 0,
+                child: ValueListenableBuilder(
+                  valueListenable: widget.typing ?? _never,
+                  builder: (context, typing, _) => Foldie(
+                    look: lookOf(look),
+                    state: state,
+                    name: '',
+                    size: stage.face,
+                    controller: _face,
+                    modifiers: typing ? const {FoldieModifier.typing} : const {},
+                    decorative: true,
+                    gestures: FoldieGestures.tap,
+                  ),
+                ),
+              ),
             ),
           ),
-        ),
-        name,
-        if (under case final under?) Padding(padding: const EdgeInsets.only(top: 11), child: under),
-      ],
-    ),
-  );
+          widget.name,
+          if (widget.under case final under?) Padding(padding: const EdgeInsets.only(top: 11), child: under),
+        ],
+      ),
+    );
+  }
 }
 
 class _Hop extends StatelessWidget {
@@ -162,19 +242,49 @@ class FaceGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final drawn = drawnParts(look);
+    final drawn = lookOf(look);
     return switch (part) {
-      FacePart.shape => _of(drawn.shape, lookShapes, shapeNames, (each) => lookWith(look, shape: each)),
-      FacePart.eyes => _of(drawn.eyes, lookEyes, eyeNames, (each) => lookWith(look, eyes: each)),
-      FacePart.mouth => _of(drawn.mouth, lookMouths, mouthNames, (each) => lookWith(look, mouth: each)),
-      FacePart.cheek => _of(drawn.cheek, lookCheeks, cheekNames, (each) => lookWith(look, cheek: each)),
+      FacePart.shape => _of(
+        FoldieShape.values,
+        ptBR.shapes,
+        drawn.shape,
+        (each) => drawn.copyWith(shape: each),
+        (each) => _with(look, shape: ShapeKnown.values.byName(each.name)),
+      ),
+      FacePart.eyes => _of(
+        FoldieEyes.values,
+        ptBR.eyes,
+        drawn.eyes,
+        (each) => drawn.copyWith(eyes: each),
+        (each) => _with(look, eyes: EyesKnown.values.byName(each.name)),
+      ),
+      FacePart.mouth => _of(
+        FoldieMouth.values,
+        ptBR.mouths,
+        drawn.mouth,
+        (each) => drawn.copyWith(mouth: each),
+        (each) => _with(look, mouth: MouthKnown.values.byName(each.name)),
+      ),
+      FacePart.cheek => _of(
+        FoldieCheek.values,
+        ptBR.cheeks,
+        drawn.cheek,
+        (each) => drawn.copyWith(cheek: each),
+        (each) => _with(look, cheek: CheekKnown.values.byName(each.name)),
+      ),
     };
   }
 
-  Widget _of<T extends Object>(T chosen, List<T> values, Map<T, String> names, Look Function(T) withIt) => Choices<T>(
-    label: part.title,
+  Widget _of<T extends Enum>(
+    List<T> values,
+    List<String> names,
+    T chosen,
+    FoldieLook Function(T) drawn,
+    Look Function(T) taken,
+  ) => Choices<T>(
+    label: partTitle(part),
     value: chosen,
-    onPick: (value) => onLook(withIt(value)),
+    onPick: (value) => onLook(taken(value)),
     child: _Cells(
       columns: part == FacePart.shape ? (wide ? 8 : 4) : (wide ? 6 : 3),
       gap: 8,
@@ -183,18 +293,17 @@ class FaceGrid extends StatelessWidget {
           PickOne<T>(
             key: ValueKey(value),
             value: value,
-            label: names[value],
-            builder: (context, {required isChosen, required isOver}) => _FaceCell(
-              isChosen: isChosen,
-              isOver: isOver,
-              least: 62,
-              child: Center(child: LookFace(withIt(value), size: 50, still: true)),
-            ),
+            label: names[value.index],
+            builder: (context, {required isChosen, required isOver}) =>
+                _FaceCell(isChosen: isChosen, isOver: isOver, least: 62, child: _still(drawn(value), 50)),
           ),
       ],
     ),
   );
 }
+
+Widget _still(FoldieLook look, double size) =>
+    FoldieStill(look: look, state: FoldieState.idle, name: '', size: size, decorative: true);
 
 class _FaceCell extends StatelessWidget {
   const _FaceCell({required this.isChosen, required this.isOver, required this.least, required this.child});
@@ -261,22 +370,22 @@ class PaintGrid extends StatelessWidget {
   final bool wide;
 
   @override
-  Widget build(BuildContext context) => Choices<BotColorKnown>(
-    label: paintTitle,
-    value: drawnParts(look).color,
-    onPick: (color) => onLook(lookWith(look, color: color)),
+  Widget build(BuildContext context) => Choices<FoldiePaint>(
+    label: ptBR.partTitles.paint,
+    value: lookOf(look).paint,
+    onPick: (paint) => onLook(_with(look, color: BotColorKnown.values.byName(paint.name))),
     child: _Cells(
       columns: wide ? 10 : 5,
       gap: 4,
       children: [
-        for (final color in lookColors)
-          PickOne<BotColorKnown>(
-            key: ValueKey(color),
-            value: color,
-            label: paintName(color),
+        for (final paint in FoldiePaint.values)
+          PickOne<FoldiePaint>(
+            key: ValueKey(paint),
+            value: paint,
+            label: ptBR.paints[paint.index],
             builder: (context, {required isChosen, required isOver}) => SizedBox(
               height: 46,
-              child: Center(child: _Paint(color, isChosen: isChosen)),
+              child: Center(child: _Paint(paint, isChosen: isChosen)),
             ),
           ),
       ],
@@ -285,15 +394,15 @@ class PaintGrid extends StatelessWidget {
 }
 
 class _Paint extends StatelessWidget {
-  const _Paint(this.color, {required this.isChosen});
-  final BotColorKnown color;
+  const _Paint(this.paint, {required this.isChosen});
+  final FoldiePaint paint;
   final bool isChosen;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
       shape: BoxShape.circle,
-      color: botColors[BotPaint.values.byName(color.name).index],
+      color: botColors[BotPaint.values.byName(paint.name).index],
       boxShadow: isChosen
           ? [
               BoxShadow(color: context.fold.color.text, spreadRadius: 5),
@@ -313,23 +422,27 @@ class TemperGrid extends StatelessWidget {
   final Look look;
   final ValueChanged<Look> onLook;
 
+  static TemperamentKnown _known(FoldieTemperament temper) => TemperamentKnown.values.byName(temper.name);
+  static String _named(FoldieTemperament temper) => ptBR.temperaments[temper.index].name;
+
   @override
   Widget build(BuildContext context) {
+    final drawn = lookOf(look);
     // Under 360, or with letters as large as there, one in a line and no face beside it.
     final narrow = MediaQuery.widthOf(context) < 22.5 * MediaQuery.textScalerOf(context).scale(16);
-    return Choices<TemperamentKnown>(
-      label: temperamentTitle,
-      value: drawnParts(look).temperament,
-      onPick: (temper) => onLook(lookWith(look, temperament: temper)),
+    return Choices<FoldieTemperament>(
+      label: ptBR.partTitles.temperament,
+      value: drawn.temperament,
+      onPick: (temper) => onLook(_with(look, temperament: _known(temper))),
       child: _Cells(
         columns: narrow ? 1 : 2,
         gap: 8,
         children: [
-          for (final temper in lookTemperaments)
-            PickOne<TemperamentKnown>(
+          for (final temper in FoldieTemperament.values)
+            PickOne<FoldieTemperament>(
               key: ValueKey(temper),
               value: temper,
-              label: '${temperName(temper)}: ${t.face.tempers(temper)}',
+              label: '${_named(temper)}: ${t.face.tempers(_known(temper))}',
               builder: (context, {required isChosen, required isOver}) => _FaceCell(
                 isChosen: isChosen,
                 isOver: isOver,
@@ -338,18 +451,15 @@ class TemperGrid extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(9, 6, 8, 6),
                   child: Row(
                     children: [
-                      if (!narrow) ...[
-                        LookFace(lookWith(look, temperament: temper), size: 42, still: true),
-                        const SizedBox(width: 9),
-                      ],
+                      if (!narrow) ...[_still(drawn.copyWith(temperament: temper), 42), const SizedBox(width: 9)],
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(temperName(temper), style: TextStyles.strong),
+                            Text(_named(temper), style: TextStyles.strong),
                             Text(
-                              t.face.tempers(temper),
+                              t.face.tempers(_known(temper)),
                               style: TextStyles.situation.copyWith(color: context.talk.support),
                             ),
                           ],

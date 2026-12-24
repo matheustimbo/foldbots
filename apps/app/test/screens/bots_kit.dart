@@ -176,12 +176,6 @@ final class Served {
   );
 }
 
-/// Nothing moves by itself, so that a page where something goes on settles too.
-void holdStill(WidgetTester tester) {
-  tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
-  addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-}
-
 /// Lets what was asked be read, until nothing more is.
 Future<void> settle(WidgetTester tester, Served served) async {
   await tester.pumpAndSettle();

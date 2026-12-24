@@ -20,7 +20,6 @@ void main() {
     Size size = phone,
     double textScale = 1,
   }) async {
-    holdStill(tester);
     final served = Served(state ?? oficina());
     final history = await showApp(tester, client: served.client, size: size, at: at ?? newBot, textScale: textScale);
     await settle(tester, served);

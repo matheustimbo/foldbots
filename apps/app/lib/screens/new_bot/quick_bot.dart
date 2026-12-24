@@ -1,6 +1,7 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
 
 import '../../routes/route.dart';
 import '../../routes/router.dart';
@@ -47,6 +48,7 @@ class _QuickBotState extends State<QuickBot> {
   final _job = FocusNode(debugLabel: 'job');
   final _folder = FocusNode(debugLabel: 'folder');
   final _face = FocusNode(debugLabel: 'change the face');
+  final _typing = Typing();
   int _drawn = 0;
 
   /// What the owner tried to make the bot without.
@@ -73,6 +75,7 @@ class _QuickBotState extends State<QuickBot> {
     for (final node in [_name, _job, _folder, _face]) {
       node.dispose();
     }
+    _typing.dispose();
     super.dispose();
   }
 
@@ -219,7 +222,8 @@ class _QuickBotState extends State<QuickBot> {
         look: draft.look,
         stage: stage,
         drawn: _drawn,
-        activity: isSending ? BotActivityKnown.thinking : BotActivityKnown.idle,
+        state: isSending ? FoldieState.thinking : FoldieState.idle,
+        typing: _typing,
         space: two ? const EdgeInsets.only(top: 26) : const EdgeInsets.fromLTRB(16, 2, 16, 14),
         name: BotCalled(name: draft.name, job: draft.job, holdsName: true, holdsJob: true),
         under: FaceButtons(
@@ -262,7 +266,10 @@ class _QuickBotState extends State<QuickBot> {
                 wrong: wrong[BotField.name],
                 isFixed: isSending,
                 focusNode: _name,
-                onChanged: (value) => _change(BotField.name, (draft, _) => draft.copyWith(name: value)),
+                onChanged: (value) {
+                  _typing.typed();
+                  _change(BotField.name, (draft, _) => draft.copyWith(name: value));
+                },
                 onEnter: _job.requestFocus,
               ),
               const SizedBox(height: 15),
@@ -275,7 +282,10 @@ class _QuickBotState extends State<QuickBot> {
                 isFixed: isSending,
                 isLast: true,
                 focusNode: _job,
-                onChanged: (value) => _change(BotField.job, (draft, _) => draft.copyWith(job: value)),
+                onChanged: (value) {
+                  _typing.typed();
+                  _change(BotField.job, (draft, _) => draft.copyWith(job: value));
+                },
                 onEnter: _make,
               ),
               const SizedBox(height: 15),
