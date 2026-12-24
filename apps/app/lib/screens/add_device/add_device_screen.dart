@@ -20,6 +20,7 @@ import '../devices/facts.dart';
 import 'open_link.dart';
 
 /// The link for another device: `AddDevice.tsx`. It is made where the owner asks for it, and this page shows it.
+/// `LinkWatch` leaves it when the owner goes elsewhere.
 class AddDeviceScreen extends StatefulWidget {
   const AddDeviceScreen({super.key});
 
@@ -37,12 +38,6 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> {
   bool get _isHere => _router.value == FixedRoute.addDevice;
 
   @override
-  void initState() {
-    super.initState();
-    _router.addListener(_moved);
-  }
-
-  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final shown = ClientScope.of(context);
@@ -54,14 +49,8 @@ class _AddDeviceScreenState extends State<AddDeviceScreen> {
 
   @override
   void dispose() {
-    _router.removeListener(_moved);
     _shown?.removeListener(_changed);
     super.dispose();
-  }
-
-  /// A link that is open stays so, and what came of one that is over is not said again.
-  void _moved() {
-    if (!_isHere) _shown!.client.leaveLink();
   }
 
   void _changed() {
