@@ -114,6 +114,39 @@ String? lastSeen(Timestamp at, DateTime now) {
   return days < 7 ? _weekdays[date.weekday - 1] : _date(date, now);
 }
 
+// A version of FoldBots
+
+const _wholeMonths = [
+  'janeiro',
+  'fevereiro',
+  'março',
+  'abril',
+  'maio',
+  'junho',
+  'julho',
+  'agosto',
+  'setembro',
+  'outubro',
+  'novembro',
+  'dezembro',
+];
+
+/// "23 de dezembro", never broken over two lines, with the year when it is not this one. Two versions of one day have
+/// the hour too, or nothing would tell them apart: [other] is the one it is said beside.
+String versionDate(Timestamp at, DateTime now, Timestamp? other) => _dated(at, (date) {
+  final year = date.year == now.toLocal().year ? null : date.year;
+  final day = t.time.dayOfMonth(date.day, _wholeMonths[date.month - 1], year);
+  return (other != null && sameDay(at, other) ? '$day, ${_clock(date)}' : day).replaceAll(' ', '\u00A0');
+});
+
+/// After "Começou": "às 14:20", "em 27 dez, 23:50".
+String beganAt(Timestamp at, DateTime now) =>
+    _dated(at, (at) => _isToday(at, now) ? t.time.byClock(_clock(at)) : t.time.onDay(_addedAt(at, now)));
+
+/// "Hoje, 14:20", "27 dez, 23:50".
+String noticedAt(Timestamp at, DateTime now) =>
+    _dated(at, (at) => _isToday(at, now) ? '${t.time.today}, ${_clock(at)}' : _addedAt(at, now));
+
 /// "0:42", from whole seconds.
 String minutesLeft(int seconds) => '${seconds ~/ 60}:${_two(seconds % 60)}';
 

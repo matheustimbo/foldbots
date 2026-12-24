@@ -495,7 +495,7 @@ class StoppedLetter extends StatelessWidget {
   );
 }
 
-typedef _Read = ({RequestDetailRead? fresh, BotRequest? request, Reason? refusal, bool isLive});
+typedef _Read = ({RequestDetailRead? fresh, BotRequest? request, Reason? refusal, bool isLive, bool isChanging});
 
 /// The whole request, read from the service while this is on screen, and under it the answers it takes. The detail
 /// scrolls in its own region, before the answers in reading and keyboard order; an approval stays off until all of it
@@ -565,6 +565,7 @@ class _AskState extends State<_Ask> {
 
   /// What an approval still waits for.
   String _waiting(ClientState state) {
+    if (isChanging(state)) return t.update.cannotAnswer;
     final asks = _questions.isNotEmpty;
     if (state.status != ConnectionStatus.live) return asks ? t.request.offlineReply : t.request.offline;
     if (state.details.containsKey(_id)) return asks ? t.request.answerToEnd : t.request.readToEnd;
@@ -574,6 +575,10 @@ class _AskState extends State<_Ask> {
 
   bool _send(Choice choice) {
     final client = _talk.client;
+    if (isChanging(client.state)) {
+      _talk.toaster.say(t.update.cannotAnswer);
+      return false;
+    }
     final question = _question;
     if (!client.answer(_id, choice, pressedAt: _talk.lock.pressedAt)) {
       _talk.tell(t.refused.notTaken);
@@ -589,6 +594,7 @@ class _AskState extends State<_Ask> {
   }
 
   String? _answerFromField(String text) {
+    if (isChanging(_talk.state)) return t.update.cannotSend;
     if (!_seen.isWhole) return _waiting(_talk.state);
     if (codePoints(text) > noteMax) return t.conversation.tooLongAnswer('4.000');
     return _send(OwnReplies([QuestionReply(chosen: const [], ownWords: text)])) ? null : t.conversation.answerAgain;
@@ -639,12 +645,14 @@ class _AskState extends State<_Ask> {
       request: readOf(state, _id),
       refusal: state.requestRefusals[_id],
       isLive: state.status == ConnectionStatus.live,
+      isChanging: isChanging(state),
     ),
     same: (a, b) =>
         identical(a.fresh, b.fresh) &&
         identical(a.request, b.request) &&
         a.refusal == b.refusal &&
-        a.isLive == b.isLive,
+        a.isLive == b.isLive &&
+        a.isChanging == b.isChanging,
     builder: (context, read, _) {
       final request = read.request;
       if (!identical(request, _request)) {

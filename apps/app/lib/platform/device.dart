@@ -10,11 +10,22 @@ abstract interface class ThisDevice {
   /// owner's theme.
   String? read(String key);
 
+  /// What is kept under [key] and would still be there for a page that is loaded again. [read] also gives what a browser
+  /// refused to store, which goes with the page.
+  String? stored(String key);
+
   /// A device that keeps nothing still has it until the app closes.
   void keep(String key, String value);
 
   /// [ifIs]: only while that is what is kept, which another copy of the app may have changed since this one read it.
   void forget(String key, {String? ifIs});
+
+  /// For a page that is loaded again, which finds it there. This tab alone has it, and only until it closes. What has no
+  /// pages keeps none.
+  void note(String key, String value);
+
+  /// What was noted, once: it is gone then.
+  String? takeNote(String key);
 
   /// Ends when what was kept until now would still be there after the app closed.
   Future<void> get written;
@@ -34,6 +45,17 @@ abstract interface class ThisDevice {
 
   /// Runs the app anew, for a build the service no longer speaks to. Null where that is not possible.
   void Function()? get reload;
+
+  static const _arrived = 'foldbots.updated';
+
+  /// Loads the page again. Only one that [isNew], of another version than this one, says so once it is back.
+  static void loadPage(ThisDevice device, {required bool isNew}) {
+    if (isNew) device.note(_arrived, '1');
+    device.reload?.call();
+  }
+
+  /// Whether this page came by [loadPage] as a new one. It says so once.
+  static bool takeArrival(ThisDevice device) => device.takeNote(_arrived) != null;
 
   static ThisDevice of(BuildContext context) => context.getInheritedWidgetOfExactType<DeviceScope>()!.device;
 }

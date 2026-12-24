@@ -11,7 +11,8 @@ To port a screen, read this page and the React screen.
 | Command | What it does |
 |---|---|
 | `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium |
-| `mise run app-web` | The release web build and its size budget |
+| `mise run app-web` | The release web build, its compressed files and its size budget |
+| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
@@ -287,9 +288,19 @@ are read and built again.
   not need: Flutter's text field alone is 67 KB. `Deferred` shows a part, and asks for it again while there is no
   connection. Once the list is on screen the shell fetches what one press from it shows (`besideTheList`).
 - Flutter 3.50.1 can put a hash in the names of the files (`--web-content-hash`), but refuses to do so with
-  deferred parts. So no name has a hash today, and a server must have every file asked for again.
-- The page needs `'wasm-unsafe-eval'` in the `script-src` of its policy, and `connect-src 'self'` for the files
-  that the engine fetches. `crates/central` does not send those yet.
+  deferred parts. So no name has a hash today, and the service has every file asked for again: a file that did
+  not change costs an answer with no body.
+- **A page that is open when a newer version comes runs no part of it.** The build knows the SHA-256 of each part,
+  the service's `ETag` has the one of what it sends, and `web/flutter_bootstrap.js` refuses a part where they
+  differ. `Deferred` then says that there is no connection, until the page is loaded again. A tag of another form
+  is a proxy's own, and the part is taken. The JavaScript fallback has no such check.
+- `tool/compress.mjs` writes the brotli and gzip forms of each file beside it, which `mise run app-web` runs after the
+  build. A build without them works, and sends 3 times the bytes.
+- `crates/central` reads what the page needs from the build and puts it in the policy: `'wasm-unsafe-eval'`, the
+  manifest, and a nonce for the styles that Flutter makes. It writes the nonce in the `foldbots-nonce` element of
+  `web/index.html`. The policy forbids a `base` element, so the page has none, and works only at the root.
+- Flutter's engine disables a text field whose `Semantics` does not say `enabled: true`, once a screen reader is
+  on. `test/ui/fields_test.dart` holds that ours say it.
 
 ### Letters the fonts do not have
 

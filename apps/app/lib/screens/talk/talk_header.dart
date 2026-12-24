@@ -225,8 +225,8 @@ class _Under extends StatelessWidget {
   Widget build(BuildContext context) => !noticed
       ? child
       : Select(
-          (state) => state.status == ConnectionStatus.live,
+          isToTellOfConnection,
           child: child,
-          builder: (context, isLive, child) => isLive ? child! : const ConnectionBanner.bare(),
+          builder: (context, isToTell, child) => isToTell ? const ConnectionBanner.bare() : child!,
         );
 }

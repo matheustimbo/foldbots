@@ -598,6 +598,8 @@ final class _Browser implements ThisDevice {
   @override
   String? read(String key) => null;
   @override
+  String? stored(String key) => null;
+  @override
   void keep(String key, String value) {}
   @override
   void forget(String key, {String? ifIs}) {}
@@ -611,6 +613,10 @@ final class _Browser implements ThisDevice {
   void showTheme(FoldTheme theme) {}
   @override
   void open(String address) {}
+  @override
+  void note(String key, String value) {}
+  @override
+  String? takeNote(String key) => null;
   @override
   void Function()? get reload =>
       () => reloads++;

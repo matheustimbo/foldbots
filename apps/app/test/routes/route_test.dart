@@ -15,10 +15,7 @@ void main() {
       final source = File('../web/src/ui/route.ts').readAsStringSync();
       final table = RegExp(r'const HASHES = \{(.*?)\}', dotAll: true).firstMatch(source)![1]!;
       final react = {for (final m in RegExp(r'(\w+): "([^"]+)"').allMatches(table)) m[1]!: m[2]!};
-      // The page of the update is still to be made here: its address leads home until then.
-      final toMake = {'update': '#/ajustes/atualizacao'};
-      expect({for (final place in FixedRoute.values) place.name: place.hash, ...toMake}, react);
-      expect(AppRoute.of(toMake['update']!), FixedRoute.home);
+      expect({for (final place in FixedRoute.values) place.name: place.hash}, react);
     });
 
     test('lead back to the place that wrote them', () {
