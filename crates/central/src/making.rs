@@ -9,6 +9,7 @@ use crate::names;
 use crate::notices;
 use crate::roll::Authorised;
 use crate::space::{Tx, fits, is_one_line, json, named, new_id, parse, random, signed, word};
+use crate::spaces;
 use client_contract::bounds::{BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
 use rusqlite::{OptionalExtension, Row, params};
@@ -162,7 +163,7 @@ pub(crate) fn wrong_with(tx: &Tx<'_>, make: &MakeBot) -> Sql<Option<Reply>> {
         CommandRejection::NotOffered
     } else if blank {
         CommandRejection::Invalid
-    } else if make.space_id != tx.facts.space {
+    } else if !spaces::exists(tx, &make.space_id)? {
         CommandRejection::NotFound
     } else if let Some(by) = has_name(tx, &make.name, None)? {
         return Ok(Some(name_taken(by)));
@@ -353,10 +354,13 @@ fn why(tx: &Tx<'_>, not: NotMade) -> Sql<Reply> {
     })
 }
 
-/// Adds the bot the computer made, with its conversation. Refuses it when the owner's file took its name or
-/// its place meanwhile.
+/// Adds the bot the computer made, with its conversation. Refuses it when its space was removed, or the
+/// owner's file took its name or its place meanwhile.
 fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, Reply>> {
     let Wish { at, make, .. } = wish;
+    if !spaces::exists(tx, &make.space_id)? {
+        return Ok(Err(rejected(CommandRejection::NotFound)));
+    }
     if let Some(by) = has_name(tx, &make.name, Some(&at.bot))? {
         return Ok(Err(name_taken(by)));
     }
@@ -380,13 +384,13 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
         role: &role,
         job: Some(&make.job),
         look: &make.look,
+        space: &make.space_id,
     })?;
     tx.sql.execute(
-        "INSERT INTO app_bots (bot_id, space_id, generation, folder, acts, publishes, strength)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO app_bots (bot_id, generation, folder, acts, publishes, strength)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             at.bot.0,
-            make.space_id.0,
             signed(at.generation),
             folder.0,
             word(&make.acts)?,
@@ -410,34 +414,36 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
     })))
 }
 
-/// What a new bot of the space is, wherever it came from.
+/// What a new bot is, wherever it came from.
 pub(crate) struct NewBot<'a> {
     pub id: &'a BotId,
     pub name: &'a str,
     pub role: &'a str,
     pub job: Option<&'a str>,
     pub look: &'a Look,
+    pub space: &'a SpaceId,
 }
 
 impl Tx<'_> {
-    /// Adds a bot, `idle`, with a conversation of its own. No event says so.
+    /// Adds a bot, `idle`, with a conversation of its own in the same space. No event says so.
     pub fn add_bot(&self, bot: &NewBot<'_>) -> Sql<ChannelId> {
         self.sql.execute(
-            "INSERT INTO bots (bot_id, name, role, job, look, pinned, activity)
-             VALUES (?1, ?2, ?3, ?4, ?5, FALSE, ?6)",
+            "INSERT INTO bots (bot_id, name, role, job, look, pinned, activity, space_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, FALSE, ?6, ?7)",
             params![
                 bot.id.0,
                 bot.name,
                 bot.role,
                 bot.job,
                 json(bot.look)?,
-                json(&BotActivity::Idle)?
+                json(&BotActivity::Idle)?,
+                bot.space.0
             ],
         )?;
         let channel = ChannelId(new_id("ch"));
         self.sql.execute(
-            "INSERT INTO channels (channel_id) VALUES (?1)",
-            [&channel.0],
+            "INSERT INTO channels (channel_id, space_id) VALUES (?1, ?2)",
+            [&channel.0, &bot.space.0],
         )?;
         self.sql.execute(
             "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES (?1, 0, ?2)",
@@ -611,10 +617,11 @@ mod tests {
             role: "Convites",
             job: None,
             look: &look,
+            space: &spaces::first(tx).expect("a space"),
         };
         let row = match what {
             "bot" => {
-                "INSERT INTO app_bots VALUES (?1, 'sp', 1, 'a', 'directly', 'asksToSend', 'fastest')"
+                "INSERT INTO app_bots VALUES (?1, 1, 'a', 'directly', 'asksToSend', 'fastest')"
             }
             "wish" | "off" => {
                 "INSERT INTO wishes (bot_id, generation, client_id, device_name, command_id, command)

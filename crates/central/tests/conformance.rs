@@ -1265,14 +1265,14 @@ fn known(sequence: &str) -> Known {
             ],
             holds: vec![],
         },
-        // The recorded service removes bots too. Its bot has a role that no command gave it, and lacks the
-        // job that one did.
+        // The recorded service removes bots, and makes no other space. Its bot has a role that no command gave
+        // it, and lacks the job that one did.
         "bot_made_again" => Known {
             differs: vec![
-                ("state-1/reply/abilities/1", Value::Null),
+                ("state-1/reply/abilities/1", json!("spaces")),
                 ("901/event/bot/job", json!("Invitations")),
                 ("901/event/bot/role", json!("Invitations")),
-                ("state-2/reply/abilities/1", Value::Null),
+                ("state-2/reply/abilities/1", json!("spaces")),
                 ("state-2/reply/bots/0/job", json!("Invitations")),
                 ("state-2/reply/bots/0/role", json!("Invitations")),
             ],
