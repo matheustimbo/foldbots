@@ -9,7 +9,7 @@ use crate::node::{Node, NodeAt};
 use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
-use crate::{Clock, Limits, Web, control, running};
+use crate::{Clock, Limits, Web, control, own, running};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -118,13 +118,19 @@ where
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
-        let web = config.web.clone();
+        let node = node.map(|node| Ok::<_, Failure>((node, folder_of_this_program()?)));
+        let node = node.transpose()?;
+        // As the owner named them: a link on the way is told to the node too.
+        let named = [
+            Some(config.store.clone()),
+            Some(path.clone()),
+            config.web.clone(),
+        ];
         let computer = |options: &mut Options, store: &Path| {
-            if let Some(node) = node {
-                // Without a link or a `..`, which the node takes in no path.
-                let real = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
-                let own = [Some(store.to_owned()), Some(path.clone()), web];
-                let own = own.into_iter().flatten().map(real).collect();
+            if let Some((node, programs)) = node {
+                let mut named: Vec<PathBuf> = named.into_iter().flatten().collect();
+                named.push(store.to_owned());
+                let own = own::places(&named, &programs, &node.home);
                 options.computer = Arc::new(Node::new(node, own));
             }
         };
@@ -138,6 +144,16 @@ where
         })?;
         until_told(central, told, &path, &folder).await
     })
+}
+
+fn folder_of_this_program() -> Result<PathBuf, Failure> {
+    let program = std::env::current_exe().map_err(|e| {
+        format!(
+            "this program cannot tell which folder it is in, and so cannot keep the bots of the app out of \
+             it: {e}. Start it where /proc is mounted"
+        )
+    })?;
+    Ok(program.parent().unwrap_or(&program).to_owned())
 }
 
 const LAB_PROGRAM: &str = "foldbots-central";

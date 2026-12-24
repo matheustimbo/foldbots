@@ -143,6 +143,12 @@
 //! those on the way to it, are named. A folder of any other bot is `openOnly` in the list and `cannotWork` when
 //! it is asked for: `takenByBot` always goes with the bot's id.
 //!
+//! **What no bot of the app gets.** At each meeting, before anything else, the service tells the computer its own
+//! places: the folder of the store, the configuration, the folder of the page, the folder of the program that
+//! runs, and what the engine keeps. A link on the way to one of the first two is followed, and the folder that
+//! holds it is told too: a bot there could have it lead elsewhere by the next start. A link on the way to the
+//! page refuses the start.
+//!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
 //! can and this service does its part: `makeBots`, and `existingFolders` and `asksFirst` with it. Whether a
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
@@ -780,6 +786,7 @@ pub mod node;
 mod notices;
 mod origin;
 mod outbox;
+mod own;
 mod pace;
 mod places;
 mod private;
