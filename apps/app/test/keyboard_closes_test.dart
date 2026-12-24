@@ -1,15 +1,22 @@
+import 'dart:ui' show GestureSettings;
+
 import 'package:app/routes/route.dart';
+import 'package:app/screens/home/search_field.dart';
+import 'package:app/screens/talk/answers.dart';
 import 'package:app/screens/talk/composer.dart';
+import 'package:app/ui/keyboard.dart';
 import 'package:app/ui/line_field.dart';
 import 'package:app/ui/press.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import 'app_kit.dart';
 import 'screens/bots_kit.dart';
-import 'screens/talk/talk_kit.dart' show bento, composerField, inField, isInField, postedIn, selectedInField;
+import 'screens/talk/talk_kit.dart'
+    show bento, composerField, inField, isInField, openTalk, postedIn, press, push, selectedInField, t;
 
 /// A tap outside a field closes the keyboard of a phone, on every page, and does what it does.
 void main() {
@@ -85,6 +92,53 @@ void main() {
       await follow(tester);
       expect(isWriting(), isTrue);
     }, variant: phones);
+
+    testWidgets('a scroll as short as the device takes for one leaves it', (tester) async {
+      tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 8);
+      await open(tester, FixedRoute.newBot);
+      await tester.write('Nome', 'Nuno');
+      await follow(tester);
+      final finger = await tester.startGesture(tester.getCenter(find.text('Novo bot').hitTestable().first));
+      await finger.moveBy(const Offset(0, -12));
+      await finger.up();
+      await follow(tester);
+      expect(isWriting(), isTrue);
+    }, variant: phones);
+
+    testWidgets('a tap that stops a page still moving leaves it, and the next one closes it', (tester) async {
+      await open(tester, FixedRoute.newBot);
+      await tester.write('Nome', 'Nuno');
+      await follow(tester);
+      final page = find.ancestor(of: field('Nome'), matching: find.byType(Scrollable)).last;
+      final position = tester.state<ScrollableState>(page).position;
+      final place = tester.getTopLeft(page) + const Offset(6, 60);
+      await tester.flingFrom(place + const Offset(0, 60), const Offset(0, -60), 900);
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(position.isScrollingNotifier.value, isTrue);
+      await tester.tapAt(place);
+      await tester.pump();
+      expect(position.isScrollingNotifier.value, isFalse);
+      expect(isWriting(), isTrue);
+      await tester.tapAt(place);
+      await tester.pump();
+      expect(isWriting(), isFalse);
+    }, variant: phones);
+
+    testWidgets("a screen reader's tap on a button closes it and presses the button", (tester) async {
+      await open(tester, FixedRoute.newBot);
+      await tester.write('Nome', 'Nuno');
+      final row = button(RegExp('^Como trabalha'));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      final node = tester.getSemantics(row);
+      // As the platform says it: the regions of the fields hear it first.
+      tester.platformDispatcher.onSemanticsActionEvent!(
+        SemanticsActionEvent(type: SemanticsAction.tap, nodeId: node.id, viewId: tester.view.viewId),
+      );
+      await tester.pumpAndSettle();
+      expect(isWriting(), isFalse);
+      expect(isOpen(tester, RegExp('^Como trabalha')), isTrue);
+    }, variant: phones);
   });
 
   group('the field itself is not outside:', () {
@@ -98,6 +152,27 @@ void main() {
       await tapOn(tester, find.descendant(of: find.byType(LineField), matching: find.text('Função')).first);
       expect(isWriting(), isTrue);
       expect(tester.testTextInput.isVisible, isTrue);
+    }, variant: phones);
+
+    testWidgets('the line under the search leaves the keyboard', (tester) async {
+      await showApp(tester, client: bento());
+      await tester.tap(find.bySemanticsLabel(t.home.openSearch));
+      await tester.pumpAndSettle();
+      expect(isWriting(), isTrue);
+      final ground = find.descendant(of: find.byType(SearchField), matching: find.byType(FieldGround));
+      await tester.tapAt(tester.getRect(ground).bottomCenter - const Offset(0, 2));
+      await tester.pumpAndSettle();
+      expect(isWriting(), isTrue);
+    }, variant: phones);
+
+    testWidgets('the edge of a note leaves the keyboard', (tester) async {
+      await openTalk(tester, bento(requests: [push()]));
+      await press(tester, 'Negar com um recado');
+      expect(isWriting(), isTrue);
+      final ground = find.byType(OwnWords);
+      await tester.tapAt(tester.getRect(ground).topLeft + const Offset(5, 20));
+      await tester.pumpAndSettle();
+      expect(isWriting(), isTrue);
     }, variant: phones);
 
     testWidgets('a tap on another field goes there', (tester) async {
