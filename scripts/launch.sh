@@ -11,6 +11,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 fail() {
   echo "$1" >&2
@@ -44,6 +46,9 @@ done
 unshare -Urm true 2>/dev/null ||
   fail "the launcher tests need unprivileged user namespaces. On Ubuntu: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0"
 [ -r /proc/self/mountinfo ] || fail "the launcher tests need /proc"
+
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn launch
 
 leftover="$(earlier "/foldbots-launch.")"
 [ -z "$leftover" ] || fail "an earlier run left this behind. Stop it first (kill PID):

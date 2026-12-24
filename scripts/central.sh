@@ -10,6 +10,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 fail() {
   echo "$1" >&2
@@ -21,6 +23,8 @@ command -v node >/dev/null || fail "the central service's tests need Node. Run t
 # The suite must not pass by running nothing: it lists at least this many tests.
 MIN_TESTS=557
 
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn central
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/foldbots-central-out.XXXXXX")"
