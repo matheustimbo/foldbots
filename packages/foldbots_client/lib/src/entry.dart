@@ -31,6 +31,11 @@ abstract interface class Door {
   });
 }
 
+/// A door that says which service it is of.
+abstract interface class ServiceDoor implements Door {
+  Uri get service;
+}
+
 /// What a link brought after its `#`: a code, or what is left of one. Whoever has it gets in.
 final class Link {
   const Link(this.code);

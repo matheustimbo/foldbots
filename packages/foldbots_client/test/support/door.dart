@@ -236,16 +236,19 @@ final class FakeDevice implements Door {
   }) : key = key ?? ClientKey('k' * 22) {
     final token = isIn ? _door.credentialOf(this.key) : null;
     if (isBrowser) _cookie = token;
-    store = MemoryCredentialStore(
-      key: this.key,
-      token: isBrowser ? null : token,
-    );
+    unawaited(store.settle(address.origin, this.key));
+    if (token != null && !isBrowser) {
+      unawaited(store.writeToken(address.origin, token));
+    }
   }
   final FakeDoor _door;
   final ClientKey key;
   final bool isBrowser;
   final bool keepsCookie;
-  late CredentialStore store;
+
+  /// Where the service of the door is.
+  static final address = Uri.parse('https://machine.example-tailnet.ts.net');
+  final CredentialStore store = MemoryCredentialStore();
   DeviceToken? _cookie;
   final asked = <Knock>[];
 

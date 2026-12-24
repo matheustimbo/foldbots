@@ -195,7 +195,7 @@ final class App {
     final address = read == null
         ? service.wire.address
         : serviceAddress(['/'], read.service)!;
-    final credential = await DeviceCredential.open(store);
+    final credential = await DeviceCredential.open(store, address);
     final client = FoldClient(
       webSocketTransport(address, credential),
       entry: EntryOptions(

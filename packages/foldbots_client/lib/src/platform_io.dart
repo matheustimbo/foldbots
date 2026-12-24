@@ -9,6 +9,7 @@ import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'address.dart';
 import 'credential.dart';
+import 'devices.dart' show isOwnName;
 import 'entry.dart';
 import 'transport.dart';
 
@@ -19,12 +20,16 @@ const _normal = 1000;
 const _answerMaxBytes = 64 * 1024;
 
 /// A client that talks to the host of [service] and to no other. A redirect would take the code or
-/// the token elsewhere.
+/// the token elsewhere, and without TLS whoever is on the way to another computer reads both, and the
+/// token that a link gives. So nothing at all is said there.
 HttpClient _onlyTo(Uri service) => HttpClient()
   ..findProxy = ((_) => 'DIRECT')
   ..connectionFactory = (url, _, _) async {
     if (url.origin != service.origin) {
       throw const HttpException('not the service');
+    }
+    if (!url.isScheme('https') && !isOwnName(url.host)) {
+      throw const HttpException('another computer, and no TLS');
     }
     // A cast, for the two tasks have no type in common that says a socket.
     return url.isScheme('https')
@@ -36,7 +41,9 @@ Transport webSocketTransport(Uri address, DeviceCredential credential) =>
     _IoTransport(address, credential);
 
 final class _IoTransport implements Transport {
-  _IoTransport(this._address, this._credential);
+  _IoTransport(this._address, this._credential) {
+    _credential.checkIsFor(_address);
+  }
   final Uri _address;
   final DeviceCredential _credential;
 
@@ -114,9 +121,10 @@ final class _IoConnection implements Connection {
 /// The door of the service whose socket is at [service].
 Door httpDoor(Uri service) => _IoDoor(httpOf(service));
 
-final class _IoDoor implements Door {
-  _IoDoor(this._service);
-  final Uri _service;
+final class _IoDoor implements ServiceDoor {
+  _IoDoor(this.service);
+  @override
+  final Uri service;
 
   @override
   Future<DoorAnswer> post(
@@ -125,10 +133,10 @@ final class _IoDoor implements Door {
     DeviceToken? token,
     required Abort abort,
   }) async {
-    final client = _onlyTo(_service);
+    final client = _onlyTo(service);
     abort.onGiven(() => client.close(force: true));
     try {
-      final request = await client.postUrl(_service.resolve(path.path));
+      final request = await client.postUrl(service.resolve(path.path));
       request
         ..followRedirects = false
         ..headers.set(HttpHeaders.contentTypeHeader, 'application/json');

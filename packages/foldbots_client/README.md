@@ -10,8 +10,8 @@ The client decides nothing. It shows what the service says and forwards what the
 ## Start
 
 ```dart
-final credential = await DeviceCredential.open(store); // your CredentialStore
 final address = Uri.parse('wss://machine.example-tailnet.ts.net/service');
+final credential = await DeviceCredential.open(store, address); // your CredentialStore
 final client = FoldClient(
   webSocketTransport(address, credential),
   origin: httpOf(address).origin,
@@ -25,9 +25,22 @@ final client = FoldClient(
 client.start();
 ```
 
-- `CredentialStore` is an interface that the app implements over the device's safe storage: one key,
-  and one token. `writeToken` returns only once the token would survive a loss of power, because the
-  link that gave it is spent. `MemoryCredentialStore` is for tests.
+- `CredentialStore` is an interface that the app implements over the device's safe storage: for each
+  service, one key and one token. Keep both under the `service` that each method gets. The two are the
+  whole login, and a link may lead anywhere: what is kept for one service is never given for another.
+  `writeToken` returns only once the token would survive a loss of power, because the link that gave it
+  is spent. `MemoryCredentialStore` is for tests.
+- A credential is for the service it was opened for. A transport or a door of another throws. For a link
+  to another service, open another credential and make another client.
+- **A second pairing** takes nothing from the first: the credential of the first service stays, and the
+  device is in there again without a link. The app has one space today, so it remembers the address of
+  the last service that let it in, and opens that one. The first service lists this device until the
+  owner removes it there. What the app keeps for `removed`, `newBot` and `newChannel` is of one service
+  too: keep each under its origin, or a bot asked of the first is asked of the second.
+- Nothing is sent without TLS to another computer. In a browser there is no such check here, and no
+  token either: the login is a cookie of the page's own origin that no script reads, the key is kept
+  for each service apart, and the browser lets a page that came over HTTPS reach another
+  computer over nothing else.
 - `readPairingLink` reads a link that was scanned or pasted, and gives the service and the code. It
   takes HTTPS only, or this computer's own name.
 - `client.slices.door` says what to show before the space: `entry` is `EntryNaming` (ask for a name,
@@ -112,7 +125,7 @@ client.postMessage(channelId, text);
 // slices.outgoing(channelId) → OutgoingText(id, text, status)
 client.retry(textId); // or dismiss(textId), or takeBack(textId)
 
-client.answer(requestId, PlainChoice.approveOnce, pressedAt: client.clock());
+client.answer(requestId, PlainChoice.approveOnce, pressedAt: pressedAt); // see below
 client.answer(requestId, const OwnNote('Use the other folder'));
 ```
 
@@ -120,6 +133,22 @@ A message, a refusal, a new bot and a new channel wait for a connection, and go 
 id, so none is lost and none is doubled. A removal, a pause and an edit do not wait: they fail at once.
 `answer` returns false when it was not taken. For one second after an answer, no other request takes
 one, because its button may have moved under the finger.
+
+`pressedAt` is when the finger went down, on the clock of `client.clock()`. Do not pass `client.clock()`
+itself: that is when the app heard of the press, and a busy app hears late. In Flutter the time of the
+press is the `timeStamp` of the `PointerDownEvent` or the `KeyDownEvent`, on the engine's clock. Read
+`WidgetsBinding.instance.currentSystemFrameTimeStamp` and `client.clock()` together in a frame before
+the press, and pass `clock + (event.timeStamp - frame).inMilliseconds`. When the time is not known,
+leave `pressedAt` out: the client then waits for the whole second and its timer.
+
+## What will break later
+
+From here on this library changes by adding. These cannot grow without breaking who uses them:
+
+- `CredentialStore` and `Door` are interfaces: a method more, as one that forgets a token, breaks who
+  implements them.
+- `DoorView`, `Conversation`, `RequestView`, `Abilities`, `HomeRow` and `EndedLine` are records: a field
+  more breaks who builds one or takes it apart whole. Read their fields by name.
 
 ## Test a screen
 

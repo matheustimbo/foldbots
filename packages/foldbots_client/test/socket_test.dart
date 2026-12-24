@@ -6,12 +6,14 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show HttpException;
 
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/testing.dart' show aBot, aMessage;
 import 'package:test/test.dart';
 
 import 'support/clock.dart';
+import 'support/door.dart' show fakeCode, refusedBody;
 import 'support/scenario.dart';
 import 'support/sequences.dart';
 import 'support/service.dart';
@@ -118,6 +120,113 @@ void main() {
     });
   });
 
+  group('of two services', () {
+    final token = DeviceToken('t' * 43);
+
+    Future<DoorServer> serve() async {
+      final server = await DoorServer.serve(
+        401,
+        body: refusedBody('notPaired'),
+      );
+      addTearDown(server.close);
+      return server;
+    }
+
+    test('the one of a new link hears nothing of what lets the device into the '
+        'other', () async {
+      final [home, other] = [await serve(), await serve()];
+      final store = MemoryCredentialStore();
+      final paired = await DeviceCredential.open(store, home.address);
+      await paired.keep(token);
+
+      final link = readPairingLink(
+        '${httpOf(other.address).origin}/pair#$fakeCode',
+      )!;
+      final address = serviceAddress(['/'], link.service)!;
+      final credential = await DeviceCredential.open(store, address);
+      final client = FoldClient(
+        webSocketTransport(address, credential),
+        entry: EntryOptions(
+          door: httpDoor(address),
+          credential: credential,
+          name: 'Phone',
+          link: link.link,
+        ),
+      );
+      addTearDown(client.stop);
+      client.start();
+      await _until(() => expect(client.state.entry, isA<EntryNaming>()));
+      client.enter('Phone');
+      await _until(() => expect(client.state.entry, isA<EntryBarred>()));
+      await expectLater(
+        webSocketTransport(
+          address,
+          credential,
+        ).connect(TransportHandlers(frame: (_) {}, closed: (_) {}), Abort()),
+        throwsA(anything),
+      );
+      expect(other.heard.map((h) => h.path), contains('/pair'));
+      expect(other.heard.map((h) => h.authorization), everyElement(isNull));
+      final all = '${other.heard}';
+      expect(all, contains(credential.key.value));
+      expect(all, isNot(contains(paired.key.value)));
+      expect(all, isNot(contains(token.value)));
+      expect(home.heard, isEmpty);
+    });
+
+    test('neither is shown the credential of the other, however the app puts '
+        'them together', () async {
+      final [home, other] = [await serve(), await serve()];
+      final paired = await DeviceCredential.open(
+        MemoryCredentialStore(),
+        home.address,
+      );
+      await paired.keep(token);
+      expect(
+        () => webSocketTransport(other.address, paired),
+        throwsArgumentError,
+      );
+      expect(
+        () => FoldClient(
+          webSocketTransport(home.address, paired),
+          entry: EntryOptions(
+            door: httpDoor(other.address),
+            credential: paired,
+            name: 'Phone',
+          ),
+        ),
+        throwsArgumentError,
+      );
+      expect(other.heard, isEmpty);
+    });
+  });
+
+  test('another computer hears nothing over a connection that is not '
+      'encrypted', () async {
+    final server = await DoorServer.serve(200);
+    addTearDown(server.close);
+    // It leads to this computer, by a name that is not among its own.
+    final address = server.address.replace(host: '0.0.0.0');
+    final credential = await DeviceCredential.open(
+      MemoryCredentialStore(),
+      address,
+    );
+    final token = DeviceToken('t' * 43);
+    Future<void> socket() => webSocketTransport(
+      address,
+      credential,
+    ).connect(TransportHandlers(frame: (_) {}, closed: (_) {}), Abort());
+    Future<void> door([DeviceToken? token]) =>
+        httpDoor(address)
+            .post(DoorPath.session, '{}', token: token, abort: Abort());
+    await expectLater(socket(), throwsA(isA<HttpException>()));
+    await credential.keep(token);
+    await expectLater(socket(), throwsA(isA<HttpException>()));
+    await expectLater(door(), throwsA(isA<HttpException>()));
+    await expectLater(door(token), throwsA(isA<HttpException>()));
+    expect(server.heard, isEmpty);
+  });
+
   group('the transport', () {
     TransportHandlers handlers([void Function(String reason)? closed]) =>
         TransportHandlers(frame: (_) {}, closed: closed ?? (_) {});
@@ -138,9 +247,10 @@ void main() {
         return (text: (_) {}, closed: null);
       });
       final token = DeviceToken('t' * 43);
-      final paired = await DeviceCredential.open(
-        MemoryCredentialStore(key: _key, token: token),
-      );
+      final store = MemoryCredentialStore();
+      await store.settle(httpOf(server.address).origin, _key);
+      final paired = await DeviceCredential.open(store, server.address);
+      await paired.keep(token);
       for (final credential in [DeviceCredential.ofKey(_key), paired]) {
         final transport = webSocketTransport(server.address, credential);
         (await transport.connect(handlers(), Abort())).close();
