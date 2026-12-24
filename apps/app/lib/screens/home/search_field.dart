@@ -37,6 +37,7 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
   Widget build(BuildContext context) {
     final color = context.fold.color;
     return Semantics(
+      enabled: true,
       label: widget.label,
       child: ListenableBuilder(
         listenable: Listenable.merge([_text, _focus]),
