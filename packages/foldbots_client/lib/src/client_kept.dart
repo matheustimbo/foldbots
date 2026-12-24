@@ -79,9 +79,10 @@ final class _SharedText<C extends Command> {
       _own = _had = there;
       return _Claim.held;
     }
-    final next = again ? null : (text: command, clientId: clientId);
-    _write(_encode((draft: draft, asked: next)));
-    return again ? _Claim.lost : _Claim.wrote;
+    _had = there; // as it ends, [keep] takes it out of what is kept
+    if (again) return _Claim.lost;
+    _write(_encode((draft: draft, asked: (text: command, clientId: clientId))));
+    return _Claim.wrote;
   }
 
   /// What any copy asked for goes, for it is not for the service that this device comes into next.
