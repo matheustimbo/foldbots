@@ -22,7 +22,9 @@ type Sql<T> = rusqlite::Result<T>;
 /// What the service holds in memory of its updater. A service that starts again hears it all anew.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Watch {
-    /// What the updater last said that could be read.
+    /// What the updater last said that could be read, word for word, and with no time in it that was still to
+    /// come when it was heard.
+    said: Option<State>,
     state: Option<State>,
     /// The number of the order that stands at the updater.
     asked: Option<u64>,
@@ -62,16 +64,17 @@ impl Watch {
         &mut self,
         (heard, asked): (Heard, Option<u64>),
         mark: Option<Mark>,
-        (age, given): (i64, u64),
+        (now, age, given): (&Timestamp, i64, u64),
         timing: &Timing,
     ) {
+        let before = self.said.clone();
         self.garbled = match heard {
             Heard::Garbled => self.garbled.or(Some(age)),
             _ => None,
         };
         match heard {
-            Heard::Here(state) => (self.state, self.here) = (Some(*state), true),
-            Heard::Gone(state) => (self.state, self.here) = (Some(*state), false),
+            Heard::Here(state) => (self.said, self.here) = (Some(*state), true),
+            Heard::Gone(state) => (self.said, self.here) = (Some(*state), false),
             Heard::Garbled => {
                 let since = self.garbled.unwrap_or(age);
                 self.here &= age.saturating_sub(since) < millis(timing.updater_silent);
@@ -79,6 +82,9 @@ impl Watch {
             Heard::Nobody => self.here = false,
         }
         (self.mark, self.asked) = (mark, asked);
+        if self.said != before {
+            self.state = self.said.clone().map(|said| said.no_later_than(now));
+        }
         let was_there = self.there;
         let next = self.state.as_ref().map(|s| s.next_order(given, asked));
         self.there = self.here && next.is_some_and(|next| next.is_some());
@@ -92,8 +98,8 @@ impl Watch {
     /// Whether this says anything that was not heard before, or something waits for its time.
     pub fn is_news(&self, heard: &Heard, asked: Option<u64>) -> bool {
         let same = match heard {
-            Heard::Here(state) => self.here && self.state.as_ref() == Some(state),
-            Heard::Gone(state) => !self.here && self.state.as_ref() == Some(state),
+            Heard::Here(state) => self.here && self.said.as_ref() == Some(state),
+            Heard::Gone(state) => !self.here && self.said.as_ref() == Some(state),
             Heard::Nobody => !self.here,
             Heard::Garbled => false,
         };
@@ -114,6 +120,8 @@ struct Run {
     run: UpdateRun,
     commit: Commit,
     offer: UpdateOffer,
+    /// How long ago it began, in milliseconds. A clock that was set back does not make it longer.
+    waited: i64,
     phase: UpdatePhase,
     since: Timestamp,
     /// The number of the order that asked for it, and whether the updater took that.
@@ -162,6 +170,7 @@ fn device(client: Option<String>, name: Option<String>) -> Sql<Option<UpdateDevi
 
 fn open(tx: &Tx<'_>) -> Sql<Option<Run>> {
     let number = |r: &Row<'_>, name| r.get::<_, Option<i64>>(name);
+    let (wall, age) = (tx.now.0, tx.age);
     tx.sql
         .query_row("SELECT * FROM update_run", [], |r| {
             let leave = number(r, "leave")?;
@@ -172,6 +181,9 @@ fn open(tx: &Tx<'_>) -> Sql<Option<Run>> {
                     by: device(r.get("client_id")?, r.get("device_name")?)?,
                     at: Timestamp(r.get("at")?),
                 },
+                waited: wall
+                    .saturating_sub(r.get("wall")?)
+                    .max(age.saturating_sub(r.get("age")?)),
                 commit: Commit(r.get("offer_commit")?),
                 offer: parse(&r.get::<_, String>("offer")?)?,
                 phase: parse(&r.get::<_, String>("phase")?)?,
@@ -193,8 +205,8 @@ fn begin(tx: &Tx<'_>, begun: &Run) -> Sql<()> {
     tx.sql
         .execute(
             "INSERT INTO update_run
-               (id, run_id, client_id, device_name, at, offer_commit, offer, phase, since, asked, taken, began)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+               (id, run_id, client_id, device_name, at, offer_commit, offer, phase, since, asked, taken, began, wall, age)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 begun.run.run_id.0,
                 by.map(|by| &by.client_id.0),
@@ -207,6 +219,8 @@ fn begin(tx: &Tx<'_>, begun: &Run) -> Sql<()> {
                 begun.asked.map(crate::space::signed),
                 begun.taken,
                 begun.began.as_ref().map(|began| &began.0),
+                tx.now.0,
+                tx.age,
             ],
         )
         .map(drop)
@@ -287,7 +301,7 @@ fn name(running: &Running) -> String {
 }
 
 /// Now, in whole seconds as the updater's times are, so that the two sort as text.
-fn now(tx: &Tx<'_>) -> Timestamp {
+pub(crate) fn now(tx: &Tx<'_>) -> Timestamp {
     crate::clock::Now(tx.now.0 / 1000 * 1000).timestamp()
 }
 
@@ -753,6 +767,7 @@ fn begin_unasked(tx: &Tx<'_>, state: &State, run: &Began) -> Sql<()> {
         asked: run.order,
         taken: true,
         began: Some(run.at.clone()),
+        waited: 0,
         leave: None,
     };
     begin(tx, &begun)
@@ -772,21 +787,18 @@ fn refused(
         set_phase(tx, &UpdatePhase::Leaving, &after(&now(tx), &open.since)?)?;
         return Ok(true);
     }
-    if why == OrderAnswer::Busy {
-        let begun = &open.run.at;
-        if is_recent(tx, begun, timing.update_begins_within) {
-            let again = tx.watch().and_then(|w| w.again);
-            let due = again.is_some_and(|again| age >= again);
-            if due && let Some(number) = next_number(tx)? {
-                let given = "UPDATE update_run SET asked = ?1";
-                tx.sql.execute(given, [crate::space::signed(number)])?;
-            }
-            if let Some(watch) = tx.watch_mut() {
-                let next = age.saturating_add(millis(timing.update_again));
-                watch.again = if due { None } else { again.or(Some(next)) };
-            }
-            return Ok(false);
+    if why == OrderAnswer::Busy && open.waited < millis(timing.update_begins_within) {
+        let again = tx.watch().and_then(|w| w.again);
+        let due = again.is_some_and(|again| age >= again);
+        if due && let Some(number) = next_number(tx)? {
+            let given = "UPDATE update_run SET asked = ?1";
+            tx.sql.execute(given, [crate::space::signed(number)])?;
         }
+        if let Some(watch) = tx.watch_mut() {
+            let next = age.saturating_add(millis(timing.update_again));
+            watch.again = if due { None } else { again.or(Some(next)) };
+        }
+        return Ok(false);
     }
     if let Some(watch) = tx.watch_mut() {
         watch.again = None;
@@ -1083,6 +1095,7 @@ pub(crate) fn start(
         asked: Some(number),
         taken: false,
         began: None,
+        waited: 0,
         leave: None,
     };
     begin(tx, &begun)?;

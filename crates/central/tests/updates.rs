@@ -11,6 +11,7 @@ use client_contract::*;
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use support::client::*;
 use support::updater::{Desk, asked, commit, lay, offer, running, written};
@@ -1374,6 +1375,68 @@ async fn an_updater_at_work_with_something_else_is_asked_again_for_two_minutes()
 }
 
 // ---------- the bounds ----------
+
+/// The clock of the computer was a year ahead for a moment. What the updater wrote then is told as of the time
+/// it was heard at, and nothing that comes later is born in that year.
+#[tokio::test]
+async fn a_time_far_ahead_is_not_carried_forward() {
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    starts(&mut web).await;
+    let ahead = desk.at(world.now.load(Ordering::SeqCst) + 365 * 24 * 60 * 60 * 1000);
+    world.pass(MINUTE);
+    ahead.goes(UpdatePhase::Building);
+    let since = phase(&mut web, UpdatePhase::Building).await.since;
+    assert_eq!(since, desk.now());
+    world.pass(MINUTE);
+    ahead.fails(UpdateProblem::CannotBuild);
+    let told = phase(&mut web, UpdatePhase::Idle).await;
+    let last = told.last.clone().expect("an end");
+    assert_eq!((&told.since, &last.at), (&desk.now(), &desk.now()));
+    // It is one end, also to a service that starts again and hears the same of another time.
+    world.pass(MINUTE);
+    world.stop().await;
+    world.start().await;
+    let mut web = world.client("web").await;
+    let again = web.update().await;
+    assert_eq!(again.last, Some(last));
+    assert_eq!(needs(&again), None, "a second failure");
+    // The next one is born now, and gets the two minutes that every one has.
+    desk.is_quick(false);
+    world.pass(MINUTE);
+    starts(&mut web).await;
+    let run = web.held.update.clone().expect("told").run.expect("a run");
+    assert_eq!(run.at, desk.now());
+    desk.answers(OrderAnswer::Busy);
+    desk.until_heard(3).await;
+    world.pass(Duration::from_secs(5));
+    let given = desk.until_ordered(3).await;
+    assert_eq!(words(&given)[1..], [(2, "start"), (3, "start")]);
+    assert_eq!(web.update().await.phase, UpdatePhase::Fetching);
+}
+
+/// What the service itself told is ahead of a clock that was set back, and what it tells next is after that.
+/// How long it waits does not depend on it.
+#[tokio::test]
+async fn an_update_waits_as_long_after_the_clock_was_set_back() {
+    let (world, desk) = world().await;
+    let mut web = world.client("web").await;
+    starts_and_leaves(&mut web).await;
+    world.set_by.store(-3_600_000, Ordering::SeqCst);
+    desk.is_quick(false);
+    starts(&mut web).await;
+    desk.answers(OrderAnswer::Busy);
+    desk.until_heard(3).await;
+    world.pass(Duration::from_secs(5));
+    desk.until_ordered(4).await;
+    desk.answers(OrderAnswer::Busy);
+    world.pass(2 * MINUTE);
+    let update = phase(&mut web, UpdatePhase::Idle).await;
+    assert_eq!(
+        update.last.expect("an end").problem,
+        Some(UpdateProblem::Interrupted)
+    );
+}
 
 #[tokio::test]
 async fn a_device_starts_five_updates_an_hour_and_all_of_them_twenty() {

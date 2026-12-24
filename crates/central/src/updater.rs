@@ -162,6 +162,21 @@ pub const ORDER_MAX: u64 = 999_999_999_999_999_999;
 pub const ORDERS_AHEAD: u64 = 1_000_000;
 
 impl State {
+    /// The same, with nothing of it after `now`: this is all that is told of a time that the updater took from a
+    /// clock that was ahead. When a run began stays as it is said, because that names the run.
+    pub fn no_later_than(mut self, now: &Timestamp) -> Self {
+        let looked = self.looked.as_mut().map(|(at, _)| at);
+        let ended = self.ended.as_mut().map(|ended| &mut ended.at);
+        let left = self.left.as_mut().map(|left| &mut left.at);
+        let times = [Some(&mut self.since), looked, ended, left];
+        for at in times.into_iter().flatten() {
+            if at.0 > now.0 {
+                at.clone_from(now);
+            }
+        }
+        self
+    }
+
     /// The number of the next order: greater than the last one answered, than `given`, the greatest that the
     /// store knows, and than `asked`, which stands at the updater. `None` when the updater takes none that is.
     pub fn next_order(&self, given: u64, asked: Option<u64>) -> Option<u64> {

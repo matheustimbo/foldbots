@@ -26,6 +26,9 @@ CREATE TABLE update_run (
   client_id TEXT,
   device_name TEXT,
   at TEXT NOT NULL,
+  -- The same by the wall clock, in milliseconds, and by the space's age.
+  wall INTEGER NOT NULL,
+  age INTEGER NOT NULL,
   -- What it brings: the updater's name for it, and the offer as the clients were told of it.
   offer_commit TEXT NOT NULL,
   offer TEXT NOT NULL,

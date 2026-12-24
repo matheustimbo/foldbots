@@ -485,8 +485,8 @@ impl Run {
         assert_eq!(self.other(name).ask(start).await, ACCEPTED);
     }
 
-    /// Another device leaves the update that is under way, half a minute before the updater says at `at` that
-    /// it did.
+    /// Another device leaves the update that is under way. The updater takes the order half a minute before
+    /// `at`, and says then that it did.
     async fn leaves(&mut self, name: &str, at: &str) {
         self.clock_before(at);
         let run = self.other(name).update().await.run.expect("an update");
@@ -495,10 +495,18 @@ impl Run {
         self.desk().is_quick(false);
         self.other(name).send(&leave).await;
         self.desk().until_ordered(given + 1).await;
-        self.desk().at(millis_at(at)).reads();
-        self.desk().is_quick(true);
+        self.desk().answers(OrderAnswer::Taken);
         let left = self.other(name).reply_to(&leave.command_id).await;
         assert_eq!(left, ACCEPTED);
+        self.clock(at);
+        self.ends_the_leave();
+    }
+
+    /// The updater did what the last order asks, which is to leave.
+    fn ends_the_leave(&self) {
+        let leave = self.desk().orders().last().expect("given").number;
+        self.desk().leaves(Some(leave));
+        self.desk().is_quick(true);
     }
 
     /// The updater goes on to a phase, and the service hears it.
@@ -567,11 +575,13 @@ impl Run {
                 self.clock("14:06");
                 self.desk().is_quick(false);
             }
-            // The updater says in one write that it left, by a clock of its own.
             ("update_at_the_computer", "receive 1801") => {
                 self.desk().until_ordered(2).await;
-                self.desk().at(millis_at("14:07")).reads();
-                self.desk().is_quick(true);
+                self.desk().answers(OrderAnswer::Taken);
+            }
+            ("update_at_the_computer", "receive 1802") => {
+                self.clock("14:07");
+                self.ends_the_leave();
             }
             ("update_at_the_computer", "send look-1") => self.clock("14:20"),
             ("update_at_the_computer", "receive 1804") => {
@@ -632,9 +642,7 @@ impl Run {
             }
             ("update_fails_and_nothing_changed", "receive 1406") => {
                 self.clock("14:23");
-                let leave = self.desk().orders().last().expect("given").number;
-                self.desk().leaves(Some(leave));
-                self.desk().is_quick(true);
+                self.ends_the_leave();
             }
             ("update_fails_and_nothing_changed", "send start-3") => self.clock("14:24"),
 

@@ -769,8 +769,9 @@ impl Core {
             let mut heard = Some((heard, mark));
             loop {
                 let more = self.run_tx(|tx, _| {
-                    let known = (tx.age, updates::given(tx)?);
+                    let (now, age, given) = (updates::now(tx), tx.age, updates::given(tx)?);
                     if let Some((watch, (heard, mark))) = tx.watch_mut().zip(heard.take()) {
+                        let known = (&now, age, given);
                         watch.hear((heard, asked), mark, known, &shared.timing);
                     }
                     Ok((updates::settle(tx, &shared.timing)?, true))
