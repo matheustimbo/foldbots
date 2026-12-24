@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -119,6 +120,10 @@ class _PressState extends State<Press> {
     super.dispose();
   }
 
+  /// iOS and macOS have no word for the radio that is checked: they say the one that is selected.
+  static bool get _saysSelected =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS);
+
   bool get _isChecked => widget.kind == PressKind.radio || widget.kind == PressKind.check;
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
@@ -179,7 +184,7 @@ class _PressState extends State<Press> {
       enabled: !widget.dim,
       label: widget.label,
       hint: widget.hint,
-      selected: _isChecked ? null : widget.selected,
+      selected: _isChecked ? (radio && _saysSelected ? widget.selected ?? false : null) : widget.selected,
       expanded: widget.expanded,
       excludeSemantics: widget.label != null,
       onTap: _tapAloud,

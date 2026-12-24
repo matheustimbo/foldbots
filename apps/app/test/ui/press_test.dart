@@ -1,6 +1,7 @@
 import 'dart:ui' show CheckedState, Tristate;
 
 import 'package:app/ui/press.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -124,6 +125,19 @@ void main() {
     expect(toggled, hasLength(2));
     semantics.dispose();
   });
+
+  testWidgets('VoiceOver knows the chosen radio by its being selected, and TalkBack is not told twice', (tester) async {
+    final semantics = tester.ensureSemantics();
+    await showWidget(tester, choice('menta', (_) {}));
+    Tristate selected(String name) => tester.getSemantics(find.text(name)).flagsCollection.isSelected;
+    expect(
+      (selected('menta'), selected('céu')),
+      defaultTargetPlatform == TargetPlatform.iOS
+          ? (Tristate.isTrue, Tristate.isFalse)
+          : (Tristate.none, Tristate.none),
+    );
+    semantics.dispose();
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('a radio says when a press of it began, and takes the focus node of its page', (tester) async {
     final began = <Duration>[];
