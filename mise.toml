@@ -71,7 +71,7 @@ description = "Client contract: generator tests, up to date, type-level checks, 
 run = "scripts/client-contract-check.sh"
 
 [tasks.client-dart]
-description = "The client in pure Dart (packages/foldbots_client): format, analyzer, tests, and a build for the browser"
+description = "The client in pure Dart (packages/foldbots_client): format, analyzer, tests, and what it does in headless Chromium"
 tools = { dart = "3.14.0" } # the SDK in Flutter 3.50.1
 run = "scripts/client-dart.sh"
 
