@@ -159,7 +159,7 @@ final class Chrome {
 
 final class Tab {
   Tab._(this._chrome, this._session) {
-    _chrome._heard.stream.where((message) => message['sessionId'] == _session).listen((message) {
+    heard.listen((message) {
       final params = message['params']! as Map<String, Object?>;
       if (message['method'] == 'Runtime.exceptionThrown') errors.add('${params['exceptionDetails']}');
       if (message['method'] == 'Runtime.consoleAPICalled' && params['type'] == 'error') errors.add('${params['args']}');
@@ -172,6 +172,9 @@ final class Tab {
   }
   final Chrome _chrome;
   final String _session;
+
+  /// What the browser tells of the page, for the domains that were enabled.
+  Stream<Map<String, Object?>> get heard => _chrome._heard.stream.where((message) => message['sessionId'] == _session);
 
   /// What went wrong in the page, as its console says it.
   final List<String> errors = [];

@@ -145,6 +145,11 @@ run = "node check/frames.mjs"
 description = "Flutter app: format, lints with no warning, the generated tokens, and every test"
 run = "apps/app/tool/check.sh"
 
+[tasks.app-central]
+description = "Flutter app and crates/central together: the release web build in headless Chromium against the real service with its lab bots"
+tools = { node = "26.13.1" }
+run = "scripts/app-central.sh"
+
 [tasks.app-web]
 description = "Flutter app: the release build for the web, in WebAssembly with the JavaScript fallback, compressed for the service, and its size budget"
 tools = { node = "26.13.1" }
