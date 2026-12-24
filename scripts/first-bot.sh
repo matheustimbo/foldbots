@@ -297,7 +297,7 @@ drop_old() {
     rm -rf --one-file-system -- "${at:?}"
   done
   [ "$version" != 0 ] && [ "$before" != 0 ] || return 0
-  # When what says that version 0 is there is lost, no update and no setup took its data over.
+  # When what says that version 0 is there is lost, nobody knows whether another version has what was said in it.
   is_whole 0 || return 0
   # That goes first.
   for part in central.json ran node.json policy.json bin web engine-program engine-tools central engine; do
@@ -366,7 +366,8 @@ take_lock() {
           # Nobody waits for a look: it changes nothing, and the network can make it long.
           [ "$what" != look ] || ! holds_lock "$who" || kill -TERM "$who" 2>/dev/null || true
           # What a killed command had begun ends by itself, and so does the updater when it puts things right.
-          if holds_lock "$who" && [ "$what $whose" != "start app" ]; then patience=5; else patience=300; fi
+          # A look was just told to end. On a slow computer that takes longer than the five seconds.
+          if [ "$what" = look ]; then patience=60; elif holds_lock "$who" && [ "$what $whose" != "start app" ]; then patience=5; else patience=300; fi
           wait_for_lock "$patience" || busy "${what:-unknown}" "$whose"
           ;;
       esac

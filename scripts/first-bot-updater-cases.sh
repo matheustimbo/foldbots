@@ -372,7 +372,7 @@ updater_looks_and_holds_nobody_up() {
     over() { ! runs "$one"; }
     patience=60
     until_true over
-    patience=120
+    patience=300
     wait "$one" || die "$1 failed: $(cat "$at/said")"
   }
   mv "$at/published" "$at/away"
@@ -405,6 +405,28 @@ updater_looks_and_holds_nobody_up() {
   [[ "$(told_of looked)" != 2099* ]] || die "it did not look"
   run stop
   is 0
+}
+
+# On a slow computer the look needs a while to end. Whoever types a command waits for that.
+updater_is_waited_for_when_a_look_ends_slowly() {
+  talked
+  local silent look one
+  from_a_silent_server
+  asks 1 look
+  until_true test -e "$at/silent.asked"
+  look="$(worker)"
+  kill -STOP "$look"
+  (as_owner "$script" restart-server) </dev/null >"$at/said" 2>&1 &
+  one=$!
+  sleep 9
+  runs "$one" || die "it did not wait: $(cat "$at/said")"
+  kill -CONT "$look"
+  wait "$one" || die "restart-server failed: $(cat "$at/said")"
+  rests
+  must_tell look_failed ""
+  run stop
+  is 0
+  kill "$silent"
 }
 
 # The new version does not start, and the owner is told that the old one runs.
@@ -1348,7 +1370,7 @@ updater_begins_again_with_no_whole_state() {
     back_again() { tells phase idle && tells answer busy && [ -z "$(for one in $(pids); do runs "$one" || echo "$one"; done)" ]; }
     patience=60
     until_true back_again
-    patience=120
+    patience=300
     must_tell order "$number"
     must_tell answer busy
     must_tell running 1
@@ -1858,7 +1880,7 @@ updater_leaves_when_it_is_not_the_one() {
   patience=20
   until_true second_ended
   runs "$one" || die "the first one ended"
-  patience=120
+  patience=300
   publish 2
   run update --yes
   is 0
@@ -1867,7 +1889,7 @@ updater_leaves_when_it_is_not_the_one() {
   first_ended() { ! runs "$one"; }
   patience=30
   until_true first_ended
-  patience=120
+  patience=300
   echo 2 >"$test/current"
   run stop
   is 0
