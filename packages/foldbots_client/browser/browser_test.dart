@@ -1,0 +1,160 @@
+// The half of the package that only a browser runs: its socket, its `fetch`, and the key it keeps.
+@TestOn('browser')
+library;
+
+import 'dart:async';
+
+import 'package:foldbots_client/browser.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:test/test.dart';
+
+void main() {
+  late Map<Object?, Object?> servers;
+  late StreamIterator<Object?> said;
+  late void Function() askWhatTheyHeard;
+  late DeviceCredential credential;
+
+  Future<Map<Object?, Object?>> next() async {
+    expect(await said.moveNext(), isTrue);
+    return said.current! as Map<Object?, Object?>;
+  }
+
+  Future<Map<Object?, Object?>> heard() {
+    askWhatTheyHeard();
+    return next();
+  }
+
+  Uri at(String server) => Uri.parse(servers[server]! as String);
+
+  setUp(() async {
+    final channel = spawnHybridUri('servers.dart');
+    said = StreamIterator(channel.stream);
+    askWhatTheyHeard = () => channel.sink.add('heard');
+    addTearDown(channel.sink.close);
+    servers = await next();
+    credential = await DeviceCredential.open(const BrowserCredentialStore());
+  });
+
+  group('the key of a browser', () {
+    test('is the first that was offered, also to a tab that opens at the same '
+        'time or later', () async {
+      const store = BrowserCredentialStore();
+      final offered = [
+        for (final letter in ['A', 'B', 'C']) ClientKey(letter * 43),
+      ];
+      final settled = await Future.wait(offered.map(store.settle));
+      expect(settled.toSet(), {credential.key});
+      expect(offered, isNot(contains(credential.key)));
+      final later = await DeviceCredential.open(store);
+      expect(later.key, credential.key);
+    });
+
+    test('comes with no token: that is in a cookie that no script '
+        'reads', () async {
+      const store = BrowserCredentialStore();
+      expect(await store.readToken(), isNull);
+      await expectLater(
+        store.writeToken(DeviceToken('t' * 43)),
+        throwsStateError,
+      );
+    });
+  });
+
+  group('the socket', () {
+    late List<String> frames;
+    late Completer<String> closed;
+    Future<Connection> connect([Abort? abort]) {
+      frames = [];
+      closed = Completer();
+      return webSocketTransport(at('socket'), credential).connect(
+        TransportHandlers(frame: frames.add, closed: closed.complete),
+        abort ?? Abort(),
+      );
+    }
+
+    test('offers the key, carries text both ways, and says why it '
+        'ended', () async {
+      final connection = await connect();
+      expect(await next(), {'key': credential.key.value});
+      connection.send('olá');
+      connection.send('close');
+      expect(await closed.future, 'goingAway');
+      expect(frames, ['heard olá']);
+    });
+
+    test('ends over bytes, which the contract never sends', () async {
+      final connection = await connect();
+      await next();
+      connection.send('binary');
+      expect(await closed.future, '');
+      expect(await next(), {'closed': true});
+      expect(frames, isEmpty);
+    });
+
+    test('says nothing once this side ended it', () async {
+      final connection = await connect();
+      await next();
+      connection.close();
+      expect(await next(), {'closed': true});
+      connection.send('late');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(closed.isCompleted, isFalse);
+    });
+
+    test('that nobody answers is given up when told to', () async {
+      final abort = Abort();
+      final connecting = webSocketTransport(
+        at('silent'),
+        credential,
+      ).connect(TransportHandlers(frame: (_) {}, closed: (_) {}), abort);
+      final failed = expectLater(connecting, throwsStateError);
+      abort.give();
+      await failed;
+    });
+  });
+
+  group('the door', () {
+    test('posts what it is given as JSON, and gives the answer', () async {
+      final answer = await httpDoor(at('door'))
+          .post(DoorPath.pair, '{"name":"Telefone é"}', abort: Abort());
+      expect((answer.status, answer.body), (200, '{"a":"é"}'));
+      expect((await heard())['door'], [
+        ['/pair', 'application/json', null, '{"name":"Telefone é"}'],
+      ]);
+    });
+
+    test('follows no redirect, which would take the code elsewhere', () async {
+      await expectLater(
+        httpDoor(at('redirects'))
+            .post(DoorPath.pair, '{"code":"x"}', abort: Abort()),
+        throwsA(anything),
+      );
+      expect((await heard())['elsewhere'], 0);
+    });
+
+    test('that nobody answers is given up when told to', () async {
+      final abort = Abort();
+      final failed = expectLater(
+        httpDoor(at('silent')).post(DoorPath.session, '{}', abort: abort),
+        throwsA(anything),
+      );
+      abort.give();
+      await failed;
+    });
+  });
+
+  test('two that must not use a link at once take turns, and a failure of one '
+      'holds back no other', () async {
+    final order = <String>[];
+    Future<void> turn(String name, {bool fails = false}) =>
+        oneTabAtATime(() async {
+          order.add('$name in');
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          order.add('$name out');
+          if (fails) throw StateError(name);
+        });
+    final first = expectLater(turn('a', fails: true), throwsStateError);
+    await Future.wait([first, turn('b')]);
+    expect(order, ['a in', 'a out', 'b in', 'b out']);
+  });
+}

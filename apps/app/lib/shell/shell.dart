@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../routes/allowed.dart';
 import '../routes/route.dart';
 import '../routes/router.dart';
+import '../screens/home/home_list.dart';
 import '../screens/home/home_screen.dart';
 import '../screens/panel/panel_screen.dart';
 import '../screens/settings/settings_screen.dart';
@@ -34,6 +35,8 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   late final AppRouter _router = RouterScope.of(context);
   final _placeHere = FocusNode(debugLabel: 'the open place');
+
+  final _list = GlobalKey<HomeListState>(debugLabel: 'the list');
 
   /// On a phone, the page is in its place and hides the list.
   final _covered = ValueNotifier(false);
@@ -89,6 +92,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
         // The place stays on screen when the settings go, and what has the focus in them does not.
         _placeHere.requestFocus();
         _router.up();
+      case TalkRoute() when beside && (_list.currentState?.focusOpenRow() ?? false):
+        // From the conversation to its row first, and only from there does it close.
+        break;
       default:
         _router.up();
     }
@@ -121,7 +127,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               id: _Part.list,
               child: ValueListenableBuilder(
                 valueListenable: _covered,
-                child: _ListSide(inSettings: inSettings, placeHere: _placeHere, router: _router),
+                child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere, router: _router),
                 builder: (context, covered, child) {
                   final hidden = covered && !width.beside && page != null;
                   // It keeps its place and what is open in it, and costs nothing while it is hidden.
@@ -162,7 +168,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
 /// The list or the settings, with the places. The list stays under the settings as it was.
 class _ListSide extends StatelessWidget {
-  const _ListSide({required this.inSettings, required this.placeHere, required this.router});
+  const _ListSide({required this.list, required this.inSettings, required this.placeHere, required this.router});
+  final GlobalKey<HomeListState> list;
   final bool inSettings;
   final FocusNode placeHere;
   final AppRouter router;
@@ -186,7 +193,10 @@ class _ListSide extends StatelessWidget {
               offstage: inSettings,
               child: TickerMode(
                 enabled: !inSettings,
-                child: ExcludeFocus(excluding: inSettings, child: const HomeScreen()),
+                child: ExcludeFocus(
+                  excluding: inSettings,
+                  child: HomeScreen(list: list),
+                ),
               ),
             ),
             if (inSettings) const SettingsScreen(),
