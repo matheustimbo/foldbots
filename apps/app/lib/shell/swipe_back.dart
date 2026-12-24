@@ -44,6 +44,10 @@ final class SwipeBack {
   final _moves = ValueNotifier(false);
   final _around = GlobalKey();
   bool _isHeld = false;
+
+  /// Where the page goes when nobody holds it, and where it was as a finger took it.
+  double _to = 0;
+  double _from = 0;
   bool _reduced = false;
 
   /// What was being written in when the page went. The keyboard goes with it, and comes back if the page does.
@@ -58,6 +62,7 @@ final class SwipeBack {
   void reset() {
     _isHeld = false;
     _writing = null;
+    _to = 0;
     _at.value = 0;
     _moves.value = false;
   }
@@ -72,6 +77,7 @@ final class SwipeBack {
       _moves.value = true;
     }
     _isHeld = true;
+    _from = _at.value;
   }
 
   void _update(DragUpdateDetails drag) {
@@ -84,13 +90,20 @@ final class SwipeBack {
   void _end(DragEndDetails drag) {
     if (!_isHeld) return;
     _isHeld = false;
-    final speed = drag.primaryVelocity! / _box.size.width;
-    final goes = speed.abs() >= _flick ? speed > 0 : _at.value > 0.5;
+    final width = _box.size.width;
+    final speed = drag.primaryVelocity! / width;
+    final goes = speed.abs() >= _flick
+        ? speed > 0
+        // One that only touched it changes nothing.
+        : (_at.value - _from).abs() * width < kTouchSlop
+        ? _to == 1
+        : _at.value > 0.5;
     if (goes && isWriting()) _writing = FocusManager.instance.primaryFocus?..unfocus();
     _settle(goes ? 1 : 0, speed);
   }
 
   void _settle(double to, double speed) {
+    _to = to;
     if (_reduced) return _there(to);
     // When a finger takes the page again, or the app goes elsewhere, this never ends.
     unawaited(_at.animateWith(_Settles(_at.value, to, speed)).then((_) => _there(to)));

@@ -14,6 +14,7 @@ import '../store/select.dart';
 import '../theme/theme.dart';
 import '../ui/menu.dart';
 import '../ui/page_frame.dart';
+import '../ui/peek.dart';
 import '../words/words.dart';
 import 'above_keyboard.dart';
 import 'empty_side.dart';
@@ -181,7 +182,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, SingleTicker
 
   Widget _layer(Widget child, {required bool isBelow}) => _swipe?.layer(isBelow: isBelow, child: child) ?? child;
 
-  /// [page] in its place. One that is only seen below another takes no focus from it.
+  /// [page] in its place. One that is only seen below another takes no focus from it, and does nothing yet.
   Widget _page(AppRoute route, Widget page, {required bool slides, bool isBelow = false}) => _SlidesIn(
     key: ValueKey(route),
     slides: slides,
@@ -194,7 +195,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, SingleTicker
         builder: (context) => ColoredBox(
           color: context.talk.background,
           child: AboveKeyboard(
-            child: _swipe == null ? page : ExcludeFocus(excluding: isBelow, child: _scrolled.at(route, page)),
+            child: _swipe == null
+                ? page
+                : ExcludeFocus(
+                    excluding: isBelow,
+                    child: Peek(isPeeked: isBelow, child: _scrolled.at(route, page)),
+                  ),
           ),
         ),
       ),

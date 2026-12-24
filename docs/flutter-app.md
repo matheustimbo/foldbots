@@ -148,8 +148,10 @@ close it before they leave the page.
 On iOS a page also goes back under the finger (`shell/swipe_back.dart`), from its edge or from inside it. The shell does
 it for every page whose header has a `BackArrow`, as `PageFrame` does, and the drag ends in what a press on that arrow does:
 a page writes nothing for it. An arrow that does not leave brings the page back to its place. While a finger drags, the page
-below is built, with no focus, so what a page does as it opens must do no harm when the owner only looks at it. No other
-system has the drag, and the web build leaves it out.
+below is built, and the owner only looks at it (`ui/peek.dart`): it takes no focus, sends nothing to the service and says
+nothing aloud. What a page does because the owner came to it goes through `onceHere`, which waits until it is the page.
+`swipe_back_test.dart` goes through every page there is and looks. No other system has the drag, and the web build leaves it
+out.
 
 `routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
 shows the page above it. The shell applies it, so a page is built only when it can be there.

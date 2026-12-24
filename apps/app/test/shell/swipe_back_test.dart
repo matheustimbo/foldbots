@@ -4,16 +4,20 @@ import 'package:app/screens/bot_face/bot_face_screen.dart';
 import 'package:app/screens/edit_bot/edit_bot_screen.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/look/look_screen.dart';
+import 'package:app/screens/new_bot/guided_bot.dart';
 import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/swipe_back.dart';
 import 'package:app/ui/page_frame.dart';
+import 'package:app/ui/press.dart';
 import 'package:app/ui/scroll_box.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../screens/bots_kit.dart' show oficina;
+import '../screens/bots_kit.dart' show Served, nobody, oficina, settle;
 import '../screens/talk/talk_kit.dart';
+import '../screens/update_kit.dart' show held;
 
 /// On iOS a page goes back under the finger.
 void main() {
@@ -152,6 +156,67 @@ void main() {
       await settles(tester);
       expect((tester.router.value, left(tester, LookScreen)), (FixedRoute.look, 0));
       expect(find.byType(SettingsScreen), findsNothing);
+    }, variant: iOS);
+
+    testWidgets('ends where it was going when a finger only touches the page on its way', (tester) async {
+      await atLook(tester);
+      final flick = await pull(tester, edge, const Offset(90, 0), steps: 6, stepMs: 10);
+      await flick.up(timeStamp: const Duration(milliseconds: 61));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(left(tester, LookScreen), lessThan(phone.width / 2));
+      final touch = await tester.startGesture(const Offset(300, 400));
+      await touch.moveBy(const Offset(-3, 2));
+      await touch.up();
+      await settles(tester);
+      expect(tester.router.value, FixedRoute.settings, reason: 'it was going back');
+
+      tester.router.go(FixedRoute.look, beside: false);
+      await settles(tester);
+      final back = await pull(tester, edge, const Offset(300, 0));
+      for (var i = 1; i <= 6; i++) {
+        await back.moveBy(const Offset(-10, 0), timeStamp: Duration(milliseconds: 600 + i * 10));
+      }
+      await back.up(timeStamp: const Duration(milliseconds: 661));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(left(tester, LookScreen), greaterThan(phone.width / 2));
+      await tester.tapAt(const Offset(300, 400));
+      await settles(tester);
+      expect((tester.router.value, left(tester, LookScreen)), (FixedRoute.look, 0), reason: 'it was coming back');
+    }, variant: iOS);
+
+    testWidgets('leaves a finger nothing to press until the page is in its place', (tester) async {
+      await showApp(tester, client: bento(), at: '#/c/c1', moves: true);
+      await settles(tester);
+      final pencil = find.byWidgetPredicate(
+        (widget) => widget is Press && widget.focusNode?.debugLabel == 'the pencil of a conversation',
+      );
+      await letGo(tester, await pull(tester, edge, const Offset(60, 0)));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(left(tester, TalkScreen), greaterThan(0));
+      await tester.tap(pencil, warnIfMissed: false);
+      await settles(tester);
+      expect((tester.router.value, left(tester, TalkScreen)), (const TalkRoute(talkId), 0));
+      await tester.tap(pencil);
+      await settles(tester);
+      expect(tester.router.value, isA<EditBotRoute>());
+    }, variant: iOS);
+
+    testWidgets('ends when the window gets room for the list beside the page', (tester) async {
+      await showApp(tester, client: FakeClient(oficina()), at: faceOfIris.hash);
+      final finger = await pull(tester, edge, const Offset(100, 0));
+      expect(find.byType(EditBotScreen), findsOneWidget);
+      resize(tester, halves);
+      await tester.pumpAndSettle();
+      final place = left(tester, BotFaceScreen);
+      expect(place, halves.width / 2);
+      expect(find.byType(EditBotScreen, skipOffstage: false), findsNothing);
+      await finger.moveBy(const Offset(200, 0));
+      await letGo(tester, finger);
+      await tester.pumpAndSettle();
+      expect((tester.router.value, left(tester, BotFaceScreen)), (faceOfIris, place));
+      expect(tester.takeException(), isNull);
     }, variant: iOS);
 
     testWidgets('that the app goes elsewhere under breaks nothing', (tester) async {
@@ -335,10 +400,13 @@ void main() {
       expect(find.byType(EditBotScreen, skipOffstage: false), findsNothing);
       expect(find.byType(BotFaceScreen), findsOneWidget);
 
-      await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+      final gone = await pull(tester, edge, const Offset(230, 0));
+      final below = tester.element(find.byType(EditBotScreen));
+      await letGo(tester, gone);
       await tester.pumpAndSettle();
       expect(tester.router.value, editIris);
       expect((scroll().pixels, left(tester, EditBotScreen)), (was, 0));
+      expect(tester.element(find.byType(EditBotScreen)), same(below));
     }, variant: iOS);
 
     testWidgets('takes no focus from the page that a finger drags', (tester) async {
@@ -348,6 +416,15 @@ void main() {
       final finger = await pull(tester, edge, const Offset(100, 0));
       expect(find.byType(EditBotScreen), findsOneWidget);
       expect(FocusManager.instance.primaryFocus, same(focused));
+      // Not by the keyboard either.
+      final below = tester.element(find.byType(EditBotScreen));
+      final nodes = FocusManager.instance.rootScope.descendants.where((node) {
+        var isBelow = false;
+        node.context?.visitAncestorElements((each) => !(isBelow = each == below));
+        return isBelow;
+      });
+      expect(nodes, isNotEmpty);
+      expect(nodes.where((node) => node.canRequestFocus), isEmpty);
       await letGo(tester, finger);
       await tester.pumpAndSettle();
       expect(FocusManager.instance.primaryFocus, same(focused));
@@ -371,6 +448,210 @@ void main() {
     }, variant: iOS);
   });
 
+  group('a page that is only looked at', () {
+    const its = ChannelId('talk-Íris');
+    final talkOfIris = EditBotRoute(EditPart.all, iris, back: its);
+    // No text is there, which would take the focus.
+    const header = Offset(150, 12);
+    // Every page there is: a new fixed one comes by itself.
+    final pages = <AppRoute>[
+      for (final place in FixedRoute.values)
+        if (place != FixedRoute.home && place != FixedRoute.settings) place,
+      const TalkRoute(its),
+      const EditChannelRoute(ChannelId('suporte')),
+      talkOfIris,
+      talkOfIris.at(EditPart.face),
+      talkOfIris.at(EditPart.folder),
+      faceOfIris,
+    ];
+
+    /// The app at [page], come to from the home by each page above it, and then something new in every conversation.
+    Future<Served> at(WidgetTester tester, AppRoute page) async {
+      final state = oficina(
+        devices: 2,
+        bots: [
+          bot('Íris', job: 'Alertas'),
+          bot('Vega', job: 'Fotos', folderNotice: leftIn('fotos')),
+        ],
+      ).copyWith(update: held());
+      final request = push(bot: iris.value, channel: its.value);
+      final served = Served(
+        state.copyWith(
+          histories: {
+            for (final channel in state.channels)
+              channel.channelId: aState(
+                channels: [channel],
+                messages: [aMessage('m-${channel.channelId.value}', channel: channel.channelId.value, bot: iris.value)],
+              ).histories.values.single,
+          },
+        ),
+      );
+      expect(served.client.state.channels.map((channel) => channel.channelId), contains(its));
+      await showApp(tester, client: served.client);
+      final way = [page];
+      while (way.first.parent != FixedRoute.home) {
+        way.insert(0, way.first.parent);
+      }
+      for (final each in way) {
+        if (each == FixedRoute.addDevice) served.client.askForLink();
+        tester.router.go(each, beside: false);
+        await settle(tester, served);
+      }
+      expect(tester.router.value, page);
+      served.client.change(
+        (s) => s.copyWith(
+          channels: [
+            for (final channel in s.channels)
+              Channel(
+                channelId: channel.channelId,
+                name: channel.name,
+                botIds: channel.botIds,
+                unread: 1,
+                readUpTo: null,
+                lastMessage: channel.lastMessage,
+              ),
+          ],
+          requests: [summaryAs(request)],
+        ),
+      );
+      await settle(tester, served);
+      return served;
+    }
+
+    /// What the app says to a screen reader from now on.
+    List<Object?> hears(WidgetTester tester) {
+      final said = <Object?>[];
+      void to(Future<Object?> Function(Object?)? handler) => tester.binding.defaultBinaryMessenger
+          .setMockDecodedMessageHandler<Object?>(SystemChannels.accessibility, handler);
+      to((message) async {
+        said.add(message);
+        return null;
+      });
+      addTearDown(() => to(null));
+      return said;
+    }
+
+    List<Type> sentSince(Served served, int before) => [
+      for (final command in served.client.commands.skip(before)) command.runtimeType,
+    ];
+    String? focus() => FocusManager.instance.primaryFocus?.debugLabel;
+
+    for (final page in pages) {
+      testWidgets('sends nothing, takes nothing and says nothing: below ${page.hash}', (tester) async {
+        final served = await at(tester, page);
+        final said = hears(tester);
+        final (before, had, folders) = (served.client.commands.length, focus(), served.client.state.folders);
+        final finger = await pull(tester, header, const Offset(60, 0));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(find.byType(BackArrow).last).dx, greaterThan(60), reason: 'it moves');
+        await letGo(tester, finger);
+        await tester.pumpAndSettle();
+        expect(tester.router.value, page);
+        expect(sentSince(served, before), isEmpty);
+        expect(focus(), had);
+        expect(said, isEmpty);
+        expect(served.client.state.folders, same(folders));
+      }, variant: iOS);
+
+      testWidgets('does as it comes what it does by the arrow: above ${page.hash}', (tester) async {
+        final by = <(AppRoute, String?, List<Type>)>[];
+        for (final drags in [false, true]) {
+          final served = await at(tester, page);
+          final before = served.client.commands.length;
+          if (drags) {
+            await letGo(tester, await pull(tester, header, const Offset(230, 0)));
+          } else {
+            tester.widget<BackArrow>(find.byType(BackArrow).last).onPress();
+          }
+          await settle(tester, served);
+          by.add((tester.router.value, focus(), sentSince(served, before)));
+          await tester.pumpWidget(const SizedBox());
+        }
+        expect(by.last.$1, isNot(page));
+        expect((by.last.$1, by.last.$2, '${by.last.$3}'), (by.first.$1, by.first.$2, '${by.first.$3}'));
+      }, variant: iOS);
+    }
+
+    for (final (step, page) in [(MakeStep.look, FixedRoute.botFace), (MakeStep.folder, FixedRoute.botFolder)]) {
+      testWidgets('is the first bot, and comes with the focus where it was: ${step.name}', (tester) async {
+        final served = Served(nobody());
+        await showApp(tester, client: served.client);
+        tester.router.go(FixedRoute.newBot, beside: false);
+        await settle(tester, served);
+        const place = PlacePick(FolderPath('Projetos/loja'), isNew: false, git: true);
+        served.client.changeDraft((draft, _) => draft.copyWith(at: step, folder: const (place,)));
+        await settle(tester, served);
+        expect(find.byType(GuidedBot), findsOneWidget);
+        tester.router.go(page, beside: false);
+        await settle(tester, served);
+        await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+        await settle(tester, served);
+        expect(tester.router.value, FixedRoute.newBot);
+        expect(focus(), step == MakeStep.look ? 'more of the face' : 'folder');
+      }, variant: iOS);
+    }
+
+    testWidgets('reads no message out, and does once it is the page', (tester) async {
+      final client = bento();
+      await showApp(
+        tester,
+        client: client,
+        at: const EditBotRoute(EditPart.all, BotId('bento'), back: talkId).hash,
+      );
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        reduceMotion: true,
+        supportsAnnounce: true,
+      );
+      await tester.pump();
+      final said = hears(tester);
+      Future<void> writes(String id) async {
+        client.event(
+          MessageCreated(
+            message: aMessage(id, channel: 'c1', bot: 'bento', text: id),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+      }
+
+      final finger = await pull(tester, edge, const Offset(60, 0));
+      await tester.pumpAndSettle();
+      await writes('m2');
+      expect(said, isEmpty);
+      await finger.moveBy(const Offset(170, 0));
+      await letGo(tester, finger);
+      await tester.pumpAndSettle();
+      expect(said, isEmpty);
+      await writes('m3');
+      expect(said.single.toString(), contains('m3'));
+    }, variant: iOS);
+
+    testWidgets('marks what is new as read once it is the page', (tester) async {
+      final client = bento();
+      await showApp(
+        tester,
+        client: client,
+        at: const EditBotRoute(EditPart.all, BotId('bento'), back: talkId).hash,
+      );
+      client.change(
+        (s) => s.copyWith(
+          channels: [
+            aChannel('c1', bots: ['bento'], unread: 1),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      await letGo(tester, await pull(tester, edge, const Offset(60, 0)));
+      await tester.pumpAndSettle();
+      expect(client.commandsOf<MarkRead>(), isEmpty);
+      await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+      await tester.pumpAndSettle();
+      expect(client.commandsOf<MarkRead>(), hasLength(1));
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the pencil of a conversation');
+    }, variant: iOS);
+  });
+
   testWidgets('a text that was not sent is still there', (tester) async {
     await openTalk(tester, bento(), at: '#/');
     await goTo(tester, 'c1');
@@ -390,6 +671,8 @@ void main() {
 
   testWidgets('an arrow that asks first asks, and the page is in its place again', (tester) async {
     var asked = 0;
+    final field = FocusNode();
+    final text = TextEditingController();
     final swipe = SwipeBack(
       tester,
       mayBegin: () => true,
@@ -406,14 +689,33 @@ void main() {
         reduced: false,
         child: swipe.layer(
           isBelow: false,
-          child: PageFrame(title: 'Uma', back: 'Voltar', onBack: () => asked++, child: const SizedBox(height: 100)),
+          child: PageFrame(
+            title: 'Uma',
+            back: 'Voltar',
+            onBack: () => asked++,
+            child: EditableText(
+              controller: text,
+              focusNode: field,
+              style: const TextStyle(),
+              cursorColor: const Color(0xFF000000),
+              backgroundCursorColor: const Color(0xFF000000),
+            ),
+          ),
         ),
       ),
     );
+    field.requestFocus();
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
     await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isFalse, reason: 'the keyboard goes with the page');
     await tester.pumpAndSettle();
     expect((asked, left(tester, PageFrame)), (1, 0));
+    expect((field.hasFocus, tester.testTextInput.isVisible), (true, true));
     await tester.pumpWidget(const SizedBox());
     swipe.dispose();
+    field.dispose();
+    text.dispose();
   }, variant: iOS);
 }

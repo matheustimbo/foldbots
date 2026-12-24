@@ -6,6 +6,7 @@ import '../shell/layout.dart';
 import '../theme/theme.dart';
 import 'icon.dart';
 import 'notice.dart';
+import 'peek.dart';
 import 'press.dart';
 import 'stays_beside.dart';
 
@@ -89,10 +90,11 @@ class _PageFrameState extends State<PageFrame> {
   @override
   void initState() {
     super.initState();
-    if (!widget.focused) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _title.requestFocus();
-    });
+    onceHere(
+      () => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.focused) _title.requestFocus();
+      }),
+    );
   }
 
   @override
