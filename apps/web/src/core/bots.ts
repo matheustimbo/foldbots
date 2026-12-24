@@ -18,6 +18,7 @@ import {
   type Strength,
 } from "@foldbots/client-contract";
 import { cheeks, eyeStyles, mouths, paints, shapes, temperaments } from "@foldbots/foldies/description";
+import { readAsked, type Asked } from "./kept.ts";
 import { codePoints, offers, type ClientState } from "./model.ts";
 
 /** The longest name and function, and the most bots and conversations: the contract's bounds. */
@@ -249,10 +250,6 @@ export function makeCommand(state: ClientState, draft: BotDraft, role: string | 
 
 // What stays in the browser
 
-/** A bot that was asked for and has no answer yet: the same text goes again, under the same id. */
-export interface Asked {
-  readonly text: string;
-}
 export interface KeptDraft {
   readonly draft: BotDraft | null;
   readonly asked: Asked | null;
@@ -267,9 +264,9 @@ export function decodeKept(text: string | null): KeptDraft {
   const none = { draft: null, asked: null };
   if (text === null) return none;
   try {
-    const kept = JSON.parse(text) as { version?: unknown; draft?: unknown; asked?: { text?: unknown } | null };
+    const kept = JSON.parse(text) as { version?: unknown; draft?: unknown; asked?: unknown };
     if (kept.version !== KEPT_VERSION) return none;
-    return { draft: kept.draft == null ? null : decodeDraft(kept.draft as Record<string, unknown>), asked: typeof kept.asked?.text === "string" ? { text: kept.asked.text } : null };
+    return { draft: kept.draft == null ? null : decodeDraft(kept.draft as Record<string, unknown>), asked: readAsked(kept.asked) };
   } catch {
     return none;
   }

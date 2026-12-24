@@ -37,7 +37,7 @@ import { afterLinkAsked, keptNotes, type RemovedDevice } from "./devices.ts";
 import { canSave, changesAsked, changesOf, editCommand, editedOf, hasBotEdit, hasEditPage, isChanged as isBotChanged, isInAir, isWithoutFolder, mayPause, mayRemove, removedIn, without, type Changes, type Edited } from "./edit-bot.ts";
 import { ABILITIES_SINCE, TEXT_MAX, botById, channelStays, codePoints, disconnected, endedBefore, hasUnsentText, initialState, isMaking, linkTimeOver, lostTimeOver, nextLostAt, noticeOf, offeredAnswers, offers, received, refused, removalFailed, sent, settled, shutOut, withCancel, type Approving, type ClientState, type Entry, type FolderKey, type Outgoing, type Refusing } from "./model.ts";
 import { judgePair, judgeSession, pairBody, sessionBody, type Barred, type Door, type DoorAnswer, type Link } from "./entry.ts";
-import { Kept, type Store } from "./kept.ts";
+import { Kept, readAsked, type Asked, type Store } from "./kept.ts";
 import { noticeKey, type HeldNotice } from "./notices.ts";
 import type { Connection, Transport } from "./transport.ts";
 import { CHANGE_LATE_MS, START_LASTS_MS, UPDATES_SINCE, canUpdate, lookedJustNow, noUpdate, shownNotice, toTell, updatePresses, updateView, withSeen } from "./update.ts";
@@ -74,7 +74,7 @@ export interface ClientOptions {
   readonly removed?: { readonly read: () => readonly RemovedDevice[]; readonly write: (removed: readonly RemovedDevice[]) => void; /** Tells when another tab of this browser wrote. */ readonly watch?: (changed: () => void) => void };
   /** Where this browser keeps the bot the owner is filling in, and the one it asked for while the answer is not here. */
   readonly newBot?: Store;
-  /** Where it keeps the exact text of a channel that was asked for, while the answer is not here. */
+  /** Where it keeps a channel that was asked for, and of whom, while the answer is not here. */
   readonly newChannel?: Store;
   readonly update?: {
     /** This page loaded itself again because another version runs. */
@@ -203,6 +203,8 @@ export class FoldClient {
 
   /** The exact text of each command that may be sent again. */
   readonly #texts = new Map<CommandId, string>();
+  /** Whom a command that this tab loaded with was asked of. Null: what was kept does not say. One that it made itself is of the service that the state is of. */
+  readonly #askedOf = new Map<CommandId, ClientId | null>();
   readonly #busyTries = new Map<CommandId, number>();
   /** Commands a busy service gets again after a wait. */
   readonly #waiting = new Map<CommandId, Cancel>();
@@ -240,11 +242,11 @@ export class FoldClient {
     this.#keepRemoved = options.removed?.write ?? (() => {});
     this.#newBot = new Kept(options.newBot, (text) => isRequest(decodeKept(text).asked?.text ?? "", "makeBot"));
     this.#keepSeen = options.update?.write ?? (() => {});
-    this.#newChannel = new Kept(options.newChannel, (text) => isRequest(text, "makeChannel"));
+    this.#newChannel = new Kept(options.newChannel, (text) => isRequest(decodeChannel(text)?.text ?? "", "makeChannel"));
     const { removed } = options; // `options` has the code of a link: what is called later must not hold it
     this.#state = { ...initialState, removed: removed?.read() ?? [], update: { ...noUpdate, seen: options.update?.read() ?? [], arrived: options.update?.arrived ?? false } };
     this.#restoreNewBot(this.#newBot.takeUp((text) => encodeKept(decodeKept(text)) !== null));
-    this.#restore(this.#newChannel.takeUp((text) => isRequest(text, "makeChannel")), "makeChannel");
+    this.#restore(decodeChannel(this.#newChannel.takeUp((text) => decodeChannel(text) !== null)), "makeChannel");
     removed?.watch?.(() => {
       // Not by `#set`, which would write it back, over what the other tab wrote since.
       this.#state = { ...this.#state, removed: removed.read() };
@@ -639,16 +641,18 @@ export class FoldClient {
   #restoreNewBot(text: string | null): void {
     const { draft, asked } = decodeKept(text);
     this.#state = { ...this.#state, draft };
-    this.#restore(asked?.text ?? null, "makeBot");
+    this.#restore(asked, "makeBot");
   }
 
   /** What was asked for before the page loaded again goes again, the same and under the same id. */
-  #restore(text: string | null, type: "makeBot" | "makeChannel"): void {
-    if (text === null) return;
+  #restore(asked: Asked | null, type: "makeBot" | "makeChannel"): void {
+    if (asked === null) return;
+    const { text, clientId } = asked;
     try {
       const envelope = decodeCommandEnvelope(text);
       if (envelope.command.type !== type) return;
       this.#texts.set(envelope.commandId, text);
+      this.#askedOf.set(envelope.commandId, clientId ?? null);
       this.#state = sent(this.#state, envelope);
     } catch {
       // Written by another version of the app: what was asked for shows in the space, if it was made.
@@ -656,9 +660,23 @@ export class FoldClient {
   }
 
   /** The browser keeps what is filled in, and the exact text of a bot that has no answer yet. */
-  #keptNewBot({ draft, making }: ClientState): string | null {
-    const text = making?.status === "sending" ? this.#texts.get(making.commandId) : undefined;
-    return encodeKept({ draft: draft?.touched === true || text !== undefined ? draft : null, asked: text === undefined ? null : { text } });
+  #keptNewBot(state: ClientState): string | null {
+    const { draft, making } = state;
+    const asked = making?.status === "sending" ? this.#asked(state, making.commandId) : null;
+    return encodeKept({ draft: draft?.touched === true || asked !== null ? draft : null, asked });
+  }
+
+  /** What the browser keeps of a command with no answer yet. */
+  #asked({ clientId }: ClientState, commandId: CommandId): Asked | null {
+    const text = this.#texts.get(commandId);
+    const of = this.#whose(commandId, clientId);
+    return text === undefined ? null : { text, ...(of === null ? {} : { clientId: of }) };
+  }
+
+  /** What the service that a command was asked of calls this browser. `now`: the one that the state is of. */
+  #whose(commandId: CommandId, now: ClientId | null): ClientId | null {
+    const loadedWith = this.#askedOf.get(commandId);
+    return loadedWith === undefined ? now : loadedWith;
   }
 
   // The channel the owner makes, changes or removes
@@ -1118,6 +1136,7 @@ export class FoldClient {
 
   #forget(commandId: CommandId): void {
     this.#texts.delete(commandId);
+    this.#askedOf.delete(commandId);
     this.#busyTries.delete(commandId);
   }
 
@@ -1249,7 +1268,7 @@ export class FoldClient {
     const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
     if (!canPass(why)) this.#link = null;
-    for (const held of [this.#texts, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
+    for (const held of [this.#texts, this.#askedOf, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
     this.#newBot.force(null);
     this.#newChannel.force(null);
     if (this.#state.removed.length > 0) this.#keepRemoved([]);
@@ -1365,6 +1384,7 @@ export class FoldClient {
       this.#busy(commandId, command);
       return;
     }
+    if (command.type === "hello" && reply.type === "welcome") this.#letGoOfOthers(reply.clientId);
     this.#set(received(this.#state, frame, this.#now()));
     this.#forget(commandId);
     if (command.type === "hello") {
@@ -1399,6 +1419,25 @@ export class FoldClient {
       this.#letGoOfUpdates();
     }
     this.#pump();
+  }
+
+  /**
+   * The service calls this browser `clientId`. One that called it something else is another, at the same address: another tab
+   * can have paired with it meanwhile. What was asked of that one ends here, and the owner has what they wrote back as not sent.
+   */
+  #letGoOfOthers(clientId: ClientId): void {
+    const before = this.#state.clientId;
+    for (const [commandId, { type }] of this.#state.pending) {
+      if (type === "hello") continue;
+      const of = this.#whose(commandId, before);
+      if (of === null) this.#askedOf.set(commandId, clientId); // it goes to this one, and to no other after it
+      if (of === null || of === clientId) continue;
+      this.#set(refused(this.#state, commandId, "computerUnreachable"));
+      this.#forget(commandId);
+    }
+    if (before === null || before === clientId) return;
+    this.#marked.clear();
+    this.#toMark.clear();
   }
 
   /** What was asked of an update on an older connection, and is not to go on this one. */
@@ -1511,7 +1550,7 @@ export class FoldClient {
     if (state.update.seen !== update.seen) this.#keepSeen(state.update.seen);
     if (state.update.now !== update.now) this.#timeChange();
     const channel = state.channelActs.get(null);
-    if (channel !== channelActs.get(null)) this.#newChannel.write(channel?.status === "sending" && channel.commandId !== null ? (this.#texts.get(channel.commandId) ?? null) : null);
+    if (channel !== channelActs.get(null)) this.#newChannel.write(encodeChannel(channel?.status === "sending" && channel.commandId !== null ? this.#asked(state, channel.commandId) : null));
     if (state.draft !== draft || state.making !== making) this.#newBot.write(this.#keptNewBot(state));
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
     const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);
@@ -1553,6 +1592,22 @@ export class FoldClient {
 
 /** A refusal that the same link gets past later: the space makes room, or the minute of too many tries ends. */
 export const canPass = (why: Barred): boolean => why === "tooManyDevices" || why === "tooManyAttempts";
+
+const KEPT_CHANNEL_VERSION = 1;
+
+const encodeChannel = (asked: Asked | null): string | null => (asked === null ? null : JSON.stringify({ version: KEPT_CHANNEL_VERSION, asked }));
+
+/** An older version of the app kept the command's text alone. */
+function decodeChannel(text: string | null): Asked | null {
+  if (text === null) return null;
+  if (isRequest(text, "makeChannel")) return { text };
+  try {
+    const kept = JSON.parse(text) as { version?: unknown; asked?: unknown } | null;
+    return kept?.version === KEPT_CHANNEL_VERSION ? readAsked(kept.asked) : null;
+  } catch {
+    return null;
+  }
+}
 
 function isRequest(text: string, type: Command["type"]): boolean {
   try {

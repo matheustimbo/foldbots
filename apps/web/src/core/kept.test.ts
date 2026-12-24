@@ -3,11 +3,12 @@ import { FolderPath, type Ability } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { MOCK_CODE, MockDoor } from "../../mock/door.ts";
-import { BENTO, CORAL, scenario } from "../../mock/scenario.ts";
-import { MockService } from "../../mock/service.ts";
+import { BENTO, CORAL, channelOf, scenario } from "../../mock/scenario.ts";
+import { MockService, THIS_CLIENT } from "../../mock/service.ts";
 import { decodeKept } from "./bots.ts";
-import { FoldClient } from "./client.ts";
+import { FoldClient, RECONNECT_MAX_MS } from "./client.ts";
 import { Kept } from "./kept.ts";
+import type { Transport } from "./transport.ts";
 
 const ABILITIES: readonly Ability[] = ["makeBots", "existingFolders", "channels"];
 const running = new Set<FoldClient>();
@@ -21,18 +22,27 @@ const memory = () => {
   return { read: () => kept, write: (text: string | null) => void (kept = text) };
 };
 
+/** Another computer: its service gave this browser an id of its own. */
+const another = () => {
+  const service = new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
+  const transport: Transport = { connect: (events, signal) => service.transport.connect({ ...events, frame: (text) => events.frame(text.replaceAll(THIS_CLIENT, "client-of-another")) }, signal) };
+  return { service, transport };
+};
+
 /** A browser, whose tabs share what it keeps. Each tab has its own way to the service, which can be silent for one alone. */
 function browser() {
   const newBot = memory();
   const newChannel = memory();
-  const open = async (over: Partial<ConstructorParameters<typeof FoldClient>[1]> = {}) => {
+  const open = async (over: Partial<ConstructorParameters<typeof FoldClient>[1]> = {}, to?: ReturnType<typeof another>) => {
     const clock = new Clock();
-    const service = new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
-    const client = new FoldClient(service.transport, { setTimer: clock.setTimer, now: clock.now, random: () => 0.5, newBot, newChannel, ...over });
+    const service = to?.service ?? new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
+    /** Where the address leads, which can change. */
+    const address = { transport: to?.transport ?? service.transport };
+    const client = new FoldClient({ connect: (...args) => address.transport.connect(...args) }, { setTimer: clock.setTimer, now: clock.now, random: () => 0.5, newBot, newChannel, ...over });
     running.add(client);
     client.start();
     await clock.settle();
-    return { client, clock, service, state: client.getState };
+    return { client, clock, service, address, state: client.getState };
   };
   return { newBot, newChannel, open, draft: () => decodeKept(newBot.read()).draft?.name ?? null, asked: () => decodeKept(newBot.read()).asked?.text ?? null };
 }
@@ -191,6 +201,115 @@ describe("a browser that is refused", () => {
     askChannel(b, "abertura");
     await open({ entry: entry(new MockDoor(), null) });
     expect([newBot.read(), newChannel.read()]).toEqual([null, null]);
+  });
+});
+
+describe("an address that leads to another computer, where this browser is in too", () => {
+  const TYPED = "Só para o primeiro";
+  const owners = ({ service }: { service: MockService }) => service.commands.map((c) => c.command.type).filter((type) => ["makeBot", "makeChannel", "postMessage", "markRead", "answerBotRequest"].includes(type));
+  /** A tab that asked the first for a bot, a channel and a message, and heard nothing. */
+  const waiting = async (open: ReturnType<typeof browser>["open"]) => {
+    const tab = await open();
+    askBot(tab, "Nuno");
+    askChannel(tab, "abertura");
+    tab.client.postMessage(channelOf(BENTO), TYPED);
+    return tab;
+  };
+
+  it("gets nothing that a tab still open asked of the first, and the owner has it all back as not sent", async () => {
+    const { open, newChannel, asked, draft } = browser();
+    const tab = await waiting(open);
+    const second = another();
+    tab.address.transport = second.transport;
+    tab.service.dropConnections();
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect([tab.state().status, tab.state().clientId]).toEqual(["live", "client-of-another"]);
+    expect(owners(second)).toEqual([]);
+    expect(tab.state().outgoing).toMatchObject([{ text: TYPED, status: "failed" }]);
+    expect([tab.state().making?.status, tab.state().channelActs.get(null)?.status]).toEqual(["failed", "failed"]);
+    expect([tab.state().draft?.name, draft(), asked(), newChannel.read()]).toEqual(["Nuno", "Nuno", null, null]);
+    const [textId] = tab.state().outgoing.map((o) => o.textId);
+    if (textId === undefined) throw new Error("no text");
+    tab.client.retry(textId);
+    await tab.clock.settle();
+    expect(owners(second), "nor by a press on the old one").toEqual([]);
+    expect(tab.client.takeBack(textId)).toBe(TYPED);
+  });
+
+  it("gets no mark of what was read while nobody was there", async () => {
+    const { open } = browser();
+    const tab = await open();
+    const unread = tab.state().channels.find((c) => c.unread > 0 && c.lastMessage !== null);
+    if (unread?.lastMessage == null) throw new Error("nothing to read");
+    const second = another();
+    tab.address.transport = second.transport;
+    tab.service.dropConnections();
+    tab.client.markRead(unread.channelId, unread.lastMessage.messageId);
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect([tab.state().status, owners(second)]).toEqual(["live", []]);
+  });
+
+  it("gets all of it when it is the same computer again", async () => {
+    const { open } = browser();
+    const tab = await waiting(open);
+    tab.service.goSilent(false);
+    tab.service.dropConnections();
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect(owners(tab).sort()).toEqual(["makeBot", "makeChannel", "postMessage"]);
+  });
+
+  it("gets nothing that was kept for the first, by a page that loads and holds no link", async () => {
+    const { open, newChannel, asked, draft } = browser();
+    (await waiting(open)).client.stop();
+    expect([asked() !== null, newChannel.read() !== null]).toEqual([true, true]);
+    const second = another();
+    const later = await open({}, second);
+    expect([later.state().status, owners(second)]).toEqual(["live", []]);
+    expect([later.state().draft?.name, draft(), asked(), newChannel.read()]).toEqual(["Nuno", "Nuno", null, null]);
+  });
+});
+
+describe("what is kept of a request", () => {
+  interface Form {
+    readonly version: number;
+    readonly asked: { readonly text: string; readonly clientId?: string };
+  }
+  const kept = async () => {
+    const all = browser();
+    const tab = await all.open();
+    askBot(tab, "Nuno");
+    askChannel(tab, "abertura");
+    tab.client.stop();
+    return { ...all, bot: JSON.parse(all.newBot.read() ?? "") as Form, channel: JSON.parse(all.newChannel.read() ?? "") as Form };
+  };
+
+  it("has the form that the other apps read too, with the exact text and whom it was asked of", async () => {
+    const { bot, channel } = await kept();
+    expect(bot).toEqual({ version: 1, draft: expect.objectContaining({ name: "Nuno" }) as unknown, asked: { text: expect.stringContaining('"makeBot"') as unknown, clientId: THIS_CLIENT } });
+    expect(channel).toEqual({ version: 1, asked: { text: expect.stringContaining('"makeChannel"') as unknown, clientId: THIS_CLIENT } });
+  });
+
+  it("goes again, once, when an older version of the app kept it, which did not say whom it asked", async () => {
+    const { open, newBot, newChannel, bot, channel } = await kept();
+    newBot.write(JSON.stringify({ ...bot, asked: { text: bot.asked.text } }));
+    newChannel.write(channel.asked.text);
+    const { service } = await open();
+    expect([service.received("makeBot").length, service.received("makeChannel").length]).toEqual([1, 1]);
+    expect([newBot.read(), newChannel.read()]).toEqual([null, null]);
+  });
+
+  it("of an older version goes to the first service that takes this browser in, and to no other after it", async () => {
+    const { open, newBot, bot } = await kept();
+    newBot.write(JSON.stringify({ ...bot, asked: { text: bot.asked.text } }));
+    const first = another();
+    first.service.hold("makeBot");
+    const tab = await open({}, first);
+    expect(first.service.received("makeBot")).toHaveLength(1);
+    const second = new MockService(scenario("away"), { schedule: () => {}, abilities: ABILITIES });
+    tab.address.transport = second.transport;
+    first.service.dropConnections();
+    await tab.clock.advance(RECONNECT_MAX_MS);
+    expect([tab.state().clientId, second.received("makeBot")]).toEqual([THIS_CLIENT, []]);
   });
 });
 

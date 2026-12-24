@@ -1,5 +1,19 @@
 // What a client keeps in the browser under one name, which every tab of the browser reads and writes.
 
+import { ClientId } from "@foldbots/client-contract";
+
+/** What was asked for and has no answer yet: the same text goes again, under the same id. */
+export interface Asked {
+  readonly text: string;
+  /** What the service it was asked of calls this browser: another one, at the same address, calls it something else. An older version of the app did not keep it. */
+  readonly clientId?: ClientId;
+}
+
+export function readAsked(value: unknown): Asked | null {
+  const { text, clientId } = (value ?? {}) as { text?: unknown; clientId?: unknown };
+  return typeof text === "string" ? { text, ...(typeof clientId === "string" ? { clientId: ClientId(clientId) } : {}) } : null;
+}
+
 export interface Store {
   readonly read: () => string | null;
   readonly write: (text: string | null) => void;

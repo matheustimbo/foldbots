@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "../../mock/door.ts";
 import { BENTO, CORAL, ROUNDS, channelOf, scenario } from "../../mock/scenario.ts";
-import { MockService, SPACE } from "../../mock/service.ts";
+import { MockService, SPACE, THIS_CLIENT } from "../../mock/service.ts";
 import { serveDoor, type DoorServer } from "../../mock/socket-server.mjs";
 import { FIRST_LOOK, decodeKept, encodeKept, newDraft, type BotDraft } from "./bots.ts";
 import { CONNECT_TIMEOUT_MS, ENTRY_SAID_MS, FoldClient, RECONNECT_FIRST_MS, RECONNECT_MAX_MS } from "./client.ts";
@@ -209,11 +209,11 @@ describe("a page that loads", () => {
 // Two computers can be behind one address, one after the other, as at the end of a tunnel: what is kept under that
 // address is then of the first.
 describe("what was asked for before the page loaded", () => {
-  const text = (id: string, command: Command) => JSON.stringify(encodeCommandEnvelope({ commandId: CommandId(id), command }));
+  const asked = (id: string, command: Command) => ({ text: JSON.stringify(encodeCommandEnvelope({ commandId: CommandId(id), command })), clientId: THIS_CLIENT });
   const draft: BotDraft = { ...newDraft("quick", () => 0.5), name: "Nuno", job: "Contratos", touched: true };
   const botAsked = () =>
-    memory(encodeKept({ draft, asked: { text: text("asked-bot", { type: "makeBot", spaceId: SPACE, name: "Nuno", job: "Contratos", look: FIRST_LOOK, folder: { kind: "use", path: FolderPath("contratos") }, acts: "directly", publishes: "asksToSend", strength: "strongest" }) } }));
-  const channelAsked = () => memory(text("asked-channel", { type: "makeChannel", spaceId: SPACE, name: "abertura", botIds: [BENTO, CORAL] }));
+    memory(encodeKept({ draft, asked: asked("asked-bot", { type: "makeBot", spaceId: SPACE, name: "Nuno", job: "Contratos", look: FIRST_LOOK, folder: { kind: "use", path: FolderPath("contratos") }, acts: "directly", publishes: "asksToSend", strength: "strongest" }) }));
+  const channelAsked = () => memory(JSON.stringify({ version: 1, asked: asked("asked-channel", { type: "makeChannel", spaceId: SPACE, name: "abertura", botIds: [BENTO, CORAL] }) }));
   const service = () => new MockService(scenario("away"), { schedule: () => {}, abilities: ["makeBots", "existingFolders", "channels"] });
 
   it("a bot, with its folder, is not sent to the service that a link lets this device into, and what was filled in stays", async () => {
