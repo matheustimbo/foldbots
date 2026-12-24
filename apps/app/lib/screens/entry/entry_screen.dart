@@ -71,7 +71,9 @@ class _EntryScreenState extends State<EntryScreen> {
         ),
         EntryPaired() || null when closedText(closed) != null => SplashText(closedText(closed)!),
         EntryPaired(:final name) => DoorPage(child: namingLetter(name: name, entering: true)),
-        null when status == ConnectionStatus.offline => DoorPage(child: withLink(context, const NoContact())),
+        null when status == ConnectionStatus.offline || isWritingLink(context) => DoorPage(
+          child: withLink(context, const NoContact()),
+        ),
         null => SplashText(t.app.connecting),
       };
     },

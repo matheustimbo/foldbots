@@ -16,8 +16,9 @@ import '../../words/native_pt_br.dart';
 /// Takes the link that lets this device in, pasted or typed. It says where the link leads before anything is asked there,
 /// and only the owner's press goes on: a link may come from anyone, and whoever made it chose the address.
 class LinkLetter extends StatefulWidget {
-  const LinkLetter({required this.onUse, super.key});
+  const LinkLetter({required this.onUse, required this.typed, super.key});
   final void Function(PairingLink link) onUse;
+  final TypedLink typed;
 
   @override
   State<LinkLetter> createState() => _LinkLetterState();
@@ -26,7 +27,7 @@ class LinkLetter extends StatefulWidget {
 class _LinkLetterState extends State<LinkLetter> {
   final _focus = FocusNode(debugLabel: 'the link to come in by');
   final _answers = GlobalKey();
-  String _text = '';
+  late String _text = widget.typed.text;
 
   /// The owner went on with what is no link.
   bool _wrong = false;
@@ -56,6 +57,7 @@ class _LinkLetterState extends State<LinkLetter> {
   }
 
   void _write(String text) {
+    widget.typed.text = text;
     setState(() {
       _text = text;
       _wrong = false;
@@ -79,7 +81,10 @@ class _LinkLetterState extends State<LinkLetter> {
 
   void _goOn() {
     final link = readPairingLink(_text);
-    if (link != null) return widget.onUse(link);
+    if (link != null) {
+      widget.typed.text = '';
+      return widget.onUse(link);
+    }
     setState(() => _wrong = true);
     _focus.requestFocus();
   }

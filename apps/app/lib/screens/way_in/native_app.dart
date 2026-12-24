@@ -37,17 +37,18 @@ class NativeApp extends StatelessWidget {
       WayAsking(:final keeps) => _door([
         const Refused(EntryBarred(BarredByService(EntryRefusalKnown.notPaired), lostText: false, others: null)),
         if (!keeps) NoPlaceLetter(isLinux: _isLinux),
-        LinkLetter(onUse: _use),
+        LinkLetter(onUse: _use, typed: way.typed),
       ]),
       WayShut(trouble: SafeTrouble.shut) => _door([ShutLetter(onTryAgain: _tryAgain)]),
       WayShut(trouble: SafeTrouble.noPlace) => _door([
         NoPlaceLetter(isLinux: _isLinux, onTryAgain: _tryAgain),
-        LinkLetter(onUse: _use),
+        LinkLetter(onUse: _use, typed: way.typed),
       ]),
       WayOpen(mustSay: true) => _door([NoPlaceLetter(isLinux: _isLinux, onGoOn: way.said)]),
       WayOpen(:final client) => WayScope(
         key: ObjectKey(client),
         use: _use,
+        typed: way.typed,
         wasIn: device.read(WayIn.serviceKey) == client.origin,
         child: FoldBotsApp(client: client, history: history(), device: device),
       ),

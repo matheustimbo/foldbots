@@ -38,6 +38,15 @@ final class WayOpen extends Way {
   final bool mustSay;
 }
 
+/// What the owner wrote in the field of the link and did not use. The pages of the door come and go with each try to reach
+/// the service, and it is not gone with them. Only in memory: a link lets a device in.
+final class TypedLink {
+  String text = '';
+
+  @override
+  String toString() => 'TypedLink(…)';
+}
+
 typedef PairingLink = ({Uri service, Link link});
 
 /// How an app that no page gave gets to its service: by the link that the owner gives it, and from then on by the address
@@ -55,6 +64,7 @@ final class WayIn extends ChangeNotifier {
 
   /// How long the safe place has to answer.
   final Duration patience;
+  final typed = TypedLink();
   late final _store = SafeCredentialStore(_place, patience: patience, onUnkept: _unkept);
   Way _now = const WayOpening();
   FoldClient? _client;

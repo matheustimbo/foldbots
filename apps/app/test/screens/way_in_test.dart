@@ -1,3 +1,4 @@
+import 'package:app/app.dart';
 import 'package:app/platform/safe/safe_place.dart';
 import 'package:app/platform/service_native.dart';
 import 'package:app/routes/history_memory.dart';
@@ -13,6 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
 
 import '../app_kit.dart';
 import '../platform/memory_place.dart';
@@ -35,8 +37,12 @@ void main() {
         return null;
       });
 
-  Future<void> showLetter(WidgetTester tester) =>
-      showWidget(tester, SingleChildScrollView(child: LinkLetter(onUse: used.add)));
+  Future<void> showLetter(WidgetTester tester) => showWidget(
+    tester,
+    SingleChildScrollView(
+      child: LinkLetter(onUse: used.add, typed: TypedLink()),
+    ),
+  );
 
   Future<WayIn> start(WidgetTester tester, MemoryPlace place, {TestDevice? device, double textScale = 1}) async {
     resize(tester, phone);
@@ -174,11 +180,75 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  group('what the owner is writing while the app tries again and again', () {
+    ClientState at(ConnectionStatus status, [Entry? entry]) => ClientState(status: status, entry: entry);
+
+    Future<FakeClient> show(WidgetTester tester, {bool wasIn = false}) async {
+      resize(tester, phone);
+      await tester.runAsync(() => everyPart.map((part) => part.fetch()).wait);
+      final client = FakeClient(at(ConnectionStatus.offline));
+      await tester.pumpWidget(
+        WayScope(
+          use: used.add,
+          typed: TypedLink(),
+          wasIn: wasIn,
+          child: FoldBotsApp(client: client, history: MemoryHistory('#/'), device: TestDevice()),
+        ),
+      );
+      await tester.pump();
+      return client;
+    }
+
+    String written(WidgetTester tester) => tester.widget<EditableText>(find.byType(EditableText)).controller.text;
+
+    testWidgets('stays, with the focus in it', (tester) async {
+      final client = await show(tester);
+      await tester.enterText(find.byType(EditableText), 'half a link');
+      for (final status in [ConnectionStatus.connecting, ConnectionStatus.offline, ConnectionStatus.connecting]) {
+        client.put(at(status));
+        await tester.pump();
+        expect(written(tester), 'half a link', reason: '$status');
+        expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue, reason: '$status');
+      }
+    });
+
+    testWidgets('is there again after a page that has no field', (tester) async {
+      final client = await show(tester);
+      await tester.enterText(find.byType(EditableText), 'half a link');
+      client.put(at(ConnectionStatus.connecting, const EntryNaming('FoldBots no iPhone')));
+      await tester.pump();
+      expect(find.byType(LinkLetter), findsNothing);
+      client.put(at(ConnectionStatus.offline));
+      await tester.pump();
+      expect(written(tester), 'half a link');
+    });
+
+    testWidgets('is nothing: then it says that it is connecting, as before', (tester) async {
+      final client = await show(tester);
+      client.put(at(ConnectionStatus.connecting));
+      await tester.pump();
+      expect(find.text(t.app.connecting), findsOneWidget);
+      expect(find.byType(LinkLetter), findsNothing);
+    });
+
+    testWidgets('is gone once it is used', (tester) async {
+      final client = await show(tester);
+      await tester.enterText(find.byType(EditableText), _good);
+      await tester.pump();
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      expect(used, hasLength(1));
+      client.put(at(ConnectionStatus.connecting));
+      await tester.pump();
+      expect(find.byType(LinkLetter), findsNothing);
+    });
+  });
+
   group('the door of the app', () {
     Future<void> door(WidgetTester tester, EntryBarred? barred, {bool wasIn = false}) => showWidget(
       tester,
       WayScope(
         use: used.add,
+        typed: TypedLink(),
         wasIn: wasIn,
         child: Builder(
           builder: (context) => SingleChildScrollView(child: withLink(context, const Text('letter'), barred: barred)),

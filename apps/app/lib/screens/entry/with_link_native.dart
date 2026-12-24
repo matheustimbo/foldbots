@@ -18,5 +18,12 @@ Widget withLink(BuildContext context, Widget letter, {EntryBarred? barred}) {
     null => !way.wasIn,
     _ => true,
   };
-  return needsLink ? Letters([said, LinkLetter(onUse: way.use)]) : said;
+  return needsLink ? Letters([said, LinkLetter(onUse: way.use, typed: way.typed)]) : said;
+}
+
+/// Whether the owner has something written in the field that [withLink] shows while nothing answers. Then the page stays as
+/// the app tries again: what is being written would lose its place, and its keyboard, at each try.
+bool isWritingLink(BuildContext context) {
+  final way = WayScope.maybeOf(context);
+  return way != null && !way.wasIn && way.typed.text.isNotEmpty;
 }
