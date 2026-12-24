@@ -984,13 +984,14 @@ fn a_home_at_or_below_a_bots_place_refuses_that_bot() {
     assert!(config.refused.is_empty(), "{:?}", config.refused);
 }
 
-/// A sticky folder of root's that everyone writes, such as the system's temporary folder.
+/// The system's temporary folder: root's, sticky, and open to all. It is asked for by name, since
+/// `TMPDIR` can name a folder that is none of that.
 fn sticky_folder() -> PathBuf {
-    let tmp = std::env::temp_dir().canonicalize().unwrap();
+    let tmp = Path::new("/tmp").canonicalize().unwrap();
     let meta = std::fs::metadata(&tmp).unwrap();
     assert!(
         meta.mode() & 0o1002 == 0o1002 && meta.uid() == 0,
-        "this test needs {} to be root's, sticky and open to all, as /tmp is",
+        "this test needs {} to be root's, sticky and open to all",
         tmp.display()
     );
     tmp
@@ -1003,28 +1004,34 @@ fn sticky_folder() -> PathBuf {
 #[test]
 fn an_owner_path_in_a_folder_others_write_is_refused_even_sticky() {
     let lab = Lab::new();
-    let tmp = sticky_folder();
-    let planted = tempfile::Builder::new().tempfile_in(&tmp).unwrap();
-    std::fs::copy("/usr/bin/true", planted.path()).unwrap();
-    std::fs::set_permissions(planted.path(), PermissionsExt::from_mode(0o700)).unwrap();
     let tools = lab.root.join("tools");
     private(&tools);
     let mut file = lab.file(vec![lab.bot("a")]);
     file["launcher"] = json!(program(&tools.join("launcher")));
     lab.load(&file).expect("the control");
-    file["launcher"] = json!(planted.path());
-    let said = error(lab.load(&file));
-    assert!(said.contains("the sticky bit or not"), "{said}");
 
-    // The lab's own folder sits in the temporary folder: as a home it is refused.
-    let mut a = lab.bot("a");
-    a["launch"]["home"] = json!(lab.root);
-    let config = lab.load(&lab.file(vec![a])).unwrap();
-    assert!(
-        config.refused[0].reason.contains("the sticky bit or not"),
-        "{:?}",
-        config.refused
-    );
+    // One of this user's, and one of root's, whose sticky bit is trusted elsewhere.
+    let own = open_folder(&lab.root.join("sticky"));
+    std::fs::set_permissions(&own, PermissionsExt::from_mode(0o1777)).unwrap();
+    for sticky in [own, sticky_folder()] {
+        let planted = tempfile::Builder::new().tempfile_in(&sticky).unwrap();
+        std::fs::copy("/usr/bin/true", planted.path()).unwrap();
+        std::fs::set_permissions(planted.path(), PermissionsExt::from_mode(0o700)).unwrap();
+        file["launcher"] = json!(planted.path());
+        let said = error(lab.load(&file));
+        assert!(said.contains("the sticky bit or not"), "{said}");
+
+        // A home that sits there is refused too.
+        let home = tempfile::tempdir_in(&sticky).unwrap();
+        let mut a = lab.bot("a");
+        a["launch"]["home"] = json!(home.path());
+        let config = lab.load(&lab.file(vec![a])).unwrap();
+        assert!(
+            config.refused[0].reason.contains("the sticky bit or not"),
+            "{:?}",
+            config.refused
+        );
+    }
 }
 
 /// Paths are compared as bytes: a doubled slash, a `.` part or a trailing slash is refused, in a
