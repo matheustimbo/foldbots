@@ -32,3 +32,6 @@ HomeRows groupsOf(ClientState state) {
   _from = state;
   return _last = now == last ? last! : now;
 }
+
+/// The space has no conversation, and the service can make the first bot.
+bool hasNoBotYet(ClientState state) => canMakeBots(state) && state.bots.isEmpty && state.channels.isEmpty;

@@ -6,6 +6,9 @@ abstract final class Motion {
   static const Duration page = Duration(milliseconds: 220);
   static const Cubic pageCurve = Cubic(0.2, 0.8, 0.3, 1);
 
+  /// A menu that comes from the foot of a phone.
+  static const Duration menu = Duration(milliseconds: 200);
+
   /// The list going to the start of a group.
   static const Duration scroll = Duration(milliseconds: 300);
   static const Curve scrollCurve = Curves.easeInOut;

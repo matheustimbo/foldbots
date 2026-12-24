@@ -1,0 +1,137 @@
+import 'package:app/routes/route.dart';
+import 'package:app/shell/places.dart';
+import 'package:app/ui/menu.dart';
+import 'package:app/words/words.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldbots_client/testing.dart';
+
+import '../app_kit.dart';
+
+/// The plus button, and the menu of what it makes.
+void main() {
+  setUpAll(loadFonts);
+  const both = {AbilityKnown.makeBots, AbilityKnown.channels};
+  FakeClient client([Set<AbilityKnown> abilities = both]) =>
+      FakeClient(space([bot('Bento'), bot('Pipa')]).copyWith(abilities: abilities));
+  final plus = find.byType(PlusButton);
+  final rows = find.byType(MenuRow);
+  String? focused() => FocusManager.instance.primaryFocus?.debugLabel;
+  Future<void> open(WidgetTester tester) async {
+    await tester.tap(plus);
+    await tester.pumpAndSettle();
+  }
+
+  for (final (where, size) in [('on a phone', phone), ('in halves', halves), ('beside the list', side)]) {
+    testWidgets('leads to the page of a new channel and to that of a new bot, $where', (tester) async {
+      final history = await showApp(tester, client: client(), size: size);
+      for (final (name, to) in [
+        (t.create.channel.name, FixedRoute.newChannel),
+        (t.create.bot.name, FixedRoute.newBot),
+      ]) {
+        await open(tester);
+        expect(rows, findsNWidgets(3));
+        await tester.tap(find.text(name));
+        await tester.pumpAndSettle();
+        expect(history.hash, to.hash);
+        expect(rows, findsNothing);
+        tester.router.go(FixedRoute.home, beside: true);
+        await tester.pumpAndSettle();
+      }
+    });
+  }
+
+  testWidgets('stands at the foot of a phone, over a button at the foot, and under one at the top', (tester) async {
+    await showApp(tester, client: client());
+    Rect menu() => tester.getRect(
+      find
+          .ancestor(of: rows.first, matching: find.byWidgetPredicate((widget) => widget is SingleChildScrollView))
+          .first,
+    );
+    await open(tester);
+    expect((menu().left, menu().right, menu().bottom), (0, 390, 844));
+    resize(tester, halves);
+    await tester.pumpAndSettle();
+    final button = tester.getRect(plus);
+    expect((menu().width, menu().bottom), (340, button.top - 8));
+    // The button is another one there.
+    resize(tester, side);
+    await tester.pumpAndSettle();
+    expect(rows, findsNothing);
+    await open(tester);
+    expect((menu().width, menu().top), (340, tester.getRect(plus).bottom + 8));
+    expect(menu().left, tester.getRect(plus).left);
+  });
+
+  testWidgets('says what this service does not make, and closes', (tester) async {
+    final history = await showApp(tester, client: client({AbilityKnown.channels}));
+    for (final name in [t.create.request.name, t.create.bot.name]) {
+      await open(tester);
+      await tester.tap(find.text(name));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(t.places.notYet(name)), findsOneWidget);
+      expect((rows.evaluate().length, history.hash), (0, '#/'));
+      await tester.pump(const Duration(seconds: 6));
+    }
+  });
+
+  testWidgets('with an older service there is no menu, and with no bot yet it makes the first', (tester) async {
+    final older = client(const {});
+    final history = await showApp(tester, client: older);
+    await tester.tap(find.bySemanticsLabel(t.places.newRequest));
+    await tester.pump();
+    expect((rows.evaluate().length, find.text(t.places.notYet(t.places.newRequest)).evaluate().length), (0, 1));
+    await tester.pump(const Duration(seconds: 6));
+    older.put(space(const []).copyWith(abilities: both));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel(t.create.bot.name));
+    await tester.pumpAndSettle();
+    expect(history.hash, FixedRoute.newBot.hash);
+  });
+
+  testWidgets('is walked with the keyboard, and gives the focus back', (tester) async {
+    final history = await showApp(tester, client: client(), size: side);
+    String? name() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<MenuRow>()?.name;
+    focusIn(tester, plus);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(focused(), 'the menu');
+    final walked = <String?>[];
+    for (final key in [
+      LogicalKeyboardKey.arrowUp,
+      LogicalKeyboardKey.tab,
+      LogicalKeyboardKey.arrowDown,
+      LogicalKeyboardKey.arrowUp,
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pump();
+      walked.add(name());
+    }
+    final (request, bot, channel) = (t.create.request.name, t.create.bot.name, t.create.channel.name);
+    expect(walked, [channel, request, bot, request]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect((rows.evaluate().length, focused(), history.hash), (0, 'the plus button', '#/'));
+  });
+
+  testWidgets('goes with a tap beside it or the back of the device, and hides the page from a screen reader', (
+    tester,
+  ) async {
+    await showApp(tester, client: client());
+    await open(tester);
+    expect(find.semantics.byLabel(RegExp('Bento')), findsNothing);
+    expect(find.semantics.byLabel(t.create.label), findsOne);
+    await tester.tapAt(const Offset(200, 100));
+    await tester.pumpAndSettle();
+    expect((rows.evaluate().length, focused()), (0, 'the plus button'));
+    expect(find.semantics.byLabel(RegExp('Bento')), findsAtLeast(1));
+    await open(tester);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(rows, findsNothing);
+  });
+}

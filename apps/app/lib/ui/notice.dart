@@ -43,7 +43,19 @@ class NoticeSheet extends StatelessWidget {
 
 /// That the service is not there, for as long as it is not. Nothing while it is.
 class ConnectionBanner extends StatelessWidget {
-  const ConnectionBanner({super.key});
+  const ConnectionBanner({super.key}) : bare = false;
+
+  /// With no sheet of its own, as in the line under the name of a conversation.
+  const ConnectionBanner.bare({super.key}) : bare = true;
+
+  final bool bare;
+
+  Widget _on(BuildContext context, Widget child) => bare
+      ? DefaultTextStyle.merge(
+          style: TextStyles.hint.copyWith(color: context.fold.color.hintStrong),
+          child: child,
+        )
+      : NoticeSheet(child: child);
 
   @override
   Widget build(BuildContext context) => Select(
@@ -57,10 +69,11 @@ class ConnectionBanner extends StatelessWidget {
         child: Text(status == ConnectionStatus.outdated ? t.app.outdated : closedText(closed) ?? t.app.reconnecting),
       );
       final reload = ThisDevice.of(context).reload;
-      if (status != ConnectionStatus.outdated || reload == null) return NoticeSheet(child: says);
+      if (status != ConnectionStatus.outdated || reload == null) return _on(context, says);
       final shown = ClientScope.of(context);
-      return NoticeSheet(
-        child: SharedWidth(
+      return _on(
+        context,
+        SharedWidth(
           gap: 12,
           lineGap: 0,
           children: [

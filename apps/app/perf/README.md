@@ -24,6 +24,22 @@ With the real client in (`packages/foldbots_client`, in the place of a stand-in)
 day: 2,346,425 with WebAssembly, of which the app 670,706, and 2,812,881 with the JavaScript fallback. The limit of
 the app was raised for it.
 
+With the list, the door, the settings, the look and the pages of a channel in, and everything but the shell, the door and
+the list in a part of its own: 2,497,652 with WebAssembly, of which the app 820,960, and 2,911,709 with the JavaScript
+fallback. **The first two are over their limits.** What was measured to see why, `main.dart.wasm` alone, with the `gzip`
+of macOS, which makes it 1% smaller:
+
+| Build | Bytes |
+|---|---|
+| Flutter's `WidgetsApp` with one `Text`, and nothing else | 423,979 |
+| The same, with one part that loads late | 464,908 |
+| This app | 803,686 |
+| This app with `-O 3`, which leaves out the checks of implicit casts | 9,000 less |
+| This app with `-O 4`, which leaves out the checks of bounds too | 16,600 less |
+
+About 85 KB in each of them are the engine's tables of the fonts it could fetch for what the bundled ones do not have.
+No option leaves them out.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.

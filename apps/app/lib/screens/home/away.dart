@@ -27,15 +27,18 @@ class AwayStrip extends StatelessWidget {
 
   Widget _notice(BuildContext context, AwayNotice away) {
     final color = context.fold.color;
-    Widget says(String strong, String rest, {required bool shown, bool asks = false}) => Visibility.maintain(
-      visible: shown,
-      child: Text.rich(
-        TextSpan(
-          text: '$strong ',
-          style: TextStyles.hintStrong,
-          children: [TextSpan(text: rest, style: TextStyles.hint)],
+    Widget says(String strong, String rest, {required bool shown, bool asks = false}) => ExcludeSemantics(
+      excluding: !shown || asks, // `Confirm` says aloud what it asks.
+      child: Visibility.maintain(
+        visible: shown,
+        child: Text.rich(
+          TextSpan(
+            text: '$strong ',
+            style: TextStyles.hintStrong,
+            children: [TextSpan(text: rest, style: TextStyles.hint)],
+          ),
+          style: TextStyle(color: asks ? color.stoppedTalk : color.hintStrong),
         ),
-        style: TextStyle(color: asks ? color.stoppedTalk : color.hintStrong),
       ),
     );
     return NoticeSheet(
@@ -65,14 +68,7 @@ class AwayStrip extends StatelessWidget {
                             says(t.away.since(shortTime(away.since, now)), awayText(away), shown: !asking.isAsking),
                       ),
                     ),
-                    ExcludeSemantics(
-                      child: says(
-                        t.confirm.asks(t.away.dismiss),
-                        t.confirm.awayDoes,
-                        shown: asking.isAsking,
-                        asks: true,
-                      ),
-                    ),
+                    says(t.confirm.asks(t.away.dismiss), t.confirm.awayDoes, shown: asking.isAsking, asks: true),
                   ],
                 ),
               ),

@@ -78,4 +78,41 @@ void main() {
     expect(tester.getSemantics(find.text('Olhos')).getSemanticsData().flagsCollection.isSelected, Tristate.isFalse);
     semantics.dispose();
   });
+
+  testWidgets('goes from the screen under a finger, and tells nothing of it', (tester) async {
+    final grounds = <bool>[];
+    await showWidget(tester, _Heard(grounds));
+    final finger = await tester.startGesture(tester.getCenter(find.byType(Press)));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(grounds, [true]);
+    tester.state<_HeardState>(find.byType(_Heard)).leave();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(grounds, [true]);
+    await finger.up();
+  });
+}
+
+/// What has a [Press], and shows whether the pointer is on it, as a row does.
+class _Heard extends StatefulWidget {
+  const _Heard(this.grounds);
+  final List<bool> grounds;
+
+  @override
+  State<_Heard> createState() => _HeardState();
+}
+
+class _HeardState extends State<_Heard> {
+  bool _there = true;
+  void leave() => setState(() => _there = false);
+
+  @override
+  Widget build(BuildContext context) => _there
+      ? Press(
+          onPress: () {},
+          onHold: () {},
+          onGround: (over) => setState(() => widget.grounds.add(over)),
+          child: const SizedBox(width: 100, height: 44),
+        )
+      : const SizedBox.shrink();
 }
