@@ -50,6 +50,8 @@ impl<M> Prepared<M> {
 /// Runs the service until SIGTERM or SIGINT, over the configuration file that `args` name:
 /// `<program> --config <absolute path>`, the program's own name first, as
 /// [`std::env::args_os`] gives them. It has a runtime of its own, so call it from outside any.
+/// Call it before any other thread exists: with threads already running, the instant in which a stop is lost is
+/// only narrower. Both signals are heard when the parent did not start the program with them blocked.
 ///
 /// `args` may name one of the owner's commands instead: `<program> pair`, `<program> devices`, and
 /// `<program> remove <id>` or `--all`, each with the same `--config`, with `--store` and the folder of the
