@@ -257,6 +257,8 @@ async fn whatever_begins_in_the_thread_of_a_paused_bot_is_stopped() {
     let mut with = With::pipa().await;
     with.owner.write("lia", "one").await;
     with.t3().until_asked(1).await;
+    // A turn over before its thread is followed is no news, and the bot is never done.
+    with.owner.until_it("lia", BotActivity::Thinking).await;
     with.t3().run(1, "completed");
     with.owner.until_it("lia", BotActivity::Done).await;
     with.asks(pause("lia")).await;
@@ -395,6 +397,8 @@ async fn a_message_on_its_way_goes_to_the_bot_as_it_is_now() {
     let pipa = with.pipa.clone();
     with.owner.write(&pipa, "one").await;
     with.t3().until_asked(1).await;
+    // A turn over before its thread is followed is no news, and the bot is never done.
+    with.owner.until_it(&pipa, BotActivity::Thinking).await;
     with.t3().run(1, "completed");
     with.owner.until_it(&pipa, BotActivity::Done).await;
     // Something else is put right first, and T3 Code is slow to answer that.
