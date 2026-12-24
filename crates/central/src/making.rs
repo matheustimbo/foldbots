@@ -3,6 +3,7 @@
 
 use crate::commands::{refused, rejected, settle};
 use crate::computer::{BotAt, Made, Make, NotMade, Standing, State};
+use crate::engine::AppBot;
 use crate::errands::Errand;
 use crate::names;
 use crate::notices;
@@ -398,7 +399,8 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
     }
     let shown = tx.channel(&channel)?;
     tx.emit(Event::ChannelChanged(ChannelChanged { channel: shown }))?;
-    tx.joined.push((at.bot.clone(), vec![channel.clone()]));
+    let joined = app_bot(tx, &at.bot)?;
+    tx.joined.extend(joined);
     // The fourth step, once this is on the disk.
     tx.errands.push(Errand::Keep(at.clone()));
     Ok(Ok(Reply::BotMade(BotMade {
@@ -453,10 +455,33 @@ pub(crate) fn forget(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
 
 /// Whether the bot was made from the app.
 pub(crate) fn is_app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
-    Ok(app_bot(tx, bot)?.is_some())
+    Ok(kept(tx, bot)?.is_some())
 }
 
-fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
+/// The bot, as the engine is to run it, when it was made from the app.
+pub(crate) fn app_bot(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<AppBot>> {
+    let app = "SELECT name, folder, generation, strength, acts
+                 FROM app_bots JOIN bots USING (bot_id) WHERE bot_id = ?1";
+    let read = |r: &Row<'_>| {
+        Ok(AppBot {
+            bot: bot.clone(),
+            name: r.get("name")?,
+            channels: vec![],
+            folder: FolderPath(r.get("folder")?),
+            generation: r.get::<_, i64>("generation")?.unsigned_abs(),
+            strength: named(&r.get::<_, String>("strength")?)?,
+            acts: named(&r.get::<_, String>("acts")?)?,
+            paused: false,
+        })
+    };
+    let Some(app) = tx.sql.query_row(app, [&bot.0], read).optional()? else {
+        return Ok(None);
+    };
+    let channels = tx.channels_of(bot)?;
+    Ok(Some(AppBot { channels, ..app }))
+}
+
+fn kept(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<BotAt>> {
     tx.sql
         .query_row(
             "SELECT bot_id, generation FROM app_bots WHERE bot_id = ?1",
@@ -516,7 +541,7 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
         }
     }
     for Standing { at, state } in standing {
-        if let Some(own) = app_bot(tx, &at.bot)? {
+        if let Some(own) = kept(tx, &at.bot)? {
             tx.errands.extend(match state {
                 State::Kept => None,
                 State::Held | State::Changing => Some(Errand::Keep(own)),

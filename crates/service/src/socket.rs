@@ -69,9 +69,9 @@ impl Asked {
 }
 
 impl Door {
-    /// Binds the socket in the folder `node` of `home`. Another node that has it is an error.
-    pub fn open(home: &Path) -> Result<Door, SocketError> {
-        let bound = private_socket::bind(&home.join("node"), SOCKET_NAME)?;
+    /// Binds the socket in `folder`. Another node that has it is an error.
+    pub fn open(folder: &Path) -> Result<Door, SocketError> {
+        let bound = private_socket::bind(folder, SOCKET_NAME)?;
         let (ask, asked) = mpsc::channel(CONNECTIONS_MAX);
         Ok(Door {
             entry: bound.entry,

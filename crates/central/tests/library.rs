@@ -6,7 +6,7 @@
 mod support;
 
 use central::engine::{Body, Delivery, Engine, EngineError, Report};
-use central::{Reports, Setup};
+use central::{Prepared, Reports, Setup};
 use client_contract::*;
 use rustix::process::Signal;
 use serde_json::json;
@@ -65,7 +65,7 @@ fn other_program(config: std::ffi::OsString) -> ExitCode {
             Some("now") => {}
             _ => return Err("the section says no `start`"),
         }
-        Ok(|reports: Reports| {
+        Ok(Prepared::new(|reports: Reports| {
             let first = reports.clone();
             tokio::spawn(async move {
                 for (bot, _) in first.bots() {
@@ -74,7 +74,7 @@ fn other_program(config: std::ffi::OsString) -> ExitCode {
                 }
             });
             Echo(reports)
-        })
+        }))
     })
 }
 
@@ -218,7 +218,7 @@ fn arguments_the_program_does_not_know_end_it_with_the_status_2() {
     for args in cases {
         let given = args.iter().map(std::ffi::OsString::from);
         let status = central::run(given, async |_| {
-            Err::<fn(Reports) -> Echo, _>("it was prepared")
+            Err::<Prepared<fn(Reports) -> Echo>, _>("it was prepared")
         });
         assert_eq!(status, ExitCode::from(2), "{args:?}");
     }

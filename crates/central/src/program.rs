@@ -5,15 +5,17 @@ use crate::bots::Bots;
 use crate::config::{Config, EngineSection};
 use crate::courier::Reports;
 use crate::engine::Engine;
+use crate::node::{Node, NodeAt};
 use crate::server::{Central, Options, ServeError, serve_on};
 use crate::space::Seed;
 use crate::store::Place;
-use crate::{Clock, Limits, UpdateFiles, Web, control, running};
+use crate::{Clock, Limits, UpdateFiles, Web, control, own, running};
 use std::error::Error;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 pub(crate) type Failure = Box<dyn Error>;
@@ -26,6 +28,22 @@ pub struct Setup {
     /// The bots the file declares: the only ones the engine will hear of. Empty for a file with no
     /// `bots`, which is refused later when the space has any.
     pub bots: Bots,
+}
+
+/// What `prepare` of [`run`] gives back.
+pub struct Prepared<M> {
+    /// Makes the engine, from the handle the bots report through.
+    pub engine: M,
+    /// The node service of this computer, when it takes bots of the app. Without one the service makes no
+    /// bot, and lists no ability.
+    pub node: Option<NodeAt>,
+}
+
+impl<M> Prepared<M> {
+    /// An engine whose bots are all written by hand.
+    pub fn new(engine: M) -> Self {
+        Self { engine, node: None }
+    }
 }
 
 /// Runs the service until SIGTERM or SIGINT, over the configuration file that `args` name:
@@ -63,7 +81,7 @@ pub struct Setup {
 ///         if section.is_null() {
 ///             return Err("the configuration has no `engine` section".to_owned());
 ///         }
-///         Ok(|reports| Mine(reports))
+///         Ok(central::Prepared::new(|reports| Mine(reports)))
 ///     })
 /// }
 /// ```
@@ -73,7 +91,7 @@ pub struct Setup {
 /// anything else.
 pub fn run<E, M, W>(
     args: impl IntoIterator<Item = OsString>,
-    prepare: impl AsyncFnOnce(Setup) -> Result<M, W>,
+    prepare: impl AsyncFnOnce(Setup) -> Result<Prepared<M>, W>,
 ) -> ExitCode
 where
     E: Engine,
@@ -96,11 +114,29 @@ where
         let config = Config::read(&path)?;
         let bots = config.bots.clone().unwrap_or_default();
         let section = config.engine.clone();
-        let make = tokio::select! {
+        let Prepared { engine, node } = tokio::select! {
             made = prepare(Setup { section, bots }) => made.map_err(Into::into)?,
             () = told.wait() => return Ok(()),
         };
-        let (central, folder) = start(config, None, |_| {}, make).await.map_err(|e| {
+        let node = node.map(|node| Ok::<_, Failure>((node, folder_of_this_program()?)));
+        let node = node.transpose()?;
+        // As the owner named them: a link on the way is told to the node too.
+        let named = [
+            Some(config.store.clone()),
+            Some(path.clone()),
+            config.web.clone(),
+            config.update.as_ref().map(|update| update.folder.clone()),
+        ];
+        let computer = |options: &mut Options, store: &Path| {
+            if let Some((node, programs)) = node {
+                let mut named: Vec<PathBuf> = named.into_iter().flatten().collect();
+                named.push(store.to_owned());
+                let own = own::places(&named, &programs, &node.home);
+                options.computer = Arc::new(Node::new(node, own));
+            }
+        };
+        let started = start(config, None, computer, engine);
+        let (central, folder) = started.await.map_err(|e| {
             if e.is::<NoList>() && has_lab {
                 format!("{e}. A space the lab made goes on with `--lab`").into()
             } else {
@@ -109,6 +145,16 @@ where
         })?;
         until_told(central, told, &path, &folder).await
     })
+}
+
+fn folder_of_this_program() -> Result<PathBuf, Failure> {
+    let program = std::env::current_exe().map_err(|e| {
+        format!(
+            "this program cannot tell which folder it is in, and so cannot keep the bots of the app out of \
+             it: {e}. Start it where /proc is mounted"
+        )
+    })?;
+    Ok(program.parent().unwrap_or(&program).to_owned())
 }
 
 const LAB_PROGRAM: &str = "foldbots-central";
@@ -200,13 +246,14 @@ struct NoList;
 /// The control socket comes between the lock on the store's folder and the store's file. So a second
 /// process hears of the store, and a socket that cannot be had leaves the file as it was.
 ///
-/// `change` has the last word on the options but for what the configuration says.
+/// `change` has the last word on the options but for what the configuration says. It is given the store's
+/// folder, with no link in its path.
 ///
 /// It gives the store's folder too, with no link in its path.
 pub(crate) async fn start<E: Engine>(
     mut config: Config,
     seed: Option<Seed>,
-    change: impl FnOnce(&mut Options),
+    change: impl FnOnce(&mut Options, &Path),
     engine: impl FnOnce(Reports) -> E,
 ) -> Result<(Central, PathBuf), Failure> {
     let web = config.web.as_deref();
@@ -233,7 +280,7 @@ pub(crate) async fn start<E: Engine>(
     if let Some(update) = config.update {
         options.updater = Some(Box::new(UpdateFiles::new(update.folder)));
     }
-    change(&mut options);
+    change(&mut options, &folder);
     if let Some(most) = config.stored_bytes {
         options.limits.stored_bytes = most;
     }

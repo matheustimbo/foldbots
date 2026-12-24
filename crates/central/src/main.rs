@@ -65,5 +65,7 @@ fn main() -> ExitCode {
         return central::lab::run(&config, trial);
     }
     let args = std::iter::once("foldbots-central".into()).chain(given);
-    central::run(args, async |_| Ok::<_, String>(|_| Nobody))
+    central::run(args, async |_| {
+        Ok::<_, String>(central::Prepared::new(|_| Nobody))
+    })
 }
