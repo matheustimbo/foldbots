@@ -16,8 +16,14 @@
 //! ([`crate::node`]), with a session that may do `orchestration:read` and `orchestration:operate`
 //! and nothing else: with more, the bots stay paused.
 //!
+//! **A bot made from the app** is in neither file. The central service tells of it, at its start and when
+//! the owner makes one: its folder, whether it asks first, and which of the two models of the node
+//! service's file it has (`app.models`). Its thread is then made and followed as any other's, with nothing
+//! started again. What the files name is read when this program starts, and what the central service says
+//! of one bot disturbs no other.
+//!
 //! `asksFirst` may be left out. It names the bots, by the `id` of the file's `bots`, that ask their
-//! owner before they act; every other one acts at once. A name that is no bot of the file refuses the
+//! owner before they act; every other one of the file acts at once. A name that is no bot of the file refuses the
 //! whole file. This program reads it when it starts, and what it says holds from then on: a turn of
 //! such a bot that runs without asking is stopped and told, and its thread is put right before
 //! another begins. Of what the bot asks, what T3 Code does not tell whole is refused, and the bot is
@@ -57,16 +63,17 @@ use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use central::engine::{Body, Delivery, Engine, EngineError};
+use central::engine::{AppBot, Body, Delivery, Engine, EngineError};
+use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
-use client_contract::{BotActivity, BotId, ChannelId};
+use client_contract::{Acts, BotActivity, BotId, ChannelId, Strength};
 use futures_util::FutureExt;
 use serde::Deserialize;
-use service::config::{Config, OwnerKind};
+use service::config::{Config, Models, OwnerKind};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinSet;
+use tokio::task::JoinHandle;
 
 use crate::Endpoint;
 use crate::command::{ModelSelection, RuntimeMode};
@@ -88,18 +95,57 @@ struct SectionFile {
     asks_first: Vec<BotId>,
 }
 
-/// Reads the `engine` section and the node service's file, and gives back what makes the engine.
-/// It connects to nothing, so T3 Code may start later.
+/// Reads the `engine` section and the node service's file, and gives back what makes the engine, and where
+/// the node service is asked for bots, when it takes any from the app. It connects to nothing, so T3 Code
+/// and the node service may start later.
 pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
-    let plan = Plan::read(setup)?;
-    Ok(Prepared::new(|reports| plan.connect(reports)))
+    let mut plan = Plan::read(setup)?;
+    let node = plan.node.take();
+    let engine = |reports| plan.connect(reports);
+    Ok(Prepared { engine, node })
 }
 
 /// What the files say, all of it checked.
 struct Plan {
     endpoint: Endpoint,
     token: SessionToken,
-    bots: HashMap<BotId, Planned>,
+    /// Those of the file. `None` for one the node service refuses.
+    bots: HashMap<BotId, Option<Planned>>,
+    app: Option<AppHome>,
+    node: Option<NodeAt>,
+}
+
+/// What the node service's file says of every bot made from the app. The rest of one the central service
+/// tells ([`Engine::runs`]). This is the one place that says where the node service has such a bot, which its
+/// socket does not tell.
+struct AppHome {
+    /// The owner's home, with every link in it followed.
+    home: PathBuf,
+    run: PathBuf,
+    models: Models,
+}
+
+impl AppHome {
+    fn planned(&self, app: &AppBot) -> Planned {
+        let id = app.bot.0.as_str();
+        let model = match app.strength {
+            Strength::Fastest => &self.models.fastest,
+            _ => &self.models.strongest,
+        };
+        Planned {
+            name: app.name.clone(),
+            folder: self.home.join(&app.folder.0),
+            selection: ModelSelection {
+                instance_id: instance_for(&broker::BotId::new(id)),
+                model: model.clone(),
+            },
+            program: service::bot::program(&self.run, id),
+            mode: match app.acts {
+                Acts::Directly => RuntimeMode::FullAccess,
+                _ => RuntimeMode::ApprovalRequired,
+            },
+        }
+    }
 }
 
 struct Planned {
@@ -153,6 +199,7 @@ impl Plan {
             let id = bot.id.0.as_str();
             if let Some(reason) = refused.get(id) {
                 say(&format!("bot {id}: the node service refuses it: {reason}"));
+                bots.insert(bot.id.clone(), None);
                 continue;
             }
             let known = config.bots.iter().find(|known| known.id.as_str() == id);
@@ -171,40 +218,41 @@ impl Plan {
                     RuntimeMode::FullAccess
                 },
             };
-            bots.insert(bot.id.clone(), planned);
+            bots.insert(bot.id.clone(), Some(planned));
         }
+        let app = config.app.as_ref();
         Ok(Self {
             endpoint: engine.endpoint,
             token: node::session(session.path())?,
             bots,
+            node: app.map(|app| NodeAt {
+                socket: app.socket(),
+                home: app.owners_home().to_owned(),
+                closed: vec![session.path().to_owned()],
+            }),
+            app: app.map(|app| AppHome {
+                home: app.owners_home().to_owned(),
+                run: config.run.path().to_owned(),
+                models: app.models.clone(),
+            }),
         })
     }
 
     fn connect(mut self, reports: Reports) -> Connector {
-        let link = Arc::new(Link::new(self.endpoint, self.token));
-        let mut places = HashMap::new();
-        let mut tasks = JoinSet::new();
-        for (bot, channels) in reports.bots() {
-            let place = self
-                .bots
-                .remove(&bot)
-                .and_then(|planned| place(&bot, &channels, planned));
-            let Some(place) = place else {
-                let reports = reports.clone();
-                tasks.spawn(async move { pause(bot, reports).await });
-                continue;
-            };
-            let place = Arc::new(place);
-            let (order, orders) = mpsc::unbounded_channel();
-            let following = follow::follow(link.clone(), place.clone(), reports.clone(), orders);
-            tasks.spawn(following);
-            places.insert(bot, (place, order));
+        let connector = Connector {
+            link: Arc::new(Link::new(self.endpoint, self.token)),
+            app: self.app,
+            bots: Mutex::default(),
+            reports,
+        };
+        // One the file does not name is of the app, and the service tells of it by itself.
+        for (bot, channels) in connector.reports.bots() {
+            if let Some(planned) = self.bots.remove(&bot) {
+                let place = planned.and_then(|planned| place(&bot, &channels, planned));
+                connector.puts(bot, None, place);
+            }
         }
-        Connector {
-            link,
-            places,
-            _tasks: Mutex::new(tasks),
-        }
+        connector
     }
 }
 
@@ -243,23 +291,85 @@ async fn pause(bot: BotId, reports: Reports) {
 /// T3 Code as the central service's engine.
 pub struct Connector {
     link: Arc<Link>,
-    places: HashMap<BotId, (Arc<Place>, mpsc::UnboundedSender<Order>)>,
-    /// One follows each bot, and all end with the connector.
-    _tasks: Mutex<JoinSet<()>>,
+    reports: Reports,
+    app: Option<AppHome>,
+    bots: Mutex<HashMap<BotId, Bot>>,
+}
+
+/// A bot of the space, and what goes on for it, which ends when this is dropped.
+struct Bot {
+    /// What the service said of it last, when it is of the app.
+    told: Option<AppBot>,
+    /// Where its deliveries go. One that is paused has none.
+    at: Option<(Arc<Place>, mpsc::UnboundedSender<Order>)>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Bot {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Engine for Connector {
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
-        let (place, orders) = self.places.get(&delivery.bot).ok_or(EngineError)?;
-        let taken = AssertUnwindSafe(self.take(place, orders, delivery.body)).catch_unwind();
+        let at = self.all().get(&delivery.bot).and_then(|bot| bot.at.clone());
+        let (place, orders) = at.ok_or(EngineError)?;
+        let taken = AssertUnwindSafe(self.take(&place, &orders, delivery.body)).catch_unwind();
         taken.await.unwrap_or_else(|_| {
             place.say("this program made a mistake with what you wrote, which waits");
             Err(EngineError)
         })
     }
+
+    fn runs(&self, app: AppBot) {
+        let same = |bot: &Bot| bot.told.as_ref() == Some(&app);
+        if self.all().get(&app.bot).is_some_and(same) {
+            return;
+        }
+        let place = match &self.app {
+            _ if app.paused => None,
+            Some(home) => place(&app.bot, &app.channels, home.planned(&app)),
+            None => {
+                say(&format!(
+                    "bot {}: it was made from the app, and the node service's file has no `app` section \
+                     any more. It gets nothing, and what you write to it waits",
+                    app.bot.0
+                ));
+                None
+            }
+        };
+        self.puts(app.bot.clone(), Some(app), place);
+    }
 }
 
 impl Connector {
+    fn all(&self) -> MutexGuard<'_, HashMap<BotId, Bot>> {
+        self.bots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the bot go on at `place`, or be paused without one. What went on for it before ends first: two
+    /// that follow one thread would each answer for it.
+    fn puts(&self, bot: BotId, told: Option<AppBot>, place: Option<Place>) {
+        let mut all = self.all();
+        let before = all.remove(&bot).inspect(|before| before.task.abort());
+        let (link, reports, id) = (self.link.clone(), self.reports.clone(), bot.clone());
+        let place = place.map(Arc::new);
+        let (order, orders) = mpsc::unbounded_channel();
+        let follows = place.clone();
+        let task = tokio::spawn(async move {
+            if let Some(mut before) = before {
+                (&mut before.task).await.ok();
+            }
+            match follows {
+                Some(place) => follow::follow(link, place, reports, orders).await,
+                None => pause(id, reports).await,
+            }
+        });
+        let at = place.map(|place| (place, order));
+        all.insert(bot, Bot { told, at, task });
+    }
+
     async fn take(
         &self,
         place: &Place,

@@ -1817,6 +1817,7 @@ dependencies = [
  "client-contract",
  "futures-util",
  "http",
+ "launch",
  "node",
  "reqwest",
  "rusqlite",

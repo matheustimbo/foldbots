@@ -18,9 +18,9 @@
 //! shown in the app. While what names no instance waits, as a notice of T3 Code's own, it is judged by
 //! the instance the thread is on: T3 Code begins it there.
 //!
-//! **The mode.** A bot the owner's file names in `asksFirst` asks before it acts, in T3 Code's
-//! `approval-required`. T3 Code begins turns in the mode the thread is in, some by itself, so the
-//! thread is put in the file's as soon as this program sees it in another, and not only before a
+//! **The mode.** A bot that the owner has ask first, in the file (`asksFirst`) or in the app, asks before it
+//! acts, in T3 Code's `approval-required`. T3 Code begins turns in the mode the thread is in, some by itself,
+//! so the thread is put in the owner's as soon as this program sees it in another, and not only before a
 //! message of the owner. A turn found running in a mode in which that bot does not ask is ended and
 //! told, as one on another instance is.
 //!
@@ -294,8 +294,8 @@ impl<'a> Thread<'a> {
         Ok(())
     }
 
-    /// Stops the bot's turn that began in a mode in which it does not ask, when the owner's file says
-    /// that it asks first. T3 Code does not let the mode be changed while a turn runs, so the thread's
+    /// Stops the bot's turn that began in a mode in which it does not ask, when the owner has it
+    /// ask first. T3 Code does not let the mode be changed while a turn runs, so the thread's
     /// is that of the turn.
     async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
         let about = self.about.as_ref();
@@ -522,7 +522,7 @@ impl<'a> Thread<'a> {
     }
 
     /// Puts the thread on the bot's own instance again when someone picked another, and in the mode of
-    /// the owner's file when it is in another. T3 Code runs there what it begins by itself.
+    /// the owner's choice when it is in another. T3 Code runs there what it begins by itself.
     async fn put_back(&mut self) -> Result<(), Trouble> {
         let Some(about) = &mut self.about else {
             return Ok(());

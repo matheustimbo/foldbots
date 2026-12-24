@@ -330,6 +330,45 @@ impl T3 {
         self.tell("message.updated", said);
     }
 
+    /// The threads whose bot runs on `instance`, with what they are.
+    pub fn threads_on(&self, instance: &str) -> Vec<(String, Value)> {
+        let state = self.state();
+        let on = |thread: &(&String, &Thread)| {
+            thread.1.about["modelSelection"]["instanceId"] == instance
+        };
+        let threads = state.threads.iter().filter(on);
+        threads
+            .map(|(id, thread)| (id.clone(), thread.about.clone()))
+            .collect()
+    }
+
+    /// The bot on `instance` answers the owner's message `words` with `text`, once it is here.
+    pub async fn answers(&self, instance: &str, words: &str, text: &str) {
+        let asked = |state: &State| {
+            state.threads.iter().find_map(|(id, thread)| {
+                let mut messages = thread.messages.iter();
+                let message = messages.find(|m| m["role"] == "user" && m["text"] == words)?;
+                let run = thread
+                    .runs
+                    .iter()
+                    .find(|run| run["id"] == message["runId"])?;
+                (run["providerInstanceId"] == instance).then(|| (id.clone(), run.clone()))
+            })
+        };
+        self.until(|state| asked(state).is_some()).await;
+        let (thread, mut run) = asked(&self.state()).expect("it was asked");
+        run["status"] = json!("running");
+        self.tell_in(&thread, "run.updated", run.clone());
+        let said = json!({
+            "id": format!("said-{text}"), "threadId": thread, "runId": run["id"],
+            "role": "assistant", "text": text, "createdBy": "agent",
+            "creationSource": "provider", "attachments": [], "streaming": false
+        });
+        self.tell_in(&thread, "message.updated", said);
+        run["status"] = json!("completed");
+        self.tell_in(&thread, "run.updated", run);
+    }
+
     /// Waits until `n` messages of the owner are here, and gives back the words of all.
     pub async fn until_asked(&self, n: usize) -> Vec<String> {
         let asked = || {
@@ -451,6 +490,23 @@ impl Shared {
         let mut state = self.state();
         match frame["tag"].as_str().expect("a tag") {
             "server.getSettings" => Some(Ok(json!({ "providerInstances": state.instances }))),
+            "server.updateSettings" => {
+                let change = &payload["providerInstanceMutation"];
+                let id = change["instanceId"].as_str().expect("an instance");
+                let there = state.instances.contains_key(id);
+                match change["operation"].as_str().expect("an operation") {
+                    "create" if there => {
+                        return Some(Err(json!({ "_tag": "ServerSettingsError" })));
+                    }
+                    "create" | "upsert" => {
+                        let instance = change["instance"].clone();
+                        state.instances.insert(id.to_owned(), instance);
+                    }
+                    "remove" => drop(state.instances.remove(id)),
+                    other => panic!("no such change: {other}"),
+                }
+                Some(Ok(json!({ "providerInstances": state.instances })))
+            }
             "orchestration.getThreadProjection" => {
                 let thread = payload["threadId"].as_str().expect("a thread");
                 Some(match state.threads.get(thread) {

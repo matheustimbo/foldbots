@@ -38,6 +38,8 @@ tokio = { version = "1.54.2", features = ["test-util"] }
 # already in the workspace through `broker`.
 bytes = "1.12.2"
 http = "1.6.0"
+# Where a bot's launcher holds its lock, in tests/central/joined.rs.
+launch = { path = "../launch" }
 node = { path = "../node" }
 # Writes the owner's device into the central service's store, as that service's own tests do.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }

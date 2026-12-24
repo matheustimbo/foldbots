@@ -21,6 +21,8 @@ use super::turn::command;
 use super::turn::stage::*;
 use super::*;
 
+#[path = "app.rs"]
+mod app;
 #[path = "requests.rs"]
 mod requests;
 
@@ -135,6 +137,7 @@ impl Talk {
             tool("FOLDBOTS_GITFILTER_BIN"),
             tool("FOLDBOTS_JAIL_ENTRY"),
             tool_at("/usr/bin/bwrap"),
+            tool_at("/usr/bin/curl"),
             tool_at(env!("CARGO_BIN_EXE_foldbots-server")),
             tool_at(env!("CARGO_BIN_EXE_foldbots-node")),
         ];
