@@ -128,10 +128,14 @@ void main() {
       final client = await opened(tester, at: TalkRoute(talkWith('Bento')).hash);
       await tester.enterText(find.byType(EditableText), 'Quase pronto');
       final field = tester.state(find.byType(EditableText));
+      final under = find.byKey(const ValueKey('under the band'));
+      double head() => tester.getRect(find.text('Bento').first).top - tester.getRect(under).top;
+      final before = head();
       client.change((state) => state.copyWith(update: updates['changing']!()));
       await tester.pumpAndSettle();
       expect(tester.state(find.byType(EditableText)), same(field));
       expect(tester.getRect(find.text(words.changing.says)).top, greaterThanOrEqualTo(40));
+      expect(head(), before - 40, reason: 'the band has the top of the screen, and the head leaves no room for it');
       expect(tester.takeException(), isNull);
     });
 

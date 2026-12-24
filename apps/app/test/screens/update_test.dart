@@ -350,6 +350,15 @@ void main() {
       expect(client.commandsOf<StartUpdate>().single.offerId, const UpdateOfferId('offer-2'));
     });
 
+    testWidgets('is taken back by another version that looks the same', (tester) async {
+      await openOn(tester, 'offer');
+      await press(tester, 'Atualizar', _armed);
+      becomes(held(offer: offerOf(id: 'offer-2')));
+      await tester.pumpAndSettle();
+      expect(find.text('Confirmar: atualizar'), findsNothing);
+      expect(find.text('Atualizar'), findsOneWidget);
+    });
+
     testWidgets('with no answer from the computer says so on the card, until the next one', (tester) async {
       await openOn(tester, 'offer');
       await press(tester, 'Atualizar', _armed);
@@ -373,6 +382,7 @@ void main() {
 
   testWidgets('leaving takes one press, and not one that came with the finger that said yes', (tester) async {
     await openOn(tester, 'building');
+    await tester.pump(const Duration(milliseconds: 300));
     await press(tester, 'Cancelar a atualização');
     expect(client.commands, isEmpty);
     await tester.pump(_armed);
@@ -402,6 +412,12 @@ void main() {
     expect(find.bySemanticsLabel(RegExp('^Baixar a versão nova, feito')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('^Montar a versão nova, agora')), findsOneWidget);
     expect(find.bySemanticsLabel(RegExp('^Trocar de versão, falta')), findsOneWidget);
+    double top(String says) => tester.getRect(find.text(says)).top;
+    final steps = [
+      for (final says in ['Baixar', 'Montar', 'Trocar'])
+        top(says == 'Trocar' ? 'Trocar de versão' : '$says a versão nova'),
+    ];
+    expect((steps[1] - steps[0], steps[2] - steps[1]), (45, 66), reason: 'as far apart as in the React app');
     becomes(updates['changing']!());
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel(RegExp('^Trocar de versão, agora')), findsOneWidget);

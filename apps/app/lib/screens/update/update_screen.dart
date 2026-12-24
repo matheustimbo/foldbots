@@ -540,6 +540,9 @@ class _Step extends StatelessWidget {
 
   static const _mark = 26.0;
 
+  /// Between two steps, under what ends the first.
+  static const _apart = 5.0;
+
   @override
   Widget build(BuildContext context) {
     final steps = t.update.steps;
@@ -598,7 +601,10 @@ class _Step extends StatelessWidget {
     if (isLast) return step;
     return CustomPaint(
       painter: _StepLine(line),
-      child: Padding(padding: const EdgeInsets.only(bottom: 14), child: step),
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 14 + _apart),
+        child: step,
+      ),
     );
   }
 }
@@ -609,8 +615,10 @@ class _StepLine extends CustomPainter {
   final Color color;
 
   @override
-  void paint(Canvas canvas, Size size) =>
-      canvas.drawRect(Rect.fromLTRB(12.25, _Step._mark + 2, 13.75, size.height - 2), Paint()..color = color);
+  void paint(Canvas canvas, Size size) => canvas.drawRect(
+    Rect.fromLTRB(12.25, _Step._mark + 2, 13.75, size.height - 2 - _Step._apart),
+    Paint()..color = color,
+  );
 
   @override
   bool shouldRepaint(_StepLine old) => old.color != color;
