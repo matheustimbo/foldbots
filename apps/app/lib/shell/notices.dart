@@ -18,23 +18,52 @@ import '../words/words.dart';
 import 'layout.dart';
 
 /// Who put a bot in a folder, and when: "Às 14:20, por Telefone azul".
-String leftBy(FolderNotice notice, DateTime now) => t.newcomer.by(
-  cameInAt(notice.at, now),
-  isolate(switch (displayName(notice.deviceName)) {
-    '' => t.devices.unnamed,
-    final name => name,
-  }),
-);
+String leftBy(FolderNotice notice, DateTime now) => t.newcomer.by(cameInAt(notice.at, now), _named(notice.deviceName));
+
+String _named(String deviceName) => isolate(switch (displayName(deviceName)) {
+  '' => t.devices.unnamed,
+  final name => name,
+});
 
 String _folder(FolderNotice notice) => isolate(displayName(notice.folderName.value));
 
-/// The first of what waits to be told, what the strip needs beside it, and how many there are.
-typedef _Told = ({Notice notice, KnownAuthor? author, bool canDeny, int count});
+/// "Hoje, 14:20", "27 dez, 23:50".
+String _noticedAt(Timestamp at, DateTime now) =>
+    dayAdded(at, now) == t.time.todayWord ? '${t.time.today}, ${clockTime(at)}' : addedAt(at, now);
+
+const _months = [
+  'janeiro',
+  'fevereiro',
+  'março',
+  'abril',
+  'maio',
+  'junho',
+  'julho',
+  'agosto',
+  'setembro',
+  'outubro',
+  'novembro',
+  'dezembro',
+];
+
+/// "23 de dezembro", never broken over two lines, with the year when it is not this one. Two versions of one day have
+/// the hour too, or nothing would tell them apart: [other] is the one it is said beside.
+String _versionDate(Timestamp at, DateTime now, Timestamp? other) {
+  final date = DateTime.tryParse(at.value)?.toLocal();
+  if (date == null) return '';
+  final day = t.time.dayOfMonth(date.day, _months[date.month - 1], date.year == now.toLocal().year ? null : date.year);
+  return (other != null && sameDay(at, other) ? '$day, ${clockTime(at)}' : day).replaceAll(' ', '\u00A0');
+}
+
+/// The first of what waits to be told, what the strip needs beside it, and how many there are. [runs] and [offered]:
+/// when the version that runs and the newer one were made, for an update that ended.
+typedef _Told = ({Notice notice, KnownAuthor? author, bool canDeny, int count, Timestamp? runs, Timestamp? offered});
 
 _Told? _first(ClientState state) {
   final queue = noticeQueue(state);
   if (queue.isEmpty) return null;
   final notice = queue.first;
+  final update = notice is UpdateEndedNotice ? state.update.now : null;
   return (
     notice: notice,
     author: switch (notice) {
@@ -42,13 +71,17 @@ _Told? _first(ClientState state) {
         final KnownAuthor known => known,
         _ => null,
       },
-      FolderNotices() => null,
+      UpdateBegunNotice() || UpdateEndedNotice() || FolderNotices() => null,
     },
     canDeny: switch (notice) {
-      DeviceNotice() => true,
+      DeviceNotice() || UpdateBegunNotice() => true,
+      UpdateEndedNotice() => false,
       FolderNotices(:final held) => ofAnother(held, state.clientId).isNotEmpty,
     },
-    count: queue.length,
+    // One of an update that the service holds behind the one shown comes as that one goes.
+    count: queue.fold(0, (sum, each) => sum + (each is UpdateBegunNotice ? 1 + each.behind : 1)),
+    runs: update?.running.madeAt,
+    offered: update?.offer?.madeAt,
   );
 }
 
@@ -56,9 +89,13 @@ bool _sameTold(_Told? a, _Told? b) => a == null || b == null
     ? a == b
     : a.count == b.count &&
           a.canDeny == b.canDeny &&
+          a.runs == b.runs &&
+          a.offered == b.offered &&
           identical(a.author?.device, b.author?.device) &&
           switch ((a.notice, b.notice)) {
             (DeviceNotice(device: final a), DeviceNotice(device: final b)) => identical(a, b),
+            (UpdateBegunNotice(notice: final a), UpdateBegunNotice(notice: final b)) => a.noticeId == b.noticeId,
+            (UpdateEndedNotice(how: final a), UpdateEndedNotice(how: final b)) => a == b,
             (final FolderNotices a, final FolderNotices b) => a.own == b.own && sameHeld(a.held, b.held),
             _ => false,
           };
@@ -93,6 +130,26 @@ _Words _wordsOf(_Told told, DateTime now) {
         says: t.newcomer.says(isolate(device.name)),
         under: '$count${author == null ? when : t.newcomer.by(when, isolate(author.device.name))}',
       );
+    case UpdateBegunNotice(:final notice):
+      return (
+        label: t.update.notice.label,
+        about: notice.noticeId.value,
+        says: t.update.notice.began(_named(notice.deviceName)),
+        under: '$count${_noticedAt(notice.at, now)}',
+      );
+    case UpdateEndedNotice(:final how):
+      final words = t.update.notice;
+      final (:says, :hint) = switch (how) {
+        BadEnd.failed => (says: words.failed.says, hint: words.failed.hint),
+        BadEnd.wentBack => (
+          says: words.wentBack.says,
+          hint: words.wentBack.hint(switch (told.runs) {
+            null => '',
+            final runs => _versionDate(runs, now, told.offered),
+          }),
+        ),
+      };
+      return (label: words.label, about: how.name, says: says, under: '$count$hint');
     case FolderNotices(:final held, :final own):
       final words = t.folderNotice;
       final first = held.first;
@@ -111,8 +168,9 @@ _Words _wordsOf(_Told told, DateTime now) {
   }
 }
 
-/// What another device did, until the owner says that they know it: a device that came in, or bots put in folders of
-/// theirs. One at a time, over the list, and over the conversation when that has the whole screen: `Notices.tsx`.
+/// What another device did, until the owner says that they know it: a device that came in, one that began an update, or
+/// bots put in folders of theirs. And how the owner's own update ended, which leaves once they read why. One at a time,
+/// over the list, and over the conversation when that has the whole screen: `Notices.tsx`.
 class NoticesStrip extends StatelessWidget {
   const NoticesStrip({required this.onLast, super.key});
 
@@ -134,6 +192,10 @@ class NoticesStrip extends StatelessWidget {
               switch (notice) {
                 case DeviceNotice(:final device):
                   client.noticeDevice(device.clientId);
+                case UpdateBegunNotice(:final notice):
+                  client.dismissUpdateNotice(notice.noticeId);
+                case UpdateEndedNotice():
+                  break;
                 case FolderNotices(:final held):
                   client.noticeBots(held);
               }
@@ -142,12 +204,13 @@ class NoticesStrip extends StatelessWidget {
             void notMine() {
               final beside = context.shellWidth.beside;
               final router = RouterScope.of(context);
-              if (notice is DeviceNotice) {
-                OpenDevice.of(context).value = notice.device.clientId;
-                router.go(FixedRoute.devices, beside: beside);
-              } else {
-                router.go(FixedRoute.notMine, beside: beside);
-              }
+              final unknown = switch (notice) {
+                DeviceNotice(:final device) => device.clientId,
+                UpdateBegunNotice(:final notice) => notice.clientId,
+                UpdateEndedNotice() || FolderNotices() => null,
+              };
+              if (unknown != null) OpenDevice.of(context).value = unknown;
+              router.go(unknown == null ? FixedRoute.notMine : FixedRoute.devices, beside: beside);
             }
 
             return Strip(
@@ -157,7 +220,15 @@ class NoticesStrip extends StatelessWidget {
               under: words.under,
               face: notice is FolderNotices ? Avatar(_asBot(notice.held.first), size: 36) : null,
               answers: [
-                if (notice is! FolderNotices || !notice.own) (says: t.newcomer.mine, onPress: mine),
+                if (switch (notice) {
+                      DeviceNotice() => t.newcomer.mine,
+                      UpdateBegunNotice() => t.update.notice.mine,
+                      // The page of updates says why, and takes it away: `t.update.notice.why` leads there once it is here.
+                      UpdateEndedNotice() => null,
+                      FolderNotices(:final own) => own ? null : t.newcomer.mine,
+                    }
+                    case final says?)
+                  (says: says, onPress: mine),
                 if (told.canDeny) (says: t.newcomer.notMine, onPress: notMine),
               ],
               behind: notice is FolderNotices && notice.held.any((each) => each.notice.waiting > 0)
