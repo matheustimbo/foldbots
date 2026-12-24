@@ -350,8 +350,11 @@ void main() {
           120,
           scrollable: find.byType(Scrollable).first,
         );
+        await tester.ensureVisible(find.textContaining(t.home.working));
+        await tester.pumpAndSettle();
         await tester.tap(find.textContaining(t.home.working));
         await tester.pumpAndSettle();
+        expect(row('Coral'), findsOneWidget, reason: 'the group is open');
         expect(tester.takeException(), isNull);
         final rects = [for (final row in find.byType(TalkRow).evaluate()) tester.getRect(find.byWidget(row.widget))];
         expect(rects.every((rect) => rect.height >= 58), isTrue);
