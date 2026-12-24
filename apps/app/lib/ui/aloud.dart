@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
 
-/// What a screen reader says as [text] changes, and nobody sees. Null: nothing.
+import 'peek.dart';
+
+/// What a screen reader says as [text] changes, and nobody sees. Null: nothing. A page that is only looked at says nothing.
 class Aloud extends StatefulWidget {
   const Aloud(this.text, {super.key});
   final String? text;
@@ -18,7 +20,7 @@ class _AloudState extends State<Aloud> {
     super.didUpdateWidget(old);
     final text = widget.text;
     // Android reads the live region below, and wants no announcement. The others take the announcement.
-    if (text == null || text == old.text || !MediaQuery.supportsAnnounceOf(context)) return;
+    if (text == null || text == old.text || Peek.on(context) || !MediaQuery.supportsAnnounceOf(context)) return;
     unawaited(SemanticsService.sendAnnouncement(View.of(context), text, Directionality.of(context)));
   }
 

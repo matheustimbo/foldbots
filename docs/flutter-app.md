@@ -145,6 +145,14 @@ RouterScope.of(context).up();
 What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
 close it before they leave the page.
 
+On iOS a page also goes back under the finger (`shell/swipe_back.dart`), from its edge or from inside it. The shell does
+it for every page whose header has a `BackArrow`, as `PageFrame` does, and the drag ends in what a press on that arrow does:
+a page writes nothing for it. An arrow that does not leave brings the page back to its place. While a finger drags, the page
+below is built, and the owner only looks at it (`ui/peek.dart`): it takes no focus, sends nothing to the service and says
+nothing aloud. What a page does because the owner came to it goes through `onceHere`, which waits until it is the page.
+`swipe_back_test.dart` goes through every page there is and looks. No other system has the drag, and the web build leaves it
+out.
+
 `routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
 shows the page above it. The shell applies it, so a page is built only when it can be there.
 
@@ -192,6 +200,7 @@ The test must show that:
 |---|---|
 | `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
 | `IconButtonOf` | A button that is only a picture |
+| `BackArrow` | The way back in a header that is not `PageFrame`'s. On iOS a drag of the page finds it |
 | `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
 | `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already. `ConnectionBanner.bare` is the same with no sheet, as under the name of a conversation |
 | `NoticeSheet` | Anything else the app says above a list or a page |

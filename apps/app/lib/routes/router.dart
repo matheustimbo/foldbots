@@ -31,9 +31,14 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
     _moved();
   }
 
+  bool get _isChannelOfList => _now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash;
+
+  /// Where [up] leads.
+  AppRoute get above => _isChannelOfList ? FixedRoute.home : _now.parent;
+
   /// To the place above, or to the list that the page of a channel was opened from.
   void up() {
-    if (_now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash) {
+    if (_isChannelOfList) {
       _history.back();
     } else {
       upToParent();
