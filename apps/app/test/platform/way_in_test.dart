@@ -1,4 +1,5 @@
 import 'package:app/platform/safe/safe_place.dart';
+import 'package:app/platform/safe/safe_store.dart';
 import 'package:app/platform/service_native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -20,8 +21,8 @@ void main() {
   tearDown(() => service.close());
 
   final open = <WayIn>{};
-  WayIn made() {
-    final way = WayIn(device, place, name: 'FoldBots no Mac');
+  WayIn made({Duration patience = SafeCredentialStore.patienceOfOwner}) {
+    final way = WayIn(device, place, name: 'FoldBots no Mac', patience: patience);
     open.add(way);
     return way;
   }
@@ -238,6 +239,29 @@ void main() {
     clientOn(way).enter('Mac da Lia');
     await until(() => clientOn(way).state.space != null);
     expect(device.kept, isNot(contains(WayIn.serviceKey)));
+  });
+
+  test('a login that the place never says it kept lets the owner in until the app closes, and is told', () async {
+    final way = made(patience: const Duration(milliseconds: 50));
+    await way.start();
+    await way.use(readPairingLink(service.link())!);
+    await until(() => clientOn(way).state.entry is EntryNaming);
+    place.hangs.add('write');
+    clientOn(way).enter('Mac da Lia');
+    await until(() => clientOn(way).state.space != null);
+    expect((way.now as WayOpen).mustSay, isTrue);
+    expect(device.kept, isNot(contains(WayIn.serviceKey)));
+
+    // The next link does not wait for the dead one.
+    final other = await PairService.open();
+    addTearDown(other.close);
+    place.hangs.clear();
+    await way.use(readPairingLink(other.link())!);
+    await until(() => clientOn(way).state.entry is EntryNaming);
+    clientOn(way).enter('Mac da Lia');
+    await until(() => clientOn(way).state.space != null && device.kept.containsKey(WayIn.serviceKey));
+    expect((way.now as WayOpen).mustSay, isFalse);
+    expect(device.kept[WayIn.serviceKey], other.origin);
   });
 
   test('a place that is gone since does not lose the address of the service', () async {

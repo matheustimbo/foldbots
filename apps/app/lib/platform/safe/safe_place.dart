@@ -27,7 +27,7 @@ enum SafeTrouble {
 }
 
 /// It has no text of what is kept, nor of what the system said: only its number there.
-final class SafeFailure implements Exception {
+base class SafeFailure implements Exception {
   const SafeFailure(this.trouble, [this.code]);
   final SafeTrouble trouble;
   final int? code;

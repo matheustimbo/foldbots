@@ -74,6 +74,52 @@ void main() {
     expect(await store.readToken(_service), isNull);
   });
 
+  group('a place that never answers', () {
+    late MemoryPlace place;
+    late SafeCredentialStore store;
+    setUp(() {
+      place = MemoryPlace();
+      store = SafeCredentialStore(place, patience: const Duration(milliseconds: 30));
+    });
+
+    test('is one that did not open, and what comes after is not behind it', () async {
+      for (final (what, ask) in [
+        ('read', () => store.readToken(_service)),
+        ('write', () => store.settle(_service, drawnKey())),
+        ('forget', () => store.forget(_service)),
+      ]) {
+        place.hangs.add(what);
+        await expectLater(ask(), _fails(SafeTrouble.shut), reason: what);
+        place.hangs.clear();
+      }
+      final key = await store.settle(_service, drawnKey());
+      expect(place.texts[_service], contains(key.value));
+    });
+
+    test('is read again after a write of which nobody knows the end', () async {
+      place.hangs.add('write');
+      await expectLater(store.settle(_service, drawnKey()), _fails(SafeTrouble.shut));
+      place.hangs.clear();
+      final late = drawnKey();
+      place.texts[_service] = jsonEncode({'key': late.value}); // It got there after all.
+      expect(await store.settle(_service, drawnKey()), late);
+    });
+
+    test('leaves the token of a spent link in memory, and says so', () async {
+      await store.settle(_service, drawnKey());
+      expect(store.isKept(_service), isTrue);
+      place.hangs.add('write');
+      await store.writeToken(_service, _token);
+      expect(store.isKept(_service), isFalse);
+      expect(await store.readToken(_service), _token);
+      expect(place.texts[_service], isNot(contains(_token.value)));
+      place.hangs.clear();
+      await store.writeToken(_service, _token);
+      expect(store.isKept(_service), isTrue);
+      expect(place.texts[_service], contains(_token.value));
+    });
+  });
+
   test('neither the key nor the token is in the text of what holds them', () async {
     final store = SafeCredentialStore(MemoryPlace());
     final key = await store.settle(_service, drawnKey());

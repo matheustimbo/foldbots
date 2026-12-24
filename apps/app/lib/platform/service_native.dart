@@ -44,7 +44,7 @@ typedef PairingLink = ({Uri service, Link link});
 /// that it keeps. The address is not secret. The key and the token are in the [SafePlace], which is read before there is a
 /// client: one that did not open is told, and never taken for a device that was not let in.
 final class WayIn extends ChangeNotifier {
-  WayIn(this._device, this._place, {required this.name});
+  WayIn(this._device, this._place, {required this.name, this.patience = SafeCredentialStore.patienceOfOwner});
 
   /// The origin of the last service that let this device in.
   static const serviceKey = 'foldbots.service';
@@ -52,7 +52,10 @@ final class WayIn extends ChangeNotifier {
   final ThisDevice _device;
   final SafePlace _place;
   final String name;
-  late final _store = SafeCredentialStore(_place);
+
+  /// How long the safe place has to answer.
+  final Duration patience;
+  late final _store = SafeCredentialStore(_place, patience: patience, onUnkept: _unkept);
   Way _now = const WayOpening();
   FoldClient? _client;
   Cancel? _unlisten;
@@ -114,18 +117,18 @@ final class WayIn extends ChangeNotifier {
       if (failed.trouble != SafeTrouble.noPlace || link == null) return _go(WayShut(failed.trouble));
       store = MemoryCredentialStore();
     }
-    final keeps = identical(store, _store);
+    bool keeps() => identical(store, _store) && _store.isKept(origin);
     final client = await clientOf(_socketOf(service), _device, store, name: name, link: link);
     if (_isDisposed) return client.stop();
     _tried = null;
     _client = client;
     _unlisten = client.listen(() => _heard(client, origin, keeps: keeps));
     client.start();
-    _go(WayOpen(client, mustSay: !keeps && !_isSaid));
+    _go(WayOpen(client, mustSay: !keeps() && !_isSaid));
   }
 
-  void _heard(FoldClient client, String origin, {required bool keeps}) {
-    if (!identical(client, _client) || !keeps) return;
+  void _heard(FoldClient client, String origin, {required bool Function() keeps}) {
+    if (!identical(client, _client)) return;
     final ClientState(:entry, :space) = client.state;
     switch (entry) {
       case EntryBarred(
@@ -134,12 +137,19 @@ final class WayIn extends ChangeNotifier {
         _unlisten?.call(); // Once.
         _unlisten = null;
         unawaited(_forget(origin));
+      case _ when !keeps():
+        break; // The next start would find no login beside the address.
       case EntryPaired() || EntryAlreadyIn():
         _remember(origin);
       case _ when space != null:
         _remember(origin);
       case _:
     }
+  }
+
+  /// The link let the device in, and the place never said that it kept the login.
+  void _unkept(String origin) {
+    if (_now case WayOpen(:final client) when client.origin == origin && !_isSaid) _go(WayOpen(client, mustSay: true));
   }
 
   void _remember(String origin) {

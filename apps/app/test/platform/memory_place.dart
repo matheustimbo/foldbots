@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:app/platform/safe/safe_place.dart';
 
 /// A safe place that lasts as long as the object, and fails when a test says so.
@@ -13,27 +15,31 @@ final class MemoryPlace implements SafePlace {
   /// What any of the three throws that is no answer of a safe place: a fault of a program.
   Error? breaks;
 
-  void _ask(String what, SafeTrouble? fails) {
+  /// Which of the three never answer.
+  final hangs = <String>{};
+
+  Future<void> _ask(String what, SafeTrouble? fails) async {
     asked.add(what);
+    if (hangs.contains(what)) await Completer<void>().future;
     if (breaks case final breaks?) throw breaks;
     if (fails != null) throw SafeFailure(fails, -1);
   }
 
   @override
   Future<String?> read(String service) async {
-    _ask('read', readFails);
+    await _ask('read', readFails);
     return texts[service];
   }
 
   @override
   Future<void> write(String service, String text) async {
-    _ask('write', writeFails);
+    await _ask('write', writeFails);
     texts[service] = text;
   }
 
   @override
   Future<void> forget(String service) async {
-    _ask('forget', forgetFails);
+    await _ask('forget', forgetFails);
     texts.remove(service);
   }
 }
