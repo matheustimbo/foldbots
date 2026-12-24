@@ -17,6 +17,10 @@ pub trait Updater: Send + 'static {
     /// there. It costs less than to hear it.
     fn mark(&self) -> Option<Mark>;
 
+    /// The number of the order that was given last, as it stands there now. A copy of the store that is older
+    /// than this one, or newer, may have given it.
+    fn asked(&self) -> Option<u64>;
+
     /// Gives it an order, in place of the one before. It holds once this is `Ok`, also when both sides stop.
     /// The same order again changes nothing.
     fn order(&self, order: &Order) -> io::Result<()>;
@@ -154,3 +158,66 @@ pub enum Word {
 
 /// The greatest number of an order.
 pub const ORDER_MAX: u64 = 999_999_999_999_999_999;
+/// The updater takes no order whose number is more than this above the last it answered.
+pub const ORDERS_AHEAD: u64 = 1_000_000;
+
+impl State {
+    /// The number of the next order: greater than the last one answered, than `given`, the greatest that the
+    /// store knows, and than `asked`, which stands at the updater. `None` when the updater takes none that is.
+    pub fn next_order(&self, given: u64, asked: Option<u64>) -> Option<u64> {
+        // The service gave no such order, in any copy of its store. To go on from there would use the numbers
+        // up, and the store would keep one that the updater never takes once its file is put right.
+        if self.order > given.saturating_add(ORDERS_AHEAD) {
+            return None;
+        }
+        let within = self.order.saturating_add(ORDERS_AHEAD).min(ORDER_MAX);
+        let asked = asked.filter(|asked| *asked <= within).unwrap_or(0);
+        let next = self.order.max(given).max(asked) + 1;
+        (next <= within).then_some(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_contract::Timestamp;
+
+    #[test]
+    fn a_number_is_greater_than_every_one_before_and_one_that_the_updater_takes() {
+        let next = |order, given, asked| {
+            let at = Timestamp("2026-12-23T14:20:00Z".into());
+            let state = State {
+                phase: UpdatePhase::Idle,
+                since: at,
+                run: None,
+                order,
+                answer: None,
+                running: Running {
+                    number: 1,
+                    commit: None,
+                    made: None,
+                },
+                looked: None,
+                offer: None,
+                ended: None,
+                left: None,
+            };
+            state.next_order(given, asked)
+        };
+        assert_eq!(next(0, 0, None), Some(1));
+        assert_eq!(next(7, 3, Some(5)), Some(8));
+        assert_eq!(next(3, 7, Some(5)), Some(8));
+        assert_eq!(next(3, 5, Some(7)), Some(8));
+        // One that the updater ignores for its number does not count.
+        assert_eq!(next(3, 5, Some(1_000_003)), None);
+        assert_eq!(next(3, 5, Some(1_000_002)), Some(1_000_003));
+        assert_eq!(next(3, 5, Some(1_000_004)), Some(6));
+        // What the file says out of nowhere is not gone on from.
+        assert_eq!(next(1_000_005, 5, None), Some(1_000_006));
+        assert_eq!(next(1_000_006, 5, None), None);
+        assert_eq!(next(ORDER_MAX, 5, None), None);
+        // And no number is out of its form.
+        assert_eq!(next(ORDER_MAX - 1, ORDER_MAX - 1, None), Some(ORDER_MAX));
+        assert_eq!(next(ORDER_MAX, ORDER_MAX, None), None);
+    }
+}

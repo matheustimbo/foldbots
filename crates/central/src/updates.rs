@@ -24,7 +24,11 @@ type Sql<T> = rusqlite::Result<T>;
 pub(crate) struct Watch {
     /// What the updater last said that could be read.
     state: Option<State>,
-    /// It is there, and can be asked.
+    /// The number of the order that stands at the updater.
+    asked: Option<u64>,
+    /// It is there.
+    pub here: bool,
+    /// It is there, and can be asked: there is a number for one more order.
     pub there: bool,
     /// The [`Updater::mark`](crate::updater::Updater::mark) that goes with `state`.
     pub mark: Option<Mark>,
@@ -52,33 +56,52 @@ struct Look {
 }
 
 impl Watch {
-    /// Takes in what was heard. An updater whose words cannot be read for a while is taken to be gone.
-    pub fn hear(&mut self, heard: Heard, mark: Option<Mark>, age: i64, timing: &Timing) {
+    /// Takes in what was heard, and the order that stands there. An updater whose words cannot be read for a
+    /// while is taken to be gone. `given` is the number of the last order that the store knows.
+    pub fn hear(
+        &mut self,
+        (heard, asked): (Heard, Option<u64>),
+        mark: Option<Mark>,
+        (age, given): (i64, u64),
+        timing: &Timing,
+    ) {
         self.garbled = match heard {
             Heard::Garbled => self.garbled.or(Some(age)),
             _ => None,
         };
         match heard {
-            Heard::Here(state) => (self.state, self.there) = (Some(*state), true),
-            Heard::Gone(state) => (self.state, self.there) = (Some(*state), false),
+            Heard::Here(state) => (self.state, self.here) = (Some(*state), true),
+            Heard::Gone(state) => (self.state, self.here) = (Some(*state), false),
             Heard::Garbled => {
                 let since = self.garbled.unwrap_or(age);
-                self.there &= age.saturating_sub(since) < millis(timing.updater_silent);
+                self.here &= age.saturating_sub(since) < millis(timing.updater_silent);
             }
-            Heard::Nobody => self.there = false,
+            Heard::Nobody => self.here = false,
         }
-        self.mark = mark;
+        (self.mark, self.asked) = (mark, asked);
+        let was_there = self.there;
+        let next = self.state.as_ref().map(|s| s.next_order(given, asked));
+        self.there = self.here && next.is_some_and(|next| next.is_some());
+        if was_there && self.here && !self.there {
+            eprintln!(
+                "foldbots-central: the updater has no number left for an order. Type `scripts/first-bot.sh stop`, delete `asked` and `state` in its folder, and start again"
+            );
+        }
     }
 
     /// Whether this says anything that was not heard before, or something waits for its time.
-    pub fn is_news(&self, heard: &Heard) -> bool {
+    pub fn is_news(&self, heard: &Heard, asked: Option<u64>) -> bool {
         let same = match heard {
-            Heard::Here(state) => self.there && self.state.as_ref() == Some(state),
-            Heard::Gone(state) => !self.there && self.state.as_ref() == Some(state),
-            Heard::Nobody => !self.there,
+            Heard::Here(state) => self.here && self.state.as_ref() == Some(state),
+            Heard::Gone(state) => !self.here && self.state.as_ref() == Some(state),
+            Heard::Nobody => !self.here,
             Heard::Garbled => false,
         };
-        !same || self.garbled.is_some() || self.look.is_some() || self.again.is_some()
+        !same
+            || self.asked != asked
+            || self.garbled.is_some()
+            || self.look.is_some()
+            || self.again.is_some()
     }
 }
 
@@ -224,17 +247,25 @@ fn kept(tx: &Tx<'_>) -> Sql<Kept> {
     })
 }
 
-/// The number of the next order: greater than every one given, and than every one the updater answered. A
-/// store that is an older copy does not know them all.
-fn next_number(tx: &Tx<'_>) -> Sql<u64> {
-    let answered = tx.watch().and_then(|w| w.state.as_ref());
-    let answered = answered.map_or(0, |state| state.order);
-    let number: i64 = tx.sql.query_row(
-        "UPDATE updates SET number = max(number, ?1) + 1 RETURNING number",
-        [crate::space::signed(answered)],
-        |r| r.get(0),
-    )?;
+/// The number of the last order that this store knows.
+pub(crate) fn given(tx: &Tx<'_>) -> Sql<u64> {
+    let number = "SELECT number FROM updates";
+    let number: i64 = tx.sql.query_row(number, [], |r| r.get(0))?;
     Ok(number.unsigned_abs())
+}
+
+/// Takes the [number of the next order](State::next_order), if there is one.
+fn next_number(tx: &Tx<'_>) -> Sql<Option<u64>> {
+    let given = given(tx)?;
+    let next = tx.watch().and_then(|watch| {
+        let state = watch.state.as_ref()?;
+        state.next_order(given, watch.asked)
+    });
+    if let Some(next) = next {
+        let taken = "UPDATE updates SET number = ?1";
+        tx.sql.execute(taken, [crate::space::signed(next)])?;
+    }
+    Ok(next)
 }
 
 // ---------- names and times ----------
@@ -746,8 +777,7 @@ fn refused(
         if is_recent(tx, begun, timing.update_begins_within) {
             let again = tx.watch().and_then(|w| w.again);
             let due = again.is_some_and(|again| age >= again);
-            if due {
-                let number = next_number(tx)?;
+            if due && let Some(number) = next_number(tx)? {
                 let given = "UPDATE update_run SET asked = ?1";
                 tx.sql.execute(given, [crate::space::signed(number)])?;
             }
@@ -994,8 +1024,11 @@ pub(crate) fn look(tx: &mut Tx<'_>, timing: &Timing) -> Sql<Reply> {
     if !there {
         return Ok(rejected(CommandRejection::ComputerUnreachable));
     }
+    let Some(number) = next_number(tx)? else {
+        return Ok(rejected(CommandRejection::ComputerUnreachable));
+    };
     let look = Look {
-        number: next_number(tx)?,
+        number,
         since: after(&now(tx), &told_since(tx)?)?,
         age: tx.age,
     };
@@ -1030,6 +1063,9 @@ pub(crate) fn start(
     if looks || tx.watch().is_some_and(|w| w.look.is_some()) || !may_begin(tx, device, limits)? {
         return Ok(rejected(CommandRejection::Busy));
     }
+    let Some(number) = next_number(tx)? else {
+        return Ok(rejected(CommandRejection::ComputerUnreachable));
+    };
     let at = after(&now(tx), &told_since(tx)?)?;
     let by = named(tx, device)?;
     let run = UpdateRun {
@@ -1044,7 +1080,7 @@ pub(crate) fn start(
         offer,
         phase: UpdatePhase::Fetching,
         since: at,
-        asked: Some(next_number(tx)?),
+        asked: Some(number),
         taken: false,
         began: None,
         leave: None,
@@ -1124,10 +1160,11 @@ pub(crate) fn leave(tx: &mut Tx<'_>, device: &Authorised, leave: &LeaveUpdate) -
     if open.leave.is_some() {
         return Ok(Heeded::WithRun(run));
     }
-    if !heard(tx).1 {
+    let number = if heard(tx).1 { next_number(tx)? } else { None };
+    let Some(number) = number else {
         return now(rejected(CommandRejection::ComputerUnreachable));
-    }
-    let (number, by) = (next_number(tx)?, named(tx, device)?);
+    };
+    let by = named(tx, device)?;
     tx.sql.execute(
         "UPDATE update_run SET leave = ?1, leave_client_id = ?2, leave_device_name = ?3",
         params![

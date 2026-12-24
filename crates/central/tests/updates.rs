@@ -1238,6 +1238,68 @@ async fn the_notice_and_the_wish_are_in_the_store_before_the_updater_is_asked() 
     assert_eq!(steps.iter().find(early), None, "{steps:?}");
 }
 
+/// An older copy of the store does not know the last order it gave, and that one may still stand there with no
+/// answer.
+#[tokio::test]
+async fn a_new_order_has_a_greater_number_than_the_one_that_stands_there() {
+    let (mut world, desk, folder) = behind_files().await;
+    let sits = desk.sit_at(folder.path());
+    sits.abort();
+    let put = |number: u64| {
+        let order = format!("format=1\nnumber={number}\nword=look\n");
+        lay(folder.path(), "asked", order.as_bytes());
+    };
+    for (there, next) in [(40, 41), (1_000_001, 42)] {
+        put(there);
+        world.start().await;
+        let mut web = world.client("web").await;
+        web.update().await;
+        assert_eq!(web.ask(Command::LookForUpdate).await, ACCEPTED);
+        assert_eq!(asked(folder.path()).expect("an order").number, next);
+        world.stop().await;
+    }
+}
+
+/// A number out of nowhere, once. The service does not go on from it, and says that it cannot ask for anything;
+/// what the page has the owner type puts it right.
+#[tokio::test]
+async fn a_number_out_of_nowhere_takes_the_button_away_until_the_file_is_put_right() {
+    let (mut world, desk) = world().await;
+    let mut web = world.client("web").await;
+    starts_and_leaves(&mut web).await;
+    let has_button = |state: &StateRead| {
+        let abilities = state.abilities.as_ref().expect("there");
+        abilities.contains(&Ability::Updates)
+    };
+    assert!(has_button(&web.state().await));
+    for order in [999_999_999_999_999_999, 1_000_003] {
+        desk.says(|state| state.order = order);
+        assert_eq!(web.closed().await, going_away(), "{order}");
+        web = world.client("web").await;
+        let state = web.state().await;
+        assert!(!has_button(&state), "{order}");
+        // It still says which version runs.
+        let offer = state.update.expect("known").offer.expect("one").offer_id;
+        let unreachable = rejected(CommandRejection::ComputerUnreachable);
+        assert_eq!(web.ask(Command::LookForUpdate).await, unreachable);
+        assert_eq!(web.ask(start(&offer)).await, unreachable);
+        assert_eq!(desk.orders().len(), 2);
+        // It says the same when it starts again, and has nothing of that number.
+        world.stop().await;
+        assert_eq!(world.count("SELECT number FROM updates"), 2);
+        world.start().await;
+        web = world.client("web").await;
+        assert!(!has_button(&web.state().await), "{order}");
+        desk.says(|state| (state.order, state.answer) = (0, None));
+        assert_eq!(web.closed().await, going_away(), "{order}");
+        web = world.client("web").await;
+        assert!(has_button(&web.state().await), "{order}");
+    }
+    starts(&mut web).await;
+    assert_eq!(desk.orders().last().expect("one").number, 3);
+    assert_eq!(desk.begun().len(), 2);
+}
+
 #[tokio::test]
 async fn an_order_that_cannot_be_given_is_tried_again() {
     let (world, desk) = world().await;

@@ -19,8 +19,9 @@ use std::time::{Duration, SystemTime};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// The most bytes `state` may hold.
+/// The most bytes `state` may hold, and `asked`.
 const STATE_MAX: u64 = 8192;
+const ASKED_MAX: u64 = 256;
 /// The updater touches `state` every ten seconds. One older than this is of an updater that is gone.
 const GONE_AFTER: Duration = Duration::from_secs(60);
 
@@ -40,14 +41,17 @@ impl UpdateFiles {
         private::within(&self.folder, OsStr::new(name)).ok()
     }
 
-    /// `state`, when it is a plain file of the owner's alone, with one name and not too long. One with no name
+    /// A file, when it is a plain one of the owner's alone, with one name and not too long. One with no name
     /// left was replaced since it was opened, and is as whole as the new one.
-    fn state(&self) -> Option<(File, Metadata)> {
-        let file = private::open(&self.path("state")?, OpenOptions::new().read(true)).ok()?;
+    fn file(&self, name: &str, most: u64) -> Option<(File, Metadata)> {
+        let file = private::open(&self.path(name)?, OpenOptions::new().read(true)).ok()?;
         let found = file.metadata().ok()?;
-        let sound =
-            found.mode() & 0o7777 == 0o600 && found.nlink() <= 1 && found.len() <= STATE_MAX;
+        let sound = found.mode() & 0o7777 == 0o600 && found.nlink() <= 1 && found.len() <= most;
         sound.then_some((file, found))
+    }
+
+    fn state(&self) -> Option<(File, Metadata)> {
+        self.file("state", STATE_MAX)
     }
 }
 
@@ -87,6 +91,14 @@ impl Updater for UpdateFiles {
         // A new state is a new file. A touch makes none, and a number can come again.
         let born = found.created().ok();
         Some(Mark(format!("{} {} {born:?}", found.ino(), found.len())))
+    }
+
+    fn asked(&self) -> Option<u64> {
+        let (file, _) = self.file("asked", ASKED_MAX)?;
+        let mut text = String::new();
+        file.take(ASKED_MAX).read_to_string(&mut text).ok()?;
+        let mut lines = text.strip_prefix("format=1\n")?.split('\n');
+        order_number(lines.next()?.strip_prefix("number=")?)
     }
 
     fn order(&self, order: &Order) -> io::Result<()> {
@@ -750,7 +762,9 @@ more_changes=0
         let files = lab.files();
         let order = |number, word| files.order(&Order { number, word }).expect("written");
         let asked = || std::fs::read_to_string(lab.path("asked")).expect("read");
+        assert_eq!(files.asked(), None);
         order(16, Word::Look);
+        assert_eq!(files.asked(), Some(16));
         assert_eq!(asked(), "format=1\nnumber=16\nword=look\n");
         let old = File::open(lab.path("asked")).expect("open");
         // A stop left one half written, and closed to its owner.
@@ -761,6 +775,14 @@ more_changes=0
         assert_eq!(asked(), start);
         order(18, Word::Leave(Commit("a".repeat(64))));
         assert!(asked().len() <= 256);
+        assert_eq!(files.asked(), Some(18));
+        // One that the updater does not take for an order has no number.
+        for (from, to) in [("number=18", "number=018"), ("format=1", "format=2")] {
+            let good = asked();
+            lab.write("asked", good.replace(from, to));
+            assert_eq!(files.asked(), None, "{to}");
+            lab.write("asked", good);
+        }
         let found = std::fs::symlink_metadata(lab.path("asked")).expect("stat");
         assert!(found.is_file());
         assert_eq!((found.mode() & 0o7777, found.nlink()), (0o600, 1));

@@ -419,6 +419,10 @@ impl Updater for Desk {
         has.there.then_some(mark)
     }
 
+    fn asked(&self) -> Option<u64> {
+        self.has().orders.last().map(|order| order.number)
+    }
+
     fn order(&self, order: &Order) -> std::io::Result<()> {
         if self.has().shut {
             return Err(std::io::Error::other("shut"));

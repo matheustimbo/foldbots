@@ -750,7 +750,7 @@ impl Core {
             return;
         };
         let mark = updater.mark();
-        if mark.is_some() != watch.there || mark != watch.mark {
+        if mark.is_some() != watch.here || mark != watch.mark {
             self.hear_updater();
         }
     }
@@ -762,16 +762,16 @@ impl Core {
         };
         // In this order a state written between the two is new the next time too.
         let mark = updater.mark();
-        let heard = updater.hear();
+        let (heard, asked) = (updater.hear(), updater.asked());
         let there = watch.there;
-        if watch.is_news(&heard) {
+        if watch.is_news(&heard, asked) {
             let shared = self.shared.clone();
             let mut heard = Some((heard, mark));
             loop {
                 let more = self.run_tx(|tx, _| {
-                    let age = tx.age;
+                    let known = (tx.age, updates::given(tx)?);
                     if let Some((watch, (heard, mark))) = tx.watch_mut().zip(heard.take()) {
-                        watch.hear(heard, mark, age, &shared.timing);
+                        watch.hear((heard, asked), mark, known, &shared.timing);
                     }
                     Ok((updates::settle(tx, &shared.timing)?, true))
                 });
