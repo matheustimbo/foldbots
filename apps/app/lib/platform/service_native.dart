@@ -1,25 +1,208 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../words/words.dart';
 import 'device.dart';
+import 'safe/safe_place.dart';
+import 'safe/safe_store.dart';
 import 'service.dart';
 
-/// The client of the service that this device is paired with. Null: nothing says where the service is.
-///
-/// The page that takes a link, and the safe place for the credential it gives, are still to be made. Until then
-/// `--dart-define=FOLDBOTS_SERVICE=<address>` names a service for a try, with a key that lasts until the app closes.
-Future<FoldClient?> openClient(ThisDevice device) async {
-  final address = serviceAddress(const [String.fromEnvironment('FOLDBOTS_SERVICE')], Uri.parse('https://localhost'));
-  return address == null
-      ? null
-      : clientOf(address, device, MemoryCredentialStore(), name: appName(Platform.operatingSystem));
+/// Where this device is on its way into a space.
+sealed class Way {
+  const Way();
 }
 
+/// It reads what it keeps.
+final class WayOpening extends Way {
+  const WayOpening();
+}
+
+/// It is in no space: it needs a link. [keeps]: it has a safe place for what the link gives.
+final class WayAsking extends Way {
+  const WayAsking({required this.keeps});
+  final bool keeps;
+}
+
+/// It was let in, or has a link, and its safe place did not open. Nothing of it was changed.
+final class WayShut extends Way {
+  const WayShut(this.trouble);
+  final SafeTrouble trouble;
+}
+
+/// The client takes it from here. [mustSay]: the login is in memory alone, and the owner was not told yet.
+final class WayOpen extends Way {
+  const WayOpen(this.client, {required this.mustSay});
+  final FoldClient client;
+  final bool mustSay;
+}
+
+/// What the owner wrote in the field of the link and did not use. The pages of the door come and go with each try to reach
+/// the service, and it is not gone with them. Only in memory: a link lets a device in.
+final class TypedLink {
+  String text = '';
+
+  @override
+  String toString() => 'TypedLink(…)';
+}
+
+typedef PairingLink = ({Uri service, Link link});
+
+/// How an app that no page gave gets to its service: by the link that the owner gives it, and from then on by the address
+/// that it keeps. The address is not secret. The key and the token are in the [SafePlace], which is read before there is a
+/// client: one that did not open is told, and never taken for a device that was not let in.
+final class WayIn extends ChangeNotifier {
+  WayIn(this._device, this._place, {required this.name, this.patience = SafeCredentialStore.patienceOfOwner});
+
+  /// The origin of the last service that let this device in.
+  static const serviceKey = 'foldbots.service';
+
+  final ThisDevice _device;
+  final SafePlace _place;
+  final String name;
+
+  /// How long the safe place has to answer.
+  final Duration patience;
+  final typed = TypedLink();
+  late final _store = SafeCredentialStore(_place, patience: patience, onUnkept: _unkept);
+  Way _now = const WayOpening();
+  FoldClient? _client;
+  Cancel? _unlisten;
+
+  /// What was being opened when the safe place did not.
+  (Uri, Link?)? _tried;
+  bool _isDisposed = false;
+
+  /// The owner was told that this device keeps no login.
+  bool _isSaid = false;
+
+  Way get now => _now;
+
+  Future<void> start() async {
+    final service = Uri.tryParse(_device.read(serviceKey) ?? '');
+    final isOne = service != null && (service.isScheme('https') || service.isScheme('http')) && service.host.isNotEmpty;
+    await (isOne ? _open(service, null) : _ask());
+  }
+
+  /// Uses a link, which the owner pressed the button for. The service is asked nothing before that.
+  Future<void> use(PairingLink link) => _open(link.service, link.link);
+
+  /// The owner read that this device keeps no login, and goes on.
+  void said() {
+    _isSaid = true;
+    if (_now case WayOpen(:final client)) _go(WayOpen(client, mustSay: false));
+  }
+
+  Future<void> tryAgain() async {
+    if (_now is! WayShut) return;
+    final (service, link) = _tried!;
+    await _open(service, link);
+  }
+
+  Future<void> _ask() async {
+    try {
+      await _store.check();
+      _go(const WayAsking(keeps: true));
+    } on SafeFailure {
+      _go(const WayAsking(keeps: false));
+    }
+  }
+
+  Future<void> _open(Uri service, Link? link) async {
+    if (link != null && _now is WayOpening) return; // A second press.
+    _leaveClient();
+    _tried = (service, link);
+    _go(const WayOpening());
+    final origin = service.origin;
+    CredentialStore store = _store;
+    try {
+      if (link == null) {
+        // Its address came here by a backup, and its login did not.
+        if (await _store.readToken(origin) == null) return await _ask();
+      }
+      await _store.settle(origin, drawnKey());
+    } on SafeFailure catch (failed) {
+      // With no safe place at all, a link still lets it in until the app closes. The owner was told so.
+      if (failed.trouble != SafeTrouble.noPlace || link == null) return _go(WayShut(failed.trouble));
+      store = MemoryCredentialStore();
+    }
+    bool keeps() => identical(store, _store) && _store.isKept(origin);
+    final client = await clientOf(_socketOf(service), _device, store, name: name, link: link);
+    if (_isDisposed) return client.stop();
+    _tried = null;
+    _client = client;
+    _unlisten = client.listen(() => _heard(client, origin, keeps: keeps));
+    client.start();
+    _go(WayOpen(client, mustSay: !keeps() && !_isSaid));
+  }
+
+  void _heard(FoldClient client, String origin, {required bool Function() keeps}) {
+    if (!identical(client, _client)) return;
+    final ClientState(:entry, :space) = client.state;
+    switch (entry) {
+      case EntryBarred(
+        why: BarredByService(refusal: EntryRefusalKnown.deviceRemoved || EntryRefusalKnown.deviceExpired),
+      ):
+        _unlisten?.call(); // Once.
+        _unlisten = null;
+        unawaited(_forget(origin));
+      case _ when !keeps():
+        break; // The next start would find no login beside the address.
+      case EntryPaired() || EntryAlreadyIn():
+        _remember(origin);
+      case _ when space != null:
+        _remember(origin);
+      case _:
+    }
+  }
+
+  /// The link let the device in, and the place never said that it kept the login.
+  void _unkept(String origin) {
+    if (_now case WayOpen(:final client) when client.origin == origin && !_isSaid) _go(WayOpen(client, mustSay: true));
+  }
+
+  void _remember(String origin) {
+    if (_device.read(serviceKey) != origin) _device.keep(serviceKey, origin);
+  }
+
+  /// The address goes last: while it is there, the next start asks the service again, hears the same, and forgets.
+  Future<void> _forget(String origin) async {
+    try {
+      await _store.forget(origin);
+    } on Object {
+      return;
+    }
+    if (_device.read(serviceKey) == origin) _device.forget(serviceKey);
+  }
+
+  void _leaveClient() {
+    _unlisten?.call();
+    _unlisten = null;
+    _client?.stop();
+    _client = null;
+  }
+
+  void _go(Way way) {
+    if (_isDisposed) return;
+    _now = way;
+    // The page of either says it.
+    if (way is WayAsking && !way.keeps || way is WayShut && way.trouble == SafeTrouble.noPlace) _isSaid = true;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    _leaveClient();
+    super.dispose();
+  }
+}
+
+/// Where a service opens its socket: `SERVICE` in `crates/central/src/http.rs`. In a browser the page says it.
+Uri _socketOf(Uri service) => serviceAddress(const ['/service'], service)!;
+
 /// What this device calls itself on [system], for the owner to know it by in the list of devices.
-@visibleForTesting
 String appName(String system) => switch (system) {
   'ios' => t.device.named(t.entry.app, 'iPhone'),
   'android' => t.device.named(t.entry.app, 'Android'),
