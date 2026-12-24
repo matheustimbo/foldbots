@@ -89,8 +89,13 @@ class Exact extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) =>
-      Text(exactly(text), style: TextStyles.command, textDirection: TextDirection.ltr);
+  Widget build(BuildContext context) => Text(
+    exactly(text),
+    style: TextStyles.command,
+    // Its lines are as tall as those of the text around it.
+    strutStyle: StrutStyle.fromTextStyle(TextStyles.body),
+    textDirection: TextDirection.ltr,
+  );
 }
 
 /// Parts one after the other, with a point between them that is in none: a name cannot pass for two of them.
@@ -100,6 +105,7 @@ class Dotted extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Wrap(
+    crossAxisAlignment: WrapCrossAlignment.center,
     children: [
       for (final (at, part) in parts.indexed)
         if (at == 0)

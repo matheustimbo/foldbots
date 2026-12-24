@@ -129,7 +129,10 @@ InlineSpan _from(Bot bot, {required bool stopped, required bool named}) => TextS
   children: [
     if (!stopped || named) ...[
       TextSpan(text: ' ${isolate(calledBy(bot))}'),
-      if (bot.job != null) TextSpan(text: ' ${isolate(bot.name)}', style: TextStyles.note),
+      if (bot.job != null) ...[
+        const TextSpan(text: ' ', style: TextStyle(letterSpacing: 3)),
+        TextSpan(text: isolate(bot.name), style: TextStyles.note),
+      ],
     ],
   ],
 );

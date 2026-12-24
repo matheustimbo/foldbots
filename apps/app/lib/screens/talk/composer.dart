@@ -12,6 +12,7 @@ import '../../ui/answer.dart';
 import '../../ui/icon.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
+import '../../ui/shared_width.dart';
 import '../../words/words.dart';
 import 'draft.dart';
 import 'facts.dart';
@@ -390,33 +391,35 @@ class _GoingTo extends StatelessWidget {
         ),
       ),
     );
+    // Ten letters of the text have room beside the ways, or these go under it.
+    final least = MediaQuery.textScalerOf(context).scale(16) * (short ? 4 : 10);
     return Padding(
       padding: short ? EdgeInsets.zero : const EdgeInsets.only(left: 18, right: 6),
-      child: LayoutBuilder(
-        builder: (context, room) {
-          // The first is at the end of the last line, and stays there when another comes beside it or over it.
-          final ways = Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 12,
-            children: [
-              if (onSendAsMessage case final send?) way(t.conversation.sendAsMessage, send),
-              way(t.conversation.writeMessage, onMessage),
-            ],
-          );
-          // Beside each other where the text keeps ten letters' room.
-          final letter = MediaQuery.textScalerOf(context).scale(16);
-          final beside = room.maxWidth >= letter * (short ? 14 : 20) && onSendAsMessage == null;
-          return beside
-              ? Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  spacing: 12,
-                  children: [
-                    Expanded(child: says),
-                    ways,
-                  ],
-                )
-              : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [says, ways]);
-        },
+      child: SharedWidth(
+        gap: 12,
+        lineGap: 0,
+        children: [
+          Share(
+            from: least,
+            child: Align(alignment: Alignment.bottomLeft, child: says),
+          ),
+          // Its words alone beside the text, and the whole of a line of its own.
+          Share(
+            of: 0.001,
+            child: Align(
+              alignment: Alignment.bottomRight,
+              // The first is at the end of the last line, and stays there when another comes beside it or over it.
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 12,
+                children: [
+                  if (onSendAsMessage case final send?) way(t.conversation.sendAsMessage, send),
+                  way(t.conversation.writeMessage, onMessage),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
