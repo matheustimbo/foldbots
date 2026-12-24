@@ -3,11 +3,12 @@ import 'package:foldbots_client/browser.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 Future<void> main() async {
-  final credential = await DeviceCredential.open(
-    const BrowserCredentialStore(),
-  );
   final address = serviceAddress(const ['/service'], Uri.base);
   if (address == null) return;
+  final credential = await DeviceCredential.open(
+    const BrowserCredentialStore(),
+    address,
+  );
   FoldClient(
     webSocketTransport(address, credential),
     entry: EntryOptions(

@@ -35,6 +35,7 @@ export 'src/entry.dart'
         judgePair,
         judgeSession,
         pairBody,
+        ServiceDoor,
         sessionBody,
         Verdict,
         VerdictIn,

@@ -59,11 +59,11 @@ final class _DoorOf implements Door {
 /// A store that keeps a key and cannot keep a token.
 final class _ForgetsToken implements CredentialStore {
   @override
-  Future<ClientKey> settle(ClientKey offered) async => offered;
+  Future<ClientKey> settle(String service, ClientKey offered) async => offered;
   @override
-  Future<DeviceToken?> readToken() async => null;
+  Future<DeviceToken?> readToken(String service) async => null;
   @override
-  Future<void> writeToken(DeviceToken token) async =>
+  Future<void> writeToken(String service, DeviceToken token) async =>
       throw StateError('no room');
 }
 
@@ -116,7 +116,10 @@ Future<_Run> _open({
     random: mostly,
     entry: EntryOptions(
       door: through ?? on,
-      credential: await DeviceCredential.open(store ?? on.store),
+      credential: await DeviceCredential.open(
+        store ?? on.store,
+        FakeDevice.address,
+      ),
       name: _suggested,
       link: link,
       inTurn: inTurn,
@@ -597,7 +600,10 @@ void _linked() {
     );
     expect(run.status, ConnectionStatus.live);
     expect((run.state.entry! as EntryPaired).name, _name);
-    expect(await run.device.store.readToken(), isNotNull);
+    expect(
+      await run.device.store.readToken(FakeDevice.address.origin),
+      isNotNull,
+    );
     await run.clock.advance(entrySaidMs);
     expect([run.status, run.state.entry], [ConnectionStatus.live, null]);
     expect(run.sockets, 1);
@@ -857,7 +863,7 @@ void _linked() {
     run.client.stop();
     answer();
     await run.clock.settle();
-    expect(await device.store.readToken(), isNotNull);
+    expect(await device.store.readToken(FakeDevice.address.origin), isNotNull);
     final next = await _open(device: device);
     expect([next.status, next.steps], [ConnectionStatus.live, isEmpty]);
   });
@@ -869,7 +875,13 @@ void _linked() {
     door.loseNext(_pair);
     final run = await _open(door: door, link: link);
     expect([run.status, run.state.entry], [ConnectionStatus.offline, null]);
-    expect([await run.device.store.readToken(), run.sockets], [null, 0]);
+    expect(
+      [
+        await run.device.store.readToken(FakeDevice.address.origin),
+        run.sockets,
+      ],
+      [null, 0],
+    );
     await run.clock.advance(reconnectFirstMs);
     final [first, second] = run.device.pairs;
     expect(second.body, first.body);
@@ -976,11 +988,14 @@ void _linked() {
 /// A store that refuses everything.
 final class _KeepsNothing implements CredentialStore {
   @override
-  Future<ClientKey> settle(ClientKey offered) async => throw StateError('no');
+  Future<ClientKey> settle(String service, ClientKey offered) async =>
+      throw StateError('no');
   @override
-  Future<DeviceToken?> readToken() async => throw StateError('no');
+  Future<DeviceToken?> readToken(String service) async =>
+      throw StateError('no');
   @override
-  Future<void> writeToken(DeviceToken token) async => throw StateError('no');
+  Future<void> writeToken(String service, DeviceToken token) async =>
+      throw StateError('no');
 }
 
 void _inBrowser() {
@@ -1135,7 +1150,7 @@ void _secrets() {
           print: (_, _, _, line) => said.add(line),
         ),
       );
-      final token = await run.device.store.readToken();
+      final token = await run.device.store.readToken(FakeDevice.address.origin);
       expect(token == null, how == 'refused');
       for (final secret in [fakeCode, ?token?.value, run.device.key.value]) {
         expect(said.where((text) => text.contains(secret)), isEmpty);

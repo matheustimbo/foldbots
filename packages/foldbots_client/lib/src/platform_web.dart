@@ -18,7 +18,9 @@ Transport webSocketTransport(Uri address, DeviceCredential credential) =>
     _WebTransport(address, credential);
 
 final class _WebTransport implements Transport {
-  _WebTransport(this._address, this._credential);
+  _WebTransport(this._address, this._credential) {
+    _credential.checkIsFor(_address);
+  }
   final Uri _address;
   final DeviceCredential _credential;
 
@@ -97,9 +99,10 @@ final class _WebConnection implements Connection {
 /// The door of the service whose socket is at [service].
 Door httpDoor(Uri service) => _WebDoor(httpOf(service));
 
-final class _WebDoor implements Door {
-  _WebDoor(this._service);
-  final Uri _service;
+final class _WebDoor implements ServiceDoor {
+  _WebDoor(this.service);
+  @override
+  final Uri service;
 
   @override
   Future<DoorAnswer> post(
@@ -113,7 +116,7 @@ final class _WebDoor implements Door {
     abort.onGiven(() => asking.abort());
     final response = await web.window
         .fetch(
-          _service.resolve(path.path).toString().toJS,
+          service.resolve(path.path).toString().toJS,
           web.RequestInit(
             method: 'POST',
             headers: {'content-type': 'application/json'}.jsify()! as JSObject,

@@ -154,6 +154,9 @@ class FoldClient {
          final link? => _HeldLink(link),
          null => null,
        } {
+    if (entry case EntryOptions(:final ServiceDoor door, :final credential)) {
+      credential.checkIsFor(door.service);
+    }
     _state = ClientState(removed: readRemoved(removed?.read()));
     _restoreNewBot(newBot?.read());
     _restore<MakeChannel>(_newChannel?.read());

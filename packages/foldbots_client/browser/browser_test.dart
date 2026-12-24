@@ -13,6 +13,7 @@ void main() {
   late StreamIterator<Object?> said;
   late void Function() askWhatTheyHeard;
   late DeviceCredential credential;
+  const store = BrowserCredentialStore();
 
   Future<Map<Object?, Object?>> next() async {
     expect(await said.moveNext(), isTrue);
@@ -32,29 +33,44 @@ void main() {
     askWhatTheyHeard = () => channel.sink.add('heard');
     addTearDown(channel.sink.close);
     servers = await next();
-    credential = await DeviceCredential.open(const BrowserCredentialStore());
+    credential = await DeviceCredential.open(store, at('socket'));
   });
 
   group('the key of a browser', () {
     test('is the first that was offered, also to a tab that opens at the same '
         'time or later', () async {
-      const store = BrowserCredentialStore();
       final offered = [
         for (final letter in ['A', 'B', 'C']) ClientKey(letter * 43),
       ];
-      final settled = await Future.wait(offered.map(store.settle));
+      final settled = await Future.wait([
+        for (final key in offered)
+          store.settle(httpOf(at('socket')).origin, key),
+      ]);
       expect(settled.toSet(), {credential.key});
       expect(offered, isNot(contains(credential.key)));
-      final later = await DeviceCredential.open(store);
+      final later = await DeviceCredential.open(store, at('socket'));
       expect(later.key, credential.key);
     });
 
+    test(
+      'is another for a service that did not give the page, and none is shown '
+      'the key of the other',
+      () async {
+        final page = await DeviceCredential.open(store, Uri.base);
+        expect(page.key, isNot(credential.key));
+        expect((await DeviceCredential.open(store, Uri.base)).key, page.key);
+        expect(
+          () => webSocketTransport(at('socket'), page),
+          throwsArgumentError,
+        );
+      },
+    );
+
     test('comes with no token: that is in a cookie that no script '
         'reads', () async {
-      const store = BrowserCredentialStore();
-      expect(await store.readToken(), isNull);
+      expect(await store.readToken(Uri.base.origin), isNull);
       await expectLater(
-        store.writeToken(DeviceToken('t' * 43)),
+        store.writeToken(Uri.base.origin, DeviceToken('t' * 43)),
         throwsStateError,
       );
     });
@@ -105,7 +121,7 @@ void main() {
       final abort = Abort();
       final connecting = webSocketTransport(
         at('silent'),
-        credential,
+        await DeviceCredential.open(store, at('silent')),
       ).connect(TransportHandlers(frame: (_) {}, closed: (_) {}), abort);
       final failed = expectLater(connecting, throwsStateError);
       abort.give();

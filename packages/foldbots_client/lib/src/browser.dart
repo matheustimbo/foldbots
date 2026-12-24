@@ -14,14 +14,17 @@ import 'credential.dart';
 /// In IndexedDB, where one transaction reads and writes, and those of other tabs wait for it.
 /// `localStorage` has no such step, and the browser's locks do not give it one: a tab may read there
 /// what another replaced before it let go.
+///
+/// The database is of the page's own origin, and no page of another reaches it. The service that
+/// gave the page has the key named `own`, and any other a key of its own.
 final class BrowserCredentialStore implements CredentialStore {
   const BrowserCredentialStore();
   static const _database = 'foldbots';
   static const _keys = 'key';
-  static final _own = 'own'.toJS;
 
   @override
-  Future<ClientKey> settle(ClientKey offered) {
+  Future<ClientKey> settle(String service, ClientKey offered) {
+    final slot = (service == web.window.location.origin ? 'own' : service).toJS;
     final settled = Completer<ClientKey>();
     void fail(web.DOMException? error) {
       if (!settled.isCompleted) {
@@ -43,7 +46,7 @@ final class BrowserCredentialStore implements CredentialStore {
           web.IDBTransactionOptions(durability: 'strict'),
         );
         final keys = turn.objectStore(_keys);
-        final reading = keys.get(_own);
+        final reading = keys.get(slot);
         var key = offered;
         reading.onsuccess = ((web.Event _) {
           final kept = reading.result;
@@ -51,7 +54,7 @@ final class BrowserCredentialStore implements CredentialStore {
           if (isClientKey(text)) {
             key = ClientKey(text!);
           } else {
-            keys.put(offered.value.toJS, _own);
+            keys.put(offered.value.toJS, slot);
           }
         }).toJS;
         turn
@@ -70,11 +73,11 @@ final class BrowserCredentialStore implements CredentialStore {
 
   /// The browser holds it in a cookie that no script reads.
   @override
-  Future<DeviceToken?> readToken() async => null;
+  Future<DeviceToken?> readToken(String service) async => null;
 
   /// The service gives a page none.
   @override
-  Future<void> writeToken(DeviceToken token) =>
+  Future<void> writeToken(String service, DeviceToken token) =>
       Future.error(StateError('a page keeps no token'));
 }
 
