@@ -131,16 +131,19 @@ final class _IoDoor implements Door {
       final request = await client.postUrl(_service.resolve(path.path));
       request
         ..followRedirects = false
-        ..headers.contentType = ContentType.json;
+        ..headers.set(HttpHeaders.contentTypeHeader, 'application/json');
       if (token != null) {
         request.headers.set(
           HttpHeaders.authorizationHeader,
           'Bearer ${token.value}',
         );
       }
-      request.write(body);
+      request.add(utf8.encode(body));
       final response = await request.close();
-      if (response.isRedirect) throw const HttpException('a redirect');
+      // `isRedirect` counts only what may be followed, which after a POST is a 303 alone.
+      if (response.statusCode ~/ 100 == 3) {
+        throw const HttpException('a redirect');
+      }
       final bytes = BytesBuilder(copy: false);
       await for (final part in response) {
         bytes.add(part);

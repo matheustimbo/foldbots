@@ -71,6 +71,11 @@ description = "The client in pure Dart (packages/foldbots_client): format, analy
 tools = { dart = "3.14.0" } # the SDK in Flutter 3.50.1
 run = "scripts/client-dart.sh"
 
+[tasks.client-central]
+description = "The client in pure Dart and crates/central together: pairing, a conversation, requests, and a service that starts again, against the real service with its lab bots"
+tools = { dart = "3.14.0" }
+run = "scripts/client-central.sh"
+
 [tasks.web-check]
 extends = "web-tools"
 description = "Web app: token generator tests, unit and component tests, production build with tsc and eslint, and no mock in the build. Kept out of check, which needs Rust alone"
