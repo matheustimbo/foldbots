@@ -264,6 +264,8 @@ struct Coming {
     task: JoinHandle<Started>,
     /// How it ended, once somebody waited for that.
     ended: Option<Started>,
+    /// A step ended it, and may not have seen it go.
+    let_go: bool,
 }
 
 /// How a start ended that nobody waits for.
@@ -510,7 +512,8 @@ impl AppBots {
 
     /// Whether `bot` is being started beside the node.
     fn comes(&self, bot: &str) -> bool {
-        self.coming.as_ref().is_some_and(|coming| coming.bot == bot)
+        let coming = self.coming.as_ref();
+        coming.is_some_and(|coming| coming.bot == bot && !coming.let_go)
     }
 
     /// The bots a start brings up.
@@ -1238,12 +1241,21 @@ impl<E: Engine + Provision> Node<E> {
         if let Some(coming) = self.app.as_mut().and_then(|app| app.coming.as_mut())
             && coming.bot == bot
         {
+            let let_go = coming.let_go;
             let ended = async {
                 coming.end().await;
                 Ok(())
             };
-            by(limit.work, ended).await?;
-            return self.take_in().map_or(Ok(()), |(_, up)| up);
+            let ended = by(limit.work, ended).await;
+            if !let_go {
+                ended?;
+                return self.take_in().map_or(Ok(()), |(_, up)| up);
+            }
+            if let Err(no) = ended {
+                self.waits(bot, &no);
+                return Err(no);
+            }
+            self.let_go();
         }
         let looked = self
             .look(limit.work)
@@ -1400,6 +1412,23 @@ impl<E: Engine + Provision> Node<E> {
         Some((bot, up))
     }
 
+    /// Whether the start beside the node that ended was one a step had let go. What it wrote until then
+    /// goes, and nobody is told: the step said how the bot stands.
+    fn let_go(&mut self) -> bool {
+        let Some(app) = &mut self.app else {
+            return false;
+        };
+        let ended = |coming: &mut Coming| coming.let_go && coming.ended.is_some();
+        let Some(coming) = app.coming.take_if(ended) else {
+            return false;
+        };
+        if let Err(why) = bot::clear(&self.config.run.path().join(&coming.bot)) {
+            let bot = &coming.bot;
+            self.say(format!("bot {bot}, from the app: files of it stay: {why}"));
+        }
+        true
+    }
+
     /// Ends when a start that went on beside the node has ended, for [`Node::go_on`] to take in. Never
     /// while there is none. Dropped before, nothing is lost.
     pub async fn arrival(&mut self) {
@@ -1424,7 +1453,9 @@ impl<E: Engine + Provision> Node<E> {
                 return;
             }
             coming.end().await;
-            if let Some((bot, up)) = self.take_in() {
+            if !self.let_go()
+                && let Some((bot, up)) = self.take_in()
+            {
                 self.say_how(&bot, up.is_ok());
             }
         }
@@ -1451,6 +1482,7 @@ impl<E: Engine + Provision> Node<E> {
             bot,
             task: tokio::spawn(start),
             ended: None,
+            let_go: false,
         });
     }
 
@@ -1541,19 +1573,31 @@ impl<E: Engine + Provision> Node<E> {
         };
         let steps = app.app().steps.clone();
         self.running.retain(|running| running.id.as_str() != bot);
-        if let Some(mut coming) = app.coming.take_if(|coming| coming.bot == bot) {
-            coming.task.abort();
-            // Once it is gone nothing writes a program again. The engine may still take a registration.
-            if coming.ended.is_none()
-                && (&mut coming.task).await.is_err()
-                && let Some(known) = app.known.get_mut(bot)
-            {
-                known.unsettled = Some(Instant::now() + ENGINE_SETTLES);
-            }
-        }
+        // Said before anything is waited for: a step with no time left is dropped at its first wait.
         if let Some(known) = app.known.get_mut(bot) {
             known.why = No::Stopped;
             known.waits = false;
+        }
+        if let Some(coming) = app.coming.as_mut().filter(|coming| coming.bot == bot) {
+            coming.task.abort();
+            coming.let_go = true;
+            let settled = app.known.get(bot).and_then(|known| known.unsettled);
+            let mut settles = |at| {
+                if let Some(known) = app.known.get_mut(bot) {
+                    known.unsettled = at;
+                }
+            };
+            // The engine may still take a registration.
+            settles(Some(Instant::now() + ENGINE_SETTLES));
+            bot::clear(&self.config.run.path().join(bot)).map_err(No::Stays)?;
+            // Once it is gone nothing writes a program again. Until then it stays the one that comes, so
+            // no other start of the bot begins, and whoever sees it go clears what it left.
+            if coming.ended.is_some() || (&mut coming.task).await.is_ok() {
+                settles(settled);
+            } else {
+                settles(Some(Instant::now() + ENGINE_SETTLES));
+            }
+            app.coming = None;
         }
         self.refused.retain(|refusal| refusal.bot != bot);
         let id = BotId::new(bot);

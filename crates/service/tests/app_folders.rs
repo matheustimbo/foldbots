@@ -1083,6 +1083,68 @@ fn why_or_runs(node: &Node<LabEngine>, bot: &str) -> String {
     }
 }
 
+/// A bot that is coming up is ended by a step whose time is over before its start has let go: a disk does
+/// not answer. It is stopped all the same, has no program, then and later, and what the engine may still
+/// take of it is waited for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_does_not_let_go_in_time_is_ended_all_the_same() {
+    for state in ["kept", "held"] {
+        let app = App::new(&["a"]);
+        let folder = app.folder("k");
+        app.kept("k", &folder);
+        app.write("k", &app.text("k", &folder, "asksToSend", &json!(state)));
+        let engine = LabEngine::default();
+        let mut config = app.config();
+        let mut look = HeldLook::of(&mut config);
+        let gate = Gate(Arc::new(AtomicBool::new(false)));
+        let (open, held) = (gate.0.clone(), Arc::new(AtomicBool::new(false)));
+        let (holds, program) = (held.clone(), app.lab.program("k"));
+        config.app.as_mut().unwrap().steps = Steps::new(move || {
+            // On the task of the start, which nothing ends while it holds its thread.
+            if program.exists() && !holds.swap(true, Ordering::Relaxed) {
+                while !open.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        let mut node = Node::start(config, engine.clone()).await.unwrap();
+        look.gate = None;
+        for _ in 0..2000 {
+            node.go_on().await;
+            if held.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(app.lab.program("k").exists(), "the control");
+        let ended = match state {
+            "kept" => node.stop_within("k", 1, soon_over(100, 200)).await,
+            _ => node.take_back_within("k", 1, soon_over(100, 200)).await,
+        };
+        assert!(matches!(ended, Err(No::TooLong(_))), "{ended:?}");
+        assert!(!app.lab.program("k").exists(), "{state}");
+        assert_eq!(why(&node, "k"), No::Stopped.to_string(), "{state}");
+        drop(gate);
+        takes_in(&mut node).await;
+        assert!(!app.lab.program("k").exists(), "{state}");
+        assert!(!app.socket("k").exists(), "{state}");
+        assert_eq!(why(&node, "k"), No::Stopped.to_string(), "{state}");
+        assert_eq!(refusal(&node, "k"), "", "{state}");
+        match state {
+            "kept" => {
+                node.stop("k", 1).await.unwrap();
+                node.take_back("k", 1).await.unwrap();
+                assert!(answers_with_nothing(&app, "k").await);
+            }
+            _ => {
+                let back = node.take_back("k", 1).await;
+                assert!(matches!(back, Err(No::Stays(_))), "{back:?}");
+                assert!(app.record("k").exists());
+            }
+        }
+    }
+}
+
 /// A sample in a project refuses it when it is taken, with where it is, and stops no bot that has it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_that_is_kept_runs_whatever_its_folder_holds_by_now() {
