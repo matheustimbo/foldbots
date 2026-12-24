@@ -1,11 +1,13 @@
 // The owner does not know who put a bot in a folder of theirs: what to do, in order. The notice stays until they say it is solved.
 import type { ChannelId, ClientId } from "@foldbots/client-contract";
 import type { ReactNode } from "react";
-import type { ClientState } from "../core/model.ts";
+import { mayPause } from "../core/edit-bot.ts";
+import { botById, type ClientState } from "../core/model.ts";
 import { ofAnother, type HeldNotice } from "../core/notices.ts";
 import { t } from "../i18n/index.ts";
 import { Card, Dots } from "./Card.tsx";
 import { channelOfBot } from "./channels.ts";
+import { useClient } from "./client-context.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { WaitingBehind, useBehind, type FolderNotices } from "./Notices.tsx";
 import { Page } from "./Page.tsx";
@@ -27,6 +29,7 @@ export interface NotMineProps {
 }
 
 export function NotMine({ state, notices: { held: all, own }, solving, onSolved, onBack, onDevice, onTalk, notice }: NotMineProps) {
+  const client = useClient();
   const now = useNow();
   // What this device did itself is no news: the page is about what another did after that, once it is read.
   const others = ofAnother(all, state.clientId);
@@ -41,7 +44,12 @@ export function NotMine({ state, notices: { held: all, own }, solving, onSolved,
   const [bot, folder] = [isolate(first.bot.name), isolate(displayName(folderName))];
   const says = !alone ? words.several(held.length) : first.removed ? words.worked(bot, folder) : words.works(bot, folder);
   const isIn = state.devices?.some((d) => d.clientId === clientId) === true;
-  const row = (key: string, icon: IconName, name: string, hint: string, onPress: (() => void) | null) => (
+  const there = held.flatMap(({ bot: { botId } }) => botById(state, botId) ?? []);
+  const [one] = there;
+  const awake = there.filter((b) => b.paused !== true);
+  const pauses = t.pauseThem;
+  /** `leads`: it goes to another page. */
+  const row = (key: string, icon: IconName, name: string, hint: string, onPress: (() => void) | null, leads = true) => (
     <li key={key}>
       {onPress === null ? (
         <div className="row fold fold-done">
@@ -51,7 +59,7 @@ export function NotMine({ state, notices: { held: all, own }, solving, onSolved,
       ) : (
         <button type="button" className="row fold" onClick={onPress}>
           <Inside icon={icon} name={name} hint={hint} />
-          <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow" />
+          {leads && <Icon name="chevronRight" size={18} stroke={2.2} className="setting-arrow" />}
         </button>
       )}
     </li>
@@ -91,6 +99,11 @@ export function NotMine({ state, notices: { held: all, own }, solving, onSolved,
           {isIn
             ? row("device", "phone", words.removeDevice, words.stopsAtOnce(device), () => onDevice(clientId))
             : row("device", "phone", words.deviceLeft(device), words.cannotEnter, null)}
+          {mayPause(state) &&
+            one !== undefined &&
+            (awake.length === 0
+              ? row("pause", "pause", there.length > 1 ? pauses.allPaused : pauses.onePaused(isolate(one.name)), pauses.then, null)
+              : row("pause", "pause", there.length > 1 ? pauses.all(there.length) : pauses.one(isolate(one.name)), pauses.says, () => awake.forEach((b) => client.setPaused(b.botId, true)), false))}
           {held.map(({ bot: { botId, name }, notice: { folderName: worksIn }, removed }) => {
             const talk = channelOfBot(state, botId);
             if (removed) return row(botId, "bin", words.botLeft(isolate(name)), words.stayed, null);

@@ -6,6 +6,7 @@ import {
   type ApprovalToken,
   type AwayNotice,
   type Bot,
+  type BotFace,
   type BotId,
   type BotRequest,
   type BotRequestId,
@@ -41,6 +42,7 @@ import {
   type Refusal as ContractRefusal,
   type RemovedBot,
   type RemovedBotNotice,
+  type RemovedBotsRead,
   type RemoveChannel,
   type Reply,
   type RequestReply,
@@ -54,6 +56,7 @@ import {
 } from "@foldbots/client-contract";
 import { keptNotes, letInBy, type RemovedDevice } from "./devices.ts";
 import { madeBy, reopen, workOf, type BotDraft } from "./bots.ts";
+import { LOST_ANSWER_MS, holdsMessages, isAsAsked, leftAfter, settingsAfter, type BotEdit, type Pausing, type Saving, type SettingsRead, type Unsure } from "./edit-bot.ts";
 import { channelMadeBy, followed, type ChannelDraft } from "./channels.ts";
 import type { Barred } from "./entry.ts";
 import { noticeKey, type NoticesRead } from "./notices.ts";
@@ -135,11 +138,15 @@ export interface Owed {
   readonly pages: ReadonlySet<ChannelId>;
 }
 
-/** A removal the owner asked for. `unsure`: the connection ended before the answer, and the next list of devices tells. */
+/** A removal the owner asked for. `unsure`: the connection ended before the answer, and the next state tells. */
 export type Removal =
-  | { readonly status: "sending" | "accepted" | "unsure" }
-  /** The device is still in. `noAnswer`: the service did not take it. */
+  | { readonly status: "sending" | "accepted" }
+  | { readonly status: "unsure" }
+  /** Nothing was removed. `noAnswer`: the service did not take it. */
   | { readonly status: "failed"; readonly refusal: Refusal | "noAnswer" };
+
+/** The same of a bot. The computer may be at it after the connection ended. */
+export type BotRemoval = Exclude<Removal, { readonly status: "unsure" }> | Unsure;
 
 /** How a link ended. `timeOver`: its time is over by this client's clock, and the service did not say yet. `over`: no more is known. `cancelledHere`: as the owner asked on this screen. */
 export type LinkEnding =
@@ -278,6 +285,21 @@ export interface ClientState {
   readonly pageRefusals: ReadonlyMap<ChannelId, Refusal>;
   /** Why a request's last read failed. */
   readonly requestRefusals: ReadonlyMap<BotRequestId, Refusal>;
+  /** Bots were removed before the ones held, and their conversations can be read. */
+  readonly olderRemoved: boolean;
+  /** The bots that wrote what is held and are gone, by what the pages of messages say of them. */
+  readonly faces: ReadonlyMap<BotId, BotFace>;
+  /** The bot the owner is changing. */
+  readonly edit: BotEdit | null;
+  readonly settings: ReadonlyMap<BotId, SettingsRead>;
+  readonly savings: ReadonlyMap<BotId, Saving>;
+  readonly pauses: ReadonlyMap<BotId, Pausing>;
+  /** One whose bot is gone took effect. It stays until the page said so. */
+  readonly botRemovals: ReadonlyMap<BotId, BotRemoval>;
+  /** The conversations whose bot has as many messages waiting as the service keeps. */
+  readonly waitingFull: ReadonlySet<ChannelId>;
+  /** When each bot last gave a sign of work, by the service's clock, in ms. */
+  readonly signs: ReadonlyMap<BotId, number>;
   /** The channel the owner is filling in, on the page that is open. */
   readonly channelDraft: ChannelDraft | null;
   /** By the channel each is about. Null: one that is being made. */
@@ -334,6 +356,15 @@ export const initialState: ClientState = {
   answers: new Map(),
   pageRefusals: new Map(),
   requestRefusals: new Map(),
+  olderRemoved: false,
+  faces: new Map(),
+  edit: null,
+  settings: new Map(),
+  savings: new Map(),
+  pauses: new Map(),
+  botRemovals: new Map(),
+  waitingFull: new Set(),
+  signs: new Map(),
   channelDraft: null,
   channelActs: new Map(),
 };
@@ -353,6 +384,13 @@ function without<K, V>(map: ReadonlyMap<K, V>, key: K): ReadonlyMap<K, V> {
 }
 
 const withEntry = <K, V>(map: ReadonlyMap<K, V>, key: K, value: V): ReadonlyMap<K, V> => new Map(map).set(key, value);
+
+function withoutOne<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
+  if (!set.has(value)) return set;
+  const next = new Set(set);
+  next.delete(value);
+  return next;
+}
 
 const only = <K, V>(map: ReadonlyMap<K, V>, keep: (key: K, value: V) => boolean): ReadonlyMap<K, V> => new Map([...map].filter(([k, v]) => keep(k, v)));
 
@@ -388,10 +426,6 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "noticeDevice":
     case "readFolders":
     case "readBotSettings":
-    case "editBot":
-    case "pauseBot":
-    case "resumeBot":
-    case "removeBot":
     case "readRemovedBots":
     case "readRemovedBotNotices":
     case "makeSpace":
@@ -399,6 +433,13 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "removeSpace":
     case "$unknown":
       return next;
+    case "editBot":
+      return { ...next, savings: withEntry(state.savings, command.botId, { commandId, command, status: "sending" }) };
+    case "pauseBot":
+    case "resumeBot":
+      return { ...next, pauses: withEntry(state.pauses, command.botId, { paused: command.type === "pauseBot", status: "sending" }) };
+    case "removeBot":
+      return { ...next, botRemovals: withEntry(state.botRemovals, command.botId, { status: "sending" }) };
     case "removeDevice": {
       const { clientId } = command;
       const devices = state.devices ?? [];
@@ -434,15 +475,21 @@ const isRead = (command: Command) => readKinds.has(command.type);
 
 /**
  * What is not sent again on the next connection. A removal that waited would happen long after the owner asked, out of
- * their sight, and the answer with a link's code comes once. A link that is to be cancelled lets a device in while that waits.
+ * their sight, and so would a change of folder, or a pause that they ended since on another device. The answer with a
+ * link's code comes once. A link that is to be cancelled lets a device in while that waits.
  */
-const nowOrNever = (command: Command) => command.type === "removeDevice" || command.type === "removeChannel" || command.type === "makeDeviceLink" || command.type === "endDeviceLink";
+const nowOrNever = (command: Command) => nowKinds.has(command.type);
+const nowKinds: ReadonlySet<Command["type"]> = new Set(["removeDevice", "removeChannel", "makeDeviceLink", "endDeviceLink", "editBot", "pauseBot", "resumeBot", "removeBot"]);
+/** The answer of one that was on its way is lost. */
+const unsure = <K, T extends { readonly status: string }, U extends { readonly status: "unsure" }>(asked: ReadonlyMap<K, T>, lost: U): ReadonlyMap<K, T | (T & U)> =>
+  new Map([...asked].map(([id, a]) => [id, a.status === "sending" ? { ...a, ...lost } : a]));
 
 /**
  * The connection ended. The owner's other commands stay pending: the next connection sends them again.
  * The whole requests read stay on screen, but an approval needs one read on the connection it goes on.
+ * `clock`: the client's, now.
  */
-export const disconnected = (state: ClientState, closed: CloseReason | null = null): ClientState => ({
+export const disconnected = (state: ClientState, closed: CloseReason | null = null, clock = 0): ClientState => ({
   ...state,
   closed,
   details: new Map(),
@@ -450,7 +497,10 @@ export const disconnected = (state: ClientState, closed: CloseReason | null = nu
   status: state.status === "outdated" ? "outdated" : "offline",
   pending: only(state.pending, (_, command) => !isRead(command) && !nowOrNever(command)),
   folderNotices: only(state.folderNotices, (_, { notices }) => notices !== null),
-  removals: new Map([...state.removals].map(([id, r]) => [id, r.status === "sending" ? { status: "unsure" } : r])),
+  removals: unsure(state.removals, { status: "unsure" }),
+  botRemovals: unsure(state.botRemovals, { status: "unsure", until: clock + LOST_ANSWER_MS }),
+  pauses: unsure(state.pauses, { status: "unsure", until: clock + LOST_ANSWER_MS }),
+  savings: unsure(state.savings, { status: "unsure", until: clock + LOST_ANSWER_MS }),
   link: state.link?.step === "making" ? { step: "failed", refusal: "noAnswer" } : state.link,
 });
 
@@ -469,6 +519,7 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       const stopped = new Set(state.outgoing.flatMap((o, i) => (from >= 0 && i >= from && o.textId === state.outgoing[from]?.textId ? [o.commandId] : [])));
       return {
         ...next,
+        waitingFull: refusal === "waitingFull" ? new Set(state.waitingFull).add(command.channelId) : state.waitingFull,
         pending: only(next.pending, (id) => !stopped.has(id)),
         outgoing: state.outgoing.map((o) => (stopped.has(o.commandId) ? { ...o, status: "failed", refusal } : o)),
       };
@@ -502,11 +553,6 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "renameBot":
     case "answerAuthorization":
     case "noticeDevice":
-    case "editBot":
-    case "pauseBot":
-    case "resumeBot":
-    case "removeBot":
-    case "readRemovedBots":
     case "readFolderNotices":
     case "makeSpace":
     case "renameSpace":
@@ -532,8 +578,19 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
       return refusal === "notFound" ? applied(state, commandId, command) : actEnds(next, commandId, command.channelId, { status: "failed", refusal });
     case "readFolders":
       return isForgotten(state, command) ? next : onFolder(next, command.path, (list) => ({ ...list, refused: { refusal, ...why } }));
-    case "readBotSettings":
-      return { ...next, draft: following(state, command.botId, {}) };
+    case "readBotSettings": {
+      const { settings = null } = state.settings.get(command.botId) ?? {};
+      return { ...next, draft: following(state, command.botId, {}), settings: withEntry(state.settings, command.botId, { settings, stale: true, refusal }) };
+    }
+    case "editBot":
+      return state.savings.get(command.botId)?.commandId === commandId ? { ...next, savings: withEntry(state.savings, command.botId, { commandId, command, status: "failed", refusal, ...why }) } : next;
+    case "pauseBot":
+    case "resumeBot":
+      return { ...next, pauses: withEntry(state.pauses, command.botId, { paused: command.type === "pauseBot", status: "failed", refusal }) };
+    case "removeBot":
+      return { ...next, botRemovals: withEntry(state.botRemovals, command.botId, { status: "failed", refusal }) };
+    case "readRemovedBots": // no more of them is offered until the next state read
+      return { ...next, olderRemoved: refusal === "busy" && state.olderRemoved };
     case "readRemovedBotNotices": // no more of them is asked for until the next state read
       return { ...next, noticesBefore: state.noticesBefore === command.before ? null : state.noticesBefore };
     case "endDeviceLink":
@@ -580,7 +637,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
   const next = { ...state, pending: without(state.pending, commandId) };
   switch (command.type) {
     case "postMessage":
-      return { ...next, outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { commandId, textId: o.textId, channelId: o.channelId, text: o.text, status: "accepted" } : o)) };
+      return { ...next, waitingFull: withoutOne(state.waitingFull, command.channelId), outgoing: state.outgoing.map((o) => (o.commandId === commandId ? { commandId, textId: o.textId, channelId: o.channelId, text: o.text, status: "accepted" } : o)) };
     case "answerBotRequest": {
       const { requestId } = command;
       const answer = state.answers.get(requestId);
@@ -600,6 +657,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "makeChannel":
     case "readFolders":
     case "readBotSettings":
+    case "readRemovedBots":
     case "readRemovedBotNotices":
       return refused(state, commandId, "unknownReply");
     case "hello":
@@ -611,18 +669,24 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "answerAuthorization":
     case "noticeDevice":
     case "makeDeviceLink": // the client asks for another: the code of this one reached no one
-    case "editBot":
     case "noticeBots":
-    case "pauseBot":
-    case "resumeBot":
-    case "removeBot":
-    case "readRemovedBots":
     case "readFolderNotices":
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
     case "$unknown":
       return next;
+    case "editBot": {
+      if (state.savings.get(command.botId)?.commandId !== commandId) return next;
+      const read = state.settings.get(command.botId);
+      const settings = read?.settings == null ? state.settings : withEntry(state.settings, command.botId, { ...read, settings: settingsAfter(read.settings, command), stale: true });
+      return { ...next, settings, edit: leftAfter(state, command), savings: withEntry(state.savings, command.botId, { commandId, command, status: "saved" }) };
+    }
+    case "pauseBot":
+    case "resumeBot":
+      return state.pauses.has(command.botId) ? { ...next, pauses: withEntry(state.pauses, command.botId, { paused: command.type === "pauseBot", status: "done" }) } : next;
+    case "removeBot":
+      return state.botRemovals.has(command.botId) ? { ...next, botRemovals: withEntry(state.botRemovals, command.botId, { status: "accepted" }) } : next;
     case "editChannel":
     case "removeChannel":
       return actEnds(next, commandId, command.channelId, { status: "done", channelId: command.channelId });
@@ -637,7 +701,7 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
 
 /** Applies one frame from the service. An ignored frame returns the same `state`. `clock`: the client's, as the frame arrived. */
 export function received(state: ClientState, frame: ServiceFrame, clock = 0): ClientState {
-  const next = receivedFrame(state, frame, clock);
+  const next = settled(receivedFrame(state, frame, clock), clock);
   if (next.channelDraft === null || (next.channels === state.channels && next.bots === state.bots)) return next;
   return { ...next, channelDraft: followed(next, next.channelDraft) };
 }
@@ -730,14 +794,15 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       return isForgotten(state, command) ? answered() : withFolders(answered(), command.path, reply, command.after !== undefined);
     case "botSettingsRead":
       if (command.type !== "readBotSettings") return applied(state, commandId, command);
-      return reply.botId === command.botId ? { ...answered(), draft: following(state, reply.botId, workOf(reply.settings)) } : refused(state, commandId, "unknownReply");
+      if (reply.botId !== command.botId) return refused(state, commandId, "unknownReply");
+      return { ...answered(), draft: following(state, reply.botId, workOf(reply.settings)), settings: withEntry(state.settings, reply.botId, { settings: reply.settings, stale: false, refusal: null }) };
     case "folderNoticesRead": {
       if (command.type !== "readFolderNotices" || reply.botId !== command.botId) return applied(state, commandId, command);
       const asked = state.folderNotices.get(reply.botId)?.asked ?? "";
       return { ...answered(), folderNotices: withEntry(state.folderNotices, reply.botId, { asked, notices: reply.notices }) };
     }
     case "removedBotsRead":
-      return command.type === "readRemovedBots" ? withRemovedBots(answered(), reply.removedBots, command.before) : applied(state, commandId, command);
+      return command.type === "readRemovedBots" ? withRemovedBots(answered(), reply, command.before) : applied(state, commandId, command);
     case "removedBotNoticesRead": {
       if (command.type !== "readRemovedBotNotices") return applied(state, commandId, command);
       const known = new Set(reply.notices.map((n) => n.bot.botId));
@@ -782,10 +847,53 @@ const withFolders = (state: ClientState, path: FolderPath | undefined, { folders
   }));
 
 /** The newest page replaces what is held. An older one goes in front of the bot it was read with, or nowhere when that one is gone. */
-function withRemovedBots(state: ClientState, page: readonly RemovedBot[], before: BotId | undefined): ClientState {
-  if (before === undefined) return { ...state, removedBots: page };
+function withRemovedBots(state: ClientState, { removedBots: page, hasOlder }: RemovedBotsRead, before: BotId | undefined): ClientState {
+  if (before === undefined) return { ...state, removedBots: page, olderRemoved: hasOlder };
   const at = state.removedBots?.findIndex((b) => b.botId === before) ?? -1;
-  return at < 0 ? state : { ...state, removedBots: [...page, ...(state.removedBots ?? []).slice(at)] };
+  if (at < 0) return state;
+  // An empty page moves nothing: asking again would not either.
+  return { ...state, removedBots: [...page, ...(state.removedBots ?? []).slice(at)], olderRemoved: hasOlder && page.length > 0 };
+}
+
+/**
+ * What came of the acts on a bot whose answer was lost, by what the service says of it now. What is there was done. What
+ * is not there may still be on its way, until the time of the service is over. `clock`: the client's, now.
+ */
+export function settled(state: ClientState, clock: number): ClientState {
+  if (state.status !== "live" || ![state.savings, state.pauses, state.botRemovals].some((acts: ReadonlyMap<BotId, { readonly status: string }>) => [...acts.values()].some((a) => a.status === "unsure"))) return state;
+  let next = state;
+  for (const [botId, saving] of state.savings) {
+    if (saving.status !== "unsure") continue;
+    const { commandId, command, until } = saving;
+    const isDone = isAsAsked(next, command);
+    if (botById(next, botId) === undefined) next = { ...next, savings: without(next.savings, botId) };
+    else if (isDone === true) next = { ...next, edit: leftAfter(next, command), savings: withEntry(next.savings, botId, { commandId, command, status: "saved" }) };
+    else if (clock >= until && isDone !== "unread") next = { ...next, savings: withEntry(next.savings, botId, { commandId, command, status: "failed", refusal: isDone === false ? "noAnswer" : "neverKnown" }) };
+  }
+  for (const [botId, { paused, ...asked }] of state.pauses) {
+    if (asked.status !== "unsure") continue;
+    const bot = botById(next, botId);
+    if (bot === undefined) next = { ...next, pauses: without(next.pauses, botId) };
+    else if ((bot.paused === true) === paused) next = { ...next, pauses: withEntry(next.pauses, botId, { paused, status: "done" }) };
+    else if (clock >= asked.until) next = { ...next, pauses: withEntry(next.pauses, botId, { paused, status: "failed", refusal: "noAnswer" }) };
+  }
+  for (const [botId, removal] of state.botRemovals) {
+    // One that is gone is told as any removal that was done.
+    if (removal.status === "unsure" && clock >= removal.until && botById(next, botId) !== undefined) next = { ...next, botRemovals: withEntry(next.botRemovals, botId, { status: "failed", refusal: "noAnswer" }) };
+  }
+  return next;
+}
+
+/** How a bot works is read again for the changes whose time is over: the last read may be older than what the computer did, and no event says so. */
+export function lostTimeOver(state: ClientState, clock: number): ClientState {
+  const over = new Set([...state.savings].flatMap(([botId, s]) => (s.status === "unsure" && clock >= s.until ? [botId] : [])));
+  return over.size === 0 ? state : { ...state, settings: new Map([...state.settings].map(([id, s]) => [id, over.has(id) ? { ...s, stale: true, refusal: null } : s])) };
+}
+
+/** When the time of the next lost answer is over, or null when none waits. */
+export function nextLostAt({ savings, pauses, botRemovals }: ClientState, clock: number): number | null {
+  const ends = [...savings.values(), ...pauses.values(), ...botRemovals.values()].flatMap((act) => (act.status === "unsure" && act.until > clock ? [act.until] : []));
+  return ends.length === 0 ? null : Math.min(...ends);
 }
 
 /** The notice the service shows of a bot, whether it is still in the space or not. */
@@ -794,10 +902,24 @@ export const noticeOf = (state: ClientState, botId: BotId) =>
 
 const milliseconds = (at: Timestamp | undefined): number => (at === undefined ? 0 : Date.parse(at) || 0);
 
+/**
+ * The removed bots held that come before those of a state, which has only the last ones: their conversations are still
+ * there to be read. Their notices come apart (`removedBotNotices`). None when no bot is in both: what is between is not known.
+ */
+const olderThan = ([first]: readonly RemovedBot[], held: readonly RemovedBot[]): readonly RemovedBot[] =>
+  held.slice(0, Math.max(0, held.findIndex((b) => b.botId === first?.botId))).map((bot) => {
+    const older = { ...bot };
+    delete older.folderNotice;
+    return older;
+  });
+
 /** Replaces everything the service owns. What was on screen stays there, faded, until it is read again. */
 function withStateRead(state: ClientState, read: StateRead): ClientState {
   const open = new Set(read.requests.map((r) => r.requestId));
   const channels = new Set(read.channels.map((c) => c.channelId));
+  const older = olderThan(read.removedBots ?? [], state.removedBots ?? []);
+  const removedBots = read.removedBots === undefined ? null : [...older, ...read.removedBots];
+  const readable = new Set([...channels, ...(removedBots ?? []).map((b) => b.channelId)]);
   const missed = state.requests.filter((r) => !open.has(r.requestId)).map((request) => endedNow(state, request, null));
   const faded = new Map(state.faded);
   for (const channelId of state.histories.keys()) faded.set(channelId, shownHistory(state, channelId)?.messages ?? []);
@@ -808,6 +930,10 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
   // Asked on a connection that ended with no answer, and the link is still open.
   const computer: ComputerState = read.computer ?? "reachable";
   const notCancelled = link?.step === "open" && link.cancel === "asked" ? { ...link, cancel: "noAnswer" as const } : link;
+  const isHeldBack = (channelId: ChannelId) => {
+    const botIds = read.channels.find((c) => c.channelId === channelId)?.botIds;
+    return botIds !== undefined && (computer === "unreachable" || read.bots.some((b) => botIds.includes(b.botId) && holdsMessages(b)));
+  };
   return {
     ...(read.devices === undefined ? { ...state, devices: null } : withDevices(state, read.devices, true)),
     link: isOver ? { step: "ended", linkId: link.linkId, ending: { how: "over" }, at: null } : notCancelled,
@@ -824,12 +950,12 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
     owner: read.owner,
     bots: read.bots,
     channels: read.channels,
-    removedBots: read.removedBots ?? null,
+    removedBots,
     removedNotices: read.removedBotNotices ?? [],
     noticesBefore: read.olderRemovedBotNotices === true ? (read.removedBotNotices?.[0]?.bot.botId ?? null) : null,
     recent: [...read.channels].sort((a, b) => milliseconds(b.lastMessage?.sentAt) - milliseconds(a.lastMessage?.sentAt)).map((c) => c.channelId),
     histories: new Map(),
-    faded: only(faded, (id) => channels.has(id)),
+    faded: only(faded, (id) => readable.has(id)),
     requests: read.requests,
     details: new Map(),
     fadedDetails: only(new Map([...state.fadedDetails, ...state.details]), (id) => open.has(id)),
@@ -839,6 +965,13 @@ function withStateRead(state: ClientState, read: StateRead): ClientState {
     answers: only(state.answers, (id) => open.has(id)),
     pageRefusals: new Map(),
     requestRefusals: new Map(),
+    olderRemoved: older.length > 0 ? state.olderRemoved : read.olderRemovedBots === true,
+    // The bots are as they were after all that was accepted.
+    pauses: only(state.pauses, (id) => read.bots.some((b) => b.botId === id)),
+    botRemovals: only(state.botRemovals, (id, { status }) => status !== "accepted" || !read.bots.some((b) => b.botId === id)),
+    edit: state.edit !== null && read.bots.some((b) => b.botId === state.edit?.botId) ? state.edit : null,
+    settings: new Map([...state.settings].map(([id, s]) => [id, { ...s, stale: true, refusal: null }])),
+    waitingFull: new Set([...state.waitingFull].filter(isHeldBack)),
     channelActs: new Map([...state.channelActs].map(([of, act]) => [of, foundOut(state, read.channels, act)])),
   };
 }
@@ -852,7 +985,8 @@ function foundOut({ pending }: ClientState, channels: readonly Channel[], act: C
   return { commandId, command, name, ...over };
 }
 
-function withPage(state: ClientState, { channelId, messages, hasOlder }: MessagesRead, before: MessageId | undefined): ClientState {
+function withPage(was: ClientState, { channelId, messages, hasOlder, removedBots = [] }: MessagesRead, before: MessageId | undefined): ClientState {
+  const state = removedBots.length === 0 ? was : { ...was, faces: new Map([...was.faces, ...removedBots.map((face) => [face.botId, face] as const)]) };
   // The conversation of a removed bot is left to read, and is no channel of the space.
   if (!state.channels.some((c) => c.channelId === channelId) && !state.removedBots?.some((b) => b.channelId === channelId)) return state;
   const mine = new Set(messages.flatMap((m) => m.commandId ?? []));
@@ -946,7 +1080,7 @@ const owingPage = (state: ClientState, channelId: ChannelId): ClientState => ({
 function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState {
   switch (event.type) {
     case "messageCreated":
-      return withMessage(state, event.message);
+      return withMessage(event.message.author.kind === "bot" ? withSign(state, event.message.author.botId, at) : state, event.message);
     case "messageAppended":
       return onWriting(state, event.channelId, event.messageId, (message) => {
         const length = codePoints(message.text);
@@ -972,15 +1106,18 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
     case "botChanged": {
       const { bot } = event;
       const known = botById(state, bot.botId) !== undefined;
+      const read = state.settings.get(bot.botId);
       return {
         ...state,
         hadBots: state.hadBots === null ? null : true,
+        settings: read === undefined ? state.settings : withEntry(state.settings, bot.botId, { ...read, stale: true }), // no event says how it works
+        waitingFull: holdsMessages(bot) || state.computerAway ? state.waitingFull : new Set([...state.waitingFull].filter((id) => channelById(state, id)?.botIds.includes(bot.botId) !== true)),
         bots: known ? state.bots.map((b) => (b.botId === bot.botId ? bot : b)) : [...state.bots, bot],
       };
     }
     case "botActivityChanged":
       if (botById(state, event.botId) === undefined) return owingState(state);
-      return { ...state, bots: state.bots.map((b) => (b.botId === event.botId ? { ...b, activity: event.activity } : b)) };
+      return { ...(event.activity === "idle" || event.activity === "paused" ? state : withSign(state, event.botId, at)), bots: state.bots.map((b) => (b.botId === event.botId ? { ...b, activity: event.activity } : b)) };
     case "botRequestOpened": {
       const { request } = event;
       const known = botById(state, request.botId) !== undefined && channelById(state, request.channelId) !== undefined;
@@ -1040,7 +1177,7 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
     case "spacesChanged":
       return { ...state, spaces: event.spaces };
     case "computerChanged":
-      return { ...state, computerAway: event.computer === "unreachable" };
+      return { ...state, computerAway: event.computer === "unreachable", waitingFull: event.computer === "unreachable" ? state.waitingFull : new Set() };
     // Version 1 kinds, which a service from version 2 on does not send, and kinds this build does not know.
     case "messageAdded":
     case "messageDelta":
@@ -1050,6 +1187,8 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       return state;
   }
 }
+
+const withSign = (state: ClientState, botId: BotId, at: Timestamp): ClientState => ({ ...state, signs: withEntry(state.signs, botId, milliseconds(at)) });
 
 const withoutChannel = (state: ClientState, channelId: ChannelId): ClientState => ({
   ...state,
@@ -1067,7 +1206,18 @@ function withBotRemoved(state: ClientState, bot: RemovedBot): ClientState {
   const leaves = !isHeld && botById(state, bot.botId) !== undefined;
   const removedBots = isHeld ? removed.map((b) => (b.botId === bot.botId ? bot : b)) : leaves ? [...removed, bot] : state.removedBots;
   const removedNotices = state.removedNotices.flatMap((n) => (n.bot.botId !== bot.botId ? [n] : bot.folderNotice === undefined ? [] : [{ ...n, notice: bot.folderNotice }]));
-  return withoutChannel({ ...state, removedBots, removedNotices, bots: state.bots.filter((b) => b.botId !== bot.botId) }, bot.channelId);
+  return withoutChannel(
+    {
+      ...state,
+      removedBots,
+      removedNotices,
+      bots: state.bots.filter((b) => b.botId !== bot.botId),
+      edit: state.edit?.botId === bot.botId ? null : state.edit,
+      settings: without(state.settings, bot.botId),
+      pauses: without(state.pauses, bot.botId),
+    },
+    bot.channelId,
+  );
 }
 
 function endingOf(ending: DeviceLinkEnding, known: ReadonlySet<ClientId> | null): LinkEnding {
