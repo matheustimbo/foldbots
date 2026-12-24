@@ -1,0 +1,17 @@
+name: foldies_gallery
+description: Every state, temperament and reaction of the Foldies, to look at and to measure with.
+version: 0.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  foldies_flutter:
+    path: ..
+  material_ui: ^1.14.0
+
+flutter:
+  uses-material-design: true

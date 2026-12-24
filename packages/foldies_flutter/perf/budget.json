@@ -1,0 +1,14 @@
+{
+ "about": "For perf/measure.mjs, in profile mode. build: p95 in ms. raster: p95 in ms over the case with no Foldie. dropped: refreshes with no frame, of the 300 in 5 s at 60 Hz. frames: at most how many. least: at least how many, or nothing moved and nothing was measured. A frame has 16.7 ms.",
+ "cases": {
+  "no Foldie": {"least": 270},
+  "1 thinking": {"build": 4, "raster": 3, "dropped": 9, "least": 270},
+  "12 thinking": {"build": 4, "raster": 3, "dropped": 9, "least": 270},
+  "50 thinking": {"build": 6, "raster": 5, "dropped": 9, "least": 270},
+  "12 mixed": {"build": 4, "raster": 3, "least": 100},
+  "50 mixed": {"build": 6, "raster": 5, "least": 100},
+  "50 reacting": {"build": 8, "raster": 5, "least": 100},
+  "12 idle": {"build": 4, "raster": 3, "least": 100},
+  "50 still": {"frames": 0}
+ }
+}

@@ -88,6 +88,22 @@ RouterScope.of(context).up();
 What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
 close it before they leave the page.
 
+`routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
+shows the page above it. The shell applies it, so a page is built only when it can be there.
+
+### What goes on above the pages
+
+A page is gone when the owner leaves it. What still has to happen then goes in the watch of its folder
+(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`), which `shell/over_pages.dart` puts around the shell once and
+for as long as the space is open. A watch listens to the client and the router, and builds only its child.
+
+What a page remembers after it is gone, and the service does not keep, is in `store/memory.dart`: write a class in
+the page's folder and ask for it with `PageMemory.of(context).one(MyClass.new)`. It goes with the space.
+`OpenDevice.of(context).value = clientId` before going to the page of the devices opens that device's row.
+
+`NoticesStrip` is the strip of what another device did. The list has it, and a conversation that has the whole screen
+puts it over itself. The shell reads it aloud.
+
 ## How to add a screen
 
 Every route already has its folder and a line in `screens/table.dart`. The screen there shows only its header
@@ -118,22 +134,32 @@ The test must show that:
 
 | Use | For |
 |---|---|
-| `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics |
+| `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
 | `IconButtonOf` | A button that is only a picture |
-| `PageFrame` | A page over the list, or beside it |
+| `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
 | `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already |
 | `NoticeSheet` | Anything else the app says above a list or a page |
 | `Strip` | What another device did, over the list, with its answers |
 | `PaperCard` | A letter of the app's own, with its head, its sentence and what is under it |
 | `AnswerButton` in `Answers` | What a card, a letter or a page's foot offers. They share the width, and go to a next line |
+| `LineField` | A line that the owner writes: its name, how much fits, what is wrong |
+| `SheetRows` with `SheetRow` | A sheet of rows, with a line between each two. `PlateRow` has a picture, a name and what is said of it. Inside a card, `SheetRows.inCard` |
+| `Fold` | A row of a `SheetRows` that opens on what is under it |
+| `Plate` | The picture of what is no bot |
+| `Picks` | One choice among a few, each with what it means |
+| `Radios` with `RadioPress` | One choice with a look of its own, such as a colour |
+| `MainButton`, `QuietButton` | What a page is for, and the other way out of it, at its foot or in its header. `MainFace` and `QuietFace` are their looks alone, for an `AskPress` |
+| `CountDown` with `TimeRing` | What is left of the time of a link |
 | `Trouble` | What went wrong, inside a card or a page |
 | `CopyBox` | A text to take elsewhere |
-| `Dots` | Something goes on |
+| `Dots` | Something goes on. In a button they take the colour of its words |
 | `MessageText` | The text of a message. A bot's is read as Markdown |
 | `SelectableWords` | Around a conversation: its text can be selected and copied |
 | `ScrollBox` | What may be wider than its place |
 | `PicIcon` | The icons of `Icon.tsx` |
-| `Avatar` | A bot's face. The seam of `packages/foldies_flutter` |
+| `Avatar` | A bot's face, alive. `Avatar.still` is the small one beside a name. A look that no bot has yet goes to `Foldie(look: lookOf(look))` |
+| `BotReactions.of(context)` | Plays a reaction on every face of a bot, or holds one while something lasts |
+| `Motion.isReduced(context)` | Whether the owner asked for less motion. Ask here, never `MediaQuery` |
 | `Said` | A name or a text that somebody else chose |
 | `Now` | A time that moves on, with the functions of `words/time.dart` |
 | `Aloud` | What a screen reader says and nobody sees |
