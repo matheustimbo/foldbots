@@ -6,10 +6,16 @@ import 'package:app/ui/answer.dart';
 import 'package:app/ui/bot_text.dart';
 import 'package:app/ui/card.dart';
 import 'package:app/ui/confirm.dart';
+import 'package:app/ui/fold.dart';
 import 'package:app/ui/icon.dart';
+import 'package:app/ui/line_field.dart';
 import 'package:app/ui/notice.dart';
+import 'package:app/ui/page_buttons.dart';
+import 'package:app/ui/picks.dart';
+import 'package:app/ui/rows.dart';
 import 'package:app/ui/selectable.dart';
 import 'package:app/ui/strip.dart';
+import 'package:app/ui/time_left.dart';
 import 'package:app/ui/toast.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart' hide Notice;
@@ -155,6 +161,100 @@ class _ControlsDemoState extends State<ControlsDemo> {
         ),
       ),
       const SizedBox(height: 24),
+      _PageControls(until: _client.clock() + 200000),
     ];
   }
+}
+
+/// What the pages that make and change things are made of.
+class _PageControls extends StatefulWidget {
+  const _PageControls({required this.until});
+  final int until;
+
+  @override
+  State<_PageControls> createState() => _PageControlsState();
+}
+
+class _PageControlsState extends State<_PageControls> {
+  late final int _until = widget.until;
+  String _name = 'Íris, a que cuida das plantas';
+  String _channel = '';
+  bool _open = true;
+  int _pick = 1;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 22),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 15,
+          children: [
+            LineField(
+              label: 'Nome',
+              value: _name,
+              max: 40,
+              near: 10,
+              onChanged: (name) => setState(() => _name = name),
+              onEnter: () {},
+            ),
+            LineField(
+              label: 'Nome do canal',
+              prefix: '#',
+              placeholder: 'geral',
+              value: _channel,
+              onChanged: (channel) => setState(() => _channel = channel),
+              onEnter: () {},
+            ),
+            LineField(label: 'Função', value: 'jardim', wrong: 'Já existe', onChanged: (_) {}, onEnter: () {}),
+          ],
+        ),
+      ),
+      SheetRows(
+        children: [
+          PlateRow(icon: Pic.phone, name: 'Aparelhos', says: const Text('3 aparelhos'), onPress: () {}),
+          PlateRow(icon: Pic.theme, name: 'Aparência', says: const Text('Escuro'), selected: true, onPress: () {}),
+          Fold(
+            icon: Pic.strength,
+            name: 'Força',
+            says: const Text('Mais forte'),
+            open: _open,
+            onToggle: () => setState(() => _open = !_open),
+            child: Picks<int>(
+              label: 'Força',
+              value: _pick,
+              picks: const [
+                Pick(value: 1, name: 'Mais forte', says: 'Pensa mais antes de responder'),
+                Pick(value: 2, name: 'Mais rápido', says: 'Responde antes'),
+                Pick(value: 3, name: 'Outro', says: 'Outra coisa', locked: 'Ainda não dá para escolher.'),
+              ],
+              onPick: (pick) => setState(() => _pick = pick),
+            ),
+          ),
+          Fold(icon: Pic.folder, name: 'Pasta', locked: true, open: false, onToggle: () {}, child: const SizedBox()),
+        ],
+      ),
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            MainButton('Criar', onPress: () {}),
+            MainButton('Falta o nome', faint: true, onPress: () {}),
+            MainButton('Entrando', busy: true, onPress: () {}),
+            const MainFace('Remover mesmo?', look: MainLook.asks),
+            CountDown(
+              until: _until,
+              builder: (context, left) =>
+                  MainButton('Ver o link ${left?.seconds}', before: TimeRing(left?.part ?? 0), onPress: () {}),
+            ),
+            QuietButton('Descartar', onPress: () {}),
+          ],
+        ),
+      ),
+    ],
+  );
 }
