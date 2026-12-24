@@ -46,9 +46,11 @@ client.start();
   `losesOnClosing` as the app closes, and warn. Pass `watch` for `removed`, or the list of one copy takes
   the place of the other's.
 - **What is kept of a command** has the `clientId` that this device had at the service it was asked of,
-  because one address can lead to another service later, also while the app is open. As a service says
-  who this device is, what was asked under another `clientId` ends as `Failed(Unheard.noAnswer)`, and is
-  not sent. What the owner wrote stays: the draft, and the text of a message, which `takeBack` gives.
+  because one address can lead to another service later, also while the app is open. That is the one of
+  the space on screen, and not of the last connection. What was asked under another `clientId` than the
+  service gives now ends as `Failed(Unheard.noAnswer)`, and is not sent. The draft of a bot stays, and so
+  does the text of a message, which `takeBack` gives. A note or a reply written for a request goes when
+  the state read does not have that request, as it does when a request ends.
   The two apps share the shape. A bot is `{"version":1,"draft":…,"asked":{"text":…,"clientId":…}}`, and a
   channel is `{"version":1,"asked":{"text":…,"clientId":…}}`, where `text` is the exact command. With no
   `clientId`, or for a channel the bare command, it is of an app of before, and goes on.

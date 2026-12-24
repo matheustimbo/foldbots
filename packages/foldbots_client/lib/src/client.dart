@@ -279,8 +279,13 @@ class FoldClient {
   /// The exact text of each command that may be sent again.
   final _texts = <CommandId, String>{};
 
+  /// Who this device is to the service whose space the owner sees: that of the last state read. The
+  /// service that answers now says who it is there before it gives its state, so `_state.clientId` can
+  /// be of another one. Null: no state was read yet.
+  ClientId? _seenAs;
+
   /// Who this device was to the service that each command was asked of, for those of an earlier run
-  /// of the app. The others were asked as `_state.clientId`.
+  /// of the app. The others were asked as [_seenAs].
   final _askedAs = <CommandId, ClientId>{};
   final _busyTries = <CommandId, int>{};
 
@@ -985,7 +990,7 @@ class FoldClient {
     final text = status is Sending ? _texts[commandId] : null;
     return text == null
         ? null
-        : (text: text, clientId: _askedAs[commandId] ?? _state.clientId);
+        : (text: text, clientId: _askedAs[commandId] ?? _seenAs);
   }
 
   // The channel the owner makes, changes or removes

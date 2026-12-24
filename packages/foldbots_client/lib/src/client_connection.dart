@@ -377,7 +377,13 @@ extension _Connecting on FoldClient {
       _busy(commandId, command);
       return;
     }
-    final asked = reply is Welcome ? _withoutOthers(reply.clientId) : _state;
+    var asked = _state;
+    if (command is CommandReadState && reply is StateRead) {
+      // Here and not at the `Welcome`: until now the owner saw the space of before, and asked there. Only
+      // the hello, this read and a ping go before it.
+      asked = _withoutOthers(_state.clientId);
+      _seenAs = _state.clientId;
+    }
     final next = received(asked, frame, _now());
     // What is not to go on this connection leaves as the state turns live: a listener that hears of it
     // may ask for more, and all that waits goes with that.
@@ -407,18 +413,19 @@ extension _Connecting on FoldClient {
 
   /// The state without what was asked of another service, which the address of this one led to before.
   /// A device keeps its `clientId` at a service, also when it is paired again, and each draws its own.
-  /// It ends as what was never sent does, and what the owner wrote stays.
-  ClientState _withoutOthers(ClientId now) {
-    final before = _state.clientId;
-    if (before != null && before != now) {
+  /// It ends as what was never sent does: the draft stays, and so does the text of a message.
+  ClientState _withoutOthers(ClientId? now) {
+    final seen = _seenAs;
+    if (seen != null && seen != now) {
       _marked.clear();
       _toMark.clear();
     }
     var state = _state;
     for (final MapEntry(key: commandId, value: command)
         in _state.pending.entries.toList()) {
-      final asked = _askedAs[commandId] ?? before;
-      if (command is Hello || asked == null || asked == now) continue;
+      final asked = _askedAs[commandId] ?? seen;
+      final isOfNow = command is CommandReadState || command is CommandPing;
+      if (isOfNow || asked == null || asked == now) continue;
       state = refused(state, commandId, const Failed(Unheard.noAnswer));
       _forget(commandId);
     }
@@ -563,6 +570,7 @@ extension DrivenClient on FoldClient {
     _connection = connection;
     _running = true;
     _welcomed = true;
+    _seenAs = state.clientId;
     _set(state);
     _pump();
   }

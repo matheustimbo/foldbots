@@ -2,7 +2,8 @@
 // What was asked of the first is not for the second: the `clientId` that each gives this device says
 // which one it is.
 import 'package:foldbots_client/foldbots_client.dart';
-import 'package:foldbots_client/src/bots.dart' show decodeKept;
+import 'package:foldbots_client/src/bots.dart'
+    show decodeKept, decodeKeptChannel;
 import 'package:test/test.dart';
 
 import 'support/clock.dart';
@@ -62,6 +63,11 @@ final class _Run {
     for (final type in [MakeBot, MakeChannel, PostMessage]) {
       first.hold(type);
     }
+    askForAll();
+    await clock.settle();
+  }
+
+  void askForAll() {
     askForBot();
     client.openChannel(null);
     client.changeChannel(
@@ -69,7 +75,34 @@ final class _Run {
     );
     expect(client.saveChannel(), isTrue);
     client.postMessage(bentoTalk, 'Oi');
-    await clock.settle();
+  }
+
+  /// The second service answers now, and said who this device is there. Its state is not read, so the
+  /// screen still shows the space of the first.
+  Future<void> greet() async {
+    second.hold(CommandReadState);
+    first.dropConnections();
+    address.leadsTo = second;
+    await clock.advance(reconnectMaxMs);
+    expect(client.state.clientId, second.clientId);
+    expect(client.state.status, isNot(ConnectionStatus.live));
+  }
+
+  /// Nothing says "sending" for ever, and what the owner filled in and wrote is there.
+  void expectEnded() {
+    const ended = Failed(Unheard.noAnswer);
+    final state = client.state;
+    expect(state.status, ConnectionStatus.live);
+    expect(state.pending, isEmpty);
+    expect(state.making?.status, ended);
+    expect(state.draft?.name, 'Nuno');
+    expect(state.channelActs[null]?.status, ended);
+    final sent = state.outgoing.single;
+    expect((sent.text, sent.status), ('Oi', ended));
+    expect(decodeKept(newBot.kept).draft?.name, 'Nuno');
+    expect(decodeKept(newBot.kept).asked, isNull);
+    expect(newChannel.kept, isNull);
+    expect(client.takeBack(sent.textId), 'Oi');
   }
 
   void askForBot() {
@@ -110,21 +143,70 @@ void main() {
       await run.clock.advance(reconnectMaxMs);
       expect(_asked(run.second), isEmpty);
 
-      final state = run.client.state;
-      expect(state.pending, isEmpty);
-      // Nothing says "sending" for ever, and nothing that the owner wrote is gone.
-      expect(state.making?.status, const Failed(Unheard.noAnswer));
-      expect(state.draft?.name, 'Nuno');
-      expect(state.channelActs[null]?.status, const Failed(Unheard.noAnswer));
-      expect(
-        [for (final o in state.outgoing) (o.text, o.status)],
-        [('Oi', const Failed(Unheard.noAnswer))],
-      );
-      expect(run.newBot.kept, contains('Nuno'));
-      expect(decodeKept(run.newBot.kept).asked, isNull);
-      expect(run.newChannel.kept, isNull);
+      run.expectEnded();
     });
   }
+
+  test('nor what is asked on the screen of the first once the second said who '
+      'this device is', () async {
+    final run = _Run();
+    await run.start();
+    await run.greet();
+    run.askForAll();
+    final last = channelById(run.client.state, bentoTalk)!.lastMessage!;
+    run.client.markRead(bentoTalk, last.messageId);
+    run.second.letGo();
+    await run.clock.advance(reconnectMaxMs);
+    expect(_asked(run.second), isEmpty);
+    expect(run.second.received<MarkRead>(), isEmpty);
+    run.expectEnded();
+  });
+
+  for (final isSame in [true, false]) {
+    test(
+      'nor what is asked after the second went away before its state was '
+      'read: ${isSame ? 'the first gets it' : 'the second does not'}',
+      () async {
+        final run = _Run();
+        await run.start();
+        await run.greet();
+        run.second.refuseConnections(refuse: true);
+        run.second.dropConnections();
+        await run.clock.settle();
+        run.askForAll();
+        await run.clock.advance(reconnectMaxMs);
+        run.second
+          ..loseHeld()
+          ..letGo()
+          ..refuseConnections(refuse: false);
+        final next = isSame ? run.first : run.second;
+        run.address.leadsTo = next;
+        await run.clock.advance(2 * reconnectMaxMs);
+        expect(_asked(next), hasLength(isSame ? 3 : 0));
+        if (!isSame) run.expectEnded();
+      },
+    );
+  }
+
+  test('nor what was asked and kept then, as the app starts again', () async {
+    final run = _Run();
+    await run.start();
+    await run.greet();
+    run.askForAll();
+    expect(decodeKept(run.newBot.kept).asked?.clientId, thisClient);
+    expect(decodeKeptChannel(run.newChannel.kept)?.clientId, thisClient);
+    run.client.stop();
+    run.second
+      ..loseHeld()
+      ..letGo();
+    await run.start();
+    await run.clock.advance(reconnectMaxMs);
+    expect(run.client.state.status, ConnectionStatus.live);
+    expect(_asked(run.second), isEmpty);
+    expect(run.client.state.draft?.name, 'Nuno');
+    expect(decodeKept(run.newBot.kept).asked, isNull);
+    expect(run.newChannel.kept, isNull);
+  });
 
   test('nor what the owner read while there was no connection', () async {
     for (final isSame in [true, false]) {
