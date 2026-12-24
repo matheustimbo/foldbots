@@ -236,46 +236,49 @@ class _ChannelFormState extends State<ChannelForm> {
     );
   }
 
-  Widget _body(BuildContext context) => Padding(
-    // With what the page leaves, the room of the design.
-    padding: EdgeInsets.only(bottom: roomUnderRemoval(context) - 20),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Select(
-          _stopped,
-          builder: (context, act, _) =>
-              act == null ? const SizedBox.shrink() : _Stopped(act, key: ObjectKey(act.commandId)),
-        ),
-        const _Preview(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 15, 16, 0),
-          child: ValueListenableBuilder(
-            valueListenable: _tried,
-            builder: (context, tried, _) => Select(
-              (state) =>
-                  (name: state.channelDraft?.name ?? '', wrong: _wrong(state, tried: tried), isBusy: _isBusy(state)),
-              builder: (context, now, _) => LineField(
-                value: now.name,
-                focusNode: _name,
-                label: t.channelPage.name,
-                prefix: '#',
-                max: channelNameMax,
-                near: _nameNear,
-                wrong: now.wrong,
-                fixed: now.isBusy,
-                onChanged: _write,
-                // On a phone the keyboard gives its room to the bots.
-                onEnter: () {
-                  if (!hasMouse()) _name.unfocus();
-                },
+  // It is painted once and moved, and not painted again at each step of a scroll: the bots may be a hundred.
+  Widget _body(BuildContext context) => RepaintBoundary(
+    child: Padding(
+      // With what the page leaves, the room of the design.
+      padding: EdgeInsets.only(bottom: roomUnderRemoval(context) - 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Select(
+            _stopped,
+            builder: (context, act, _) =>
+                act == null ? const SizedBox.shrink() : _Stopped(act, key: ObjectKey(act.commandId)),
+          ),
+          const _Preview(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 15, 16, 0),
+            child: ValueListenableBuilder(
+              valueListenable: _tried,
+              builder: (context, tried, _) => Select(
+                (state) =>
+                    (name: state.channelDraft?.name ?? '', wrong: _wrong(state, tried: tried), isBusy: _isBusy(state)),
+                builder: (context, now, _) => LineField(
+                  value: now.name,
+                  focusNode: _name,
+                  label: t.channelPage.name,
+                  prefix: '#',
+                  max: channelNameMax,
+                  near: _nameNear,
+                  wrong: now.wrong,
+                  fixed: now.isBusy,
+                  onChanged: _write,
+                  // On a phone the keyboard gives its room to the bots.
+                  onEnter: () {
+                    if (!hasMouse()) _name.unfocus();
+                  },
+                ),
               ),
             ),
           ),
-        ),
-        ChannelMembers(isBusy: _isBusy, onToggle: _toggle),
-        if (!_isNew) ChannelRemoval(isBusy: _isBusy),
-      ],
+          ChannelMembers(isBusy: _isBusy, onToggle: _toggle),
+          if (!_isNew) ChannelRemoval(isBusy: _isBusy),
+        ],
+      ),
     ),
   );
 }
