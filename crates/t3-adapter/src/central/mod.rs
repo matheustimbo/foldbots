@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use central::engine::{AppBot, Body, Delivery, Engine, EngineError};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
-use client_contract::{Acts, BotActivity, BotId, ChannelId, Strength};
+use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use service::config::{Config, Models, OwnerKind};
@@ -80,6 +80,7 @@ use crate::command::{ModelSelection, RuntimeMode};
 use crate::engine::instance_for;
 use crate::node;
 use crate::secret::SessionToken;
+use desk::Came;
 use follow::Order;
 use link::{Link, Place, Trouble};
 use say::say;
@@ -441,14 +442,20 @@ impl Connector {
                 return self.after(place, gone_on).await;
             }
             Body::Answer { request, answer } => {
-                let (done, taken) = oneshot::channel();
+                let words = answer::in_words(&answer);
+                // Again for the same request, it is the same message.
+                let message = MessageId(format!("answer {}", request.as_str()));
+                let (done, came) = oneshot::channel();
                 let order = Order {
                     request,
                     answer,
                     done,
                 };
                 orders.send(order).map_err(|_| EngineError)?;
-                return taken.await.map_err(|_| EngineError);
+                match (came.await.map_err(|_| EngineError)?, words) {
+                    (Came::TooLate, Some(words)) => (message, words),
+                    _ => return Ok(()),
+                }
             }
         };
         let sent = self.link.send(place, &message, &text).await;

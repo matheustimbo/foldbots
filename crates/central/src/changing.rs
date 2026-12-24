@@ -106,9 +106,12 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     tx.sql.execute(set, params![bot.0, paused])?;
     if paused {
         end_requests(tx, bot)?;
-        // An answer to what it no longer does. The messages wait.
-        let answers = format!("DELETE FROM deliveries WHERE bot_id = ?1 AND NOT {IS_MESSAGE}");
-        tx.sql.execute(&answers, [&bot.0])?;
+        // Nothing the owner allowed before is done after, and the task they stopped ends with the pause. What
+        // holds words of theirs waits, as the messages do.
+        let answers = "DELETE FROM deliveries WHERE bot_id = ?1 AND (body = ?2
+             OR json_extract(body, '$.Answer.answer')
+                IN ('ApproveOnce', 'ApproveForSession', 'CancelTask'))";
+        tx.sql.execute(answers, [&bot.0, &json(&Body::Resumed)?])?;
         // What it did ends now, so that is not what it does when it is resumed.
         let idle = "UPDATE bots SET activity = ?2 WHERE bot_id = ?1 AND activity <> ?3";
         let (now, away) = (json(&BotActivity::Idle)?, json(&BotActivity::Paused)?);
@@ -124,8 +127,9 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     Ok(accepted(false))
 }
 
-/// How the store knows a delivery that holds a [`Body::Message`].
-pub(crate) const IS_MESSAGE: &str = r#"(substr(body, 1, 11) = '{"Message":')"#;
+/// The order of the deliveries, before their ids: [`Body::Resumed`], the answers, and then each
+/// [`Body::Message`].
+pub(crate) const ORDER: &str = r#"CASE WHEN body = '"Resumed"' THEN 0 WHEN substr(body, 1, 11) = '{"Message":' THEN 2 ELSE 1 END"#;
 
 fn end_requests(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
     let open = tx
@@ -441,7 +445,8 @@ pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
     let gone = "DELETE FROM changes WHERE ord = ?1 AND off RETURNING *";
     let gone = tx.sql.query_row(gone, [change], read_asked).optional()?;
     let Some(gone) = gone else { return Ok(false) };
-    // The computer may have stopped it in a turn, and the engine then holds what waited behind that one.
+    // The computer may have stopped it in a turn, and the engine then holds what waited behind that one, also
+    // when nobody told it to: see [`Engine::deliver`](crate::engine::Engine::deliver).
     if matches!(gone.what, Command::RemoveBot(_)) && !is_paused(tx, &gone.bot)? {
         tx.deliver(&gone.bot, &Body::Resumed)?;
     }

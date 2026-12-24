@@ -6,6 +6,7 @@ use client_contract::{
 };
 use owner::client::ACCEPTED;
 use owner::making::{asks_for, fresh, made, until_reachable};
+use owner::requests::{in_words, note};
 
 use super::joined::{NodeRuns, Two};
 use super::*;
@@ -205,6 +206,49 @@ async fn what_a_paused_bot_asked_is_never_answered() {
         Vec::<Value>::new()
     );
     with.end().await;
+}
+
+/// The owner answers while T3 Code is away, and pauses the bot. The turn that asked is over then, so T3 Code
+/// takes no answer any more: the words the owner wrote go to the bot as a message, once, behind what waited.
+#[tokio::test]
+async fn the_words_of_an_answer_a_pause_cut_off_reach_the_bot() {
+    for (noted, words) in [(false, "Green, like the door"), (true, "Ask Lola first")] {
+        let mut with = With::pipa().await;
+        with.at_work("lia").await;
+        if noted {
+            with.two.lab.raise_command("r", "rm -r build");
+        } else {
+            with.two.lab.raise_question("r");
+        }
+        let asked = with.owner.asked("lia").await;
+        with.two.lab.t3.stop().await;
+        with.owner.until_it("lia", BotActivity::Paused).await;
+        if noted {
+            with.owner.answers(&asked, note(words)).await;
+        } else {
+            with.owner.replies(&asked, vec![in_words(words)]).await;
+        }
+        with.asks(pause("lia")).await;
+        with.two.lab.t3.again().await;
+        with.until_still().await;
+        with.asks(resume("lia")).await;
+        with.owner.write("lia", "four").await;
+        let all = with.t3().until_asked(5).await;
+        assert_eq!(all[..3], ["one", "two", "three"]);
+        assert!(all[3].contains(words), "{all:?}");
+        assert_eq!(all[4], "four");
+        with.t3().run(2, "running");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(with.t3().done(SEND).len(), 5);
+        assert_eq!(
+            with.t3().done("runtime-request.respond"),
+            Vec::<Value>::new()
+        );
+        let said = clean(with.server.stop().await);
+        assert!(!said.contains("nothing came of it"), "{said}");
+        assert!(!said.contains(words), "{said}");
+        clean(with.node.kill().await);
+    }
 }
 
 /// T3 Code begins turns by itself, and other clients can write in the thread.

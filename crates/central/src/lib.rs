@@ -159,8 +159,10 @@
 //! [`Engine::pauses`](engine::Engine::pauses)). The computer is told to stop the bot after, whenever it is in
 //! reach. What the owner wrote stays in the store in its order, up to 256 messages (`waitingFull`). What the
 //! engine had taken and not begun waits there, and [`Body::Resumed`](engine::Body::Resumed) goes to it before
-//! anything else once the bot is resumed. The bots of the file are paused and resumed in the same way, and no
-//! computer is asked about them.
+//! anything else once the bot is resumed. An approval that had not reached the bot is dropped. An answer in words
+//! waits too: the engine hands it to the bot even when nobody waits for it any more
+//! ([`Engine::deliver`](engine::Engine::deliver)). The bots of the file are paused and resumed in the same way,
+//! and no computer is asked about them.
 //!
 //! **A removed bot** has its rows still: its conversation is read as before, and nothing can be written in it.
 //! What waited for it is dropped, its open requests end as `taskCancelled`, and nothing its engine reports is
@@ -783,8 +785,8 @@
 //!
 //! - It has no adapter to a real engine: [`engine`] is the port it uses, and [`run`] is where the program that
 //!   has one starts.
-//! - It does not change or remove a bot while it runs. A bot of the file takes the file and a restart.
-//! - It never tells the engine that a bot made from the app is paused, moved or gone: no command does that yet.
+//! - It does not edit or remove a bot of the file while it runs: that takes the file and a restart.
+//! - It does not move a bot to another folder.
 //! - A message to one bot of a channel is not told to the others.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.

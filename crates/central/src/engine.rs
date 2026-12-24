@@ -34,12 +34,17 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time: the answers in the order the owner gave them, with the
-    /// word that it was resumed, and then the messages in the order the owner wrote them. An answer passes the messages before it,
-    /// since one of those can wait for the very work that waits for the answer. The service
+    /// Each bot gets its deliveries one at a time: the word that it was resumed, then the answers in the
+    /// order the owner gave them, and then the messages in the order the owner wrote them. An answer passes the
+    /// messages before it, since one of those can wait for the very work that waits for the answer. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
+    ///
+    /// **No word of the owner's is dropped.** When the work that asked was cut before the answer came, as by a
+    /// pause, the engine gives the words of a [`Reply`](Answer::Reply) or of a
+    /// [`DenyWithNote`](Answer::DenyWithNote) to the bot as a message. And when a bot's turn is cut because the
+    /// computer stopped the bot, what waited behind that turn waits until [`Body::Resumed`].
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
@@ -77,7 +82,7 @@ pub struct AppBot {
     pub strength: Strength,
     pub acts: Acts,
     /// It is to do nothing for now, and gets no delivery. **What it was doing ends at once**, what it left in
-    /// the background too, and an answer that is on its way to it goes no further. What the engine took of the
+    /// the background too, and an approval that is on its way to it goes no further. What the engine took of the
     /// owner's messages and the bot did not begin waits in the engine, in order, until
     /// [`Body::Resumed`].
     pub paused: bool,

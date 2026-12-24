@@ -18,6 +18,10 @@
 //! answer comes again, also after either side starts again, so no step of the way back is known here
 //! alone.
 //!
+//! **What the owner wrote in an answer reaches the bot.** When the request ended with no answer before
+//! theirs came, as with the turn that a pause cut, their words go to the bot as a message of theirs would:
+//! see [`Came::TooLate`].
+//!
 //! **"Stop the task" ends the turn that asked**, whatever became of the request meanwhile, and is done
 //! only once that turn is over. No other turn is ever ended for it.
 //!
@@ -90,6 +94,29 @@ enum Stage {
     Refusing(Why),
     /// T3 Code took an answer, or takes none.
     Over,
+    /// The request ended with no answer, and the owner's holds words of theirs.
+    TooLate,
+}
+
+/// What became of the owner's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Came {
+    /// It is to come again later.
+    Again,
+    /// Nothing more is to be done with it.
+    Done,
+    /// Nobody waits for it any more, and nobody answered. Its words are still to reach the bot.
+    TooLate,
+}
+
+impl Came {
+    /// What becomes of an answer to a request that is not there, or that ended with none.
+    pub fn with_no_request(answer: &Answer) -> Self {
+        match answer::in_words(answer) {
+            Some(_) => Self::TooLate,
+            None => Self::Done,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -146,8 +173,10 @@ struct Stop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Heard {
     Taken,
-    /// The request no longer waits.
-    Gone,
+    /// The request no longer waits. Somebody else answered it, or nobody did.
+    Gone {
+        answered: bool,
+    },
     /// It takes none of what was tried.
     Never,
 }
@@ -315,21 +344,22 @@ impl Desk {
         }
     }
 
-    /// Hands T3 Code the owner's answer. `false` when it must come again later. An answer that comes
-    /// again goes under the same id, so T3 Code has it once.
+    /// Hands T3 Code the owner's answer. One that comes again goes under the same id, so T3 Code has it
+    /// once.
     pub async fn answer(
         &mut self,
         at: &At<'_>,
         key: &Key,
         answer: &Answer,
         turns: &Story,
-    ) -> Result<bool, Trouble> {
+    ) -> Result<Came, Trouble> {
+        let done = |done| if done { Came::Done } else { Came::Again };
         if !self.compared {
-            return Ok(false);
+            return Ok(Came::Again);
         }
         let stops = *answer == Answer::CancelTask;
         if stops && let Some(stop) = self.stops.get(key) {
-            return Ok(stop.given_up() || !turns.is_open(&stop.run));
+            return Ok(done(stop.given_up() || !turns.is_open(&stop.run)));
         }
         let mut cases = self.cases.iter_mut();
         let case = cases.find(|(id, _)| ids::request(at.thread, id) == *key);
@@ -339,35 +369,48 @@ impl Desk {
                     // Of an old request T3 Code can leave out which turn asked.
                     let known = self.asked_in.get(key).cloned();
                     let run = known.or_else(|| turns.under_way_since(past.created_at.as_str()));
-                    return self.stop_late(at, key, run, turns).await;
+                    return self.stop_late(at, key, run, turns).await.map(done);
+                }
+                // One that T3 Code tells nothing of was in a thread that is gone. Said twice is better
+                // than lost.
+                past if past.is_none_or(|past| past.status != RequestStatus::Resolved)
+                    && Came::with_no_request(answer) == Came::TooLate =>
+                {
+                    return Ok(Came::TooLate);
                 }
                 Some(past) if !past.came_of(answer) => at.place.say(LATE),
                 _ => {}
             }
-            return Ok(true);
+            return Ok(Came::Done);
         };
         match case.stage {
             // What is refused is told to the bot first: only then is the answer of no more use.
-            Stage::New | Stage::Refusing(_) => return Ok(false),
-            Stage::Over => return Ok(true),
+            Stage::New | Stage::Refusing(_) => return Ok(Came::Again),
+            Stage::Over => return Ok(Came::Done),
+            Stage::TooLate => return Ok(Came::TooLate),
             Stage::Open | Stage::Answered => {}
         }
         if !case.may_go(at).await? {
-            return Ok(false);
+            return Ok(Came::Again);
         }
         case.stage = Stage::Answered;
         // T3 Code ends the turn with the `cancel` of a tool, and none with a question put aside.
         let aside = case.request.dismiss().is_ok();
         let heard = case.answer(at, answer).await?;
         if !stops {
-            return Ok(case.stage == Stage::Over);
+            return Ok(match case.stage {
+                Stage::Over => Came::Done,
+                Stage::TooLate => Came::TooLate,
+                _ => Came::Again,
+            });
         }
         let run = case.run.clone();
-        match heard {
-            Heard::Gone => self.stop_late(at, key, Some(run), turns).await,
+        let over = match heard {
+            Heard::Gone { .. } => self.stop_late(at, key, Some(run), turns).await,
             Heard::Taken if !aside => self.stop(at, key, run, ENDS, turns).await,
             Heard::Taken | Heard::Never => self.stop(at, key, run, Duration::ZERO, turns).await,
-        }
+        };
+        over.map(done)
     }
 
     /// Ends the turn that asked, once it had so long to end by itself. `true` when it is over.
@@ -555,7 +598,7 @@ impl Case {
         let what = clean(self.request.kind().as_str());
         let way = |case: &Self| Ok(refuse::way(&case.request, &note, case.plain));
         let end = match self.tell(at, Does::Refuse, way).await? {
-            Heard::Gone => None,
+            Heard::Gone { .. } => None,
             Heard::Taken => Some("so it was refused, and the bot was told so"),
             Heard::Never if self.stop(at).await? => {
                 Some("and it takes no refusal, so its turn was stopped")
@@ -599,9 +642,11 @@ impl Case {
         if *answer == Answer::CancelTask {
             return Ok(heard);
         }
+        let holds_words = Came::with_no_request(answer) == Came::TooLate;
         match heard {
             Heard::Taken => {}
-            Heard::Gone => at.place.say(LATE),
+            Heard::Gone { answered: false } if holds_words => self.stage = Stage::TooLate,
+            Heard::Gone { .. } => at.place.say(LATE),
             Heard::Never => {
                 self.stage = Stage::Refusing(Why::Untakable);
                 (self.n, self.plain) = (1, false);
@@ -639,12 +684,15 @@ impl Case {
                 return Ok(Heard::Taken);
             };
             match RequestRefusal::read(&error) {
+                Some(RequestRefusal::Ended(RequestStatus::Resolved)) => {
+                    return Ok(Heard::Gone { answered: true });
+                }
                 Some(
                     RequestRefusal::Ended(_)
                     | RequestRefusal::NotFound
                     | RequestRefusal::NotWaiting
                     | RequestRefusal::ThreadNotFound,
-                ) => return Ok(Heard::Gone),
+                ) => return Ok(Heard::Gone { answered: false }),
                 Some(RequestRefusal::NeedsAnswer) => return Ok(Heard::Never),
                 Some(RequestRefusal::FeedbackNotTaken) => self.plain = true,
                 Some(RequestRefusal::RefusedBefore) => {}

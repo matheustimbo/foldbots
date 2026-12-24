@@ -831,8 +831,8 @@ fn unit<T>(
     ran.inspect_err(log)
 }
 
-/// The bot's oldest answer, or the word that it was resumed, and with none its oldest message. Nothing while it
-/// is paused. See [`Engine::deliver`].
+/// The word that the bot was resumed, with none its oldest answer, and with none its oldest message. Nothing
+/// while it is paused. See [`Engine::deliver`].
 ///
 /// [`Engine::deliver`]: crate::engine::Engine::deliver
 fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
@@ -842,7 +842,7 @@ fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery
             &format!(
                 "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
                  WHERE bot_id = ?1 AND NOT paused ORDER BY {}, id LIMIT 1",
-                changing::IS_MESSAGE
+                changing::ORDER
             ),
             [&bot.0],
             |r| {

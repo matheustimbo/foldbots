@@ -46,7 +46,7 @@ use futures_util::FutureExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::desk::{self, At, Desk, Waits};
+use super::desk::{self, At, Came, Desk, Waits};
 use super::link::{Held, Link, Place, Trouble, View};
 use super::sight::{Sight, SubscribeSight};
 use super::story::{Note, Stands, Story, Stranger};
@@ -78,8 +78,9 @@ const AT_ONCE: usize = 256;
 pub(super) struct Order {
     pub request: Key,
     pub answer: Answer,
-    /// Told once T3 Code has the answer for good, or takes none any more. Dropped, it comes again.
-    pub done: oneshot::Sender<()>,
+    /// Told what became of it once T3 Code has the answer for good, or takes none any more. Dropped, it
+    /// comes again.
+    pub done: oneshot::Sender<Came>,
 }
 
 /// Stops all that a bot does that the owner removed, and tells nothing of it. Once more after a while: what T3
@@ -192,7 +193,7 @@ async fn read(
         // The next look closes what the service does not take now.
         desk::close_all(place, reports).await.ok();
         tokio::select! {
-            Some(order) = orders.recv() => drop(order.done.send(())),
+            Some(order) = orders.recv() => drop(order.done.send(Came::with_no_request(&order.answer))),
             () = place.nudge.notified() => {}
             Ok(()) = pauses.changed() => {}
             () = tokio::time::sleep(LOOK) => {}
@@ -442,8 +443,9 @@ impl<'a> Thread<'a> {
         }
         let at = self.at();
         let (request, answer) = (&order.request, &order.answer);
-        if self.desk.answer(&at, request, answer, &self.story).await? {
-            order.done.send(()).ok();
+        match self.desk.answer(&at, request, answer, &self.story).await? {
+            Came::Again => {}
+            came => drop(order.done.send(came)),
         }
         Ok(())
     }

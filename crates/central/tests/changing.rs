@@ -297,33 +297,90 @@ async fn a_bot_is_paused_and_resumed_with_the_computer_out_of_reach() {
     until_state(&tower, &bot, Some(State::Kept)).await;
 }
 
+/// The owner answers while the engine takes nothing, pauses the bot and resumes it. What they allowed goes no
+/// further, and to stop a task is what the pause did. The words they wrote wait, as their messages do.
 #[tokio::test]
-async fn an_answer_on_its_way_to_a_bot_that_is_paused_goes_no_further() {
-    let tower = Tower::whole();
-    let world = world(&tower).await;
-    let mut client = world.client("web").await;
-    let BotMade {
-        bot_id, channel_id, ..
-    } = pipa(&mut client, &tower).await;
-    soon(
-        world
-            .reports()
-            .report(&bot_id, asks_in(&channel_id, "push")),
-    )
-    .await
-    .expect("taken");
-    let request = client.state().await.requests[0].request_id.clone();
-    let token = client.read_request(&request).await.approval_token;
-    world.hand.down(true);
-    let approved = client.ask(answer(&request, approve(&token))).await;
-    assert_eq!(approved, ACCEPTED);
-    client.ask(post(&channel_id.0, "oi")).await;
-    world.hand.wait_tries(1).await;
-    client.ask(pause(&bot_id)).await;
-    world.hand.down(false);
-    client.ask(resume(&bot_id)).await;
-    world.hand.wait(2).await;
-    assert_eq!(handed(&world), ["resumed", "oi"]);
+async fn an_answer_on_its_way_to_a_bot_that_is_paused_waits_when_it_holds_words() {
+    let question = central::engine::AskedQuestion {
+        header: "Cor".into(),
+        prompt: "?".into(),
+        options: vec![("Azul".into(), "".into())],
+        multiple: false,
+        own_words: true,
+        required: true,
+    };
+    let asks = central::engine::Asked {
+        ask: central::engine::Ask::Questions(vec![question]),
+        approvals: vec![Approval::Reply],
+        refusals: vec![Refusal::Dismiss],
+        ..push_request("ask")
+    };
+    let acts = central::engine::Asked {
+        approvals: vec![Approval::ApproveOnce, Approval::ApproveForSession],
+        refusals: vec![Refusal::DenyWithNote, Refusal::CancelTask],
+        ..push_request("ask")
+    };
+    let words = |token: &ApprovalToken| {
+        let own = QuestionReply {
+            chosen: list(vec![]),
+            own_words: Some(text("Verde")),
+        };
+        RequestReply::Reply(Replies {
+            approval_token: token.clone(),
+            replies: list(vec![own]),
+        })
+    };
+    let note = |_: &ApprovalToken| {
+        RequestReply::DenyWithNote(DenialNote {
+            note: text("Pergunte à Lola"),
+        })
+    };
+    let session = |token: &ApprovalToken| {
+        RequestReply::ApproveForSession(SessionApproval {
+            approval_token: token.clone(),
+        })
+    };
+    type Says<'a> = &'a dyn Fn(&ApprovalToken) -> RequestReply;
+    let cases: [(_, Says<'_>, _); 5] = [
+        (&acts, &approve, false),
+        (&acts, &session, false),
+        (&acts, &|_| RequestReply::CancelTask, false),
+        (&acts, &note, true),
+        (&asks, &words, true),
+    ];
+    for (asked, says, waits) in cases {
+        let tower = Tower::whole();
+        let world = world(&tower).await;
+        let mut client = world.client("web").await;
+        let BotMade {
+            bot_id, channel_id, ..
+        } = pipa(&mut client, &tower).await;
+        let asked = Report::Asked(Box::new(central::engine::Asked {
+            channel: channel_id.clone(),
+            ..asked.clone()
+        }));
+        soon(world.reports().report(&bot_id, asked))
+            .await
+            .expect("taken");
+        let request = client.state().await.requests[0].request_id.clone();
+        let token = client.read_request(&request).await.approval_token;
+        world.hand.down(true);
+        let said = client.ask(answer(&request, says(&token))).await;
+        assert_eq!(said, ACCEPTED);
+        client.ask(post(&channel_id.0, "oi")).await;
+        world.hand.wait_tries(1).await;
+        client.ask(pause(&bot_id)).await;
+        world.hand.down(false);
+        client.ask(resume(&bot_id)).await;
+        // What the engine held back goes on before anything new is handed over.
+        let all = ["resumed", "answer to ask", "oi"];
+        let all = all
+            .iter()
+            .filter(|word| waits || !word.starts_with("answer"));
+        let all: Vec<_> = all.copied().collect();
+        world.hand.wait(all.len()).await;
+        assert_eq!(handed(&world), all, "{:?}", says(&token));
+    }
 }
 
 /// The engine may take a moment to stop it. Nothing of that shows it at work, or opens a request.
@@ -1091,6 +1148,102 @@ async fn a_kill_at_any_step_of_a_removal_leaves_the_bot_whole_or_gone() {
         (Kill::LetGo(true), false),
     ] {
         assert_eq!(killed_at(kill).await, in_the_space, "{kill:?}");
+    }
+}
+
+/// Where a kill comes in an edit that the computer takes part in.
+#[derive(Clone, Copy, Debug)]
+enum InEdit {
+    /// A step of the unit that writes what the computer is asked.
+    Asked(Step),
+    /// The computer was asked, and did not change it, or did and could not say so.
+    Changing(bool),
+    /// A step of the unit that changes the bot in the space.
+    Kept(Step),
+}
+
+/// Plays one kill, and gives whether the bot was as before in the store it left. The next process has it all as
+/// before or all as edited, and the same edit, sent again, ends with both sides as edited.
+async fn edit_killed_at(kill: InEdit) -> bool {
+    let tower = Tower::whole();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = pipa(&mut client, &tower).await.bot_id;
+    let edit = publishes(&bot, "Bia");
+    let asked = Question::Change(bot.clone());
+    let held = async || {
+        soon(async {
+            while !world.gate.holds() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    };
+    match kill {
+        InEdit::Asked(step) => {
+            world.gate.freeze_at(step);
+            client.send(&edit).await;
+            held().await;
+        }
+        InEdit::Changing(does) => {
+            tower.settles(does);
+            tower.mute(true);
+            client.send(&edit).await;
+            tower.until_asked(&asked, 1).await;
+            client.state().await;
+        }
+        InEdit::Kept(step) => {
+            tower.late(true);
+            client.send(&edit).await;
+            tower.until_asked(&asked, 1).await;
+            client.state().await;
+            world.gate.freeze_at(step);
+            tower.late(false);
+            held().await;
+        }
+    }
+    let mut next = as_killed(&world);
+    let as_before = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
+                     WHERE name = 'Pipa' AND publishes = 'asksToSend'";
+    let edited = "SELECT count(*) FROM bots JOIN app_bots USING (bot_id)
+                  WHERE name = 'Bia' AND publishes = 'asksAlways'";
+    let was_before = next.count(as_before) == 1;
+    assert_eq!(next.count(edited) == 1, !was_before, "{kill:?}");
+    // What the dead one was still to do is never done.
+    world.gate.freeze();
+    tower.settles(true);
+    tower.mute(false);
+    next.start().await;
+    let mut client = next.client("web").await;
+    let again = client.ask_with(&edit).await;
+    assert!(again == ACCEPTED || again == ALREADY, "{kill:?}: {again:?}");
+    until_state(&tower, &bot, Some(State::Kept)).await;
+    assert_eq!(published(&tower, &bot), Some(Publishes::AsksAlways));
+    let state = client.state().await;
+    assert_eq!(state.bots[0].name, text("Bia"), "{kill:?}");
+    next.stop().await;
+    assert_eq!(next.count(edited), 1, "{kill:?}");
+    assert_eq!(next.count("SELECT count(*) FROM changes"), 0, "{kill:?}");
+    world.gate.thaw();
+    was_before
+}
+
+#[tokio::test]
+async fn a_kill_at_any_step_of_an_edit_leaves_the_bot_as_before_or_as_edited() {
+    use Step::{Applied, Begun, Committed, Told};
+    for (kill, as_before) in [
+        (InEdit::Asked(Begun), true),
+        (InEdit::Asked(Applied), true),
+        (InEdit::Asked(Committed), true),
+        (InEdit::Asked(Told), true),
+        (InEdit::Changing(false), true),
+        (InEdit::Changing(true), true),
+        (InEdit::Kept(Begun), true),
+        (InEdit::Kept(Applied), true),
+        (InEdit::Kept(Committed), false),
+        (InEdit::Kept(Told), false),
+    ] {
+        assert_eq!(edit_killed_at(kill).await, as_before, "{kill:?}");
     }
 }
 
