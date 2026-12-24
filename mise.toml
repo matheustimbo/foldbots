@@ -19,8 +19,9 @@ description = "Format check, lint, unit tests, and the generated Unicode tables 
 run = [
   "cargo fmt --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo test --workspace ${FOLDBOTS_CHECK_TESTS:-}", # CI leaves out what its other jobs test
+  "scripts/turn.sh check cargo test --workspace ${FOLDBOTS_CHECK_TESTS:-}", # CI leaves out what its other jobs test
   "scripts/unicode-tables.sh",
+  "scripts/turn-check.sh",
 ]
 
 [tasks.unicode-tables]

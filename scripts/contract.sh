@@ -11,6 +11,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 # The lab signals process groups with /usr/bin/kill, its provider stand-in runs /usr/bin/tail, this
 # script calls pkill from PATH, and the guard and cleanup read /proc. Without them cleanup fails
@@ -39,6 +41,8 @@ unshare -Urm true 2>/dev/null || {
 T3_BINS="$(scripts/contract-bins.sh)"
 export T3_BINS
 
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn contract
 # Short and outside any profile: the AppImage mounts itself under the lab's TMPDIR.
 LAB="$(mktemp -d /tmp/foldbots-lab.XXXXXX)"
 export T3_LAB_ROOT="$LAB"
