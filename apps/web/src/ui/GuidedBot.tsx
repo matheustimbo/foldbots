@@ -199,7 +199,7 @@ export function GuidedBot({ state, draft, beside, from, onBack, onFace, onFolder
     ],
     rest: () => [
       words.rest.asks(name),
-      words.rest.hint,
+      offers(state, "editBots") ? words.rest.hint : words.look.hintAgain,
       <ul className="work-in-card">
         <WorkFolds state={state} work={draft} phrased open={part} onOpen={setPart} onChange={(work) => change((d) => ({ ...d, ...work }))} />
       </ul>,

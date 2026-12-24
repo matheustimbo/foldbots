@@ -4,11 +4,12 @@ import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/c
 import { Children, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { canMakeBots } from "../core/bots.ts";
 import { canMakeChannels } from "../core/channels.ts";
-import { botById, type ClientState } from "../core/model.ts";
+import { SILENT_MS, hasRowMenu, isWithoutFolder, removedIn, silentSince } from "../core/edit-bot.ts";
+import { offers, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { ChannelFaces } from "./ChannelFaces.tsx";
-import { channelName, directBot } from "./channels.ts";
+import { channelName, directBot, writerIn } from "./channels.ts";
 import { useClient } from "./client-context.ts";
 import { Aloud } from "./Confirm.tsx";
 import { useConfirm } from "./confirming.ts";
@@ -16,9 +17,10 @@ import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
 import { shortWords } from "./marks.ts";
+import { useHold } from "./RowMenu.tsx";
 import { Ring, Sign } from "./Sign.tsx";
 import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
-import { agoTime, shortTime, useNow } from "./time.ts";
+import { agoTime, shortTime, useNow, useOnceAfter } from "./time.ts";
 import { activityText, awayText, refusalText } from "./words.ts";
 
 type Group = "waiting" | "working" | "talks";
@@ -45,6 +47,8 @@ export interface HomeProps {
   memory: HomeMemory;
   onMemory: (memory: HomeMemory) => void;
   onOpen: (channelId: ChannelId) => void;
+  /** The owner asks for the menu of a row. */
+  onMenu: (channelId: ChannelId) => void;
   /** What the app says above everything, such as a lost connection. */
   notice: ReactNode;
   /** What another device did, over the list. */
@@ -53,7 +57,7 @@ export interface HomeProps {
   empty: ReactNode;
 }
 
-export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notice, strip, empty }: HomeProps) {
+export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMenu, notice, strip, empty }: HomeProps) {
   const client = useClient();
   const now = useNow();
   const [query, setQuery] = useState<string | null>(null);
@@ -122,6 +126,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
   /** A closed group still shows the conversation that is open beside the list. */
   const shownOf = <T extends { channel: Channel }>(group: Group, rows: readonly T[]) =>
     memory.open[group] || wanted !== "" ? rows : rows.filter((row) => selected(row.channel.channelId));
+  const each = (channelId: ChannelId) => ({ state, now, selected: selected(channelId), onOpen: open, onMenu });
 
   return (
     <>
@@ -202,7 +207,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.waiting,
             waiting.length,
             named(waiting),
-            shownOf("waiting", waiting).map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("waiting", waiting).map((row) => <Waiting key={`${row.channel.channelId} ${row.bot.botId}`} row={row} {...each(row.channel.channelId)} />),
           )}
         {working.length > 0 &&
           section(
@@ -210,7 +215,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.working,
             working.length,
             [named(working), unreadIn(working)].filter((part) => part !== "").join(", "),
-            shownOf("working", working).map((row) => <Working key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            shownOf("working", working).map((row) => <Working key={row.channel.channelId} row={row} {...each(row.channel.channelId)} />),
           )}
         {talks.length > 0 &&
           section(
@@ -218,7 +223,18 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, notic
             t.home.talks,
             null,
             newsIn(talks),
-            shownOf("talks", talks).map((row) => <Talk key={row.channel.channelId} row={row} state={state} now={now} selected={selected(row.channel.channelId)} onOpen={open} />),
+            <>
+              {shownOf("talks", talks).map((row) => (
+                <Talk key={row.channel.channelId} row={row} {...each(row.channel.channelId)} />
+              ))}
+              {state.olderRemoved && offers(state, "removeBots") && wanted === "" && memory.open.talks && (
+                <li>
+                  <button type="button" className="older-removed link fb-text-hint" onClick={() => client.readOlderRemoved()}>
+                    {t.conversation.older}
+                  </button>
+                </li>
+              )}
+            </>,
           )}
         {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
       </div>
@@ -313,6 +329,7 @@ interface RowProps<T> {
   now: Date;
   selected: boolean;
   onOpen: (channelId: ChannelId) => void;
+  onMenu: (channelId: ChannelId) => void;
 }
 
 function Row({
@@ -325,6 +342,7 @@ function Row({
   sign,
   under,
   onOpen,
+  onMenu,
 }: {
   state: ClientState;
   channel: Channel;
@@ -338,7 +356,12 @@ function Row({
   /** Below the sign. */
   under: ReactNode;
   onOpen: (channelId: ChannelId) => void;
+  onMenu: (channelId: ChannelId) => void;
 }) {
+  const own = directBot(state, channel);
+  const removed = removedIn(state, channel.channelId) !== undefined;
+  const hasMenu = own !== undefined && (removed ? offers(state, "removeBots") : hasRowMenu(state, own));
+  const hold = useHold(hasMenu ? () => onMenu(channel.channelId) : null);
   return (
     <li>
       <button
@@ -346,8 +369,11 @@ function Row({
         className={quiet ? "row row-quiet" : "row"}
         data-channel={channel.channelId}
         data-bot={bot ? colorOf(bot.look) : "channel"}
+        data-removed={removed ? "" : undefined}
+        data-menu={hasMenu ? "" : undefined}
         aria-current={selected ? "true" : undefined}
         onClick={() => onOpen(channel.channelId)}
+        {...hold}
       >
         <span className="row-face">{bot ? <Avatar bot={bot} size={42} /> : <ChannelFaces state={state} channel={channel} />}</span>
         <span className="row-text">
@@ -391,11 +417,11 @@ function lastWords(state: ClientState, channel: Channel): string {
   if (last.author.kind !== "bot") return last.text;
   const words = shortWords(last.text, Array.from(last.text).length >= PREVIEW_MAX);
   if (directBot(state, channel) !== undefined) return words;
-  const author = botById(state, last.author.botId);
+  const author = writerIn(state, last.author.botId);
   return author === undefined ? words : t.conversation.said(calledBy(author), words);
 }
 
-function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen }: RowProps<WaitingRow>) {
+function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowProps<WaitingRow>) {
   const [first] = requests;
   const unread = channel.unread > 0 && <Unread count={channel.unread} />;
   if (first === undefined) {
@@ -405,8 +431,8 @@ function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen
         state={state}
         channel={channel}
         bot={bot}
-        selected={selected}
-        hint={lastWords(state, channel)}
+        {...rest}
+        hint={isWithoutFolder(bot) ? t.noFolder.hint : lastWords(state, channel)}
         sign={<Sign kind="stopped" />}
         under={
           <>
@@ -414,7 +440,6 @@ function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen
             {last && <When at={last.sentAt} now={now} ago />}
           </>
         }
-        onOpen={onOpen}
       />
     );
   }
@@ -427,7 +452,7 @@ function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen
       state={state}
       channel={channel}
       bot={bot}
-      selected={selected}
+      {...rest}
       hint={hint}
       sign={bot.activity === "error" ? <Sign kind="stopped" /> : <Sign kind="question">{requests.length > 1 ? t.home.requestCount(requests.length) : undefined}</Sign>}
       under={
@@ -436,18 +461,17 @@ function Waiting({ row: { bot, channel, requests }, state, now, selected, onOpen
           <When at={first.openedAt} now={now} ago />
         </>
       }
-      onOpen={onOpen}
     />
   );
 }
 
-function Working({ row: { bot, channel }, state, now, selected, onOpen }: RowProps<WorkingRow>) {
+function Working({ row: { bot, channel }, state, now, ...rest }: RowProps<WorkingRow>) {
   return (
     <Row
       state={state}
       channel={channel}
       bot={bot}
-      selected={selected}
+      {...rest}
       hint={lastWords(state, channel)}
       sign={<Ring inLine={faceOf(bot.activity) === "rateLimited"}>{activityText(bot.activity)}</Ring>}
       under={
@@ -456,26 +480,28 @@ function Working({ row: { bot, channel }, state, now, selected, onOpen }: RowPro
           {channel.lastMessage && <When at={channel.lastMessage.sentAt} now={now} />}
         </>
       }
-      onOpen={onOpen}
     />
   );
 }
 
-function Talk({ row, state, now, selected, onOpen }: RowProps<TalkRow>) {
+function Talk({ row, state, now, ...rest }: RowProps<TalkRow>) {
+  const client = useClient();
   const { bot, channel } = row;
   const { unread, lastMessage } = channel;
   const when = lastMessage && <When at={lastMessage.sentAt} now={now} />;
   const finished = hasFinished(row);
-  const paused = bot?.activity === "paused";
+  const removed = row.removed === true;
+  const paused = bot?.activity === "paused" && !removed;
+  const isSilent = useOnceAfter(bot === undefined ? null : silentSince(state, bot, channel.channelId), SILENT_MS, client.serviceNow);
   return (
     <Row
       state={state}
       channel={channel}
       bot={bot}
-      selected={selected}
+      {...rest}
       quiet
-      hint={lastWords(state, channel)}
-      sign={finished ? <Sign kind="finished" /> : unread > 0 ? <Unread count={unread} /> : paused ? t.activity.paused : when}
+      hint={isSilent ? t.silent.hint : lastWords(state, channel)}
+      sign={finished ? <Sign kind="finished" /> : unread > 0 ? <Unread count={unread} /> : paused ? t.activity.paused : removed ? t.removedBot.sign : when}
       under={
         finished ? (
           <>
@@ -486,7 +512,6 @@ function Talk({ row, state, now, selected, onOpen }: RowProps<TalkRow>) {
           (unread > 0 || paused) && when
         )
       }
-      onOpen={onOpen}
     />
   );
 }

@@ -1,6 +1,7 @@
 // How a channel shows: one with a single bot and no name is that bot's conversation.
-import type { Bot, BotId, Channel } from "@foldbots/client-contract";
-import { botById, type ChannelAct, type ClientState } from "../core/model.ts";
+import type { Bot, BotFace, BotId, Channel, RemovedBot } from "@foldbots/client-contract";
+import { removedIn } from "../core/edit-bot.ts";
+import { botById, channelById, type ChannelAct, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { displayName, isolate } from "./text.tsx";
 import { whyNot } from "./words.ts";
@@ -8,7 +9,40 @@ import { whyNot } from "./words.ts";
 /** The bot whose conversation the channel is, or undefined for a channel with a name of its own. */
 export function directBot(state: ClientState, channel: Channel): Bot | undefined {
   const [botId] = channel.botIds;
-  return channel.name === null && botId !== undefined && channel.botIds.length === 1 ? botById(state, botId) : undefined;
+  if (channel.name !== null || botId === undefined || channel.botIds.length !== 1) return undefined;
+  const bot = botById(state, botId);
+  if (bot !== undefined) return bot;
+  const removed = removedIn(state, channel.channelId);
+  return removed && stillOf(removed);
+}
+
+const still = new WeakMap<BotFace, Bot>();
+
+/** A bot that is gone, as what it left shows it: with the face of one that does nothing. The same object for the same bot. */
+function stillOf(face: BotFace): Bot {
+  let bot = still.get(face);
+  if (bot === undefined) {
+    const { botId, name, job, look } = face;
+    still.set(face, (bot = { botId, name, look, role: "", pinned: false, activity: "paused", ...(job === undefined ? {} : { job }) }));
+  }
+  return bot;
+}
+
+/** Who wrote a message: a bot of the space, or one that was removed from it. */
+export function writerIn(state: ClientState, botId: BotId): Bot | undefined {
+  const bot = botById(state, botId);
+  if (bot !== undefined) return bot;
+  const gone = state.removedBots?.find((b) => b.botId === botId) ?? state.faces.get(botId);
+  return gone && stillOf(gone);
+}
+
+/** The conversation that a removed bot left. */
+export const channelOfRemoved = ({ channelId, botId, lastMessage }: RemovedBot): Channel => ({ channelId, name: null, botIds: [botId], unread: 0, readUpTo: null, lastMessage });
+
+/** A conversation the owner can open: one of the space, or one that a removed bot left. */
+export function talkIn(state: ClientState, channelId: Channel["channelId"]): Channel | undefined {
+  const removed = removedIn(state, channelId);
+  return channelById(state, channelId) ?? (removed && channelOfRemoved(removed));
 }
 
 /** The bot's own conversation. */

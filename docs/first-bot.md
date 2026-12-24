@@ -82,7 +82,7 @@ Read the line `The bot will use the Claude login in ...`. If it names the wrong 
 scripts/first-bot.sh setup --login /path/to/the/folder
 ```
 
-Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then.
+Everything is in `~/foldbots-test`. Running `setup` again is safe: it keeps your answers and the bot's work, also when the folder you named is gone by then. After an `update` (part 10), run `git pull` in this folder first. `setup` takes the programs from here, and refuses when what is here does not come after what your test has, or when it cannot tell: older programs may not read the newer conversations.
 
 ## 3. Start
 
@@ -191,7 +191,7 @@ The page loses its connection and comes back by itself. The half story stays, wi
 
 ### Have the bot ask you first
 
-Open `~/foldbots-test/central.json` and add this line right below `"engine": {`:
+Open `~/foldbots-test/v/1/central.json` and add this line right below `"engine": {`. The `1` is the number of the version that runs: `scripts/first-bot.sh status` says it in its first line. When that line says that your test is from before there were versions, the file is `~/foldbots-test/central.json`.
 
 ```json
     "asksFirst": ["lia"],
@@ -206,7 +206,7 @@ The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que
 - The bot cannot use its tools for editing files then: T3 Code does not say what would change, so you could not read it. The bot is told to use a command.
 - The command on the card is whole. What T3 Code does not say is what the bot set beside it, such as a time limit, or that it goes on in the background.
 - It is a courtesy of Claude Code, and no wall. What Claude Code takes for harmless, such as reading a file, it does without a card.
-- To undo it, take the line out and run `restart-server` again. `setup` writes the file anew, without the line.
+- To undo it, take the line out and run `restart-server` again. `setup` and `update` write the file anew, without the line. So after an `update` the bot acts without asking again, until you put the line in the new version's file.
 
 ## 6. When something does not answer
 
@@ -214,7 +214,7 @@ The card says `Posso rodar este comando?`. Press `Abrir`, and under `Comando que
 scripts/first-bot.sh status
 ```
 
-It says which of the three parts run, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
+It says which of the three parts run, and the updater beside them, and shows the last lines of each log. T3 Code prints some lines that could hold a secret. They are cut, and `status` says how many.
 
 | What you see | Likely cause, and what to do |
 |---|---|
@@ -228,6 +228,7 @@ It says which of the three parts run, and shows the last lines of each log. T3 C
 | A session of the bot ends while you use your own Claude Code | Your Claude Code renewed the login. Write to the bot again. |
 | T3 Code's log says `Claude Agent CLI health check failed` or `keep-awake sleep inhibitor stopped` | Nothing is wrong. The first is on purpose: this T3 Code must not find your own Claude Code. |
 | `start` says that a port is in use | It says which one, and how to use another. |
+| `the updater: not running` | Everything else works. Run `start`: it brings the updater back and touches nothing else. |
 
 The whole logs are in `~/foldbots-test/logs`.
 
@@ -261,6 +262,51 @@ It does not end your Claude login, and the token the bot had stays valid until i
 4. Look at what is connected to your account, such as mail or files, for anything you did not do.
 
 These steps are from [Anthropic's help page](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions), read in December 2026. It does not say how soon a token that someone copied stops working, and it was not tried here. `/logout` in Claude Code signs you out too, but its documentation does not say that a copied token stops working, so do not rely on it alone.
+
+## 10. Get a newer version
+
+With the test running:
+
+```sh
+scripts/first-bot.sh update
+```
+
+It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
+
+1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself. Load it again to get the new page. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+   - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
+   - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
+   - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
+   - **It had not begun to answer your message.** That message waits until you write another one.
+
+At the end you see `Updated: version 2, of ...`. No device needs a new link.
+
+**If you asked the bot to ask you first (section 5), do it again now.** The new version has a `central.json` of its own, without the line `asksFirst`, so the bot acts without asking until you put the line in that file and run `restart-server`. `update` does not say so.
+
+If something fails while it prepares, it says what, and nothing changed. If the new version does not start, the one from before starts again by itself, with every conversation. If the computer goes off in the middle, run `start`: it starts a whole version, and says which when it had to go back.
+
+**If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
+
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+
+The other commands act on the version that runs, whatever is in this folder.
+
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours. No page of the app asks it yet: until one does, type `update`.
+
+## 11. Go back
+
+```sh
+scripts/first-bot.sh back
+```
+
+This brings back the version from before the last update, with the conversations as they were then. It says what you lose, and asks:
+
+- Every message, answer and notice since the update is gone, and so is every bot made or changed in the app since.
+- What the bots did in their folders stays, so the files can be ahead of the conversation.
+- Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
+
+Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until ten minutes after the next `update` is done, which brings the newest version again. After a `setup` it stays until the new version has run for ten minutes.
 
 ## What is not proven
 
