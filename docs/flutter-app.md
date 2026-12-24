@@ -10,7 +10,7 @@ To port a screen, read this page and the React screen.
 
 | Command | What it does |
 |---|---|
-| `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium |
+| `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium. The test files share a few isolates, to be compiled fewer times; `CI=1` gives each its own, as CI does |
 | `mise run app-web` | The release web build, its compressed files and its size budget |
 | `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
