@@ -220,6 +220,26 @@ void main() {
     expect(seen.order, isNull);
   });
 
+  test('what can be made follows the spaces there are', () {
+    final client = FakeClient(aState());
+    final abilities = client.slices.abilities;
+    final wakes = _wakes(abilities);
+    expect(
+      (abilities.value.makeBots, abilities.value.makeChannels),
+      (false, false),
+    );
+    client.event(
+      const SpacesChanged(
+        spaces: [Space(spaceId: SpaceId('s1'), name: 'Space')],
+      ),
+    );
+    expect(wakes(), 1);
+    expect(
+      (abilities.value.makeBots, abilities.value.makeChannels),
+      (true, true),
+    );
+  });
+
   test('a part of the app\'s own is heard as the named ones are', () {
     final client = _twoTalks();
     final names = client.slices.select(

@@ -109,7 +109,7 @@ final class Slices {
       pauseBots: mayPause(s),
       devices: s.devices != null,
     ),
-    inputs: (s) => [s.abilities, s.serviceVersion, s.devices],
+    inputs: (s) => [s.abilities, s.serviceVersion, s.devices, s.spaces],
   );
 
   // The home
