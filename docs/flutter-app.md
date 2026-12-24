@@ -1,0 +1,244 @@
+# The Flutter app
+
+`apps/app` is FoldBots for the web, Android, iOS, macOS, Linux and Windows. The React app (`apps/web`) is its
+specification: the look, every word, and the behaviour. Where this page and the React app differ on what the
+owner sees, the React app wins.
+
+To port a screen, read this page and the React screen.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium |
+| `mise run app-web` | The release web build and its size budget |
+| `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
+| `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
+| `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
+
+Flutter is the version in `.fvmrc`. The scripts take it from PATH, from fvm, or from `FOLDBOTS_FLUTTER`, and
+refuse any other. Run the last three commands in `apps/app`.
+
+## The parts
+
+| Folder of `lib/` | What it holds |
+|---|---|
+| `screens/` | One folder for each screen, and `table.dart`, the one table that says which route shows which |
+| `shell/` | The layout by width, the places, the side with nothing open, and `Spine`, the frame of the list and of the settings |
+| `ui/` | Shared controls |
+| `store/` | How the UI reads the client: `Select`, the groups of the list, names made safe to show |
+| `routes/` | The places of the app, their hashes, and the router |
+| `theme/` | Tokens, the owner's choice of theme, motion |
+| `words/` | Every sentence |
+| `text/` | Text that a bot or the service chose |
+| `platform/` | What differs between the web and the rest |
+
+There is no Material and no Cupertino: controls are built on `package:flutter/widgets.dart`. There is no
+navigator either: the router says where the app is, and the shell puts the page there.
+
+The client is `packages/foldbots_client`; its README says what it knows and does. `platform/service_web.dart` and
+`platform/service_native.dart` open it. The web takes the service's address from the page that the service gave.
+The other platforms have no pairing page yet: for a try, `--dart-define=FOLDBOTS_SERVICE=<address>` names the
+service. Without TLS they say nothing to another computer, so `ws://` works with this computer's own
+names alone: `localhost`, `*.localhost`, `127.x.x.x` and `[::1]`. From an Android
+emulator the computer is another one: run `adb reverse tcp:<port> tcp:<port>` and name `localhost`, or use HTTPS.
+
+One device may be paired with one service and then with another. What the client keeps is under the name of its service:
+the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
+address of the page keeps them apart.
+
+## State
+
+The client holds one immutable state. A widget reads a part of it with `Select`, and is rebuilt only when that
+part changes:
+
+```dart
+Select(
+  (state) => talkIn(state, channelId),
+  builder: (context, talk, _) => Text(talk?.lastMessage?.text ?? ''),
+)
+```
+
+- The first function runs at every event. It looks something up and builds nothing. What takes work goes in a
+  function that keeps its last answer, as `groupsOf` does.
+- Pick the smallest part that the widget shows. Two values are the same when they are equal. For a list made
+  anew each time, pass `same: listEquals<T>`.
+- The functions of the client that read a state (`talkIn`, `directBot`, `homeRows`, `shownHistory`, `offers`) take
+  the state that `Select` gives. The client's own `slices` hold names as the service sent them: do not show those.
+- To do something, call the client: `ClientScope.of(context).client.markRead(...)`.
+- What a screen holds and did not send yet, it says with `ClientScope.of(context).holdsUnsent(...)`.
+- Names in the state are already safe to show (`store/display.dart`). Inside a sentence, wrap one in `isolate`.
+  Show one alone with `Said`.
+
+## Layout
+
+| Width | `context.shellWidth` | What stands there |
+|---|---|---|
+| below 600 | `phone` | The list, or one page over it. Places at the foot |
+| from 600 | `halves` | The list and the page, half each |
+| from 840 | `side` | The same, with the places down the side |
+| from 1200 | `three` | The same, and the panel beside an open conversation |
+
+The shell keeps a page, and the list, over a phone's keyboard (`AboveKeyboard`). What is in them finds no `viewInsets`,
+and makes no room of its own.
+
+The page is the same widget at every width, so a window that changes keeps what was written in it. Read the
+width with `context.shellWidth`, and `.beside` for "the list is next to this".
+
+## Routes
+
+`routes/route.dart` has every place (`FixedRoute`, `TalkRoute` and the others), with the hash the React app gives it. To go somewhere:
+
+```dart
+RouterScope.of(context).go(TalkRoute(channelId), beside: context.shellWidth.beside);
+RouterScope.of(context).up();
+```
+
+What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
+close it before they leave the page.
+
+`routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
+shows the page above it. The shell applies it, so a page is built only when it can be there.
+
+### What goes on above the pages
+
+A page is gone when the owner leaves it. What still has to happen then goes in the watch of its folder
+(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`), which `shell/over_pages.dart` puts around the
+shell once and for as long as the space is open. A watch listens to the client and the router, and builds only its
+child. On the web a page is fetched late, and the owner may leave before it is there: what has to be ended when they do
+is ended by the watch, unless the page itself is what began it.
+
+What a page remembers after it is gone, and the service does not keep, is in `store/memory.dart`: write a class in
+the page's folder and ask for it with `PageMemory.of(context).one(MyClass.new)`. It goes with the space.
+`OpenDevice.of(context).value = clientId` before going to the page of the devices opens that device's row.
+
+`NoticesStrip` is the strip of what another device did. The list has it, and a conversation that has the whole screen
+puts it over itself. The shell reads it aloud.
+
+## How to add a screen
+
+1. Give it a folder, `lib/screens/<name>/`, with `<name>_screen.dart`. Its route takes a line in `routes/route.dart`,
+   and one in `screens/table.dart`, which does not compile without it.
+2. Start from `PageFrame`: the header with the way back, what scrolls, and the foot.
+3. Take every sentence from `t` (`words/words.dart`). All of `pt-BR.ts` is there. A sentence that is not in the
+   React app is not yours to invent: say so in your report.
+4. Take every colour, text style and measure from the theme: `context.fold.color`, `context.fold.talk(paint)`,
+   `TextStyles`, `Sizes`, `Motion`.
+5. Put its tests in `test/screens/<name>_test.dart`. `test/app_kit.dart` has `showApp`, which shows the whole app
+   at a width, a route and a text size, and `rebuiltBy`, which says what an event rebuilt. The service is a
+   `FakeClient` (`package:foldbots_client/testing.dart`): `put` gives it a state, and `commandsOf<PostMessage>()` has
+   what was asked of it. `test/kit.dart` makes up bots and conversations. `showApp` has every part in already, so a page
+   is there in the first frame.
+6. Look at it with `test/demo/main.dart` on a phone, an emulator and a browser, beside the React app's picture.
+
+The test must show that:
+
+- it works at the four widths, and at 200% text with nothing cut (`showApp(..., textScale: 2)`);
+- an event it does not show rebuilds nothing of it (`rebuiltBy`);
+- each control has the words the React app gives a screen reader (`find.bySemanticsLabel`);
+- Escape and the device's back do what they do in the React app.
+
+### Shared controls
+
+| Use | For |
+|---|---|
+| `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
+| `IconButtonOf` | A button that is only a picture |
+| `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
+| `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already. `ConnectionBanner.bare` is the same with no sheet, as under the name of a conversation |
+| `NoticeSheet` | Anything else the app says above a list or a page |
+| `Strip` | What another device did, over the list, with its answers |
+| `PaperCard` | A letter of the app's own, with its head, its sentence and what is under it |
+| `AnswerButton` in `Answers` | What a card, a letter or a page's foot offers. They share the width, and go to a next line |
+| `LineField` | A line that the owner writes: its name, how much fits, what is wrong |
+| `SheetRows` with `SheetRow` | A sheet of rows, with a line between each two. `PlateRow` has a picture, a name and what is said of it. Inside a card, `SheetRows.inCard` |
+| `Fold` | A row of a `SheetRows` that opens on what is under it |
+| `Plate` | The picture of what is no bot |
+| `Picks` | One choice among a few, each with what it means |
+| `Radios` with `RadioPress` | One choice with a look of its own, such as a colour |
+| `CheckPress` | What is checked or not, with a look of its own. In a sheet, a `SheetRow` with `checked` |
+| `MainButton`, `QuietButton` | What a page is for, and the other way out of it, at its foot or in its header. `MainFace` and `QuietFace` are their looks alone, for an `AskPress` |
+| `CountDown` with `TimeRing` | What is left of the time of a link |
+| `Trouble` | What went wrong, inside a card or a page |
+| `CopyBox` | A text to take elsewhere |
+| `Dots` | Something goes on. In a button they take the colour of its words |
+| `MessageText` | The text of a message. A bot's is read as Markdown |
+| `SelectableWords` | Around a conversation: its text can be selected and copied |
+| `RingScope`, `showsRing(focusNode)` | The focus ring, for who goes by the keyboard. The app has the scope, and `Press` asks already |
+| `ScrollBox` | What may be wider than its place |
+| `PicIcon` | The icons of `Icon.tsx` |
+| `Avatar` | A bot's face, alive. `Avatar.still` is the small one beside a name. A look that no bot has yet goes to `Foldie(look: lookOf(look))` |
+| `ChannelFaces` | A channel, by the faces of its bots in the box of one |
+| `Sign`, `Ring` | What a bot needs or does, in a word with a paper tag or a ring |
+| `BotReactions.of(context)` | Plays a reaction on every face of a bot, or holds one while something lasts |
+| `Motion.isReduced(context)` | Whether the owner asked for less motion. Ask here, never `MediaQuery` |
+| `Said` | A name or a text that somebody else chose |
+| `Now` | A time that moves on, with the functions of `words/time.dart` |
+| `Aloud` | What a screen reader says and nobody sees |
+| `Toaster.of(context).say(...)` | What was just done, in passing |
+
+`--dart-define=scene=controls` shows them on one page.
+
+### What cannot be taken back
+
+What does not come back when pressed asks twice, or is a press on a button that was still. Never make one of your
+own: `test/ui/confirm_test.dart` and `test/ui/still_test.dart` hold the rule.
+
+| Use | For |
+|---|---|
+| `MenuLayer.of(context).open` | A small menu of `MenuRow`s in a `SheetRows.bare`: at the foot of a phone, beside its button with more room |
+| `Confirm` | One button that asks, and does it on the second press. `of` is all of what it is about: the bot and what is asked, not only a name. `loses` says whether something would be lost now; when not, one press does it |
+| `Confirm.link` | The same inside a sentence |
+| `Confirm.custom` | The same with a look of its own |
+| `Asking` with `AskPress` | A question that the page shows in its own place |
+| `StillPress` | One press, which counts only when the button was in its place for a second |
+
+A press counts by when it began, on the clock of the frames, so a busy app that hears of it late does not take it for
+an answer. What moves the button, or changes what it is about, starts again.
+
+### Text that a bot wrote
+
+`text/marks.dart` reads it and `ui/bot_text.dart` draws it. A bot is a confined program, and this text is where it
+could reach out:
+
+- Nothing of it is loaded. A picture is a link.
+- A link shows its whole address, as `webAddress` gives it, and opens only when it is pressed. One that leads into
+  the app itself is no link.
+- Each piece keeps its direction to itself, so that no letter reorders the app's words.
+
+The reader follows `apps/web/src/ui/marks.ts`. After a change there, run `node test/text/marks.mjs` and make the tests
+pass. `node test/text/addresses.mjs` does the same for addresses. While a message is being written, only its last two blocks
+are read and built again.
+
+### In a list, never
+
+- Build all the rows: use a lazy list, with a stable key for each row.
+- Read the whole list from a row. A row gets an id and reads itself with `Select`.
+- Use `Opacity`, a clip that needs a layer, or a shadow. Paint the colour that you want to see.
+- Animate through `build`. Animate a painter with `repaint:`, inside a `RepaintBoundary`.
+- Measure with `IntrinsicHeight` or `IntrinsicWidth`.
+
+## The web
+
+- The build is WebAssembly, with the JavaScript that Flutter emits for browsers without it. The engine and the
+  fonts are in the build. Nothing is asked of another host.
+- The first load has the shell, the door and the list. Every other screen is a `Part` in `screens/table.dart`, a
+  deferred import. Nothing that the first load reaches may import it another way, and a test holds that; one late part may
+  import another. So is a letter or a field that the first load does
+  not need: Flutter's text field alone is 67 KB. `Deferred` shows a part, and asks for it again while there is no
+  connection. Once the list is on screen the shell fetches what one press from it shows (`besideTheList`).
+- Flutter 3.50.1 can put a hash in the names of the files (`--web-content-hash`), but refuses to do so with
+  deferred parts. So no name has a hash today, and a server must have every file asked for again.
+- The page needs `'wasm-unsafe-eval'` in the `script-src` of its policy, and `connect-src 'self'` for the files
+  that the engine fetches. `crates/central` does not send those yet.
+
+### Letters the fonts do not have
+
+The bundled fonts have the letters of Latin alphabets. For any other, the emoji included, Flutter's web engine
+asks Google's servers for a font unless it is told otherwise. `web/flutter_bootstrap.js` points it at
+`fallback-fonts/` of the build, which is not there yet, so on the web such a letter shows as a box. The other
+platforms use the fonts of the system.
+
+## Budgets
+
+`apps/app/perf/` has the budgets, the numbers measured, and how each was taken.
