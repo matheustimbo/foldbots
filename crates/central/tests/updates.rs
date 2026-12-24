@@ -47,7 +47,7 @@ fn remove(device: &ClientId) -> Command {
 /// Starts the offer there is, and gives the run.
 async fn starts(client: &mut Client) -> UpdateRunId {
     let offer = client.update().await.offer.expect("an offer").offer_id;
-    assert_eq!(client.ask(start(&offer)).await, ACCEPTED);
+    assert_eq!(soon(client.ask(start(&offer))).await, ACCEPTED);
     run_of(client)
 }
 
@@ -320,7 +320,7 @@ async fn a_leave_sent_again_hears_the_same_after_other_updates() {
     desk.goes(UpdatePhase::Changing);
     desk.reads();
     let changing = rejected(CommandRejection::UpdateChanging);
-    assert_eq!(web.reply_to(&late.command_id).await, changing);
+    assert_eq!(soon(web.reply_to(&late.command_id)).await, changing);
     desk.is_quick(true);
     desk.fails(UpdateProblem::CannotBuild);
     phase(&mut web, UpdatePhase::Idle).await;
@@ -699,8 +699,8 @@ async fn a_leave_is_answered_by_what_the_updater_says() {
     assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
     world.pass(MINUTE / 2);
     desk.answers(OrderAnswer::Taken);
-    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
-    assert_eq!(phone.reply_to(&too.command_id).await, ALREADY);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, ACCEPTED);
+    assert_eq!(soon(phone.reply_to(&too.command_id)).await, ALREADY);
     assert_eq!(
         web.held.update.as_ref().expect("told").phase,
         UpdatePhase::Leaving
@@ -735,7 +735,7 @@ async fn a_leave_that_comes_too_late_changes_nothing() {
     desk.goes(UpdatePhase::Changing);
     desk.reads();
     let too_late = rejected(CommandRejection::UpdateChanging);
-    assert_eq!(web.reply_to(&asked.command_id).await, too_late);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, too_late);
     assert_eq!(
         web.held.update.as_ref().expect("told").phase,
         UpdatePhase::Changing
@@ -767,7 +767,7 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     assert!(!web.held.commands.contains_key(&asked.command_id.0));
     world.pass(Duration::from_secs(1));
     let unreachable = rejected(CommandRejection::ComputerUnreachable);
-    assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, unreachable);
     // The order stands. The same command, and another for the same, go on waiting for what comes of it.
     let too = envelope(leave(&run));
     web.send(&asked).await;
@@ -779,8 +779,8 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     let state = web.state().await;
     assert!(state.abilities.expect("there").contains(&Ability::Updates));
     desk.reads();
-    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
-    assert_eq!(web.reply_to(&too.command_id).await, ALREADY);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, ACCEPTED);
+    assert_eq!(soon(web.reply_to(&too.command_id)).await, ALREADY);
     let after = phase(&mut web, UpdatePhase::Idle).await;
     assert_eq!(after.left.expect("one").run.run_id, run);
     assert_eq!(words(&desk.orders()), [(1, "start"), (2, "leave")]);
@@ -808,12 +808,12 @@ async fn a_leave_never_hears_that_the_service_is_busy() {
         web.send(read).await;
     }
     web.send(&asked).await;
-    assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, unreachable);
     // The service writes to a client on this thread, which stands still until the core is through.
     let last = envelope(leave(&UpdateRunId("update_none".into())));
     world.gate.thaw();
     for read in &reads {
-        web.reply_to(&read.command_id).await;
+        soon(web.reply_to(&read.command_id)).await;
     }
     world.gate.freeze();
     for read in &reads[..38] {
@@ -834,11 +834,11 @@ async fn a_leave_never_hears_that_the_service_is_busy() {
     }
     let mut heard = vec![];
     for read in &reads[..38] {
-        heard.push(web.reply_to(&read.command_id).await);
+        heard.push(soon(web.reply_to(&read.command_id)).await);
     }
     assert!(heard.contains(&busy), "the device was never behind");
     let not_found = rejected(CommandRejection::NotFound);
-    assert_eq!(web.reply_to(&last.command_id).await, not_found);
+    assert_eq!(soon(web.reply_to(&last.command_id)).await, not_found);
 
     world.stop().await;
     let sql = rusqlite::Connection::open(world.path()).expect("the store");
@@ -872,7 +872,7 @@ async fn a_leave_that_heard_no_answer_hears_later_that_it_was_too_late() {
     desk.until_ordered(2).await;
     world.pass(MINUTE);
     let unreachable = rejected(CommandRejection::ComputerUnreachable);
-    assert_eq!(web.reply_to(&asked.command_id).await, unreachable);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, unreachable);
     desk.goes(UpdatePhase::Changing);
     desk.reads();
     let changing = rejected(CommandRejection::UpdateChanging);
@@ -901,7 +901,7 @@ async fn a_leave_whose_device_went_is_answered_to_nobody() {
     phone.send(&asked).await;
     desk.until_heard(3).await;
     desk.reads();
-    assert_eq!(phone.reply_to(&asked.command_id).await, ACCEPTED);
+    assert_eq!(soon(phone.reply_to(&asked.command_id)).await, ACCEPTED);
     let update = phase(&mut phone, UpdatePhase::Idle).await;
     let by = update.left.expect("one").by.expect("a device");
     assert_eq!(by.device_name.as_str(), "web");
@@ -1385,7 +1385,7 @@ async fn an_update_that_was_left_at_the_computer_first_names_no_device() {
     desk.until_ordered(2).await;
     desk.idles();
     desk.reads();
-    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, ACCEPTED);
     let left = web.update().await.left.expect("one");
     assert_eq!((left.run.run_id, left.by), (run, None));
 }
@@ -1860,7 +1860,7 @@ async fn an_order_that_cannot_be_given_is_tried_again() {
     desk.until_heard(5).await;
     assert_eq!(desk.orders().len(), 1);
     desk.shuts(false);
-    assert_eq!(web.reply_to(&asked.command_id).await, ACCEPTED);
+    assert_eq!(soon(web.reply_to(&asked.command_id)).await, ACCEPTED);
     let orders = [(1, "start"), (2, "leave")];
     assert_eq!(words(&desk.orders()), orders);
 }
