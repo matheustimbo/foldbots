@@ -8,9 +8,11 @@ import { canMakeChannels, editable } from "../core/channels.ts";
 import { editedOf, hasEditPage, isAtWork, mayPause, removedIn } from "../core/edit-bot.ts";
 import { newcomers, offers, type ClientState } from "../core/model.ts";
 import { noticeQueue, type HeldNotice } from "../core/notices.ts";
+import { canUpdate, isChanging, updateView } from "../core/update.ts";
 import { t } from "../i18n/index.ts";
 import { AddDevice } from "./AddDevice.tsx";
 import { Avatar } from "./Avatar.tsx";
+import { Band, type BandKind } from "./Band.tsx";
 import { BotFace } from "./BotFace.tsx";
 import { BotFolder } from "./BotFolder.tsx";
 import { useChannelPages } from "./channel-page.ts";
@@ -30,17 +32,21 @@ import { groupsOf } from "./groups.ts";
 import { Home, freshHome } from "./Home.tsx";
 import { MemoryContext, hasUnsent, newMemory, type Memory } from "./memory.ts";
 import { Look } from "./Look.tsx";
+import { useNewPage } from "./new-page.ts";
 import { NewBot } from "./NewBot.tsx";
 import { Notices, NoticesAloud, type FolderNotices } from "./Notices.tsx";
 import { NotMine } from "./NotMine.tsx";
 import { Panel } from "./Panel.tsx";
 import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
-import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NEW_CHANNEL, LOOK, NOT_MINE, SETTINGS, goTo, goUp, isChannelPage, isEditing, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
+import { reloadPage } from "./reload.ts";
+import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NEW_CHANNEL, LOOK, NOT_MINE, SETTINGS, UPDATE, goTo, goUp, isChannelPage, isEditing, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
 import { RowMenu, type RowAction } from "./RowMenu.tsx";
 import { Settings } from "./Settings.tsx";
 import { BotName, displayName, forDisplay, isolate, spokenName } from "./text.tsx";
 import { TOAST_MS, ToastContext, useToast, type Say } from "./toast.ts";
+import { Update, useVersionDates } from "./Update.tsx";
+import { useUpdateNews } from "./update-news.ts";
 import { closedText } from "./words.ts";
 
 /** The least width of each layout after the phone's, as in app.css. */
@@ -77,8 +83,6 @@ function Splash({ text, reload = false }: { text: string; reload?: boolean }) {
     </main>
   );
 }
-
-const reloadPage = () => window.location.reload();
 
 /** An installation that does not say where its service is. */
 export const NoAddress = () => <Splash text={t.app.noAddress} />;
@@ -136,6 +140,7 @@ function Screen() {
 
 /** Where the page can be with what this service has: an address may ask for what an older one does not. */
 function allowed(state: ClientState, asked: Route, notices: FolderNotices | undefined): Route {
+  if (asked.at === "update") return canUpdate(state) ? asked : SETTINGS;
   if ((asked.at === "devices" || asked.at === "addDevice") && state.devices === null) return SETTINGS;
   if (isMaking(asked) && !canMakeBots(state)) return HOME;
   // A bot that is being made stays as it was asked for.
@@ -213,6 +218,18 @@ function useNotMine(state: ClientState, first: FolderNotices | undefined) {
   return { notices: solving && asked !== null ? asked : first, solving, solve };
 }
 
+/** What the row of updates says in the settings, where the service updates from here. */
+function updateRow(state: ClientState, running: string): { readonly says: string; readonly fresh: boolean } | null {
+  const { now } = state.update;
+  if (now === null || !canUpdate(state)) return null;
+  const { row, version } = t.update;
+  const { phase, offer } = now;
+  if (phase === "idle" || phase === "looking") return { says: version(running), fresh: offer !== undefined };
+  if (phase === "changing") return { says: row.changing, fresh: false };
+  const is = updateView(state.update, false)?.is;
+  return { says: is === "leaving" ? row.leaving : is === "preparing" ? row.preparing : row.underWay, fresh: false };
+}
+
 /** The space, and all that the page remembers of it: that goes with this when the device is shut out. */
 function Space() {
   const client = useClient();
@@ -239,6 +256,12 @@ function Space() {
   useMakingPage(state, isMaking(route), memory);
   useEditingPage(state, asked, route);
   useChannelPages(state, route, memory);
+  const { running } = useVersionDates(state);
+  useUpdateNews(state, route.at === "update", running);
+  const waitsForText = useNewPage(raw, memory);
+  const changing = isChanging(state);
+  // On the page of updates the card says how the change goes. That the owner's text holds the new page back it does not.
+  const band: BandKind | null = waitsForText ? "back" : !changing || route.at === "update" ? null : state.update.late ? "late" : "changing";
   /** Where the page was before. The settings give the focus back to the row of what was open, whatever led back. */
   const [[here, last], setHere] = useState<readonly [Route, Route | null]>([route, null]);
   if (here.at !== route.at || (isEditing(here) && isEditing(route) && here.botId !== route.botId)) {
@@ -252,7 +275,7 @@ function Space() {
   useEffect(() => {
     if (at === "home" && (before === "editChannel" || before === "newChannel") && document.activeElement === document.body) document.querySelector<HTMLElement>(".home h1[tabindex], .home [type=search]")?.focus({ preventScroll: true });
   }, [at, before]);
-  useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client.getState())), [client, memory]);
+  useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client)), [client, memory]);
   useEffect(
     () =>
       client.subscribe(() => {
@@ -270,12 +293,13 @@ function Space() {
 
   const closed = closedText(state.closed);
   const channel = route.at === "talk" ? talkIn(state, route.channelId) : undefined;
-  const banner = state.status !== "live" && (
+  // While the version changes, the band says why there is no connection, between two tries and during each.
+  const banner = state.status !== "live" && !(changing && closed === null) && (
     <div className="notice connection-banner fb-text-hint">
       <span role="status">{state.status === "outdated" ? t.app.outdated : (closed ?? t.app.reconnecting)}</span>
       {/* What was written and not sent lives in the page. */}
       {state.status === "outdated" && (
-        <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} loses={() => hasUnsent(memory, state)} onConfirm={reloadPage} />
+        <Confirm className="link fb-text-hint-strong" of="page" says={t.app.reload} does={t.confirm.reloadDoes} loses={() => hasUnsent(memory, client)} onConfirm={reloadPage} />
       )}
     </div>
   );
@@ -299,7 +323,7 @@ function Space() {
     setOpenDevice(open);
     go(DEVICES);
   };
-  const strip = <Notices state={state} onUnknown={toDevices} onNotMine={() => go(NOT_MINE)} />;
+  const strip = <Notices state={state} onUnknown={toDevices} onNotMine={() => go(NOT_MINE)} onUpdate={() => go(UPDATE)} />;
   const makes = canMakeBots(state);
   const makesChannels = canMakeChannels(state);
   const hasMenu = makes || makesChannels;
@@ -392,6 +416,8 @@ function Space() {
         }}
         notice={!beside && banner}
       />
+    ) : route.at === "update" ? (
+      <Update key="update" state={state} beside={beside} onBack={goUp} notice={!beside && banner} />
     ) : route.at === "newBot" || (isMaking(route) && draft === null) ? (
       <NewBot
         key="newBot"
@@ -485,7 +511,7 @@ function Space() {
     if (inSettings) {
       // The place stays on screen when the settings go, and what has the focus in them does not.
       if (route.at === "settings" || beside) e.currentTarget.querySelector<HTMLElement>(".place[aria-current]")?.focus({ preventScroll: true });
-      if ((route.at === "devices" || route.at === "look") && beside) go(HOME);
+      if ((route.at === "devices" || route.at === "update" || route.at === "look") && beside) go(HOME);
       else goUp();
       return;
     }
@@ -501,6 +527,8 @@ function Space() {
 
   return (
     <MemoryContext value={memory}>
+      <div className="with-band">
+      <Band is={band} state={state} memory={memory} />
       <div className="app" data-width={three ? "three" : side ? "side" : beside ? "halves" : "phone"} onKeyDown={onKeyDown}>
         {(beside || page === null) && (
           <div key="home" className="home" role={beside ? undefined : "main"}>
@@ -509,9 +537,11 @@ function Space() {
                 key={route.at === "settings" ? "settings" : "beside"}
                 devices={state.devices?.length ?? null}
                 plus={side && plus}
-                open={route.at === "look" ? "look" : route.at === "settings" ? null : "devices"}
-                back={before === "devices" || before === "look" ? before : null}
+                update={updateRow(state, running)}
+                open={route.at === "look" || route.at === "update" ? route.at : route.at === "settings" ? null : "devices"}
+                back={before === "devices" || before === "update" || before === "look" ? before : null}
                 onDevices={() => toDevices(null)}
+                onUpdate={() => go(UPDATE)}
                 onLook={() => go(LOOK)}
                 notice={banner}
               />
@@ -590,6 +620,7 @@ function Space() {
             }
           />
         )}
+      </div>
       </div>
       <NoticesAloud state={state} shown={!inSettings && (beside || page === null || channel !== undefined)} />
     </MemoryContext>

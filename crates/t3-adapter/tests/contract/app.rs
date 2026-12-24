@@ -521,16 +521,35 @@ async fn what_waited_is_answered_after_a_removal_that_came_to_nothing() {
         };
         drop(asked);
         assert_eq!(reply, rejected(CommandRejection::ComputerUnreachable));
+        // Before that answer nobody told T3 Code anything: it ended the turn and held what waited by itself.
+        let waits = (json!("queued"), json!(true));
+        let held = vec![(json!("failed"), Value::Null), waits.clone(), waits];
+        assert_eq!(seen.last(), Some(&held), "{seen:#?}");
         way.loses.store(false, Ordering::SeqCst);
         for at in [1, 2] {
             talk.until_run(&thread, at, "completed").await;
         }
         let runs = talk.runs(&thread).await;
+        assert_eq!(runs.len(), 3, "{runs:#?}");
+        assert_eq!(runs[0]["status"], "failed", "{runs:#?}");
         assert!(
             runs[1]["startedAt"].as_str() < runs[2]["startedAt"].as_str(),
             "{runs:#?}"
         );
         owner.until_it(&pipa.id, BotActivity::Done).await;
+        // The stand-in says "ok" to a turn that plays nothing: one for each message that waited.
+        let read = owner.reads(&pipa.id).await;
+        let read: Vec<_> = read
+            .iter()
+            .map(|said| (said.text.trim(), &said.state))
+            .collect();
+        let whole = &MessageState::Complete;
+        let expected = [
+            (first.trim(), &MessageState::Failed),
+            ("ok", whole),
+            ("ok", whole),
+        ];
+        assert_eq!(read, expected);
         talk.finish(server).await;
         way.task.abort();
     })

@@ -1,11 +1,13 @@
 // A small letter of the app's own: how a device gets in, a link, what a removal leaves to look at.
-import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { t } from "../i18n/index.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 import { useToast } from "./toast.ts";
 
 export interface CardProps {
-  icon: IconName;
+  icon?: IconName;
+  /** In the place of the icon. */
+  sign?: ReactNode;
   head: ReactNode;
   /** At the end of the head. */
   aside?: ReactNode;
@@ -18,18 +20,19 @@ export interface CardProps {
   ref?: Ref<HTMLElement>;
   /** The focus goes to its sentence as it comes, so a screen reader reads it. */
   focused?: boolean;
+  onKeyDown?: (e: KeyboardEvent) => void;
   children: ReactNode;
 }
 
-export function Card({ icon, head, aside, says, wrong = false, brief = false, className = "", ref, focused = false, children }: CardProps) {
+export function Card({ icon, sign, head, aside, says, wrong = false, brief = false, className = "", ref, focused = false, onKeyDown, children }: CardProps) {
   const title = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (focused) title.current?.focus({ preventScroll: true });
   }, [focused]);
   return (
-    <article ref={ref} tabIndex={ref === undefined ? undefined : -1} className={`letter card ${wrong ? "letter-stopped " : ""}${brief ? "letter-answered " : ""}${className}`}>
+    <article ref={ref} tabIndex={ref === undefined ? undefined : -1} onKeyDown={onKeyDown} className={`letter card ${wrong ? "letter-stopped " : ""}${brief ? "letter-answered " : ""}${className}`}>
       <div className="letter-head fb-text-note-strong">
-        <Icon name={icon} size={17} stroke={1.9} />
+        {icon === undefined ? sign : <Icon name={icon} size={17} stroke={1.9} />}
         <span className="wraps">{head}</span>
         {aside !== undefined && <span className="card-aside fb-text-note">{aside}</span>}
       </div>

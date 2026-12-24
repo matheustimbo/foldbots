@@ -1,5 +1,5 @@
 //! The bots the owner removed: what stays of each to be read. Its rows stay in `bots`, `app_bots` and
-//! `channels`, and `removed_bots` says that they are no longer of the space.
+//! `channels`, and `bots.removed_at` says that it is no longer of a space: `removed_bots` is a view of that.
 
 use crate::commands::rejected;
 use crate::computer::BotAt;
@@ -24,18 +24,14 @@ pub(crate) fn is_removed(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
     Ok(place(tx, bot)?.is_some())
 }
 
-/// Writes that the bot is no longer of the space, and takes it out of the channels it shared, which it gives.
+/// Writes that the bot is no longer of its space, and takes it out of the channels it shared, which it gives.
+/// The next event has to be the one that tells of it, because its place among the removed is that one's `seq`.
 pub(crate) fn leave_space(tx: &Tx<'_>, bot: &BotId) -> Sql<Vec<ChannelId>> {
-    // Its own conversation has no name, and nobody else in it.
-    tx.sql.execute(
-        "INSERT INTO removed_bots (bot_id, channel_id, at)
-         SELECT ?1, channel_id, ?2 FROM channels JOIN channel_bots USING (channel_id)
-          WHERE bot_id = ?1 AND name IS NULL ORDER BY channels.ord LIMIT 1",
-        [&bot.0, &tx.now.timestamp().0],
-    )?;
     let mut shared = tx.channels_of(bot)?;
+    // Its own conversation has no name, and nobody else in it.
     let own: String = tx.sql.query_row(
-        "SELECT channel_id FROM removed_bots WHERE bot_id = ?1",
+        "SELECT channel_id FROM channels JOIN channel_bots USING (channel_id)
+          WHERE bot_id = ?1 AND name IS NULL ORDER BY channels.ord LIMIT 1",
         [&bot.0],
         |r| r.get(0),
     )?;
@@ -43,6 +39,10 @@ pub(crate) fn leave_space(tx: &Tx<'_>, bot: &BotId) -> Sql<Vec<ChannelId>> {
     tx.sql.execute(
         "DELETE FROM channel_bots WHERE bot_id = ?1 AND channel_id <> ?2",
         [&bot.0, &own],
+    )?;
+    tx.sql.execute(
+        "UPDATE bots SET removed_seq = ?2, removed_at = ?3 WHERE bot_id = ?1",
+        params![bot.0, tx.position()? + 1, tx.now.timestamp().0],
     )?;
     Ok(shared)
 }
@@ -67,12 +67,18 @@ pub(crate) fn removed(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<RemovedBot>> {
     let row = tx
         .sql
         .query_row(
-            "SELECT channel_id, at FROM removed_bots WHERE bot_id = ?1",
+            "SELECT channel_id, space_id, removed_at FROM removed_bots WHERE bot_id = ?1",
             [&bot.0],
-            |r| Ok((ChannelId(r.get(0)?), Timestamp(r.get(1)?))),
+            |r| {
+                Ok((
+                    ChannelId(r.get(0)?),
+                    SpaceId(r.get(1)?),
+                    Timestamp(r.get(2)?),
+                ))
+            },
         )
         .optional()?;
-    let Some((channel_id, removed_at)) = row else {
+    let Some((channel_id, space_id, removed_at)) = row else {
         return Ok(None);
     };
     let BotFace {
@@ -86,8 +92,7 @@ pub(crate) fn removed(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<RemovedBot>> {
         name,
         job,
         look,
-        // No command makes another space yet.
-        space_id: tx.facts.space.clone(),
+        space_id,
         last_message: tx.newest(&channel_id)?,
         channel_id,
         removed_at,
@@ -240,7 +245,7 @@ impl Faces {
 
 /// The computer has nothing of the bot any more.
 pub(crate) fn let_go(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
-    let gone = "UPDATE removed_bots SET let_go = TRUE WHERE bot_id = ?1";
+    let gone = "UPDATE app_bots SET let_go = TRUE WHERE bot_id = ?1";
     tx.sql.execute(gone, [&bot.0]).map(drop)
 }
 

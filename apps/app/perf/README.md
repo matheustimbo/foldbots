@@ -1,0 +1,100 @@
+# Budgets of the Flutter app
+
+Numbers are of release or profile builds, never of debug. Each says where it was taken.
+
+| Budget | File | Held by |
+|---|---|---|
+| Bytes of the web's first load, after gzip | `web.json` | `mise run app-web`, in CI |
+| Start and frames of a long list in the browser | `frames.json` | `mise run app-perf`, by hand: the numbers are of the computer |
+
+**A limit rises only with a measure of what is in the first part and of what was tried to take out, never to make a gate
+pass.** Both go in this file, with the date.
+
+## Measured on 24/12/2026, on the base with no screen ported
+
+Sizes by `tool/web_budget.dart` (gzip -9), Flutter 3.50.1.
+
+| What | Bytes |
+|---|---|
+| First load, browser with WebAssembly GC | 2,251,051 |
+| of which the engine (`skwasm.wasm`) | 1,562,791 |
+| of which the app (`main.dart.wasm`, `main.dart.mjs`) | 575,323 |
+| First load, JavaScript fallback | 2,742,198 |
+
+With the real client in (`packages/foldbots_client`, in the place of a stand-in) and the shared controls, the same
+day: 2,346,425 with WebAssembly, of which the app 670,706, and 2,812,881 with the JavaScript fallback. The limit of
+the app was raised for it.
+
+With the list, the door, the settings, the look and the pages of a channel in, and everything but the shell, the door and
+the list in a part of its own: 2,497,652 with WebAssembly, of which the app 820,960, and 2,911,709 with the JavaScript
+fallback. What was measured to see why, `main.dart.wasm` alone, with the `gzip`
+of macOS, which makes it 1% smaller:
+
+| Build | Bytes |
+|---|---|
+| Flutter's `WidgetsApp` with one `Text`, and nothing else | 423,979 |
+| The same, with one part that loads late | 464,908 |
+| This app | 803,686 |
+| This app with `-O 3`, which leaves out the checks of implicit casts | 9,000 less |
+| This app with `-O 4`, which leaves out the checks of bounds too | 16,600 less |
+
+About 85 KB in each of them are the engine's tables of the fonts it could fetch for what the bundled ones do not have.
+No option leaves them out.
+
+From this, on 24/12/2026, the limits of `web.json` are 862,000 for the app and 2,540,000 for the whole load with
+WebAssembly: 5% over the app that was measured, and not a tenth, because a new screen is a part of its own and brings
+nothing to the first load. The one of the JavaScript fallback stayed. What is ours in the first part is needed before the
+first screen: the contract and the client (93 KB before gzip), the Foldies (24 KB), the controls (23 KB), and the shell,
+the list and the text (11 to 12 KB each). What was tried to take out: every other screen, the search field and the
+letters of the door are late parts now; one late part for all of them gives the same first load as many. `-O 3` and
+`-O 4` were refused: a wrong cast or a wrong index has to fail as a Dart error.
+
+With every screen in, the same day: 2,547,914 with WebAssembly, of which the app 867,774, and 2,942,916 with the
+JavaScript fallback. The limits rose by 35,000, to 2,575,000 and 897,000: what the conversation brought. What came into
+the first part, from the source maps of `main.dart.wasm`:
+
+| What came in | Bytes after gzip | Why it cannot be late |
+|---|---|---|
+| Text that can be selected over many messages, in the conversation | 26,000 | It is in Flutter's own paragraph and scroll view, which the list uses too. A build without `SelectableRegion` is this much smaller |
+| The rest of the conversation: Flutter's code that two parts share, and names and types | 9,000 | A part cannot fetch from another part: what two share goes to the first |
+| The pages of a bot: what they share with others, their words, and the names between the parts | 5,700 | The same |
+| `edit_bot/bot_watch.dart`, `not_mine/not_mine_watch.dart` and what they use of the client | 3,900 | They run whatever page is open. Their own files are 3,300 bytes before gzip |
+
+Tried: `SelectionContainer.disabled` around the whole conversation gives the same bytes to the last one, so a narrower
+region saves nothing: what counts is that the program has one. The conversation is the only place that has it.
+
+- **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
+  `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
+  weigh more than about 40 KB together. They are empty today.
+- **Material is not used.** A page with a text field and selectable text is 589 KB on `widgets` alone and 738 KB
+  with Material's `TextField` and `SelectionArea` (`main.dart.wasm`, gzip -9).
+
+## Start, frames and memory, on 24/12/2026
+
+The list with 500 conversations: its first frame, and a scroll to the end and back in 8 seconds. `test/demo/measure.dart`
+measures, `tool/perf.dart` starts it. Fresh start each time, the middle one of three runs, on one Apple silicon Mac, times in
+milliseconds.
+
+| What | Chrome, release, WebAssembly | macOS, profile | Android emulator, profile |
+|---|---|---|---|
+| First frame, from the start of the app | 483 | 315 | 653 |
+| Build of a frame, middle and 99th of 100 | 1.4 and 2.9 | 0.7 and 1.4 | 1.4 and 2.6 |
+| Raster of a frame, middle and 99th of 100 | 0.8 and 1.7 | 0.6 and 0.8 | 2.1 and 3.7 |
+| Slowest build and raster | 3.5 and 2.0 | 1.8 and 1.8 | 4.5 and 7.5 |
+| Memory of the process before and after, MB | not told | 145 and 154 | 198 and 227 |
+
+A frame has 16.7 ms at 60 a second, and 8.3 at 120. An emulator is not a phone: no phone was measured. iOS has no profile
+build for a simulator, so it was not measured either. The limits of `frames.json` are about twice what Chrome gave.
+
+A conversation of 5,000 messages on the same Mac, in profile, at 120 a second. The middle, the 95th of 100 and the slowest
+frame. 8 of its 5,002 messages are built at a time.
+
+| What | Build | Raster |
+|---|---|---|
+| It opens | 0.1, 0.3 and 5.4 | 0.6, 2.3 and 9.8 |
+| Read upwards | 0.4, 0.9 and 1.5 | 0.5, 0.7 and 4.2 |
+| The bot writes a word each 33 ms, seen from higher up | 0.1, 0.2 and 1.2 | 0.5, 0.8 and 3.0 |
+| The same, seen at the end | 0.1, 0.2 and 0.6 | 0.5, 0.7 and 1.3 |
+
+**Icons are paths, and not letters of a font.** 300 icons that change colour at each frame, build and raster of the middle
+frame: in Chrome 0.4 and 1.4 as paths, 3.5 and 0.9 as letters; on macOS 0.4 and 0.5 as paths, 3.6 and 0.5 as letters.

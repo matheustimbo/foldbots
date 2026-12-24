@@ -26,6 +26,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/005.sql"),
     include_str!("schema/006.sql"),
     include_str!("schema/007.sql"),
+    include_str!("schema/008.sql"),
+    include_str!("schema/009.sql"),
     include_str!("schema/010.sql"),
 ];
 
@@ -558,12 +560,20 @@ mod tests {
 
     /// Makes `lab`'s store the one version 2 of the service wrote.
     fn version_two(lab: &Lab) {
+        recorded(lab, include_str!("schema/testdata/v2.sql"));
+    }
+
+    /// Makes `lab`'s store the one schema 7 had: a bot of the file, one of the app, and one on the way.
+    fn schema_seven(lab: &Lab) {
+        recorded(lab, include_str!("schema/testdata/v7.sql"));
+    }
+
+    fn recorded(lab: &Lab, dump: &str) {
         drop(lab.open().expect("a new store"));
         std::fs::remove_file(lab.path()).expect("removed");
         let sql = Connection::open(lab.path()).expect("a file");
         sql.pragma_update(None, "foreign_keys", false).expect("set");
-        sql.execute_batch(include_str!("schema/testdata/v2.sql"))
-            .expect("the recorded store");
+        sql.execute_batch(dump).expect("the recorded store");
         drop(sql);
         alone(&lab.path());
     }
@@ -627,6 +637,161 @@ mod tests {
         };
         assert_eq!(space.space_id.0.len(), "sp_".len() + 32);
         assert!(state.bots.iter().all(|bot| bot.made_in_file == Some(true)));
+    }
+
+    /// Checks that all the recorded store of schema 7 had is there, in the first space, which kept its name.
+    fn holds_what_schema_seven_had(store: &mut Store) {
+        use client_contract::*;
+        for (what, expected) in [
+            ("spaces", 1),
+            ("bots", 2),
+            ("app_bots", 1),
+            ("channels", 2),
+            ("channel_bots", 2),
+            ("messages", 3),
+            ("events", 11),
+            ("devices", 2),
+            ("commands", 4),
+            ("answers", 1),
+            ("wishes", 1),
+            ("notices", 2),
+            ("bots WHERE removed_at IS NOT NULL", 0),
+            ("pragma_foreign_key_check", 0),
+        ] {
+            let count = format!("SELECT count(*) FROM {what}");
+            let count = store.sql.query_row(&count, [], |r| r.get::<_, i64>(0));
+            assert_eq!(count.expect("a count"), expected, "{what}");
+        }
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(store, &facts, false).expect("begun");
+        let state = tx.state().expect("the state");
+        let first = Space {
+            space_id: SpaceId("sp_62599fcc68dc4ab2b9a50308730afcfc".into()),
+            name: Text::new("Casa").expect("short"),
+        };
+        assert_eq!(state.space.name, first.name);
+        let its = Some(&first.space_id);
+        assert!(state.bots.iter().all(|bot| bot.space_id.as_ref() == its));
+        assert!(state.channels.iter().all(|c| c.space_id.as_ref() == its));
+        assert_eq!(state.spaces.as_deref(), Some(&[first][..]));
+        let bots = state.bots.iter();
+        let bots: Vec<_> = bots.map(|b| (b.name.as_str(), b.made_in_file)).collect();
+        assert_eq!(bots, [("Lia", Some(true)), ("Pipa", Some(false))]);
+        let notice = state.bots[1].folder_notice.as_ref().expect("a notice");
+        assert_eq!(notice.folder_name.0, "cartazes");
+        // A bot that is gone is known by the notice it left.
+        let gone = ReadFolderNotices {
+            bot_id: BotId("gone_bot".into()),
+        };
+        let gone = crate::notices::read(&tx, &gone).expect("read");
+        assert!(matches!(gone, Reply::FolderNoticesRead(n) if n.notices.len() == 1));
+        let page = tx.page(&state.channels[1].channel_id, None, 100);
+        let page = page.expect("a page").messages;
+        let texts: Vec<_> = page.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["oi, Pipa", "Oi!"]);
+    }
+
+    #[test]
+    fn a_store_of_schema_seven_opens_with_all_it_held_in_the_first_space() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        holds_what_schema_seven_had(&mut lab.open().expect("the recorded store"));
+        holds_what_schema_seven_had(&mut lab.open().expect("the same store again"));
+    }
+
+    /// Whatever a command forgets to look at, the store takes no channel over two spaces.
+    #[test]
+    fn a_channel_takes_only_bots_of_its_own_space() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let mut store = lab.open().expect("the recorded store");
+        let facts = store.facts().expect("a space");
+        let tx = Tx::begin(&mut store, &facts, false).expect("begun");
+        tx.sql
+            .execute_batch(
+                "INSERT INTO spaces (space_id, name) VALUES ('sp_b', 'B');
+                 INSERT INTO channels (channel_id, name, space_id) VALUES ('ch_b', 'Equipe', 'sp_b')",
+            )
+            .expect("another space, with a channel");
+        let joins = "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES ('ch_b', 0, 'lia')";
+        let refused = tx.sql.execute(joins, []).expect_err("of another space");
+        assert!(
+            refused.to_string().contains("a bot of another space"),
+            "{refused}"
+        );
+        tx.sql
+            .execute("UPDATE channels SET space_id = (SELECT space_id FROM bots WHERE bot_id = 'lia') WHERE channel_id = 'ch_b'", [])
+            .expect("in the space of the bot");
+        tx.sql.execute(joins, []).expect("of its own");
+    }
+
+    #[test]
+    fn nothing_is_in_a_space_that_does_not_exist() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let store = lab.open().expect("the recorded store");
+        for of_none in [
+            "INSERT INTO bots (bot_id, name, role, look, pinned, activity, space_id)
+             VALUES ('b', 'b', 'r', '{}', FALSE, '{}', 'sp_none')",
+            "INSERT INTO channels (channel_id, space_id) VALUES ('ch_b', 'sp_none')",
+            "UPDATE bots SET space_id = 'sp_none'",
+            "UPDATE channels SET space_id = 'sp_none'",
+            "DELETE FROM spaces",
+        ] {
+            let refused = store.sql.execute(of_none, []).expect_err(of_none);
+            assert!(refused.to_string().contains("FOREIGN KEY"), "{refused}");
+        }
+    }
+
+    /// One without its place among the others would be out of the order they left in.
+    #[test]
+    fn a_removed_bot_has_a_time_and_a_place() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let store = lab.open().expect("the recorded store");
+        for half in ["removed_at = ''", "removed_seq = 1"] {
+            let half = format!("UPDATE bots SET {half}");
+            let refused = store.sql.execute(&half, []).expect_err(&half);
+            assert!(refused.to_string().contains("CHECK"), "{refused}");
+        }
+        let both = "UPDATE bots SET removed_at = '', removed_seq = 1";
+        store.sql.execute(both, []).expect("removed");
+    }
+
+    /// The version that brings the spaces can come by the update button. It then opens the store with that very
+    /// update under way, and has to say how it ended.
+    #[test]
+    fn an_update_under_way_is_there_after_the_step_of_the_spaces() {
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let before = with_spaces() as usize - 1;
+        let mut sql = Connection::open(lab.path()).expect("the recorded store");
+        migrate(&mut sql, &MIGRATIONS[..before], &|| ()).expect("the version before");
+        sql.execute_batch(
+            "UPDATE updates SET number = 4, running = 'r', last = 'l';
+             INSERT INTO update_run
+               (run_id, client_id, device_name, at, wall, age, offer_commit, offer, phase, since, asked, taken)
+             VALUES ('run', 'c', 'phone', 'at', 1, 2, 'commit', '{}', 'changing', 'since', 4, 1);
+             INSERT INTO update_notices (notice_id, client_id, device_name, offer_commit, at, age)
+             VALUES ('n', 'c', 'phone', 'commit', 'at', 2);
+             INSERT INTO update_failures VALUES ('older', 2);
+             INSERT INTO update_starts VALUES ('c', 2);",
+        )
+        .expect("an update under way");
+        let held = |sql: &Connection| {
+            let all = "SELECT (SELECT number || running || last FROM updates),
+                              (SELECT run_id || client_id || phase || asked || taken FROM update_run),
+                              (SELECT notice_id || device_name FROM update_notices),
+                              (SELECT offer_commit || count FROM update_failures),
+                              (SELECT client_id || age FROM update_starts)";
+            let row = |r: &rusqlite::Row<'_>| (0..5).map(|n| r.get(n)).collect();
+            sql.query_row(all, [], row).map(|held: Vec<String>| held)
+        };
+        let was = held(&sql).expect("all of it");
+        drop(sql);
+        let mut store = lab.open().expect("this version");
+        assert_eq!(held(&store.sql).expect("all of it"), was);
+        holds_what_schema_seven_had(&mut store);
     }
 
     #[test]
@@ -777,13 +942,20 @@ mod tests {
         assert_eq!(found, headings);
     }
 
+    const KILL_AT: &str = "FOLDBOTS_TEST_KILL_AT";
+    const STORE: &str = "FOLDBOTS_TEST_STORE";
+
+    /// The version that has the owner's spaces, whichever steps come before it.
+    fn with_spaces() -> i64 {
+        let mut steps = MIGRATIONS.iter();
+        let step = steps.position(|step| step.contains("CREATE TABLE spaces"));
+        step.expect("the step of the spaces") as i64 + 1
+    }
+
     /// Runs itself again as a process that opens the store and kills itself at one step of the
     /// migration, for every step there is.
     #[test]
     fn a_kill_at_any_step_of_a_migration_leaves_a_whole_store() {
-        use std::os::unix::process::ExitStatusExt;
-        const KILL_AT: &str = "FOLDBOTS_TEST_KILL_AT";
-        const STORE: &str = "FOLDBOTS_TEST_STORE";
         if let (Ok(at), Some(path)) = (std::env::var(KILL_AT), std::env::var_os(STORE)) {
             let left = std::cell::Cell::new(at.parse::<u32>().expect("a number"));
             let step = || {
@@ -798,10 +970,33 @@ mod tests {
             drop(store.expect("the recorded store"));
             return;
         }
+        let from_two = killed_at_each_step(version_two, holds_what_version_two_wrote);
+        // Only the last kill came after the commit.
+        let at = |versions: &[i64], version| versions.iter().filter(|v| **v == version).count();
+        assert!(
+            at(&from_two, 2) >= 7 && at(&from_two, 3) >= 3,
+            "{from_two:?}"
+        );
+        assert!(
+            at(&from_two, 4) >= 4 && at(&from_two, 5) >= 7,
+            "{from_two:?}"
+        );
+        assert!(at(&from_two, 6) >= 4, "{from_two:?}");
+        let from_seven = killed_at_each_step(schema_seven, holds_what_schema_seven_had);
+        for versions in [from_two, from_seven] {
+            assert!(at(&versions, with_spaces() - 1) >= 9, "{versions:?}");
+            assert_eq!(at(&versions, MIGRATIONS.len() as i64), 1, "{versions:?}");
+        }
+    }
+
+    /// Opens the store that `before` makes, once for each step, in a process that kills itself there. What
+    /// it leaves is at a whole version, which is given for each, and opens again with all it `holds`.
+    fn killed_at_each_step(before: fn(&Lab), holds: fn(&mut Store)) -> Vec<i64> {
+        use std::os::unix::process::ExitStatusExt;
         let mut versions = vec![];
         for at in 1.. {
             let lab = Lab::new();
-            version_two(&lab);
+            before(&lab);
             let ended = std::process::Command::new(std::env::current_exe().expect("this test"))
                 .args([
                     "--exact",
@@ -826,7 +1021,12 @@ mod tests {
                 (4, "SELECT name FROM devices"),
                 (6, "SELECT folder FROM app_bots"),
                 (7, "SELECT author_removed FROM devices"),
-                (8, "SELECT paused FROM bots JOIN live_channels JOIN changes"),
+                (8, "SELECT id FROM updates"),
+                (with_spaces(), "SELECT space_id, removed_at FROM bots"),
+                (
+                    10,
+                    "SELECT paused FROM bots JOIN live_channels JOIN changes",
+                ),
             ] {
                 let made = sql.prepare(made).is_ok();
                 assert_eq!(made, version >= step, "step {at}: half a step stayed");
@@ -834,20 +1034,45 @@ mod tests {
             let clients: i64 = sql
                 .query_row("SELECT count(*) FROM clients", [], |r| r.get(0))
                 .expect("a count");
-            assert_eq!(clients == 0, version >= 5, "step {at}: half a step stayed");
+            // Version 5 let those go that never were a device, and the store of schema 7 has none.
+            let gone = (5..7).contains(&version);
+            assert!(!gone || clients == 0, "step {at}: half a step stayed");
+            assert!(version >= 5 || clients > 0, "step {at}: half a step stayed");
             drop(sql);
             versions.push(version);
-            holds_what_version_two_wrote(&mut lab.open().expect("whole again"));
+            holds(&mut lab.open().expect("whole again"));
         }
         println!("killed at {} steps", versions.len());
-        // Only the last kill came after the commit.
-        let at = |version| versions.iter().filter(|v| **v == version).count();
         assert!(versions.is_sorted(), "{versions:?}");
-        assert!(at(2) >= 7 && at(3) >= 3 && at(4) >= 4, "{versions:?}");
-        assert!(at(5) >= 7, "{versions:?}");
-        assert!(at(6) >= 4, "{versions:?}");
-        assert!(at(7) >= 5, "{versions:?}");
-        assert_eq!(at(8), 1, "{versions:?}");
+        versions
+    }
+
+    /// The number in a step's name is the version it brings a store to. One that is left out, or in another place,
+    /// would leave a store that shipped at a version it does not have.
+    #[test]
+    fn each_step_of_the_schema_is_at_its_number() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/schema");
+        let files = std::fs::read_dir(&folder).expect("the folder");
+        let files = files.map(|entry| entry.expect("an entry").file_name());
+        let mut steps: Vec<_> = files
+            .map(|name| name.into_string().expect("text"))
+            .collect();
+        steps.retain(|name| name.ends_with(".sql"));
+        steps.sort();
+        let numbered = (1..=MIGRATIONS.len()).map(|n| format!("{n:03}.sql"));
+        assert_eq!(steps, numbered.collect::<Vec<_>>());
+        for (step, name) in MIGRATIONS.iter().zip(&steps) {
+            let file = std::fs::read_to_string(folder.join(name)).expect("a step");
+            assert!(*step == file, "{name} is not at its number");
+        }
+        // Each of these shipped, or ships, at this number.
+        for (number, makes) in [
+            (8, "CREATE TABLE updates"),
+            (9, "CREATE TABLE spaces"),
+            (10, "CREATE VIEW removed_bots"),
+        ] {
+            assert!(MIGRATIONS[number - 1].contains(makes), "{number}: {makes}");
+        }
     }
 
     #[test]

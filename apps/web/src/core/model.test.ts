@@ -53,7 +53,14 @@ describe("the recorded sequences", () => {
       "reconnect_mid_stream.json",
       "request_place.json",
       "silent_peer.json",
+      "update_at_the_computer.json",
+      "update_changes_while_away.json",
+      "update_fails_and_nothing_changed.json",
+      "update_goes_back.json",
+      "update_offer_gone.json",
+      "update_two_devices.json",
     ]);
+    expect(Object.keys(sequences)).toHaveLength(recordedNames.length);
   });
 
   it.each(Object.entries(sequences))("%s ends in its recorded state", (_, { steps, expected }) => {
@@ -62,8 +69,9 @@ describe("the recorded sequences", () => {
     const commands: Record<string, string> = {};
     const links: Record<string, string> = {};
     const made: Record<string, string> = {};
-    for (const { step, envelope } of steps) {
-      if (step === "send") state = sent(state, decodeCommandEnvelope(JSON.stringify(envelope)));
+    for (const { step, envelope, state: held } of steps) {
+      if (step === "holds") expect(recorded(state)).toMatchObject(held ?? {});
+      else if (step === "send") state = sent(state, decodeCommandEnvelope(JSON.stringify(envelope)));
       else if (step === "disconnect") state = disconnected(state);
       else if (step === "receive") {
         const frame = decodeServiceFrame(JSON.stringify(envelope));

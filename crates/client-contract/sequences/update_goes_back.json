@@ -1,0 +1,627 @@
+{
+  "contractVersion": 6,
+  "about": "The owner leaves an update as the change begins, and cannot any more. The new version does not start, and the one before runs again, with the page the client has. After three times this version needs the computer, and to start it from here is refused. A tablet begins a newer one and leaves it, and the client still holds that its own went back.",
+  "steps": [
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 6
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 6,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1500",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": null,
+              "lastMessage": null,
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "updates"
+          ],
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "building",
+            "since": "2026-12-28T14:05:00Z",
+            "run": {
+              "runId": "update_run_3",
+              "by": {
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux"
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0
+            },
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "leave-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "leaveUpdate",
+          "runId": "update_run_3"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1501",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "changing",
+            "since": "2026-12-28T14:10:00Z",
+            "run": {
+              "runId": "update_run_3",
+              "by": {
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux"
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
+            "look": {
+              "at": "2026-12-28T14:01:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0
+            },
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "leave-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "updateChanging"
+        }
+      }
+    },
+    {
+      "step": "disconnect"
+    },
+    {
+      "step": "connect"
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "hello",
+          "contractVersion": 6
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "hello-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "welcome",
+          "contractVersion": 6,
+          "oldestContractVersion": 2,
+          "clientId": "client_web_1"
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "command": {
+          "type": "readState"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "state-2-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "stateRead",
+          "position": "1503",
+          "space": {
+            "name": "Lume"
+          },
+          "owner": "p_owner",
+          "bots": [
+            {
+              "botId": "bot_bento",
+              "name": "Bento",
+              "role": "Keeps the release green",
+              "look": {
+                "shape": "cat",
+                "color": "peach",
+                "eyes": "sparkle",
+                "mouth": "double",
+                "cheek": "freckles",
+                "temperament": "calm"
+              },
+              "pinned": false,
+              "activity": "idle",
+              "spaceId": "sp_lume",
+              "paused": false,
+              "madeInFile": false
+            }
+          ],
+          "channels": [
+            {
+              "channelId": "ch_bento",
+              "name": null,
+              "botIds": [
+                "bot_bento"
+              ],
+              "unread": 0,
+              "readUpTo": null,
+              "lastMessage": null,
+              "spaceId": "sp_lume"
+            }
+          ],
+          "requests": [],
+          "away": null,
+          "spaceFull": false,
+          "spaces": [
+            {
+              "spaceId": "sp_lume",
+              "name": "Lume"
+            }
+          ],
+          "removedBots": [],
+          "olderRemovedBots": false,
+          "removedBotNotices": [],
+          "olderRemovedBotNotices": false,
+          "hadBots": true,
+          "computer": "reachable",
+          "abilities": [
+            "updates"
+          ],
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "idle",
+            "since": "2026-12-28T14:14:00Z",
+            "offer": {
+              "offerId": "offer_28",
+              "madeAt": "2026-12-28T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0,
+              "needsComputer": "failedThreeTimes"
+            },
+            "last": {
+              "run": {
+                "runId": "update_run_3",
+                "by": {
+                  "clientId": "client_web_1",
+                  "deviceName": "Chrome on Linux"
+                },
+                "at": "2026-12-28T14:02:00Z"
+              },
+              "offerId": "offer_28",
+              "result": "wentBack",
+              "at": "2026-12-28T14:14:00Z"
+            },
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "send",
+      "envelope": {
+        "commandId": "start-1-7c1e44b09a2d4f63",
+        "command": {
+          "type": "startUpdate",
+          "offerId": "offer_28"
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "commandId": "start-1-7c1e44b09a2d4f63",
+        "at": "2026-12-21T07:45:00Z",
+        "reply": {
+          "type": "commandRejected",
+          "reason": "needsComputer"
+        }
+      }
+    },
+    {
+      "step": "holds",
+      "state": {
+        "update": {
+          "version": "version_23",
+          "newPage": false,
+          "phase": "idle",
+          "since": "2026-12-28T14:14:00Z",
+          "run": null,
+          "look": null,
+          "offer": {
+            "offerId": "offer_28",
+            "needsComputer": "failedThreeTimes"
+          },
+          "last": {
+            "run": {
+              "runId": "update_run_3",
+              "by": {
+                "name": "Chrome on Linux",
+                "own": true
+              },
+              "at": "2026-12-28T14:02:00Z"
+            },
+            "ended": "wentBack"
+          },
+          "left": null,
+          "notice": null
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1504",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "fetching",
+            "since": "2026-12-28T14:31:00Z",
+            "run": {
+              "runId": "update_run_4",
+              "by": {
+                "clientId": "client_tablet_1",
+                "deviceName": "Safari on iPad"
+              },
+              "at": "2026-12-28T14:31:00Z"
+            },
+            "look": {
+              "at": "2026-12-28T14:30:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_29",
+              "madeAt": "2026-12-29T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0
+            },
+            "last": {
+              "run": {
+                "runId": "update_run_3",
+                "by": {
+                  "clientId": "client_web_1",
+                  "deviceName": "Chrome on Linux"
+                },
+                "at": "2026-12-28T14:02:00Z"
+              },
+              "offerId": "offer_28",
+              "result": "wentBack",
+              "at": "2026-12-28T14:14:00Z"
+            },
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 1
+              },
+              {
+                "noticeId": "update_notice_2",
+                "clientId": "client_tablet_1",
+                "deviceName": "Safari on iPad",
+                "at": "2026-12-28T14:31:00Z",
+                "waiting": 0
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "step": "receive",
+      "envelope": {
+        "seq": "1505",
+        "at": "2026-12-21T07:45:00Z",
+        "event": {
+          "type": "updateChanged",
+          "update": {
+            "running": {
+              "versionId": "version_23",
+              "madeAt": "2026-12-23T12:00:00Z"
+            },
+            "phase": "idle",
+            "since": "2026-12-28T14:32:00Z",
+            "look": {
+              "at": "2026-12-28T14:30:00Z",
+              "failed": false
+            },
+            "offer": {
+              "offerId": "offer_29",
+              "madeAt": "2026-12-29T12:00:00Z",
+              "changes": [
+                "Os bots aceitam fotos grandes."
+              ],
+              "moreChanges": 0
+            },
+            "last": {
+              "run": {
+                "runId": "update_run_3",
+                "by": {
+                  "clientId": "client_web_1",
+                  "deviceName": "Chrome on Linux"
+                },
+                "at": "2026-12-28T14:02:00Z"
+              },
+              "offerId": "offer_28",
+              "result": "wentBack",
+              "at": "2026-12-28T14:14:00Z"
+            },
+            "left": {
+              "run": {
+                "runId": "update_run_4",
+                "by": {
+                  "clientId": "client_tablet_1",
+                  "deviceName": "Safari on iPad"
+                },
+                "at": "2026-12-28T14:31:00Z"
+              },
+              "by": {
+                "clientId": "client_tablet_1",
+                "deviceName": "Safari on iPad"
+              },
+              "at": "2026-12-28T14:32:00Z"
+            },
+            "notices": [
+              {
+                "noticeId": "update_notice_1",
+                "clientId": "client_web_1",
+                "deviceName": "Chrome on Linux",
+                "at": "2026-12-28T14:02:00Z",
+                "waiting": 1
+              },
+              {
+                "noticeId": "update_notice_2",
+                "clientId": "client_tablet_1",
+                "deviceName": "Safari on iPad",
+                "at": "2026-12-28T14:31:00Z",
+                "waiting": 0
+              }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "expected": {
+    "clientId": "client_web_1",
+    "position": "1505",
+    "ignored": 0,
+    "stale": [],
+    "bots": {
+      "bot_bento": "idle"
+    },
+    "channels": {
+      "ch_bento": {
+        "unread": 0,
+        "readUpTo": null,
+        "lastMessageId": null,
+        "page": null,
+        "ended": null
+      }
+    },
+    "requests": [],
+    "spaceFull": false,
+    "liveness": {
+      "pings": 0,
+      "givenUp": 0
+    },
+    "away": null,
+    "devices": null,
+    "links": {},
+    "removedBots": [],
+    "notices": {},
+    "update": {
+      "version": "version_23",
+      "newPage": false,
+      "phase": "idle",
+      "since": "2026-12-28T14:32:00Z",
+      "run": null,
+      "look": "answered",
+      "offer": {
+        "offerId": "offer_29",
+        "needsComputer": null
+      },
+      "last": {
+        "run": {
+          "runId": "update_run_3",
+          "by": {
+            "name": "Chrome on Linux",
+            "own": true
+          },
+          "at": "2026-12-28T14:02:00Z"
+        },
+        "ended": "wentBack"
+      },
+      "left": {
+        "run": {
+          "runId": "update_run_4",
+          "by": {
+            "name": "Safari on iPad",
+            "own": false
+          },
+          "at": "2026-12-28T14:31:00Z"
+        },
+        "by": {
+          "name": "Safari on iPad",
+          "own": false
+        }
+      },
+      "notice": {
+        "noticeId": "update_notice_2",
+        "device": "Safari on iPad",
+        "waiting": 0
+      }
+    },
+    "made": {},
+    "commands": {
+      "hello-1-7c1e44b09a2d4f63": "answered",
+      "state-1-7c1e44b09a2d4f63": "answered",
+      "hello-2-7c1e44b09a2d4f63": "answered",
+      "state-2-7c1e44b09a2d4f63": "answered",
+      "leave-1-7c1e44b09a2d4f63": "rejected updateChanging",
+      "start-1-7c1e44b09a2d4f63": "rejected needsComputer"
+    }
+  }
+}

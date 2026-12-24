@@ -175,7 +175,7 @@ async fn shown(client: &mut Client, bot: &BotId) -> Bot {
     own.expect("in the space").clone()
 }
 
-fn whole() -> [Ability; 6] {
+fn whole() -> [Ability; 7] {
     [
         Ability::MakeBots,
         Ability::ExistingFolders,
@@ -183,6 +183,7 @@ fn whole() -> [Ability; 6] {
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::Spaces,
     ]
 }
 

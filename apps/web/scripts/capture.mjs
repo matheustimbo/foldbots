@@ -7,8 +7,8 @@
 // (wrong-taps.mjs), hostile text with formatting (formatted.mjs), and taps that land on another device than
 // the one the owner saw (stray-taps.mjs). The states of the design of the owner's devices come from
 // designed.mjs, those of making a bot from making.mjs, those of editing one from editing.mjs, and those of a
-// channel's pages from channels.mjs, by the design's own names. Nothing here compares a picture with the
-// design's prototype.
+// channel's pages from channels.mjs, by the design's own names. Those of updates, and whole updates, come from
+// updating.mjs. Nothing here compares a picture with the design's prototype.
 // Usage: pnpm build:mock && node scripts/capture.mjs <out dir> [chromium path]
 // Writes PNGs and measures.json to <out dir>. Never writes inside the repository.
 import { spawn } from "node:child_process";
@@ -26,6 +26,7 @@ import { channels } from "./channels.mjs";
 import { editings } from "./editing.mjs";
 import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { strayTaps } from "./stray-taps.mjs";
+import { FULLEST, UPDATE_DAY, updating, wholeUpdates } from "./updating.mjs";
 
 const [out, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!out) throw new Error("usage: capture.mjs <out dir> [chromium path]");
@@ -79,7 +80,7 @@ async function newPage(width, height, { theme = "dark", from = browser, day = fa
     ...options,
   });
   if (theme === "blue") await context.addInitScript(() => localStorage.setItem("foldbots.dark", "blue"));
-  if (day) await onTheDay(context);
+  if (day) await onTheDay(context, day === true ? undefined : day);
   context.setDefaultTimeout(10_000); // everything is local: a longer wait is a failure
   const page = await context.newPage();
   page.on("pageerror", (error) => add(`no error in the page (${page.url()})`, error.message, null));
@@ -116,7 +117,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .held, .removed-end";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .held, .removed-end, .band, .at-work, .steps";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -376,6 +377,7 @@ const states = [
   { name: "link-no-code", query: `devices=four&address=https://${"lume.".repeat(40)}example`, hash: "#/ajustes/aparelhos", ready: (page) => addDevice(page, ".link-card") },
   // Seen on the day of the design's example.
   ...[...designed, ...making, ...editings, ...channels].map((state) => ({ ...state, name: `design-${state.name}`, day: true })),
+  ...updating.map((state) => ({ ...state, name: `update-${state.name}`, day: UPDATE_DAY })),
 ];
 const stateOf = (name) => states.find((state) => state.name === name);
 const show = async (page, { path, query, hash, link, ready }) => {
@@ -389,7 +391,7 @@ const show = async (page, { path, query, hash, link, ready }) => {
 async function pictures() {
   const least = { dark: Infinity, blue: Infinity, light: Infinity };
   // The design draws a phone and a desktop: between them the layout changes, and the colours do not.
-  const drawn = ({ width, theme, state }) => width >= (state.from ?? 0) && (state.day !== true || width === 390 || width === 1440 || theme === "dark");
+  const drawn = ({ width, theme, state }) => width >= (state.from ?? 0) && (state.day === undefined || width === 390 || width === 1440 || theme === "dark");
   const jobs = WIDTHS.flatMap(([width, height]) => THEMES.flatMap((theme) => states.map((state) => ({ width, height, theme, state })))).filter(drawn);
   const take = async (label, { width, height, theme, state }) => {
     const page = await newPage(width, height, { theme, day: state.day });
@@ -416,7 +418,7 @@ const CHANNEL = ["design-canal-nome", "design-canal-comprido", "design-canal-apa
 
 /** One page per state, through every width: what a window that is resized, or a device that opens, does. */
 async function widths() {
-  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "formatted", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes", "design-tema-auto", ...MAKING, ...CHANNEL].includes(name));
+  const chosen = states.filter(({ name }) => ["home-open", "question", "question-gone", "two-questions", "approval", "questions", "channel", "formatted", "full", "design-sem-link", "design-usado", "design-aberto", "design-quem-remover", "design-depois-segue", "design-link", "design-aviso-varios", "design-ajustes", "design-tema-auto", ...MAKING, ...CHANNEL, ...FULLEST].includes(name));
   await all(chosen, async (state) => {
     const page = await newPage(1920, 900, { theme: "light", day: state.day });
     await show(page, state);
@@ -492,6 +494,8 @@ const walks = [
   { name: "design-editar-pasta", reaches: ["Voltar", "Mudar o rosto", "Pasta no computador", "Escolher outra", "Manter a pasta de antes", "Descartar", "Salvar"] },
   { name: "design-remover-confirma", reaches: ["Voltar", "Confirmar: remover", "Cancelar"] },
   { name: "design-pausado-conversa", reaches: ["Editar", "Retomar"] },
+  { name: "update-oferta-confirma", reaches: ["Atualização", "Confirmar: atualizar", "Cancelar"] },
+  { name: "update-pronto-texto", reaches: ["Copiar o texto", "Recarregar", "Enviar mensagem"] },
 ];
 
 /** Every step of the keyboard shows where it is, in each theme. */
@@ -765,7 +769,7 @@ async function enlarged() {
     { name: "question", query: "scenario=busy", hash: channel("bot-jade") },
     { name: "channel", query: "scenario=busy", hash: channel("release") },
     { name: "formatted", query: "scenario=busy", hash: channel("bot-kiko") },
-    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao", "design-editar-pasta-confirma", "design-editar-longo", "design-remover-confirma", "design-atalho", "design-fila-cheia", "design-sem-pasta-conversa"].map(stateOf),
+    ...["design-b-inicio", "design-b-rosto", "design-g-existe", "design-g-regra", "design-g-longo", "design-r-abre", "design-rosto", "design-pasta-nova", "design-av-conversa", "design-av-nao", "design-editar-pasta-confirma", "design-editar-longo", "design-remover-confirma", "design-atalho", "design-fila-cheia", "design-sem-pasta-conversa", ...FULLEST].map(stateOf),
   ];
   await all(places, async (state) => {
     const { name, day } = state;
@@ -810,6 +814,7 @@ try {
   await Promise.all(Object.entries({ widths, measures, keyboard, themes, firstPaints, refusedChannel, forcedDark, requests, hostile, enlarged, stillness }).map(([name, part]) => run(name, part)));
   // Last, and alone: it opens several windows at once.
   await run("two taps", async () => checks.push(...(await wrongTaps(newPage, base))));
+  await run("whole updates", async () => checks.push(...(await wholeUpdates(newPage, base))));
   await run("formatted text", async () => checks.push(...(await formatted(newPage, base, keptProfile, out))));
   await run("stray taps", async () => checks.push(...(await strayTaps(newPage, base))));
   await run("confirmed", async () => checks.push(...(await confirms(newPage, base))));

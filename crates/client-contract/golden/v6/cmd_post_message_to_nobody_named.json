@@ -1,0 +1,10 @@
+{
+  "commandId": "cmd_post_message_to_nobody_named-0f3a9c2e7b5d",
+  "command": {
+    "type": "postMessage",
+    "channelId": "ch_team",
+    "text": "Good morning",
+    "attachments": [],
+    "to": []
+  }
+}

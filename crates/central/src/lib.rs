@@ -1,8 +1,9 @@
-//! The central service: it owns the durable state of one space, and serves the client contract
-//! (`crates/client-contract`, version 5, and from 2 up) to the owner's devices over a WebSocket. It can
-//! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
-//! behind a port ([`engine`]), so this crate names none, and so does the computer they work on
-//! ([`computer`]). Of the second it has one real end, [`node`], which speaks to our own node service.
+//! The central service: it owns the durable state of the owner's spaces, and serves the client contract
+//! (`crates/client-contract`, version 5, or 6 [with an updater](#updates), and from 2 up) to the owner's
+//! devices over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system
+//! that runs the bots stays behind a port ([`engine`]), so this crate names none, and so do the computer they
+//! work on ([`computer`]) and what brings a newer version ([`updater`]). Of the computer it has one real end,
+//! [`node`], which speaks to our own node service.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
@@ -41,7 +42,7 @@
 //! one transaction, before any client connects, the bots of the space become those of the list, beside those
 //! made from the app.
 //!
-//! - A new `id` is a new bot, `idle`, with a channel of its own.
+//! - A new `id` is a new bot, `idle`, with a channel of its own, in the [first space](#the-spaces).
 //! - An `id` the space has gets the name, role, job and look of the file, over a name it got in the
 //!   app, and keeps its channels and history.
 //! - A bot the file no longer names keeps all of it too, and is `paused`. The engine does not hear of it,
@@ -179,15 +180,21 @@
 //! those on the way to it, are named. A folder of any other bot is `openOnly` in the list and `cannotWork` when
 //! it is asked for: `takenByBot` always goes with the bot's id.
 //!
+//! **What no bot of the app gets.** At each meeting, before anything else, the service tells the computer its own
+//! places: the folder of the store, the configuration, the folder of the page, the folder of the two files of
+//! [the updater](#updates), the folder of the program that runs, and what the engine keeps. A link on the way
+//! to one of them is followed, and the folder that holds it is told too: a bot there could have it lead
+//! elsewhere by the next start. Only on the way to the page there is none, because one refuses the start.
+//!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
 //! can and this service does its part: `makeBots`, and `existingFolders`, `asksFirst`, `editBots`, `pauseBots`
 //! and `removeBots` with it. Whether a
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
-//! ([`Engine::runs`](engine::Engine::runs)). The others are not there:
+//! ([`Engine::runs`](engine::Engine::runs)). `spaces` asks nothing of the computer, and comes with `makeBots` all
+//! the same: without it no bot can be put in another space. The others are not there:
 //!
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `changeFolder`, `channels` and `spaces`: their commands are `notOffered`, and so is an `editBot` with a
-//!   `folder`.
+//! - `changeFolder` and `channels`: their commands are `notOffered`, and so is an `editBot` with a `folder`.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The
@@ -197,6 +204,122 @@
 //! **The notice of a folder.** A bot made in a folder that existed carries one, on every device. Whoever holds
 //! a device could do that to read the folder. So a newer notice waits behind the older, the device that left
 //! one cannot dismiss it, and it stays when the bot or the device goes. A bot holds 20.
+//!
+//! # Updates
+//!
+//! With an `update` section in the configuration, a device can ask for a newer version of FoldBots:
+//!
+//! ```json
+//! "update": { "folder": "/home/ana/foldbots-test/update" }
+//! ```
+//!
+//! The service turns the command into an order in the file `asked` of that folder, reads the updater's file
+//! `state`, and tells every device. `docs/update-files.md` is the page of the two files. The service runs no
+//! program, reads no log, and names no place a version comes from. Behind the port ([`updater`]) all of it is
+//! [`UpdateFiles`]. Without the section it speaks version 5, no frame differs, and the four commands are
+//! `unknownCommand`.
+//!
+//! **The update stops the service in the middle.** So the run, the device that asked, the notice for the other
+//! devices and the order's number are in one transaction, and `asked` is written after it, before anyone hears
+//! of the update. A service that starts again reads `state` before it lets anyone in, gives the order again
+//! under the same number if nobody answered it, and says how the update ended. An order that the updater took
+//! is never given again, also when `state` forgot it.
+//!
+//! **Which update `state` speaks of** is told by the number of the order that began it (`run_order` and the other
+//! keys like it), and for one that was typed at the computer by the time. One is under way only while `run_at` is
+//! there: a `changing` without it is the updater that starts a part of FoldBots again, or a `back`, and is told
+//! as `idle`. The device, and the time at which it said yes, are the store's. When an update that no device of
+//! this store asked for began, how each one ended, and when, are the file's.
+//!
+//! | What a client asks | What it hears |
+//! |---|---|
+//! | `lookForUpdate` | `commandAccepted`, and the phase `looking`. `alreadyApplied` while one runs and for a minute after one (`look_every`). One with no answer in a minute (`updater_silent`) failed, and so did one whose updater went, one that was refused or cut off, and one that did not end in 5 minutes (`look_ends_within`) |
+//! | `startUpdate` | `commandAccepted`, and the phase `fetching`, before the updater answered. When the updater refuses it, or did not read it in 10 minutes (`update_taken_within`), the update ends as `failed`: with `interrupted`, or with why it needs the computer. It counts as none of the three failures. One that is too busy is asked again every 5 seconds for 2 minutes |
+//! | `startUpdate`, when several things are wrong | `updateOpen`, `offerGone`, `needsComputer`, `computerUnreachable`, then `busy`: a look runs, the device began 5 updates in the last hour, or all of them began 20. The updates of a removed device do not count |
+//! | `leaveUpdate` | Nothing until the updater answered, because it alone knows whether the change began: then `commandAccepted` and `leaving`, or `updateChanging`. After a minute (`updater_answers`) `computerUnreachable`, and the order still holds: if the updater takes it later, the update is left, and the same command sent again hears so. Never `busy` |
+//! | `leaveUpdate`, when the updater did not read the order to begin | `commandAccepted` and `leaving` at once, also while the updater is away |
+//! | `leaveUpdate`, for another run than the open one | `notFound`, or `alreadyApplied` when it was the last one left |
+//! | `dismissUpdateNotice` | It takes away the one notice this device sees. Its own is `invalid`. For any other it is `alreadyApplied` |
+//! | Any of the first three, with nobody to ask or no number left | `computerUnreachable`. The state lists no `updates` then, and keeps what was known |
+//!
+//! - **An order that nobody read begins nothing later.** The order to leave takes its place in `asked`, for a device
+//!   or, after the 10 minutes, for the service itself. The update is over a minute (`updater_silent`) after that
+//!   order is seen there, so one that the updater read just before is told as it goes. While `asked` cannot be
+//!   written and the order to begin stands in it, the update stays open. A service that starts and finds an older
+//!   wish does not give it again.
+//! - An order has a number greater than the last in the store, than `order`, and than the one in `asked`, but for one
+//!   there that the updater would ignore. When `order` is more than a million above the last in the store, no
+//!   number is given and none is kept: the state lists no `updates`, and the log says what to type.
+//! - While an update is in `changing`, a command that writes hears `busy`: if the new version goes back, its store
+//!   goes too. `remove` at the terminal takes nobody out then, and says so. A `back` typed there is no update,
+//!   and takes the devices out in that time. What the bots write in those moments, and a device that pairs, are
+//!   still taken and can be lost.
+//! - The updater is heard once a second while something is under way. Otherwise every 10 seconds the service looks
+//!   whether `state` is another file, or an old one, and reads it only then. A client that reads the state or
+//!   sends one of the first three commands has it read too, and so does a stop in the middle of an update: the
+//!   clients hear `changing` before their connections end.
+//! - When the updater goes or comes back, every connection ends with `goingAway`, because no event changes the
+//!   abilities. A client that connects again reads them anew. It is gone when `state` is missing, was not
+//!   touched for a minute, or is not the plain file of the owner's alone that the page describes. One that is
+//!   there and not whole changes nothing for a minute, and then nobody is there. It is never taken for `idle`.
+//! - **Nothing of `state` reaches a client as it is written there**, but its times and its sentences. A fixed word
+//!   goes through a table and comes out as the contract's, or as `unknown`. The ids of versions and offers are
+//!   MACs. A sentence that holds something like a path, an address, a commit or a line of a log is left
+//!   out, and counts in `moreChanges`.
+//! - A phase begins at least a second after the one before, and nothing begins before the end it came after. The
+//!   updater's times are of whole seconds, so a time can be a second or two ahead of the clock. One that was still
+//!   to come when it was heard is told as of then.
+//! - The notice stays until another device dismisses it, also when its own device is removed, and for 30 days
+//!   (`update_notice_life`). A state holds two: the oldest, and the oldest of another device than that one's.
+//! - Three updates to one offer that failed or went back make it `needsComputer`. Those that were left do not
+//!   count, and an update that ended well forgets the count. Of two reasons `historyChanged` is told.
+//! - Going back brings back the store as it was before the change. In that copy the update is under way, and
+//!   `state` says how it ended, so every device hears that. What was written in between is gone: a notice
+//!   dismissed after the change is there again.
+//! - A version that somebody changed at the computer, with no update that says so, takes `last` and `left` away.
+//!   The notices stay.
+//!
+//! # The spaces
+//!
+//! The owner has 1 to 20 spaces, and each bot and each channel is in exactly one. All of them are in the one
+//! store, with one history and one `seq`. Below, and in the names of this crate, "the space" is all that the
+//! store holds, whichever of the owner's spaces it is in.
+//!
+//! **The first space** is the oldest of those there are. A new store has one, with the name that `space` has in
+//! the configuration, which is not read again: a name given in the app stays. It is the first by its age, and
+//! not by its name: one that is renamed is the first still, and one made later never becomes it while it is
+//! there. Once it is removed the next oldest is the first. Three things go by it:
+//!
+//! - A bot of the configuration is put in the space that is the first when its `id` comes, since the file has
+//!   no word for a space. It stays there. It holds the space as any other bot, also once it left the file. A
+//!   bot of the app whose `id` the file takes over stays in the space where the owner made it.
+//! - A client older than version 5 knows of one space. It reads the first one's name, and sees every bot and
+//!   every channel under it. It learns a new name when it next reads the state: `spacesChanged` is of a kind it
+//!   does not have, and it keeps it as unknown.
+//! - The conversations of removed bots go to it when their space is removed.
+//!
+//! What each command does, in one unit of work, with `spacesChanged` and the whole list to every client:
+//!
+//! | Command | Refused, in this order |
+//! |---|---|
+//! | `makeSpace` | `invalid` for a blank name, `nameTaken`, `tooMany` past 20 |
+//! | `renameSpace` | `notFound`, `invalid`, `nameTaken`. To the name it has it is accepted, and no event says so |
+//! | `removeSpace` | `notFound`, `spaceNotEmpty` for one with a bot or a channel, or the only one |
+//!
+//! Capitals, accents and extra spaces make no other name, as for a bot. A bot and a space may have the same.
+//!
+//! **A bot on its way holds no space.** Nobody sees it there yet, so its space can be removed. The bot is then
+//! not made, and the computer takes back what it did. Whoever asked for it hears `notFound` once the computer
+//! made it. When the computer does not make it, the answer is the computer's, as for any bot:
+//! `computerUnreachable` when it says nothing in its time. A service that starts again asks for this bot too, and
+//! ends it in the same way.
+//!
+//! **A channel takes only bots of its own space.** The store itself refuses another when it comes to the
+//! channel, whichever command adds it. It does not look again when a bot or a channel moves to another space.
+//! Only the removal of a space moves any: the removed bots left in it, each with its conversation.
+//!
+//! **Which space is on the screen is the device's own to remember.** No command says it, and the service sends
+//! every event to every client, of whichever space it is.
 //!
 //! # The order of a start
 //!
@@ -340,11 +463,11 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | A device the owner let in. The service stores the SHA-256 of its key and of its credential. On the loopback neither opens anything alone: 401. By the outside name the credential does. A device let in again with the same key keeps its `clientId` |
 //! | Which origins connect | With `web`, that of the service's own page by the name it was called, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
-//! | Versions served | From 2 up. Every client is told the service speaks 5, also when no computer can be asked: what is closed is said by `abilities`, which changes with the computer, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. Every client is told the service speaks 5, or 6 with an `update` section, also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, and answers requests. None of these does more when it comes twice, so they apply without being remembered: an answer sent again finds `requestEnded` in place of `alreadyApplied`. A post, a new name, a new bot, an edit, a pause and its end are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new space and the start of an update are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
@@ -357,10 +480,10 @@
 //! | The requests that ended | Kept, and read in pages of 32. Of those that ended under version 2, the ones whose opening event the store still held when it moved up came back; the others are not listed |
 //! | A read marker | A move back, or to where it is, is accepted, and no event says so |
 //! | A new name | A blank one is `invalid`, and one that another bot has, or is about to have, is `nameTaken`. Capitals, accents and extra spaces make no other name. The same one is accepted, without an event. That of a bot of the file lasts until the service starts again, when the name in the file takes its place |
-//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for another space, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
+//! | A new bot, when several things are wrong | `unknownCommand` for a value this build does not know, `notOffered`, `invalid` for a blank name, job or role or a job of two lines, `notFound` for a space that is not there, `nameTaken`, `tooMany`, `computerUnreachable` when the computer has 50 to take back, `busy` when its id cannot be remembered, and then what the computer says |
 //! | A folder in which the program does not run | `folderRefused` with `cannotWork`. The computer's own words stay on it |
 //! | A dismissal of several notices | All or none. One that names nothing, a bot twice, or one that the device left itself is `invalid` |
-//! | A bot that was removed | Its conversation and its notices are read as before. Every command that changes a bot or writes to it is `notFound`, and one more removal is `alreadyApplied` |
+//! | A bot that was removed | Its conversation and its notices are read as before. Every command that changes a bot or writes to it is `notFound`, and one more removal is `alreadyApplied`. It is told of in its own space, and in the first one once that is gone. It keeps no space from being removed. One the store does not have is known by the notices it left, and is `notFound` without any |
 //! | A paused bot | It shows as `paused`, whatever its engine reports. The text of a turn that ends late is still taken |
 //! | A role, when the job changes | The role goes with it when the two were the same text, and stays when it was another |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
@@ -555,7 +678,7 @@
 //! | 1008 | `deviceRemoved` | The device it belongs to was removed, or forgotten. What waited may not reach it |
 //! | 1008 | `silent` | No byte moved to or from the client for 30 seconds, nor for 30 more after a WebSocket ping. A part of a frame counts |
 //! | 1013 | `slowReader` | The client reads slower than the service writes, past a bound. What waited is dropped, and the frame may not reach it |
-//! | 1001 | `goingAway` | The service is stopping, or the device was let in again and this connection has its old credential. At a stop the replies already made go first, for 2 seconds. For an old credential what waits is dropped, replies too. Either way a command without a reply may have been applied: its client finds `alreadyApplied` when it sends it again |
+//! | 1001 | `goingAway` | The service is stopping, the updater went or came back, or the device was let in again and this connection has its old credential. At a stop the replies already made go first, for 2 seconds. For an old credential what waits is dropped, replies too. Either way a command without a reply may have been applied: its client finds `alreadyApplied` when it sends it again |
 //!
 //! For `tooManyConnections` the service finishes the upgrade first, because a browser tells its
 //! page nothing of one that was refused. Only 16 connections are at it at once; past that the
@@ -820,6 +943,7 @@ pub mod node;
 mod notices;
 mod origin;
 mod outbox;
+mod own;
 mod pace;
 mod places;
 mod private;
@@ -831,14 +955,18 @@ mod roll;
 mod running;
 mod server;
 mod space;
+mod spaces;
 mod store;
+mod update_files;
+pub mod updater;
+mod updates;
 mod web;
 
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::{OLDEST_VERSION, SERVED_VERSION};
-pub use config::{Config, ConfigError, EngineSection};
+pub use commands::{OLDEST_VERSION, SERVED_VERSION, UPDATES_VERSION};
+pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use origin::{Address, NotAnAddress, NotAnOrigin, Origin};
@@ -847,4 +975,5 @@ pub use program::{Prepared, Setup, run};
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};
+pub use update_files::UpdateFiles;
 pub use web::{Web, WebError};

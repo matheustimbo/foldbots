@@ -1,0 +1,19 @@
+{
+  "seq": "127",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botRequestOpened",
+    "request": {
+      "requestId": "req_read",
+      "botId": "bot_musgo",
+      "channelId": "ch_bento",
+      "openedAt": "2026-12-21T07:44:00Z",
+      "title": "May I read these files?",
+      "summary": "May I push the HEIC fix?",
+      "kind": "readFiles",
+      "place": {
+        "after": null
+      }
+    }
+  }
+}

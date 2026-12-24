@@ -77,10 +77,12 @@ pub(crate) fn shown(tx: &Tx<'_>, bot: &BotId) -> Sql<Option<FolderNotice>> {
     Ok(all(tx, bot)?.into_iter().next())
 }
 
-/// Whether the space ever had the bot.
+/// Whether the space ever had the bot, as far as it still knows: one the store has nothing else of is known by
+/// its notices.
 fn is_known(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
     let had = "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id = ?1)";
-    tx.sql.query_row(had, [&bot.0], |r| r.get(0))
+    let had: bool = tx.sql.query_row(had, [&bot.0], |r| r.get(0))?;
+    Ok(had || count(tx, bot)? > 0)
 }
 
 pub(crate) fn read(tx: &Tx<'_>, read: &ReadFolderNotices) -> Sql<Reply> {

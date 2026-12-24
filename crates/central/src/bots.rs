@@ -4,6 +4,7 @@ use crate::making::{self, NewBot};
 use crate::names;
 use crate::reports::set_activity;
 use crate::space::{Tx, is_one_line, json};
+use crate::spaces;
 use crate::store::StoreError;
 use client_contract::bounds::{BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
 use client_contract::*;
@@ -134,7 +135,7 @@ const HIDING: [RangeInclusive<char>; 6] = [
 
 /// No control character but a line feed, since a terminal could obey one, and none of [`HIDING`]. It is
 /// not all that shows nothing: U+200D, which joins emoji, is taken, and so are rarer ones such as U+2060.
-fn is_plain(text: &str) -> bool {
+pub(crate) fn is_plain(text: &str) -> bool {
     let bad = |c: char| (c.is_control() && c != '\n') || HIDING.iter().any(|r| r.contains(&c));
     !text.chars().any(bad)
 }
@@ -202,12 +203,14 @@ impl Bots {
     }
 
     /// Makes the space's bots those of the list, whatever an earlier run left. A bot the space does
-    /// not have is added, with a channel of its own. One it has gets what the list says of it. One
-    /// that is not on the list stays with all it holds, and is paused. Returns how many those are.
+    /// not have is added to the first space, with a channel of its own. One it has gets what the list
+    /// says of it. One that is not on the list stays with all it holds, and is paused. Returns how many
+    /// those are.
     ///
     /// An id the space has with other capitals is refused: the owner means the bot it has, or would
     /// have two that the node service takes for one.
     pub(crate) fn apply(&self, tx: &mut Tx<'_>) -> Result<usize, StoreError> {
+        let first = spaces::first(tx)?;
         for (at, declared) in (1..).zip(&self.0) {
             match tx.bot(&declared.id)? {
                 Some(held) => {
@@ -225,6 +228,7 @@ impl Bots {
                     role: &declared.role,
                     job: declared.job.as_ref().map(|job| job.as_str()),
                     look: &declared.look,
+                    space: &first,
                 })?),
             }
         }

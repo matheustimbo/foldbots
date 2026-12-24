@@ -33,6 +33,9 @@ pub struct Held {
     /// The bot that each command made, and its channel.
     pub made: BTreeMap<String, String>,
     pub computer: Option<ComputerState>,
+    /// What it was last told of the updates, and the version it first heard of.
+    pub update: Option<Update>,
+    first: Option<RunningVersionId>,
     reads: BTreeMap<String, Option<String>>,
     /// Nothing arrived since the last ping, for so long.
     pinged: Option<u32>,
@@ -176,6 +179,7 @@ impl Held {
                     self.notice(&apart.bot.bot_id, Some(&apart.notice));
                 }
                 self.computer = s.computer.clone();
+                self.updates(s.update.as_deref());
                 self.space_full = s.space_full;
                 self.away = s.away.as_ref().map(|a| (a.since.0.clone(), a.dismissed));
                 self.devices = s.devices.as_ref().map(|devices| devices.to_vec());
@@ -238,7 +242,7 @@ impl Held {
             Reply::CommandRejected(r) => {
                 format!("rejected {}", wire(&r.reason).as_str().expect("a word"))
             }
-            Reply::Unknown(_) => "answered".into(),
+            Reply::SpaceMade(_) | Reply::Unknown(_) => "answered".into(),
             other => panic!("not a reply this service gives: {other:?}"),
         };
         self.commands.insert(id.to_owned(), outcome);
@@ -267,6 +271,54 @@ impl Held {
         for bot in read.removed_bots.iter() {
             self.notice(&bot.bot_id, bot.folder_notice.as_ref());
         }
+    }
+
+    fn updates(&mut self, update: Option<&Update>) {
+        self.update = update.cloned();
+        if self.first.is_none() {
+            self.first = update.map(|update| update.running.version_id.clone());
+        }
+    }
+
+    /// The updates in the form `sequences/` records them.
+    pub fn recorded_update(&self) -> Value {
+        let Some(now) = &self.update else {
+            return Value::Null;
+        };
+        let own = |client: &ClientId| Some(&client.0) == self.client_id.as_ref();
+        let device =
+            |by: &UpdateDevice| json!({ "name": by.device_name, "own": own(&by.client_id) });
+        let run = |run: &UpdateRun| json!({ "runId": run.run_id, "by": run.by.as_ref().map(device), "at": run.at });
+        let said = |word: Value| word.as_str().expect("a word").to_owned();
+        let ended = |last: &EndedUpdate| {
+            let problem = last.problem.iter().map(|problem| said(wire(problem)));
+            let words: Vec<String> = [said(wire(&last.result))]
+                .into_iter()
+                .chain(problem)
+                .collect();
+            json!({ "run": run(&last.run), "ended": words.join(" ") })
+        };
+        let look = |look: &UpdateLook| if look.failed { "failed" } else { "answered" };
+        json!({
+            "version": now.running.version_id,
+            "newPage": self.first.as_ref() != Some(&now.running.version_id),
+            "phase": now.phase,
+            "since": now.since,
+            "run": now.run.as_ref().map(run),
+            "look": now.look.as_ref().map(look),
+            "offer": now.offer.as_ref().map(|offer| json!({
+                "offerId": offer.offer_id,
+                "needsComputer": offer.needs_computer,
+            })),
+            "last": now.last.as_ref().map(ended),
+            "left": now.left.as_ref()
+                .map(|left| json!({ "run": run(&left.run), "by": left.by.as_ref().map(device) })),
+            "notice": now.notices.iter().find(|notice| !own(&notice.client_id)).map(|notice| json!({
+                "noticeId": notice.notice_id,
+                "device": notice.device_name,
+                "waiting": notice.waiting,
+            })),
+        })
     }
 
     fn page(&mut self, id: &str, read: &MessagesRead) {
@@ -478,7 +530,10 @@ impl Held {
                 }
             }
             Event::ComputerChanged(e) => self.computer = Some(e.computer.clone()),
+            Event::UpdateChanged(e) => self.updates(Some(&e.update)),
             Event::SpaceFullChanged(e) => self.space_full = Some(e.full),
+            // The recorded states hold no list of spaces.
+            Event::SpacesChanged(_) => {}
             Event::DevicesChanged(e) => self.devices = Some(e.devices.to_vec()),
             Event::DeviceLinkEnded(e) => {
                 if let Some(how) = self.links.get_mut(&e.link_id.0) {
@@ -565,6 +620,7 @@ impl Held {
                 .collect::<Vec<_>>()),
             "notices": notices,
             "made": self.made,
+            "update": self.recorded_update(),
             "commands": self.commands,
         })
     }

@@ -11,8 +11,9 @@ use std::sync::Mutex;
 
 use central::engine::AppBot;
 use client_contract::{
-    Ability, Acts, Command, CommandEnvelope, CommandRejection, ComputerState, FolderPath, List,
-    MakeBot, Publishes, ReadFolders, Reply, Strength,
+    Ability, Acts, Command, CommandEnvelope, CommandRejection, ComputerState, FolderPath,
+    FolderProblem, List, MakeBot, MakeSpace, Publishes, ReadFolders, RemoveSpace, Reply, SpaceMade,
+    Strength,
 };
 use owner::client::{envelope, open};
 use owner::making::{asks_for, fresh, made, there, until_reachable};
@@ -213,13 +214,25 @@ impl Two {
             });
             super::file(&lab.at(name), &file.to_string(), 0o600);
         }
-        let section = json!({ "node": lab.at("seen.json"), "session": lab.at("owner/session") });
-        lab.config(json!({ "engine": section }));
         let between = Between::new(
             &lab.at("home/seen/node/bots.sock"),
             lab.at("home/fb/node/bots.sock"),
         );
-        Self { lab, between }
+        let two = Self { lab, between };
+        two.central(json!({}));
+        two
+    }
+
+    /// Writes the central service's file, with `over` over what every test has there.
+    fn central(&self, over: Value) {
+        let at = |path| self.lab.at(path);
+        let mut all = json!({
+            "engine": { "node": at("seen.json"), "session": at("owner/session") }
+        });
+        for (field, value) in over.as_object().expect("fields") {
+            all[field] = value.clone();
+        }
+        self.lab.config(all);
     }
 
     /// Starts the node service, and waits until it answers.
@@ -361,6 +374,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::Spaces,
     ];
     assert_eq!(abilities, Some(owner::list(all)));
 
@@ -402,6 +416,52 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
     assert_eq!(owner.does("teo").await, BotActivity::Idle);
     clean(server.stop().await);
     clean(node.kill().await);
+}
+
+/// Neither the node nor T3 Code hears of a space. The bot works all the same, and stays in it.
+#[tokio::test]
+async fn a_bot_made_in_another_space_works_there_and_still_does_after_a_restart() {
+    let two = Two::new().await;
+    let _node = two.node().await;
+    let server = two.lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    until_reachable(&mut owner).await;
+    let name = owner::text("Trabalho");
+    let made_space = Command::MakeSpace(MakeSpace { name });
+    let Reply::SpaceMade(SpaceMade { space_id }) = owner.client.ask(made_space).await else {
+        panic!("no space");
+    };
+    let make = MakeBot {
+        space_id: space_id.clone(),
+        ..asks_for(&mut owner.client, "Pipa", fresh("convites")).await
+    };
+    let reply = owner.client.ask(Command::MakeBot(make)).await;
+    let pipa = made(&reply).bot_id.0.as_str();
+    two.talks(&mut owner, pipa, "first").await;
+    two.until_has(&[(pipa, "kept")]).await;
+    clean(server.stop().await);
+
+    let server = two.lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    until_reachable(&mut owner).await;
+    two.talks(&mut owner, pipa, "second").await;
+    let state = owner.client.state().await;
+    let its = |bot: &str| {
+        let bot = state.bots.iter().find(|b| b.bot_id.0 == bot);
+        bot.expect("there").space_id.clone().expect("a space")
+    };
+    assert_eq!(its(pipa), space_id);
+    assert_eq!(
+        its("lia"),
+        state.spaces.as_ref().expect("a list")[0].space_id
+    );
+    let remove = Command::RemoveSpace(RemoveSpace { space_id });
+    let refused = owner.client.ask(remove).await;
+    assert!(
+        matches!(&refused, Reply::CommandRejected(r) if r.reason == CommandRejection::SpaceNotEmpty),
+        "{refused:?}"
+    );
+    clean(server.stop().await);
 }
 
 /// The choices of the owner that the node has nothing to do with, for a bot in a folder that exists.
@@ -563,8 +623,17 @@ async fn a_node_started_again_is_told_what_is_forbidden_before_it_makes_a_bot() 
     let asked = two.between.asked().split_off(before);
     let forbid = asked.iter().find(|asked| asked["ask"] == "forbid");
     assert_eq!(asked[0], *forbid.expect("it was told"));
-    let mut own =
-        ["central/store", "central/central.json", "owner/session"].map(|own| two.lab.at(own));
+    let mut own: Vec<PathBuf> = [
+        "central/store",
+        "central/store/central.db",
+        "central/central.json",
+        "owner/session",
+    ]
+    .map(|own| two.lab.at(own))
+    .into();
+    let program = Path::new(env!("CARGO_BIN_EXE_foldbots-server"));
+    let program = program.canonicalize().expect("a program");
+    own.push(program.parent().expect("its folder").to_owned());
     own.sort();
     let mut told: Vec<PathBuf> =
         serde_json::from_value(asked[0]["places"].clone()).expect("places");
@@ -574,6 +643,89 @@ async fn a_node_started_again_is_told_what_is_forbidden_before_it_makes_a_bot() 
     let kinds = two.between.kinds();
     assert_eq!(kinds.iter().filter(|kind| *kind == "forbid").count(), 2);
     clean(server.stop().await);
+}
+
+// ---------- what is the central service's own ----------
+
+impl Two {
+    /// Two folders of the owner's that a bot could have: the one the test puts something of the central
+    /// service's in, and one beside it.
+    fn folder_of_its_own(&self) -> PathBuf {
+        for folder in ["home/Projetos/dela", "home/Projetos/dela/in"] {
+            private(&self.lab.at(folder));
+        }
+        self.lab.at("home/Projetos/dela")
+    }
+
+    /// `server` lets no bot into `Projetos/dela`, and lets one into the folder beside it.
+    async fn keeps_bots_out(&self, server: Server) {
+        let mut owner = Owner::open(server.addr()).await;
+        until_reachable(&mut owner).await;
+        let make = asks_for(&mut owner.client, "Pipa", there("Projetos/dela")).await;
+        match owner.client.ask(Command::MakeBot(make)).await {
+            Reply::CommandRejected(no) => {
+                assert_eq!(no.reason, CommandRejection::FolderRefused);
+                assert_eq!(no.folder_problem, Some(FolderProblem::NotAllowed));
+            }
+            other => panic!("a bot is there: {other:?}"),
+        }
+        let make = asks_for(&mut owner.client, "Teca", there("Projetos/site")).await;
+        made(&owner.client.ask(Command::MakeBot(make)).await);
+        clean(server.stop().await);
+    }
+}
+
+/// A bot beside the link could have it lead to a store of its own by the next start, and with it choose
+/// which devices are in.
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_a_link_on_the_way_to_the_store() {
+    let two = Two::new().await;
+    let link = two.folder_of_its_own().join("dados");
+    std::os::unix::fs::symlink(two.lab.at("central/store"), &link).expect("linked");
+    two.central(json!({ "store": link.join("central.db") }));
+    let _node = two.node().await;
+    two.keeps_bots_out(two.lab.server().await).await;
+}
+
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_a_link_on_the_way_to_the_configuration() {
+    let two = Two::new().await;
+    let link = two.folder_of_its_own().join("conf");
+    std::os::unix::fs::symlink(two.lab.at("central"), &link).expect("linked");
+    let _node = two.node().await;
+    let server = Server::start(&link.join("central.json")).await;
+    two.keeps_bots_out(server).await;
+}
+
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_the_page() {
+    let two = Two::new().await;
+    let web = two.folder_of_its_own().join("in");
+    super::file(&web.join("index.html"), "<p>", 0o644);
+    two.central(json!({ "web": web }));
+    let _node = two.node().await;
+    two.keeps_bots_out(two.lab.server().await).await;
+}
+
+/// Who writes there asks the updater for another version in the owner's place.
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_the_update_files() {
+    let two = Two::new().await;
+    let folder = two.folder_of_its_own().join("in");
+    two.central(json!({ "update": { "folder": folder } }));
+    let _node = two.node().await;
+    two.keeps_bots_out(two.lab.server().await).await;
+}
+
+#[tokio::test]
+async fn no_bot_gets_the_folder_of_the_central_services_program() {
+    let two = Two::new().await;
+    let program = two.folder_of_its_own().join("in/foldbots-server");
+    std::fs::copy(env!("CARGO_BIN_EXE_foldbots-server"), &program).expect("copied");
+    let _node = two.node().await;
+    let config = two.lab.at("central/central.json");
+    two.keeps_bots_out(Server::start_as(&program, &config).await)
+        .await;
 }
 
 // ---------- the meeting ----------

@@ -1,0 +1,332 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
+
+import '../routes/route.dart';
+import '../routes/router.dart';
+import '../store/memory.dart';
+import '../store/select.dart';
+import '../text/names.dart';
+import '../theme/theme.dart';
+import '../ui/aloud.dart';
+import '../ui/avatar.dart';
+import '../ui/card.dart';
+import '../ui/press.dart';
+import '../ui/strip.dart';
+import '../words/time.dart';
+import '../words/words.dart';
+import 'layout.dart';
+
+/// Who put a bot in a folder, and when: "Às 14:20, por Telefone azul".
+String leftBy(FolderNotice notice, DateTime now) => t.newcomer.by(
+  cameInAt(notice.at, now),
+  isolate(switch (displayName(notice.deviceName)) {
+    '' => t.devices.unnamed,
+    final name => name,
+  }),
+);
+
+String _folder(FolderNotice notice) => isolate(displayName(notice.folderName.value));
+
+/// The first of what waits to be told, what the strip needs beside it, and how many there are.
+typedef _Told = ({Notice notice, KnownAuthor? author, bool canDeny, int count});
+
+_Told? _first(ClientState state) {
+  final queue = noticeQueue(state);
+  if (queue.isEmpty) return null;
+  final notice = queue.first;
+  return (
+    notice: notice,
+    author: switch (notice) {
+      DeviceNotice(:final device) => switch (authorOf(device, state.devices ?? const [], state.removed)) {
+        final KnownAuthor known => known,
+        _ => null,
+      },
+      FolderNotices() => null,
+    },
+    canDeny: switch (notice) {
+      DeviceNotice() => true,
+      FolderNotices(:final held) => ofAnother(held, state.clientId).isNotEmpty,
+    },
+    count: queue.length,
+  );
+}
+
+bool _sameTold(_Told? a, _Told? b) => a == null || b == null
+    ? a == b
+    : a.count == b.count &&
+          a.canDeny == b.canDeny &&
+          identical(a.author?.device, b.author?.device) &&
+          switch ((a.notice, b.notice)) {
+            (DeviceNotice(device: final a), DeviceNotice(device: final b)) => identical(a, b),
+            (final FolderNotices a, final FolderNotices b) => a.own == b.own && sameHeld(a.held, b.held),
+            _ => false,
+          };
+
+/// The same bots with the same notices: the client makes these anew at each event.
+bool sameHeld(List<HeldNotice> a, List<HeldNotice> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    final (one, other) = (a[i], b[i]);
+    if (!identical(one.notice, other.notice) ||
+        one.removed != other.removed ||
+        one.bot.name != other.bot.name ||
+        one.bot.look != other.bot.look ||
+        !listEquals(one.behind, other.behind)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+typedef _Words = ({String label, String about, String says, String under});
+
+_Words _wordsOf(_Told told, DateTime now) {
+  final count = told.count == 1 ? '' : '${t.newcomer.oneOf(told.count)} ';
+  switch (told.notice) {
+    case DeviceNotice(:final device):
+      final when = cameInAt(device.addedAt, now);
+      final author = told.author;
+      return (
+        label: t.newcomer.label,
+        about: device.clientId.value,
+        says: t.newcomer.says(isolate(device.name)),
+        under: '$count${author == null ? when : t.newcomer.by(when, isolate(author.device.name))}',
+      );
+    case FolderNotices(:final held, :final own):
+      final words = t.folderNotice;
+      final first = held.first;
+      final alone = held.length == 1;
+      final names = alone ? '' : '${t.newBot.list([for (final each in held) isolate(each.bot.name)])}. ';
+      final after = own ? '. ${words.onAnother}' : (alone && first.removed ? '. ${words.gone}' : '');
+      final bot = isolate(first.bot.name);
+      return (
+        label: words.label,
+        about: [for (final each in held) each.notice.noticeId.value].join(' '),
+        says: !alone
+            ? words.several(held.length)
+            : (first.removed ? words.worked : words.works)(bot, _folder(first.notice)),
+        under: '$count$names${leftBy(first.notice, now)}$after',
+      );
+  }
+}
+
+/// What another device did, until the owner says that they know it: a device that came in, or bots put in folders of
+/// theirs. One at a time, over the list, and over the conversation when that has the whole screen: `Notices.tsx`.
+class NoticesStrip extends StatelessWidget {
+  const NoticesStrip({required this.onLast, super.key});
+
+  /// The strip goes away with its last notice, and the focus that was in it needs a place.
+  final VoidCallback onLast;
+
+  @override
+  Widget build(BuildContext context) => Select(
+    _first,
+    same: _sameTold,
+    builder: (context, told, _) => told == null
+        ? const SizedBox.shrink()
+        : Now((context, now) {
+            final words = _wordsOf(told, now);
+            final notice = told.notice;
+            void mine() {
+              if (told.count == 1) onLast();
+              final client = ClientScope.of(context).client;
+              switch (notice) {
+                case DeviceNotice(:final device):
+                  client.noticeDevice(device.clientId);
+                case FolderNotices(:final held):
+                  client.noticeBots(held);
+              }
+            }
+
+            void notMine() {
+              final beside = context.shellWidth.beside;
+              final router = RouterScope.of(context);
+              if (notice is DeviceNotice) {
+                OpenDevice.of(context).value = notice.device.clientId;
+                router.go(FixedRoute.devices, beside: beside);
+              } else {
+                router.go(FixedRoute.notMine, beside: beside);
+              }
+            }
+
+            return Strip(
+              label: words.label,
+              about: words.about,
+              says: words.says,
+              under: words.under,
+              face: notice is FolderNotices ? Avatar(_asBot(notice.held.first), size: 36) : null,
+              answers: [
+                if (notice is! FolderNotices || !notice.own) (says: t.newcomer.mine, onPress: mine),
+                if (told.canDeny) (says: t.newcomer.notMine, onPress: notMine),
+              ],
+              behind: notice is FolderNotices && notice.held.any((each) => each.notice.waiting > 0)
+                  ? WaitingBehind(notice.held, key: ValueKey(words.about))
+                  : null,
+            );
+          }),
+  );
+}
+
+/// The bot of a notice as a face: of one that was removed the app holds no more than that.
+Bot _asBot(HeldNotice held) => Bot(
+  botId: held.bot.botId,
+  name: held.bot.name,
+  job: held.bot.job,
+  role: '',
+  look: held.bot.look,
+  pinned: false,
+  activity: held.removed ? BotActivityKnown.paused : BotActivityKnown.idle,
+);
+
+/// Has the notices that wait behind these read, for as long as it is on screen: `useBehind`.
+class ReadsBehind extends StatefulWidget {
+  const ReadsBehind(this.held, {required this.child, super.key});
+  final List<HeldNotice> held;
+  final Widget child;
+
+  @override
+  State<ReadsBehind> createState() => _ReadsBehindState();
+}
+
+class _ReadsBehindState extends State<ReadsBehind> {
+  late final _client = ClientScope.of(context).client;
+  final _releases = <BotId, Cancel>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _show();
+  }
+
+  @override
+  void didUpdateWidget(ReadsBehind old) {
+    super.didUpdateWidget(old);
+    _show();
+  }
+
+  void _show() {
+    final now = {for (final each in widget.held) each.bot.botId};
+    for (final gone in _releases.keys.toSet().difference(now)) {
+      _releases.remove(gone)!();
+    }
+    for (final botId in now) {
+      _releases[botId] ??= _client.showNotices(botId);
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final release in _releases.values) {
+      release();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// Offers to show the notices that wait behind the ones shown. They are read as the owner asks. Nothing when none waits.
+class WaitingBehind extends StatefulWidget {
+  const WaitingBehind(this.held, {super.key});
+  final List<HeldNotice> held;
+
+  @override
+  State<WaitingBehind> createState() => _WaitingBehindState();
+}
+
+class _WaitingBehindState extends State<WaitingBehind> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final more = [
+      for (final each in widget.held)
+        if (each.notice.waiting > 0) each,
+    ];
+    if (more.isEmpty) return const SizedBox.shrink();
+    final color = context.fold.color;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Press(
+          onPress: () => setState(() => _open = !_open),
+          expanded: _open,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: Sizes.touch),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(
+                t.folderNotice.waiting(more.fold(0, (sum, each) => sum + each.notice.waiting)),
+                style: TextStyles.hintStrong.copyWith(decoration: TextDecoration.underline),
+              ),
+            ),
+          ),
+        ),
+        if (_open)
+          ReadsBehind(
+            more,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Now(
+                (context, now) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 4,
+                  children: [
+                    for (final HeldNotice(:bot, :behind) in more)
+                      for (final notice in behind ?? const <FolderNotice>[])
+                        Text(
+                          t.folderNotice.waits(isolate(bot.name), _folder(notice), leftBy(notice, now)),
+                          style: TextStyles.strip.copyWith(color: color.hint),
+                        ),
+                    Select(
+                      (state) => state.pending.values.any((command) => command is ReadFolderNotices),
+                      builder: (context, isReading, _) => isReading
+                          ? Semantics(label: t.folderNotice.reading, child: const Dots())
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The first notice, read aloud as it comes. Not every screen reader reads what a region brings with it, so this is there
+/// before, empty. [shown]: the strip is on screen.
+class NoticesAloud extends StatefulWidget {
+  const NoticesAloud({required this.shown, super.key});
+  final bool shown;
+
+  @override
+  State<NoticesAloud> createState() => _NoticesAloudState();
+}
+
+class _NoticesAloudState extends State<NoticesAloud> {
+  bool _there = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() => _there = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Select(
+    _first,
+    same: _sameTold,
+    builder: (context, told, _) {
+      if (told == null || !_there || !widget.shown) return const Aloud(null);
+      final words = _wordsOf(told, deviceNow());
+      return Aloud('${words.says}. ${words.under}');
+    },
+  );
+}

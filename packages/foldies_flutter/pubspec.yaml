@@ -1,0 +1,17 @@
+name: foldies_flutter
+description: "The Foldies: FoldBots' animated bot avatars, as Flutter widgets."
+version: 0.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.14.0
+  flutter: ">=3.50.0"
+
+dependencies:
+  characters: ^1.4.0
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

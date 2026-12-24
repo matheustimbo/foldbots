@@ -1,20 +1,19 @@
 -- The owner paused it. What its engine says of it stays in `activity`, which no client sees meanwhile.
 ALTER TABLE bots ADD COLUMN paused INTEGER NOT NULL DEFAULT FALSE CHECK (paused IN (FALSE, TRUE));
 
--- The bots the owner removed, in that order. The rows of each stay where they are, with all it wrote.
-CREATE TABLE removed_bots (
-  ord INTEGER PRIMARY KEY AUTOINCREMENT,
-  bot_id TEXT NOT NULL UNIQUE REFERENCES bots(bot_id),
-  -- Its own conversation, which nobody writes in any more.
-  channel_id TEXT NOT NULL UNIQUE REFERENCES channels(channel_id),
-  at TEXT NOT NULL,
-  -- The computer has nothing of it any more.
-  let_go INTEGER NOT NULL DEFAULT FALSE CHECK (let_go IN (FALSE, TRUE))
-) STRICT;
+-- The computer has nothing of it any more, now that it was removed.
+ALTER TABLE app_bots ADD COLUMN let_go INTEGER NOT NULL DEFAULT FALSE CHECK (let_go IN (FALSE, TRUE));
 
--- The bots of the space, and its conversations: what every command and the state mean by them.
+-- The bots the owner removed, by `bots.removed_at` alone, each with its own conversation, which nobody writes in
+-- any more: the one channel it is still in. `ord` is the order they left in.
+CREATE VIEW removed_bots AS
+  SELECT removed_seq AS ord, bot_id, channel_id, space_id, removed_at
+  FROM bots JOIN (SELECT bot_id, channel_id FROM channel_bots) USING (bot_id)
+  WHERE removed_at IS NOT NULL;
+
+-- The bots of the owner's spaces, and the conversations: what every command and the state mean by them.
 CREATE VIEW live_bots AS
-  SELECT * FROM bots WHERE bot_id NOT IN (SELECT bot_id FROM removed_bots);
+  SELECT * FROM bots WHERE removed_at IS NULL;
 CREATE VIEW live_channels AS
   SELECT * FROM channels WHERE channel_id NOT IN (SELECT channel_id FROM removed_bots);
 

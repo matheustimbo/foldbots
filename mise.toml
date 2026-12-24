@@ -10,6 +10,10 @@ tools = { node = "26.13.1", dart = "3.14.0", "npm:typescript" = "7.1.2" } # Dart
 [task_templates.web-tools]
 tools = { node = "26.13.1", pnpm = "12.21.0" }
 
+# The Flutter packages' tools. Node and pnpm are for what the TypeScript package is asked.
+[task_templates.flutter-tools]
+tools = { flutter = "3.50.1", node = "26.13.1", pnpm = "12.21.0" }
+
 [tasks.check]
 description = "Format check, lint, unit tests, and the generated Unicode tables when a python3 with Unicode 16.0 is there"
 run = [
@@ -65,6 +69,16 @@ run = "scripts/client-contract-gen.sh"
 extends = "client-contract-tools"
 description = "Client contract: generator tests, up to date, type-level checks, round trip and compatibility in TypeScript and Dart"
 run = "scripts/client-contract-check.sh"
+
+[tasks.client-dart]
+description = "The client in pure Dart (packages/foldbots_client): format, analyzer, tests, and what it does in headless Chromium"
+tools = { dart = "3.14.0" } # the SDK in Flutter 3.50.1
+run = "scripts/client-dart.sh"
+
+[tasks.client-central]
+description = "The client in pure Dart and crates/central together: pairing, a conversation, requests, and a service that starts again, against the real service with its lab bots"
+tools = { dart = "3.14.0" }
+run = "scripts/client-central.sh"
 
 [tasks.web-check]
 extends = "web-tools"
@@ -124,3 +138,41 @@ extends = "web-tools"
 description = "Foldies: frame times with 50 avatars at 1x, 4x and 6x CPU, off screen and hidden. Needs FOLDIES_CHROMIUM; pass the output folder"
 dir = "packages/foldies"
 run = "node check/frames.mjs"
+
+# The Flutter app. Flutter is not among mise's tools: the scripts take the version that .fvmrc pins from
+# PATH, from fvm, or from FOLDBOTS_FLUTTER, and refuse any other.
+[tasks.app-check]
+description = "Flutter app: format, lints with no warning, the generated tokens, and every test"
+run = "apps/app/tool/check.sh"
+
+[tasks.app-web]
+description = "Flutter app: the release build for the web, in WebAssembly with the JavaScript fallback, and its size budget"
+run = "apps/app/tool/web.sh"
+
+[tasks.app-perf]
+description = "Flutter app: start and frames of the list with 500 conversations in Chrome, against perf/frames.json (local only)"
+run = "apps/app/tool/app_perf.sh"
+
+[tasks.app-tokens]
+description = "Flutter app: writes lib/theme/tokens.g.dart anew from design/tokens.json"
+run = "bash -c 'cd apps/app && source tool/flutter.sh && dart run tool/tokens.dart'"
+
+[tasks.foldies-flutter]
+extends = "flutter-tools"
+description = "The Foldies in Flutter: generated files up to date with the TypeScript package, format, analyzer, and tests"
+dir = "packages/foldies_flutter"
+run = [
+  "pnpm install --frozen-lockfile --filter @foldbots/foldies",
+  "flutter pub get",
+  "dart tool/data.dart --check",
+  "node tool/drawing.mjs --check",
+  "dart format --output=none --set-exit-if-changed lib test tool example/lib",
+  "flutter analyze",
+  "flutter test",
+]
+
+[tasks.foldies-flutter-web]
+extends = "flutter-tools"
+description = "The Foldies in Flutter, in Chrome: the gallery built for WebAssembly, its still faces against the TypeScript ones, and frame times against perf/budget.json. Needs FOLDIES_CHROMIUM; pass the output folder"
+dir = "packages/foldies_flutter"
+run = "tool/web.sh"
