@@ -190,6 +190,64 @@ void main() {
       expect(done, 0);
     });
 
+    testWidgets('stays when its way out has to scroll into view, on a phone', (tester) async {
+      (done, about) = (0, 'a bot');
+      asking = Asking.standing();
+      addTearDown(asking.dispose);
+      final acts = GlobalKey();
+      await showWidget(
+        tester,
+        ListenableBuilder(
+          listenable: asking,
+          builder: (context, _) {
+            asking.about(about);
+            // A sliver is moved by the layout of the next frame.
+            return CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 790),
+                      Column(
+                        key: acts,
+                        children: [
+                          AskPress(
+                            asking: asking,
+                            onConfirm: () => done++,
+                            onAsk: () => WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => acts.currentContext!.findRenderObject()!.showOnScreen(),
+                            ),
+                            child: const SizedBox(height: 44, child: Text('Remover')),
+                          ),
+                          if (asking.isAsking)
+                            Press(
+                              onPress: asking.cancel,
+                              child: const SizedBox(height: 44, child: Text('Cancelar')),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      final before = tester.getTopLeft(button);
+      await tester.tap(button);
+      await armed(tester);
+      expect(tester.getTopLeft(button).dy, lessThan(before.dy));
+      expect(asking.isAsking, isTrue);
+      // It was where it is now for less than it has to be.
+      await tester.tap(button);
+      await tester.pump(Asking.armed);
+      expect(done, 0);
+      await tester.tap(button);
+      expect(done, 1);
+      await tester.pump(const Duration(seconds: 3));
+    });
+
     testWidgets('goes with Escape, or with its way out, which gives the focus back', (tester) async {
       await show(tester);
       await tester.tap(button);

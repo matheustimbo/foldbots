@@ -55,6 +55,10 @@ final class Stillness extends ChangeNotifier {
   bool _looking = false;
   bool _gone = false;
 
+  /// It has no place yet, or had its first one in the last frame. What came with it may still scroll it into view: the
+  /// time starts again, and nothing is withdrawn.
+  bool _arriving = false;
+
   /// Whether a press that begins now counts.
   bool get ready => _ready;
 
@@ -71,6 +75,7 @@ final class Stillness extends ChangeNotifier {
   void _from(String? about, Rect? place) {
     _about = about;
     _place = place;
+    _arriving = place == null;
     _restart(drawn: false);
     if (about != null && !_looking) {
       _looking = true;
@@ -116,12 +121,14 @@ final class Stillness extends ChangeNotifier {
 
   void _look() {
     final now = placeOf(key.currentContext);
+    final arriving = _arriving;
+    if (_place != null) _arriving = false;
     if (samePlace(now, _place)) return;
     final moved = _place != null;
     _place = now;
     if (!moved) return;
     _restart(drawn: true);
-    onMoved?.call();
+    if (!arriving) onMoved?.call();
   }
 
   /// A press went down on it at [stamp]. Zero, from a screen reader, is now.

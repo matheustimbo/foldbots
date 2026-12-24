@@ -9,6 +9,10 @@ import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/src/collections.dart';
 import 'package:foldbots_client/src/history.dart';
 
+import 'computer.dart';
+
+part 'service_bots.dart';
+
 const owner = PersonId('person-owner');
 
 /// The client every connection belongs to.
@@ -50,13 +54,21 @@ final class FakeService implements Transport {
     int Function()? clock,
     void Function(void Function() run, int ms)? schedule,
     this.version = 5,
+    Five five = const Five(),
   }) : _clock = clock ?? (() => 0),
        _schedule = schedule ?? ((_, _) {}),
        _bots = seed.bots,
        _channels = seed.channels,
        _messages = seed.messages,
        _requests = seed.requests,
-       _away = seed.away {
+       _away = seed.away,
+       _abilities = five.abilities,
+       _computer = FakeComputer(five.folders, five.moreFolders),
+       _notices = {...five.notices},
+       _removedBots = five.removedBots,
+       _hadBots =
+           five.hadBots ??
+           (seed.bots.isNotEmpty || five.removedBots.isNotEmpty) {
     _devices =
         seed.devices ??
         [
@@ -76,17 +88,36 @@ final class FakeService implements Transport {
   final void Function(void Function() run, int ms) _schedule;
 
   /// The contract version it speaks. As an older service, it says nothing that one does not know.
-  final int version;
+  int version;
 
   /// Every command that arrived, in order.
   final commands = <CommandEnvelope>[];
   final _open = <_Open>{};
   final _applied = <CommandId>{};
-  final _tooFull = <CommandId>{};
+  final _tooFull = <CommandId, CommandRejection>{};
   final _tokens = <ApprovalToken, BotRequestId>{};
   final _places = <BotRequestId, RequestPlace>{};
-  final _refusals = <({CommandRejection reason, Type? type})>[];
-  final List<Bot> _bots;
+  final _refusals = <({CommandRejected reply, Type? type})>[];
+
+  /// What each command that made a bot or a channel was answered with.
+  final _made = <CommandId, Reply>{};
+
+  /// The kinds of command that get no answer for now, and those that wait for one.
+  final _held = <Type>{};
+  List<(_Open, CommandEnvelope)> _waiting = [];
+
+  // Of version 5: see service_bots.dart.
+  List<Ability> _abilities;
+  final FakeComputer _computer;
+  final Map<BotId, List<FolderNotice>> _notices;
+  List<RemovedBot> _removedBots;
+  bool _hadBots;
+  bool _isComputerAway = false;
+  final _settings = <BotId, BotSettings>{};
+
+  /// How many messages wait for each bot that cannot take them now.
+  final _queues = <BotId, int>{};
+  List<Bot> _bots;
   List<Channel> _channels;
   List<Message> _messages;
   List<BotRequest> _requests;
@@ -99,7 +130,7 @@ final class FakeService implements Transport {
   int _seq = 1000;
   int _nextId = 1;
   bool _isFull = false;
-  bool _losesNextReply = false;
+  bool Function(Command command)? _losesNextReply;
   bool _refusesConnections = false;
   String? _turnsAway;
   bool _isSilent = false;
@@ -128,12 +159,53 @@ final class FakeService implements Transport {
   /// Nothing goes either way, and nobody is told: a network that went quiet.
   void goSilent({required bool silent}) => _isSilent = silent;
 
-  /// The next message or answer is applied, then the connection drops before the client hears so.
-  void loseNextReply() => _losesNextReply = true;
+  /// The next message or answer, or the next command of a kind, is applied, then the connection
+  /// drops before the client hears so.
+  void loseNextReply([Type? type]) =>
+      _losesNextReply = (command) =>
+          type == null ? _isOwners(command) : command.runtimeType == type;
 
   /// Rejects the next command of a kind, or the next message or answer. Calls add up.
-  void refuseNext(CommandRejection reason, [Type? type]) =>
-      _refusals.add((reason: reason, type: type));
+  void refuseNext(
+    CommandRejection reason, [
+    Type? type,
+    FolderProblem? folderProblem,
+    BotId? botId,
+  ]) => _refusals.add((
+    reply: CommandRejected(
+      reason: reason,
+      folderProblem: folderProblem,
+      botId: botId,
+    ),
+    type: type,
+  ));
+
+  /// The commands of a kind wait from now on, as while the computer works.
+  void hold(Type type) => _held.add(type);
+
+  /// Those that wait are done and get their answer, and the next ones do not wait. One whose
+  /// connection ended is done too, and nobody hears so.
+  void letGo() {
+    _held.clear();
+    final waiting = _waiting;
+    _waiting = [];
+    for (final (open, envelope) in waiting) {
+      _handle(open, envelope);
+    }
+  }
+
+  /// It remembers no command for ever: after this, one that is sent again is a new one.
+  void forgetAnswers() {
+    _made.clear();
+    _applied.clear();
+  }
+
+  /// What it answers to a command of another device.
+  Reply asks(Command command) => _apply(
+    _Open(TransportHandlers(frame: (_) {}, closed: (_) {}))..isGreeted = true,
+    CommandId('command-of-another-${_nextId++}'.padRight(22, '0')),
+    command,
+  );
 
   /// Sends text to every open connection, as it is.
   void sendText(String text) {
@@ -333,11 +405,21 @@ final class FakeService implements Transport {
       return;
     }
     commands.add(envelope);
+    if (_held.contains(envelope.command.runtimeType)) {
+      _waiting = [..._waiting, (open, envelope)];
+    } else {
+      _handle(open, envelope);
+    }
+  }
+
+  bool _isOwners(Command command) =>
+      command is PostMessage || command is AnswerBotRequest;
+
+  void _handle(_Open open, CommandEnvelope envelope) {
     final CommandEnvelope(:commandId, :command) = envelope;
-    final isOwners = command is PostMessage || command is AnswerBotRequest;
-    final reply = _answer(open, commandId, command, isOwners: isOwners);
-    if (isOwners && _losesNextReply) {
-      _losesNextReply = false;
+    final reply = _answer(open, commandId, command);
+    if (_losesNextReply?.call(command) ?? false) {
+      _losesNextReply = null;
       _end(open, '');
       return;
     }
@@ -354,12 +436,7 @@ final class FakeService implements Transport {
     }
   }
 
-  Reply _answer(
-    _Open open,
-    CommandId id,
-    Command command, {
-    required bool isOwners,
-  }) {
+  Reply _answer(_Open open, CommandId id, Command command) {
     if (id.value.length < _commandIdMin) {
       return _rejected(CommandRejectionKnown.invalid);
     }
@@ -369,14 +446,15 @@ final class FakeService implements Transport {
     if (_applied.contains(id)) {
       return const CommandAccepted(alreadyApplied: true);
     }
-    if (_tooFull.contains(id)) {
-      return _rejected(CommandRejectionKnown.spaceFull);
-    }
+    if (_tooFull[id] case final reason?) return _rejected(reason);
+    if (_made[id] case final reply?) return reply;
     final at = _refusals.indexWhere(
-      (r) => r.type == null ? isOwners : command.runtimeType == r.type,
+      (r) =>
+          r.type == null ? _isOwners(command) : command.runtimeType == r.type,
     );
-    if (at >= 0) return _rejected(_refusals.removeAt(at).reason);
+    if (at >= 0) return _refusals.removeAt(at).reply;
     final reply = _apply(open, id, command);
+    if (command is MakeBot || command is MakeChannel) _made[id] = reply;
     if (command is! CommandPing &&
         (reply is CommandAccepted ||
             reply is DevicesRemoved ||
@@ -401,7 +479,7 @@ final class FakeService implements Transport {
       case CommandPing() when version >= 3:
         return _accepted;
       case CommandReadState():
-        return StateRead(
+        final state = StateRead(
           position: _position,
           space: const SpaceProfile(name: 'Lume'),
           owner: owner,
@@ -413,6 +491,7 @@ final class FakeService implements Transport {
           devices: version >= 4 ? _devices : null,
           openLinkId: version >= 4 ? _link?.id : null,
         );
+        return version >= 5 ? _stateOf5(state) : state;
       case ReadMessages(:final channelId, :final before):
         final all = [
           for (final m in _messages)
@@ -423,11 +502,23 @@ final class FakeService implements Transport {
             : all.indexWhere((m) => m.messageId == before);
         if (end < 0) return _rejected(CommandRejectionKnown.notFound);
         final start = max(0, end - pageSize);
+        final messages = all.sublist(start, end);
+        final faces = [
+          for (final bot in _removedBots)
+            if (messages.any(
+              (m) => switch (m.author) {
+                BotAuthor(:final botId) => botId == bot.botId,
+                _ => false,
+              },
+            ))
+              _face(bot),
+        ];
         return MessagesRead(
           position: _position,
           channelId: channelId,
-          messages: all.sublist(start, end),
+          messages: messages,
           hasOlder: start > 0,
+          removedBots: version >= 5 && faces.isNotEmpty ? faces : null,
         );
       case ReadEndedRequests(:final channelId, :final before) when version >= 3:
         final all = [
@@ -456,8 +547,17 @@ final class FakeService implements Transport {
       case PostMessage(:final channelId, :final text):
         if (isBlank(text)) return _rejected(CommandRejectionKnown.invalid);
         if (_isFull) {
-          _tooFull.add(id);
+          _tooFull[id] = CommandRejectionKnown.spaceFull;
           return _rejected(CommandRejectionKnown.spaceFull);
+        }
+        final channel = _channels.firstWhere((c) => c.channelId == channelId);
+        final waiting = channel.botIds.where(_waits).toList();
+        if (waiting.any((bot) => (_queues[bot] ?? 0) >= waitingMax)) {
+          _tooFull[id] = CommandRejectionKnown.waitingFull;
+          return _rejected(CommandRejectionKnown.waitingFull);
+        }
+        for (final bot in waiting) {
+          _queues[bot] = (_queues[bot] ?? 0) + 1;
         }
         post(
           channelId,
@@ -491,7 +591,9 @@ final class FakeService implements Transport {
           when version >= 4:
         return _onDevices(command);
       default:
-        return _rejected(CommandRejectionKnown.unknownCommand);
+        return version >= 5
+            ? _applyOf5(id, command)
+            : _rejected(CommandRejectionKnown.unknownCommand);
     }
   }
 
@@ -652,6 +754,7 @@ final class FakeService implements Transport {
       case DevicesChanged(:final devices):
         _devices = devices;
       default:
+        _recordOf5(event);
     }
   }
 }

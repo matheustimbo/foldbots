@@ -10,15 +10,17 @@ import '../app_kit.dart';
 /// shows the change.
 void main() {
   late FakeClient client;
-  setUp(() => client = FakeClient(space([bot('Bento'), bot('Pipa'), bot('Coral')])));
+  setUp(() => client = FakeClient(space([bot('Bento'), bot('Coral'), bot('Pipa')])));
 
-  Finder row(String name) => find.byKey(ValueKey(talkWith(name)));
+  Finder row(String name) => find.byKey(ValueKey<HomeRowId>((channelId: talkWith(name), botId: botNamed(name))));
 
   testWidgets('a message of one conversation rebuilds its row, and nothing else of the list', (tester) async {
     await showApp(tester, client: client, size: side);
     final rebuilt = await rebuiltBy(
       tester,
-      () => client.change((state) => hears(state, talkWith('Pipa'), said('chegou'))),
+      () => client.change(
+        (state) => hears(state, talkWith('Pipa'), said('chegou', author: BotAuthor(botId: botNamed('Pipa')))),
+      ),
     );
     expect(find.text('chegou'), findsOneWidget);
     expect(rebuilt, isNotEmpty);
@@ -29,7 +31,9 @@ void main() {
     await showApp(tester, client: client, size: three, at: TalkRoute(talkWith('Bento')).hash);
     final rebuilt = await rebuiltBy(
       tester,
-      () => client.change((state) => hears(state, talkWith('Pipa'), said('chegou'))),
+      () => client.change(
+        (state) => hears(state, talkWith('Pipa'), said('chegou', author: BotAuthor(botId: botNamed('Pipa')))),
+      ),
     );
     expect(outside(rebuilt, row('Pipa')), isEmpty);
   });

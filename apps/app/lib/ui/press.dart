@@ -95,6 +95,21 @@ class _PressState extends State<Press> {
   bool _ring = false;
   bool _byMouse = false;
 
+  /// It is leaving the screen: a finger that is down on it is taken off it then, and nothing may be built for that.
+  bool _leaving = false;
+
+  @override
+  void deactivate() {
+    _leaving = true;
+    super.deactivate();
+  }
+
+  @override
+  void activate() {
+    super.activate();
+    _leaving = false;
+  }
+
   @override
   void dispose() {
     _own?.dispose();
@@ -125,6 +140,7 @@ class _PressState extends State<Press> {
   void _pressed(bool down) => _ground(() => _down = down);
 
   void _ground(VoidCallback change) {
+    if (_leaving) return;
     final was = _over || _down;
     setState(change);
     final has = _over || _down;
