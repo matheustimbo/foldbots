@@ -4,7 +4,7 @@
 //! A caller sends one line of JSON, an [`Order`], and reads one [`Told`] a line. A caller that asked
 //! for a link stays, and hears how the link ended. When it leaves before that, the link ends with it.
 
-use crate::core::{Control, Job, Lane, Shared};
+use crate::core::{Control, Job, Lane, Shared, Updating};
 use crate::devices::{NoLink, Removal};
 use crate::links::Fate;
 use client_contract::bounds::{DEVICE_NAME_MAX, DEVICES_MAX, SERVICE_ADDRESS_MAX};
@@ -70,6 +70,8 @@ pub(crate) enum Told {
     },
     AlreadyRemoved,
     NotFound,
+    /// No device is taken out while an update changes the version.
+    Updating,
     /// The service could not do it: its store failed.
     Failed,
 }
@@ -211,14 +213,16 @@ async fn call(stream: UnixStream, site: Site, shared: &Shared) -> io::Result<()>
         },
         Order::Remove { client_id } => {
             match ask(shared, |answer| Control::Remove(client_id, answer)).await {
-                Some((Removal::Done, devices)) => Told::Removed { devices },
-                Some((Removal::Already, _)) => Told::AlreadyRemoved,
-                Some((Removal::NotFound, _)) => Told::NotFound,
+                Some(Ok((Removal::Done, devices))) => Told::Removed { devices },
+                Some(Ok((Removal::Already, _))) => Told::AlreadyRemoved,
+                Some(Ok((Removal::NotFound, _))) => Told::NotFound,
+                Some(Err(Updating)) => Told::Updating,
                 None => Told::Failed,
             }
         }
         Order::RemoveAll => match ask(shared, Control::RemoveAll).await {
-            Some(devices) => Told::Removed { devices },
+            Some(Ok(devices)) => Told::Removed { devices },
+            Some(Err(Updating)) => Told::Updating,
             None => Told::Failed,
         },
     };
