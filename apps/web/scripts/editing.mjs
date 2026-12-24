@@ -133,4 +133,37 @@ export const editings = [
     await press(page, "Confirmar: remover");
     await says(page, /^Nada foi removido/);
   }),
+  editing("x-not-known-yet", FREE, "iris", async (page) => {
+    await service(page, () => globalThis.mock.service.hold("editBot"));
+    await job(page, "Revisão final");
+    await save(page);
+    await page.getByRole("button", { name: "Salvando" }).waitFor();
+    await service(page, () => globalThis.mock.service.dropConnections());
+    await says(page, /^A conexão caiu antes da resposta\./);
+  }),
+  editing("x-set-aside", FREE, "iris", async (page) => {
+    await press(page, /^Modelo/);
+    await page.getByRole("radio", { name: /^Mais rápido/ }).check();
+    await job(page, "Revisão final");
+    await service(page, () => globalThis.mock.service.emit({ type: "botActivityChanged", botId: "bot-iris", activity: "working" }));
+    await says(page, /^O que você escolheu aqui fica de lado/);
+  }),
+  editing("x-confirm-discard", FREE, "iris", async (page) => {
+    await job(page, "Revisão final");
+    await page.waitForTimeout(ARMED);
+    await press(page, "Descartar");
+    await page.getByRole("button", { name: "Confirmar: descartar" }).waitFor();
+  }),
+  { name: "x-full-paused-away", query: "scenario=busy&paused=vega&computerAway&waiting=vega", hash: talk("vega"), ready: (page) => writes(page, "E as legendas da sala 3?") },
+  { name: "x-full-no-folder", query: "scenario=busy&folderGone=kiko&waiting=kiko", hash: talk("kiko"), ready: (page) => writes(page, "E as legendas da sala 3?") },
+  {
+    name: "x-removed-unsent",
+    query: FREE,
+    hash: talk("iris"),
+    ready: async (page) => {
+      await page.locator(".composer input").fill("Revise também o texto da entrada, e me diga o que mudou na sala 3");
+      await service(page, () => globalThis.mock.service.removeBot("bot-iris"));
+      await says(page, "Você escreveu isto e não enviou:");
+    },
+  },
 ];
