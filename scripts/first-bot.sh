@@ -170,14 +170,14 @@ version='' here=''
 current() {
   local now=''
   [ ! -e "$folder/current" ] || now="$(cat -- "$folder/current")"
-  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return; fi
+  if [[ "$now" =~ ^[1-9][0-9]{0,2}$ ]] && is_whole "$now"; then say "$now"; return 0; fi
   now="$(last_that_ran)"
   # With no `current`, that is version 0 or a test whose first setup did not end, unless another one ran since.
-  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return; fi
+  if [ ! -e "$folder/current" ] && [ "${now:-0}" = 0 ]; then say 0; return 0; fi
   [ -n "$now" ] || now="$(highest)"
   if [ -z "$now" ]; then
     # These two need no version, and then it is this script that acts.
-    case "$command" in stop | clean) say 0 && return ;; esac
+    case "$command" in stop | clean) say 0 && return 0 ;; esac
     fail "$folder/current does not say which version runs, and no whole version is in $folder/v. Nothing was done."
   fi
   say "$now"
@@ -279,7 +279,7 @@ drop_halves() {
   for at in "$folder"/v/*; do
     number="${at##*/}"
     if [ "$number" = "$version" ] || [ -n "$(ls -A -- "$at/central" 2>/dev/null)" ]; then continue; fi
-    if is_whole "$number" && [ "$number" -lt "$version" ]; then continue; fi
+    if is_whole "$number" && [ "$number" -lt "${version:-0}" ]; then continue; fi
     rm -rf --one-file-system -- "${at:?}"
   done
 }
@@ -377,7 +377,7 @@ take_lock() {
   # Whoever has the lock knows that no update is at work. So what still builds is of one that was killed.
   end_all "$BUILD"
   # These two act on all that has the test's mark, whatever version it is of, and even on a disk that is full.
-  case "$command" in stop | clean) return ;; esac
+  case "$command" in stop | clean) return 0 ;; esac
   now="$(current)" || exit 1
   ! is_lost "$now" || { say_lost "$now" && set_current "$now"; } || exit 1
 }
@@ -431,13 +431,14 @@ none_carries() { [ -z "$(carrying "$1")" ]; }
 # shellcheck disable=SC2046 # PIDs, one per word.
 end_softly() { kill -TERM $(carrying "$@") 2>/dev/null || true; }
 end_all() {
+  local seen=''
   # With its number: called by a trap, bash 5.2 takes a bare one for the code from before the signal, and the
-  # script would end there with no word.
-  ! none_carries "$1" || return 0
+  # script would end there with no word. The same holds for what else a trap calls.
+  ! all_over carrying "$1" || return 0
   end_softly "$1"
   # shellcheck disable=SC2046
-  within 5 none_carries "$1" || kill -KILL $(carrying "$1") 2>/dev/null || true
-  within 5 none_carries "$1" || true
+  within 5 all_over carrying "$1" || kill -KILL $(carrying "$1") 2>/dev/null || true
+  within 5 all_over carrying "$1" || true
 }
 
 piece_pid() {
@@ -502,10 +503,11 @@ stop_piece() {
   rm -f -- "$folder/pids/$1"
 }
 
-# Whether nothing of the test runs, and nothing that did still ends. $seen is what ran, as `stop_all` has it.
+# Whether the command given names no process, and none that it named before still ends. Those are in $seen,
+# which is the caller's.
 all_over() {
   local pid now
-  now="$(marked)"
+  now="$("$@")"
   seen+=" $now"
   [ -z "$now" ] || return 1
   for pid in $seen; do ! ending "$pid" || return 1; done
@@ -517,12 +519,12 @@ stop_all() {
   seen="$(marked)"
   for piece in server engine node; do stop_piece "$piece"; done
   # A bot's session ends with T3 Code, a moment later.
-  if ! within 10 all_over; then
+  if ! within 10 all_over marked; then
     # shellcheck disable=SC2046 # PIDs, one per word.
     kill -TERM $(marked) 2>/dev/null || true
     # shellcheck disable=SC2046
-    within 10 all_over || kill -KILL $(marked) 2>/dev/null || true
-    within 5 all_over || true
+    within 10 all_over marked || kill -KILL $(marked) 2>/dev/null || true
+    within 5 all_over marked || true
   fi
   while IFS= read -r mount; do
     fusermount3 -uz -- "$(plain "$mount")" </dev/null 2>/dev/null || true
@@ -578,7 +580,7 @@ engine_words() {
 # The last lines of a log. None should hold a secret. What looks like one is cut all the same.
 last_lines() {
   local log="$folder/logs/$1.log" cut
-  [ -s "$log" ] || { say "    (its log is empty)"; return; }
+  [ -s "$log" ] || { say "    (its log is empty)"; return 0; }
   cut="$(grep -acxF -- "$CUT" "$log" || true)"
   { grep -avxF -- "$CUT" "$log" || true; } | tail -n "$2" | shown |
     sed -E 's/sk-ant-[A-Za-z0-9_-]+/(cut)/g; s/(#|token=|Bearer )[A-Za-z0-9._-]{16,}/\1(cut)/g; s/^/    /'
@@ -1188,8 +1190,8 @@ setup() {
   note_source
   write_answers
   rm -f -- "$updates/trial"
+  # The versions that nothing leads to any more go when this one has run for a while: the updater deletes them.
   set_current "$next"
-  drop_old
   say ""
   say "Ready. The bot works in $folder/bots/$BOT/project, and acts there without asking."
   say "Next: $ME start"
@@ -1256,7 +1258,7 @@ start_engine() {
   # opens nothing, and the flags below say the rest.
   told='{"mode":"desktop","noBrowser":true,"port":'"$engine_port"',"host":"127.0.0.1","desktopBootstrapToken":"","shellEnvironmentPrepared":true,"tailscaleServeEnabled":false,"tailscaleServePort":443}'
   [ ! -e "$log" ] || mv -fT -- "$log" "$log.before"
-  rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json"
+  rm -f -- "$words" "$seen/claudeAgent.json" "$seen/codex.json" "$updates/outside"
   mkfifo "$words"
   (engine_words) <"$words" >"$log" 2>/dev/null &
   (cd "$folder/engine-home" && exec setsid "$here/bin/t3" serve --host 127.0.0.1 --port "$engine_port" \
@@ -1268,8 +1270,11 @@ start_engine() {
   # It says there which providers it found by itself. It must find none.
   within 60 test -s "$seen/claudeAgent.json" -a -s "$seen/codex.json" ||
     did_not_start engine "It did not say which programs it found, so this script cannot tell that it runs none of yours."
-  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" ||
+  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" || {
+    # So that the updater does not start it again by itself.
+    { mkdir -p "$updates" && : >"$updates/outside"; } || true
     did_not_start engine "It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it."
+  }
 }
 
 engine_answers_or_ended() {

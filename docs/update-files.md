@@ -46,11 +46,19 @@ The lines come in this order, and there is no other line. The file has at most 2
 
 ### The number
 
-- **A new order takes a number greater than three others:** `order` in `state`, the number in `asked`, and every number that the service's own store knows. Leave out the one in `asked` if it is more than 1,000,000 above `order`. Read both files when you give a number, and do not count from the store alone. After `back`, that store is an older copy, and its count is behind.
+- **A new order takes a number greater than three others:** `order` in `state`, the number in `asked`, and every number that the service's own store knows. Leave out the one in `asked` if it is so far above `order` that the updater ignores it, as below. Read both files when you give a number, and do not count from the store alone. After `back`, that store is an older copy, and its count is behind.
 - **So no number is used twice.** `back` does not touch `order`: `state` belongs to the test and not to a version. `clean` deletes `state` and the service's store together, so after a new `setup` the numbers begin at 1 and nothing is left that knows the old ones.
-- The updater takes an order whose number is greater than `order` in `state`. It does nothing with any other, so the service can write the same order again after any stop.
-- An order whose number is more than 1,000,000 above `order` is ignored. So no number uses all the others up.
+- The updater takes an order whose number is greater than `order` in `state`. It does nothing with any other, so the service can write the same order again after any stop. For a `start` there is [one bound](#a-start-that-got-old).
+- An order whose number is more than 1,000,000 above `order` is ignored. So no number uses all the others up. While `order` is `0`, any number of up to 17 digits is taken, since nobody knows how far the service has counted.
 - `asked` holds one order. A new one takes the place of the one before, which is lost if the updater had not read it yet. Wait until `order` in `state` is the number you wrote before you write another. The one exception is `leave`, which you can write at any time.
+
+### A `start` that got old
+
+A `start` that nobody could read must not begin an update days later, when nobody expects it. Each side does its part:
+
+- **The updater** goes by the time when `asked` was last modified. When it comes to a `start` and that time is more than ten minutes ago, or more than ten minutes ahead, it answers `busy` and begins nothing. A `look` and a `leave` can have any age.
+- **The service** goes by the time when the device asked, which it keeps in its own store. Writing the same order again makes the file new, so the updater cannot see how old the wish is. The service writes a `start` again, with the same number or after `busy` with a new one, only while the wish is at most ten minutes old.
+- **The service gives a wish up** when it is more than ten minutes old and its number is still greater than `order`. Then it writes a `leave` with the same offer and a new number. That takes the place of the `start` in `asked`, so nothing is left there that could begin. If the updater had just taken the `start`, the `leave` ends that update, or gets `tooLate`, and then the update goes on and the service shows it.
 
 ### What the updater ignores
 
@@ -60,13 +68,13 @@ The updater does nothing, and leaves `state` as it is, when `asked`:
 - belongs to another user, has another mode than 0600, or has a second name (a hard link)
 - has more than 256 bytes
 - has another shape than the one above: another `format`, an unknown word, an unknown or a missing line, a line out of order
-- has a number that is not greater than `order`, or is more than 1,000,000 above it
+- has a number that is not greater than `order`, or is more than 1,000,000 above it. While `order` is `0`: has 18 digits
 
 It never puts a field of `asked` in a command. It compares `offer` with the commit in its own `state`, and works with its own.
 
 An order that has the right shape and a new number always gets an answer in `state`, also when nothing is done. See [`answer`](#the-answer-to-an-order).
 
-If the numbers ever get stuck all the same, the owner types this on the computer: `scripts/first-bot.sh stop`, then `rm ~/foldbots-test/update/asked ~/foldbots-test/update/state`, then `scripts/first-bot.sh start`. `order` is `0` then. The service goes on from the greatest number that it gave, so none comes twice.
+If the numbers ever get stuck all the same, the owner types this on the computer: `scripts/first-bot.sh stop`, then `rm ~/foldbots-test/update/asked ~/foldbots-test/update/state`, then `scripts/first-bot.sh start`. `order` is `0` then. The service goes on from the greatest number that it gave, so none comes twice, and the updater takes that one, however great it is, up to 17 digits.
 
 ## `state`
 
@@ -176,7 +184,7 @@ An update is under way while `run_at` is there, from `fetching` to `changing`. W
 | `updateOpen` | An update is under way already, from the app or from the computer | `look`, `start` | `updateOpen` |
 | `tooLate` | The change began, so the update goes on to its end | `leave` | `updateChanging` |
 | `tooSoon` | The last look ended less than a minute ago. What it found is in `state` | `look` | `commandAccepted`, with `alreadyApplied` |
-| `busy` | A look is under way, or a command typed on the computer is at work, and it is no update under way. Give the order again later, with a new number | `look`, `start` | `computerUnreachable`, if it stays so |
+| `busy` | Nothing was done, and no update is under way. A look is under way, or a command typed on the computer is at work, or the updater starts again a part that was gone (`changing` with no `run_at`), or the `start` [got old](#a-start-that-got-old). Give the order again later, with a new number | `look`, `start` | `computerUnreachable`, if it stays so |
 
 An answer comes within some two seconds, and within ten when a command is at work or when an update is left. A look or a fetch that waits for the network holds no answer up. After an update that was killed it can take minutes, until what that one began ends or the version runs again. While `phase` is `changing`, the service itself is away.
 
@@ -232,11 +240,11 @@ This is an update that goes well, with the service away in the middle.
 - **It is left in 5 or 6.** The service writes `18 leave`. `state` goes to `phase=idle` with `order=18`, `answer=taken`, `left_run_order=17` and `left_order=18`, all in one write.
 - **`leave` comes in 7 or later.** `state` says `order=18`, `answer=tooLate`, and goes on with `changing`.
 - **The new version does not start in 9.** The old service starts again on its own store. It reads `changing`, and then `phase=idle` with `last_result=wentBack`.
-- **The service stops between its store and `asked` in 4.** When it starts, it compares the number of its wish with `order`. If its own is greater, it writes the same order again.
+- **The service stops between its store and `asked` in 4.** When it starts, it compares the number of its wish with `order`. If its own is greater, it writes the same order again, or gives it up when it [got old](#a-start-that-got-old).
 - **The update is killed, and the updater lives.** The updater sees it within some seconds. Before the change it writes `failed` and `interrupted`. In the change it first starts what `current` names, and then writes `updated` or `wentBack`, by the version that runs.
 - **Everything is killed.** `state` stays as it was. `scripts/first-bot.sh start` starts a whole version, and then writes the same as the updater would.
 
-`state` ends with `phase=idle` only after the version it speaks of runs. If neither version starts, it stays `changing`, and no service runs. The updater tries again after half a minute, and then after longer and longer, ten minutes at most.
+`state` ends with `phase=idle` only after the version it speaks of runs. If neither version starts, it stays `changing`, and no service runs. The updater tries again after half a minute, and then after longer and longer, ten minutes at most. It does not try again when T3 Code found a Claude Code or a Codex outside the bot's walls, since each start would run that program again. Then `phase` stays `changing` until the owner types `scripts/first-bot.sh start`.
 
 The service reads `state` once a second while an order of its own has no answer, and while `phase` is anything but `idle`. An update typed on the computer changes `state` too, so read it also when a client reads the state and before you give an order.
 

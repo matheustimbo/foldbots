@@ -2232,6 +2232,43 @@ update_and_setup_keep_what_was_said_in_a_version_that_does_not_look_whole() {
   grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what was said"
 }
 
+# The first setup was killed when its version was whole and nothing named it yet.
+setup_begins_again_after_one_that_was_killed_at_its_end() {
+  run setup
+  is 0
+  rm "$test/current"
+  run setup
+  is 0
+  hides "integer"
+  hides "first-bot.sh: line"
+  [ "$(cd "$test/v" && echo "$(number) of" *)" = "1 of 1" ] || die "these versions are there: $(ls "$test/v")"
+}
+
+# What `back` left goes only once the version that `setup` made has run for a while.
+setup_keeps_what_back_left() {
+  keep=20
+  talked
+  publish 2
+  run update --yes
+  is 0
+  echo "a later message" >>"$test/v/2/central/said"
+  run back --yes
+  is 0
+  run stop
+  is 0
+  own_git -C "$at/checkout" pull -q
+  run setup
+  is 0
+  [ "$(number)" = 3 ] || die "the version is $(number)"
+  grep -qx "a later message" "$test/v/2/central/said" || die "setup deleted what back left"
+  run start
+  is 0
+  are_there() { [ "$(cd "$test/v" && echo *)" = "$1" ]; }
+  until_true are_there "1 3"
+  run stop
+  is 0
+}
+
 # Nobody knows which version runs, and it cannot be written down again.
 stop_and_clean_need_no_current() {
   talked

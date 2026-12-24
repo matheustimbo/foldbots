@@ -55,6 +55,8 @@ note_state() {
     if [ "${state[phase]}" = lost ] && read_order; then state[order]="$number" state[answer]=busy; fi
     note_running
     for pair in "$@"; do
+      # Two can have the same order in hand. It gets one answer, and never one after that of a later order.
+      [ "${pair%%=*}" != order ] || [ "${pair#*=}" -gt "${state[order]}" ] || exit 1
       [ "${pair%%=*}" != phase ] || state[since]="$(stamp)"
       state["${pair%%=*}"]="${pair#*=}"
     done
@@ -73,7 +75,7 @@ note_state() {
 note_running() {
   local now commit made pair
   # These two act on all that has the test's mark, whatever version it is of.
-  case "$command" in stop | clean) return ;; esac
+  case "$command" in stop | clean) return 0 ;; esac
   now="$(current 2>/dev/null)" || return 0
   use_version "$now"
   commit="$(fact commit)" made="$(fact made)"
@@ -286,9 +288,12 @@ KEEP="${FOLDBOTS_TEST_KEEP:-600}"
 GONE=20
 AGAIN=300
 
+# For how long a `start` may wait to be done, in seconds.
+OLD=600
+
 # The process that does something for the updater, what that is, and for which order. And the order that waits:
-# its number, its word, and the commit it names.
-worker='' doing='' did='' number='' word='' wanted=''
+# its number, its word, the commit it names, and when it was written.
+worker='' doing='' did='' number='' word='' wanted='' written=''
 
 # The update that an order asked to leave, by when it began.
 leaving=''
@@ -341,18 +346,22 @@ updater() {
       [ "$wait" = 30 ] || { [ -n "$tick" ] && all_run && rests=0 wait=30; } || true
       if [ -n "$tick" ] && [ -z "$worker" ]; then
         if all_run || locked; then since=; else since="${since:-$SECONDS}"; fi
-        if [ -n "$since" ] && [ $((SECONDS - since)) -ge "$GONE" ] && [ "$SECONDS" -ge "$rests" ] && ! raised_lately; then
+        if [ -n "$since" ] && [ $((SECONDS - since)) -ge "$GONE" ] && may_try && ! raised_lately; then
           since=
           hand_to put_right
         fi
       fi
-    elif [ -z "$worker" ] && [ "$SECONDS" -ge "$rests" ] && { ! locked || ! somebody_works; }; then
+    elif [ -z "$worker" ] && may_try && { ! locked || ! somebody_works; }; then
       hand_to put_right
     fi
     if [ "${state[phase]}" != lost ] && read_order; then answer_order; fi
     if [ -z "$worker$swept" ] && [ "$SECONDS" -ge "$KEEP" ] && [ "${state[phase]}" = idle ] && ! locked; then hand_to sweep; fi
   done
 }
+
+# Whether it may start things by itself now. Once T3 Code ran a program of the owner's, outside the bot's walls,
+# each start would run it again. So the next one is the owner's.
+may_try() { [ "$SECONDS" -ge "$rests" ] && [ ! -e "$updates/outside" ]; }
 
 # Whether everything was started again a short while ago. The updater that did it is another one than this.
 raised_lately() {
@@ -366,23 +375,27 @@ raised_lately() {
 ASKED=$'^format=1\nnumber=([1-9][0-9]{0,17})\nword=(look\n|(start|leave)\noffer=([0-9a-f]{40,64})\n)$'
 # With $1, only one whose number had no answer yet.
 parse_order() {
-  local file="$updates/asked" text='' about in
+  local file="$updates/asked" text='' about='' in
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
   { exec {in}<>"$file"; } 2>/dev/null || return 1
   IFS= read -r -t 1 -N 257 -u "$in" text 2>/dev/null || true
   if [[ "$text" =~ $ASKED ]]; then
     number="${BASH_REMATCH[1]}" word="${BASH_REMATCH[3]:-look}" wanted="${BASH_REMATCH[4]}"
     [ -z "${1-}" ] || [ "$number" -gt "${state[order]}" ] || text=
-    [ -z "$text" ] || about="$(stat -L -c '%f %u %h %s' -- "/proc/$BASHPID/fd/$in" 2>/dev/null)" || about=
+    [ -z "$text" ] || about="$(stat -L -c '%f %u %h %s %Y' -- "/proc/$BASHPID/fd/$in" 2>/dev/null)" || about=
   fi
   exec {in}<&-
   # 8180 is a plain file with mode 0600. A character that `read` drops still counts in the size.
-  [ -n "$text" ] && [ "${about-}" = "8180 $UID 1 ${#text}" ]
+  written="${about##* }"
+  [ -n "$text" ] && [ "${about% *}" = "8180 $UID 1 ${#text}" ]
 }
 
-# The same, when its number had no answer yet. One that is far away would use up all the others.
+# The same, when its number had no answer yet. One that is far away would use up all the others. Before the first
+# answer nobody knows where the service is, so then it can be any that leaves enough.
 FAR=1000000
-read_order() { parse_order new && [ "$number" -le $((state[order] + FAR)) ]; }
+read_order() {
+  parse_order new && { [ "$number" -le $((state[order] + FAR)) ] || { [ "${state[order]}" = 0 ] && [ "${#number}" -lt 18 ]; }; }
+}
 
 # If that cannot be written, the order is here again a while later.
 reply() { note_state order="$number" answer="$1" || { tried="$number" later=$((SECONDS + 10)); }; }
@@ -430,14 +443,18 @@ as_command() {
 
 # Does the order in hand, `look` or `start`.
 obey() {
+  # While this waits for the lock, the order can get its answer, or a later one can.
+  has_answer() { [ "$number" -le "${state[order]}" ]; }
   busy() {
     read_state
+    ! has_answer || exit 0
     if [ -n "${state[run_at]-}" ]; then reply updateOpen; else reply busy; fi
     exit 0
   }
   if [ "$word" = look ]; then as_command look; else as_command update; fi
   trap 'called_off app' USR1
   trap 'called_off interrupted' TERM
+  ! has_answer || exit 0
   # Something was killed while this waited. The updater puts that right first, and then does the order.
   [ "${state[phase]}" = idle ] || exit 0
   if [ "$word" = look ]; then
@@ -449,7 +466,10 @@ obey() {
     exit 0
   fi
   commit="${state[offer]-}"
-  if [ "$wanted" != "$commit" ]; then
+  # Whoever asked for it long ago does not expect it now. A time that is still to come says nothing either.
+  if [ $((EPOCHSECONDS - written)) -gt "$OLD" ] || [ $((written - EPOCHSECONDS)) -gt "$OLD" ]; then
+    reply busy
+  elif [ "$wanted" != "$commit" ]; then
     reply offerGone
   elif [ -n "${state[needs_computer]-}" ]; then
     reply needsComputer
@@ -503,6 +523,7 @@ sweep() {
 
 show_update() {
   read_state
+  [ ! -e "$updates/outside" ] || say "T3 Code found a Claude Code or a Codex outside the bot's walls when it last started, and ran it. Nothing starts it again but you. Before you do, find out how it found it."
   [ -z "${state[offer]-}" ] || say "There is a newer version, of ${state[offer_made]:0:10} (${state[offer]:0:7})."
   case "${state[needs_computer]-}" in
     failedThreeTimes) say "It failed three times, so the app does not bring it any more. Try it here: $ME update" ;;

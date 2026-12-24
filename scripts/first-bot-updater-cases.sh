@@ -281,6 +281,7 @@ cut_at() {
     page_says "{\"version\":\"$version\",$all_of_it"
     all_run
     updater_runs || die "$step: no updater runs"
+    grep -qzxF -e "$test/v/$(number)/first-bot.sh" "/proc/$(pid updater)/cmdline" || die "$step: the updater is of another version"
     # A version that ran is on trial no more: the next \`start\` would go back from it, without what was said.
     [ ! -e "$test/update/trial" ] || die "$step: version $(cat "$test/update/trial") is still on trial"
   }
@@ -1362,8 +1363,18 @@ updater_begins_again_with_no_whole_state() {
   run start
   is 0
   must_tell order 0
-  asks 1 look
-  answers 1 taken
+  # One that would leave no number is still none. Any other is good, however far the service has counted.
+  asks 999999999999999999 look
+  sleep 2.5
+  must_tell order 0
+  asks 2000001 look
+  answers 2000001 taken
+  rests
+  asks 3000002 look
+  sleep 2.5
+  must_tell order 2000001
+  asks 2000002 look
+  answers 2000002 tooSoon
   run stop
   is 0
 }
@@ -1455,6 +1466,188 @@ updater_does_not_try_without_end() {
   run stop
   is 0
   nothing_left || die "something still runs"
+}
+
+# T3 Code runs what it finds outside the walls. The updater brings the test up again once, and not again and
+# again: nobody may be there to see it.
+updater_does_not_run_a_program_of_the_owner_again_and_again() {
+  talked
+  local ran
+  touch "$at/orders/finds-claudeAgent"
+  kill -KILL "$(pid server)"
+  until_true grep -q "Nothing starts" "$test/logs/updater.log"
+  ran="$(wc -l <"$at/orders/engine-ran-with")"
+  # The second try would come after thirty seconds.
+  sleep 45
+  [ "$ran" = "$(wc -l <"$at/orders/engine-ran-with")" ] || die "T3 Code ran again, and what it finds with it"
+  updater_runs || die "the updater ended"
+  must_tell phase changing
+  run status
+  says "Nothing starts it again but you"
+  rm "$at/orders/finds-claudeAgent"
+  run start
+  is 0
+  must_tell phase idle
+  page_says "{\"version\":\"1\",$all_of_it"
+  run status
+  hides "Nothing starts it again but you"
+  # And from now on it does again what it did.
+  kill -KILL "$(pid server)"
+  rm -f "$test/update/raised"
+  back_again() { runs "$(pid server)" && tells phase idle && [ -e "$test/update/raised" ]; }
+  until_true back_again
+  run stop
+  is 0
+}
+
+# The service wrote a `start`, and nobody was there to read it. Days later nobody expects it to begin.
+updater_begins_no_old_order() {
+  talked
+  publish 2
+  looks 1
+  local when number=1
+  rm -f "$at/orders/build-began"
+  for when in '11 minutes ago' '3 days ago' '11 minutes'; do
+    run stop
+    is 0
+    asks $((number += 1)) start "$(newest)"
+    touch -d "$when" "$test/update/asked"
+    run start
+    is 0
+    answers "$number" busy
+    rests
+    [ "$(number)" = 1 ] && [ ! -e "$at/orders/build-began" ] || die "$when: it began"
+    must_tell last_result ""
+    must_tell offer "$(newest)"
+  done
+  # An old look does no harm, and an old `leave` neither.
+  sed -i 's/^looked=.*/looked=2026-01-01T00:00:00Z/' "$test/update/state"
+  writes 5 look
+  touch -d '3 days ago' "$test/update/asked.new"
+  mv -fT "$test/update/asked.new" "$test/update/asked"
+  answers 5 taken
+  rests
+  # One of some minutes ago is what the owner waits for.
+  run stop
+  is 0
+  asks 6 start "$(newest)"
+  touch -d '8 minutes ago' "$test/update/asked"
+  run start
+  is 0
+  answers 6 taken
+  rests
+  must_tell last_result updated
+  run stop
+  is 0
+}
+
+# The process that does an order waits for the lock, and meanwhile the updater answers the order, and then a
+# `leave`. A typed `update` that looks opens this window for an instant: here the case has the lock.
+updater_gives_an_order_one_answer() {
+  talked
+  publish 2
+  looks 1
+  local how number=1 one two
+  rm -f "$at/orders/build-began"
+  phase_is() {
+    (
+      flock 7
+      sed "s/^phase=.*/phase=$1/" "$test/update/state" >"$test/update/state.case"
+      chmod 600 "$test/update/state.case"
+      mv -fT "$test/update/state.case" "$test/update/state"
+    ) 7>>"$test/update/state.lock"
+  }
+  waits() { [ -n "$(waiting)" ]; }
+  # The updater's own process: a second one of the same script, whose parent is the updater.
+  waiting() { ps -o pid= --ppid "$(pid updater)" | tr -d ' ' | while read -r two; do ! grep -qzxF updater "/proc/$two/cmdline" 2>/dev/null || echo "$two"; done; }
+  for how in "it gets the lock" "it gets no lock"; do
+    rm -f "$at/release"
+    until_true flock -n "$test/lock" true
+    (
+      exec 9>>"$test/lock"
+      flock 9
+      echo "update $BASHPID " >"$test/lock"
+      while [ ! -e "$at/release" ]; do sleep 0.1 9>&-; done
+    ) &
+    one=$!
+    until_true grep -qx "update $one " "$test/lock"
+    asks $((number += 1)) start "$(newest)"
+    until_true waits
+    phase_is looking
+    answers "$number" busy
+    asks $((number += 1)) leave "$(newest)"
+    answers "$number" taken
+    phase_is idle
+    [ "$how" = "it gets no lock" ] || touch "$at/release"
+    # It waits five seconds for the lock.
+    has_ended() { [ -z "$(waiting)" ]; }
+    until_true has_ended
+    touch "$at/release"
+    wait "$one"
+    sleep 2
+    must_tell order "$number"
+    must_tell answer taken
+    must_tell last_result ""
+    must_tell phase idle
+    [ "$(number)" = 1 ] && [ ! -e "$at/orders/build-began" ] || die "$how: an order that was answered begins"
+  done
+  run stop
+  is 0
+}
+
+# `back` has the phase `changing` too, and is no update that could be left.
+updater_answers_while_a_back_is_typed() {
+  talked
+  publish 2
+  run update --yes
+  is 0
+  local one
+  hold=closed
+  (as_owner "$script" back --yes) </dev/null >"$at/said" 2>&1 &
+  one=$!
+  until_true test -e "$test/update/held"
+  must_tell phase changing
+  must_tell run_at ""
+  asks 1 look
+  answers 1 busy
+  asks 2 start "$(newest)"
+  answers 2 busy
+  asks 3 leave "$(newest)"
+  answers 3 taken
+  hold=
+  rm "$test/update/held"
+  wait "$one" || die "back failed: $(cat "$at/said")"
+  must_tell phase idle
+  must_tell running 1
+  must_tell order 3
+  run stop
+  is 0
+}
+
+# Nobody wrote down when the commit was made, as for a setup from a folder with no git.
+updater_says_when_it_was_set_up_when_no_commit_says_more() {
+  talked
+  sed -i '/^made=/d' "$test/v/1/version"
+  looks 1
+  must_tell running_made "$(date -u -d "@$(stat -c %Y "$test/v/1/central.json")" +%Y-%m-%dT%H:%M:%SZ)"
+  run stop
+  is 0
+}
+
+# What builds ends as a program does on a busy computer: its environment goes first, and it has its files and
+# its port for a while more. Whoever ends it waits for that.
+updater_leaves_nothing_that_still_ends() {
+  run setup
+  is 0
+  slow_to_end "$at/slow"
+  local slow
+  (exec setsid env -i "FOLDBOTS_UPDATE=$test" "$at/slow" "$page") &
+  slow=$!
+  until_true has_a_door "$page"
+  run stop
+  is 0
+  ! has_a_door "$page" || die "stop says that nothing is left, and what built has its port"
+  wait "$slow" 2>/dev/null || true
 }
 
 # git waits for a server that says nothing. Every order has its answer in the time that the page says.

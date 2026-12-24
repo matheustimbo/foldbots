@@ -292,7 +292,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. No page of the app asks it yet: until one does, type `update`.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours. No page of the app asks it yet: until one does, type `update`.
 
 ## 11. Go back
 
@@ -306,7 +306,7 @@ This brings back the version from before the last update, with the conversations
 - What the bots did in their folders stays, so the files can be ahead of the conversation.
 - Every device goes out, and needs a new link. A phone that you removed after the update would otherwise be back in. The last line is the first new link.
 
-Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until ten minutes after the next `update` is done, which brings the newest version again.
+Count on going back once. The version from before the last is deleted ten minutes after an update. What you left stays on the disk until ten minutes after the next `update` is done, which brings the newest version again. After a `setup` it stays until the new version has run for ten minutes.
 
 ## What is not proven
 
