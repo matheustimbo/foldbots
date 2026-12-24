@@ -56,19 +56,30 @@ class _DeferredState extends State<Deferred> {
   @override
   void initState() {
     super.initState();
-    if (!widget.part.isIn) unawaited(_fetch());
+    unawaited(_fetch(widget.part));
   }
 
-  Future<void> _fetch() async {
-    while (mounted && !widget.part.isIn) {
+  /// Another part may take the place of this one, as the letters of the door do.
+  @override
+  void didUpdateWidget(Deferred old) {
+    super.didUpdateWidget(old);
+    if (old.part == widget.part) return;
+    _failed = false;
+    unawaited(_fetch(widget.part));
+  }
+
+  Future<void> _fetch(Part part) async {
+    if (part.isIn) return;
+    bool isWanted() => mounted && widget.part == part;
+    while (isWanted() && !part.isIn) {
       try {
-        await widget.part.fetch();
+        await part.fetch();
       } on Object {
-        if (mounted) setState(() => _failed = true);
+        if (isWanted()) setState(() => _failed = true);
         await Future<void>.delayed(_again);
       }
     }
-    if (mounted) setState(() {});
+    if (isWanted()) setState(() {});
   }
 
   @override

@@ -34,6 +34,25 @@ void main() {
     expect((asked, find.text('A página').evaluate().length), (1, 1));
   });
 
+  testWidgets('fetches the next part when another takes its place, and shows nothing of the one before', (
+    tester,
+  ) async {
+    final ready = Part(() async {});
+    var asked = 0;
+    final next = Part(() async {
+      if (++asked < 2) throw StateError('no connection');
+    });
+    await showWidget(tester, Deferred(ready, () => const Text('A primeira')));
+    await tester.pump();
+    expect(find.text('A primeira'), findsOneWidget);
+    await showWidget(tester, Deferred(next, () => const Text('A segunda')));
+    await tester.pump();
+    expect((asked, find.text('A primeira').evaluate().length), (1, 0));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect((asked, find.text('A segunda').evaluate().length), (2, 1));
+  });
+
   test('the first load reaches no screen that comes late', () {
     final late = RegExp("import '([^']+)' deferred as").allMatches(File('lib/screens/table.dart').readAsStringSync());
     final names = {for (final each in late) each[1]!.split('/').last};
