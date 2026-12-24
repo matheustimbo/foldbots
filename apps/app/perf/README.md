@@ -49,6 +49,20 @@ the list and the text (11 to 12 KB each). What was tried to take out: every othe
 letters of the door are late parts now; one late part for all of them gives the same first load as many. `-O 3` and
 `-O 4` were refused: a wrong cast or a wrong index has to fail as a Dart error.
 
+With every screen in, the same day: 2,547,914 with WebAssembly, of which the app 867,774, and 2,942,916 with the
+JavaScript fallback. The limits rose by 35,000, to 2,575,000 and 897,000: what the conversation brought. What came into
+the first part, from the source maps of `main.dart.wasm`:
+
+| What came in | Bytes after gzip | Why it cannot be late |
+|---|---|---|
+| Text that can be selected over many messages, in the conversation | 26,000 | It is in Flutter's own paragraph and scroll view, which the list uses too. A build without `SelectableRegion` is this much smaller |
+| The rest of the conversation: Flutter's code that two parts share, and names and types | 9,000 | A part cannot fetch from another part: what two share goes to the first |
+| The pages of a bot: what they share with others, their words, and the names between the parts | 5,700 | The same |
+| `edit_bot/bot_watch.dart`, `not_mine/not_mine_watch.dart` and what they use of the client | 3,900 | They run whatever page is open. Their own files are 3,300 bytes before gzip |
+
+Tried: `SelectionContainer.disabled` around the whole conversation gives the same bytes to the last one, so a narrower
+region saves nothing: what counts is that the program has one. The conversation is the only place that has it.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.
