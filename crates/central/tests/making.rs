@@ -360,8 +360,12 @@ async fn the_service_lists_only_what_works_whole() {
     for (can, lists) in [
         (&[Ability::ExistingFolders][..], vec![]),
         (
-            &[Ability::RemoveBots, Ability::AsksFirst, Ability::MakeBots],
-            vec![Ability::MakeBots, Ability::AsksFirst, Ability::Spaces],
+            &[
+                Ability::PublishOnItsOwn,
+                Ability::RemoveBots,
+                Ability::MakeBots,
+            ],
+            vec![Ability::MakeBots, Ability::RemoveBots, Ability::Spaces],
         ),
         (&[Ability::AsksFirst, Ability::ExistingFolders], vec![]),
     ] {
