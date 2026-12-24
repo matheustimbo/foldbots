@@ -1,9 +1,12 @@
 import 'package:app/routes/history_memory.dart';
 import 'package:app/routes/route.dart';
+import 'package:app/routes/router.dart';
 import 'package:app/screens/devices/device_row.dart';
 import 'package:app/screens/devices/devices_screen.dart';
 import 'package:app/screens/devices/lines.dart';
+import 'package:app/screens/devices/removing.dart';
 import 'package:app/screens/settings/settings_screen.dart';
+import 'package:app/ui/asking.dart';
 import 'package:app/ui/card.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/still.dart';
@@ -69,6 +72,8 @@ void main() {
   /// Opens a device and presses twice, as the owner does it.
   Future<void> remove(WidgetTester tester, String key, {bool ofThis = false}) async {
     final of = ofThis ? ' este aparelho' : '';
+    await tester.ensureVisible(rowButton(key));
+    await tester.pump();
     await press(tester, rowButton(key));
     await tester.ensureVisible(within(row(key), 'Remover$of'));
     await tester.pump();
@@ -311,6 +316,24 @@ void main() {
       expect(client.commandsOf<RemoveDevice>(), hasLength(1));
     });
 
+    testWidgets('shows what takes it back, whole, for each of twelve devices on the smallest phone', (tester) async {
+      await open(tester, set: 'twelve', size: const Size(320, 568));
+      final view = find.descendant(of: find.byType(DevicesScreen), matching: find.byType(Scrollable));
+      for (final device in client.devices) {
+        final button = find.byKey(ValueKey(device.clientId));
+        await tester.ensureVisible(button);
+        await tester.pump();
+        await tester.tap(find.descendant(of: button, matching: find.byType(Press)).first);
+        await tester.pump();
+        await tester.pump();
+        await press(tester, says(RegExp(r'^Remover')).last);
+        await tester.pump();
+        final (cancel, list) = (tester.getRect(says('Cancelar')), tester.getRect(view.first));
+        expect(cancel.top, greaterThanOrEqualTo(list.top), reason: device.name);
+        expect(cancel.bottom, lessThanOrEqualTo(list.bottom), reason: device.name);
+      }
+    });
+
     testWidgets('says that nothing left when the service does not answer, and tries again', (tester) async {
       await open(tester);
       client.goesOffline();
@@ -453,6 +476,49 @@ void main() {
       await tester.pump();
       expect(within(card, 'Nada foi removido. O computador do FoldBots não respondeu.'), findsOneWidget);
     });
+
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('a name with no spaces keeps off the buttons in the card, and can be read, at ${scale}x', (
+        tester,
+      ) async {
+        const long = 'ComputadorDaEquipeDeMontagemDaRecepcao';
+        await open(
+          tester,
+          size: const Size(320, 568),
+          textScale: scale,
+          and: (state) => state.copyWith(
+            devices: ([...devicesOf('twelve'), aDevice('long', name: long, by: 'officeCel')],),
+          ),
+        );
+        await remove(tester, 'officeCel');
+        client.removes();
+        await tester.pump();
+        await tester.pump();
+        final buttons = find.descendant(of: card, matching: find.byType(RemoveButton));
+        void apart() {
+          final name = tester.getRect(within(card, long));
+          expect(name.width, greaterThan(4 * 17 * scale));
+          for (final box in buttons.evaluate().map((each) => each.renderObject! as RenderBox)) {
+            expect((box.localToGlobal(Offset.zero) & box.size).overlaps(name), isFalse);
+          }
+        }
+
+        apart();
+        final button = find.descendant(of: buttons.last, matching: find.byType(AskPress));
+        await tester.ensureVisible(button);
+        await tester.pump();
+        final wide = tester.getSize(button);
+        await tester.tap(button);
+        await tester.pump();
+        apart();
+        expect(tester.getSize(button), wide, reason: 'one that grows as it asks moves, and then asks for ever');
+        await askedLongEnough(tester);
+        await tester.tap(button);
+        await tester.pump();
+        expect(client.commandsOf<RemoveDevice>(), hasLength(2));
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets('a card that waited since before does not take the focus from the title', (tester) async {
       await open(
@@ -669,6 +735,28 @@ void main() {
       await hushed(tester);
     });
 
+    testWidgets('does not keep nor remove, from the card, one that is called something else now', (tester) async {
+      await open(tester, set: 'twelve', me: 'note', size: const Size(390, 1400));
+      await remove(tester, 'officeCel');
+      client.removes();
+      await seenLongEnough(tester);
+      client.renames(deviceId('show'), 'Tablet da festa');
+      await tester.pump();
+      await press(tester, says('Manter os 2'));
+      expect(card, findsOneWidget);
+      await hushed(tester);
+      final button = find.bySemanticsLabel(RegExp('^Remover .*Tablet da festa'));
+      await tester.tap(button);
+      await askedLongEnough(tester);
+      client.renames(deviceId('show'), 'Tablet da feira');
+      await tester.pump();
+      await tester.pump();
+      expect(within(card, 'Confirmar'), findsNothing);
+      await tester.tap(find.bySemanticsLabel(RegExp('^Remover .*Tablet da feira')));
+      await tester.pump();
+      expect(client.commandsOf<RemoveDevice>(), hasLength(1), reason: 'only that of the one that left');
+    });
+
     testWidgets('asks of one device at a time in the card and the list', (tester) async {
       await open(tester, set: 'twelve', me: 'note');
       await remove(tester, 'officeCel');
@@ -713,6 +801,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(history.hash, FixedRoute.settings.hash);
       expect(client.commandsOf<RemoveDevice>(), isEmpty);
+    });
+
+    testWidgets('is still there for the keyboard once the button of a removal is gone', (tester) async {
+      await open(tester);
+      await press(tester, rowButton('kitchen'));
+      final button = find.byType(RemoveButton);
+      for (var i = 0; i < 20 && !hasFocus(button); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await askedLongEnough(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      await tester.pump();
+      expect(client.commandsOf<RemoveDevice>(), hasLength(1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(tester.widget<DeviceRow>(row('kitchen')).isOpen, isFalse);
+      expect(history.hash, FixedRoute.devices.hash);
+    });
+
+    testWidgets('is to a page with no device open, the next time', (tester) async {
+      await open(tester);
+      await press(tester, rowButton('kitchen'));
+      await tester.binding.handlePopRoute();
+      await arrived(tester);
+      expect(find.byType(DevicesScreen), findsNothing);
+      RouterScope.of(tester.element(find.byType(SettingsScreen))).go(FixedRoute.devices, beside: false);
+      await arrived(tester);
+      expect(tester.widget<DeviceRow>(row('kitchen')).isOpen, isFalse);
     });
 
     testWidgets('is an arrow only where the settings are not beside the page', (tester) async {

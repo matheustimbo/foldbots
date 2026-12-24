@@ -184,6 +184,18 @@ void main() {
     await hushed(tester);
   });
 
+  testWidgets('leaves the owner where they went when the answer comes', (tester) async {
+    await open(tester, both);
+    await solve(tester);
+    await press(tester, says('Ler a conversa de Pipa'));
+    await arrived(tester);
+    dismisses();
+    await arrived(tester);
+    expect(says(dismissed), findsOneWidget);
+    expect(history.hash, TalkRoute(talkWith('Pipa')).hash);
+    await hushed(tester);
+  });
+
   testWidgets('stays when the service does not dismiss it, and the page says so', (tester) async {
     await open(tester, pipa);
     await solve(tester);

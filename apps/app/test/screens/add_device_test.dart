@@ -417,6 +417,18 @@ void main() {
       await hushed(tester);
     });
 
+    testWidgets('does not say that they know a device that is called something else now', (tester) async {
+      await open(tester, size: const Size(390, 1200));
+      await add(tester);
+      client.letsIn('lia', name: 'Tablet da Lia');
+      await seenLongEnough(tester);
+      client.renames(deviceId('lia'), 'Tablet da Rua');
+      await tester.pump();
+      await press(tester, says('Fui eu'));
+      expect(client.commandsOf<NoticeDevice>(), isEmpty);
+      await hushed(tester);
+    });
+
     testWidgets('does not cancel a link by a button that moved there, and says why', (tester) async {
       await open(tester, size: const Size(390, 1200));
       await add(tester);
