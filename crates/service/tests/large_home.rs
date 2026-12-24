@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use node_protocol::{Answer, BotAt, Choice, FolderIs, FolderProblem, Publishes, Question};
 use serde_json::json;
 use service::Node;
-use service::app::{Limit, No};
+use service::app::{Change, Limit, No};
 use service::config::Config;
 use service::steps::Steps;
 use support::app::*;
@@ -350,6 +350,47 @@ async fn a_bot_not_kept_yet_waits_for_the_look_at_a_start() {
     let node = large.start_as(config).await;
     assert!(why(&node, "c").contains("still looks"));
     open.store(true, Ordering::Relaxed);
+}
+
+/// A bot that is stopped and comes back is judged as at a start: the one in a folder the node made waits for a
+/// look that goes on, and comes up by itself when that failed. One in a folder that was there does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_comes_back_waits_as_at_a_start() {
+    let large = Large::new();
+    let mut config = large.config();
+    config.app.as_mut().unwrap().looks.at_start = Duration::from_millis(200);
+    let (_, open) = held(&mut config);
+    large.app.kept("k", &large.app.folder("k"));
+    let mut node = large.start_as(config).await;
+    node.make(large.app.ask_fresh("c", "Organa")).await.unwrap();
+    node.keep("c", 1).await.unwrap();
+    // A change of what it may publish asks for no folder, and the bot runs on.
+    let change = Change {
+        folder: None,
+        publishes: Some(service::records::Publishes::AsksAlways),
+    };
+    node.change("c", 1, change).await.unwrap();
+    node.keep("c", 1).await.unwrap();
+    assert!(answers_with_nothing(&large.app, "c").await);
+    for bot in ["c", "k"] {
+        node.stop(bot, 1).await.unwrap();
+        let now = Instant::now();
+        let soon = Limit {
+            work: now + Duration::from_millis(200),
+            end: now + Duration::from_secs(60),
+        };
+        node.take_back_within(bot, 1, soon).await.unwrap();
+        assert!(why(&node, bot).contains("still looks"), "{bot}");
+    }
+    open.store(true, Ordering::Relaxed);
+    let until = Instant::now() + Duration::from_secs(120);
+    while node.list().iter().all(|bot| bot.runs.is_err()) {
+        assert!(Instant::now() < until, "{:?}", node.said());
+        node.go_on().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(answers_with_nothing(&large.app, "c").await);
+    assert!(why(&node, "k").contains("hold more than 200 files"));
 }
 
 /// A folder left out that leads to settings later is looked in again.
