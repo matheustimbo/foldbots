@@ -39,7 +39,12 @@ navigator either: the router says where the app is, and the shell puts the page 
 The client is `packages/foldbots_client`; its README says what it knows and does. `platform/service_web.dart` and
 `platform/service_native.dart` open it. The web takes the service's address from the page that the service gave.
 The other platforms have no pairing page yet: for a try, `--dart-define=FOLDBOTS_SERVICE=<address>` names the
-service.
+service. Without TLS they say nothing to another computer, so `ws://` works with `localhost` and no other name. From an Android
+emulator the computer is another one: run `adb reverse tcp:<port> tcp:<port>` and name `localhost`, or use HTTPS.
+
+One device may be paired with one service and then with another. What the client keeps is under the name of its service:
+the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
+address of the page keeps them apart.
 
 ## State
 
@@ -111,12 +116,8 @@ puts it over itself. The shell reads it aloud.
 
 ## How to add a screen
 
-Every route already has its folder and a line in `screens/table.dart`. The screen there shows only its header
-(`NotPorted`). To port one:
-
-1. Work in its folder, `lib/screens/<name>/`. Keep the class name and the constructor of `<name>_screen.dart`,
-   and the table needs no change. A route that does not exist yet takes a line in `routes/route.dart` and one in
-   the table, which does not compile without it.
+1. Give it a folder, `lib/screens/<name>/`, with `<name>_screen.dart`. Its route takes a line in `routes/route.dart`,
+   and one in `screens/table.dart`, which does not compile without it.
 2. Start from `PageFrame`: the header with the way back, what scrolls, and the foot.
 3. Take every sentence from `t` (`words/words.dart`). All of `pt-BR.ts` is there. A sentence that is not in the
    React app is not yours to invent: say so in your report.
@@ -143,7 +144,7 @@ The test must show that:
 | `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
 | `IconButtonOf` | A button that is only a picture |
 | `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
-| `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already |
+| `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already. `ConnectionBanner.bare` is the same with no sheet, as under the name of a conversation |
 | `NoticeSheet` | Anything else the app says above a list or a page |
 | `Strip` | What another device did, over the list, with its answers |
 | `PaperCard` | A letter of the app's own, with its head, its sentence and what is under it |
@@ -162,6 +163,7 @@ The test must show that:
 | `Dots` | Something goes on. In a button they take the colour of its words |
 | `MessageText` | The text of a message. A bot's is read as Markdown |
 | `SelectableWords` | Around a conversation: its text can be selected and copied |
+| `RingScope`, `showsRing(focusNode)` | The focus ring, for who goes by the keyboard. The app has the scope, and `Press` asks already |
 | `ScrollBox` | What may be wider than its place |
 | `PicIcon` | The icons of `Icon.tsx` |
 | `Avatar` | A bot's face, alive. `Avatar.still` is the small one beside a name. A look that no bot has yet goes to `Foldie(look: lookOf(look))` |
@@ -220,7 +222,8 @@ are read and built again.
 - The build is WebAssembly, with the JavaScript that Flutter emits for browsers without it. The engine and the
   fonts are in the build. Nothing is asked of another host.
 - The first load has the shell, the door and the list. Every other screen is a `Part` in `screens/table.dart`, a
-  deferred import, and that file is the only one that may import it. So is a letter or a field that the first load does
+  deferred import. Nothing that the first load reaches may import it another way, and a test holds that; one late part may
+  import another. So is a letter or a field that the first load does
   not need: Flutter's text field alone is 67 KB. `Deferred` shows a part, and asks for it again while there is no
   connection. Once the list is on screen the shell fetches what one press from it shows (`besideTheList`).
 - Flutter 3.50.1 can put a hash in the names of the files (`--web-content-hash`), but refuses to do so with

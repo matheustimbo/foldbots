@@ -21,7 +21,7 @@ import 'settings/settings_screen.dart' deferred as settings;
 import 'talk/talk_screen.dart' deferred as talk;
 
 // The first load of the web has the shell, the door and the list. Everything else is a part of its own here, and this
-// is the only file that imports a screen: an import of one elsewhere puts it back in the first load.
+// is where they are asked for: an import of one in what the first load reaches puts it back there.
 
 final _addDevice = Part(add_device.loadLibrary);
 final _botFace = Part(bot_face.loadLibrary);
