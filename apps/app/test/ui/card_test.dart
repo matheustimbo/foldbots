@@ -22,6 +22,14 @@ void main() {
     expect(aside.right, greaterThan(300), reason: 'at the end of the head');
     await showWidget(tester, const Padding(padding: EdgeInsets.all(12), child: card), textScale: 2);
     expect(of('Vale por 5:00').top, greaterThanOrEqualTo(of('Link para um aparelho').bottom));
+    await showWidget(
+      tester,
+      const Padding(padding: EdgeInsets.all(12), child: card),
+      size: const Size(320, 700),
+      textScale: 2,
+    );
+    expect(of('Vale por 5:00').top, greaterThanOrEqualTo(of('Link para um aparelho').bottom));
+    expect(of('Link para um aparelho').width, greaterThan(180), reason: 'the title has the whole line');
     expect(tester.takeException(), isNull);
   });
 }

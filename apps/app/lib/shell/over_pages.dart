@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../screens/add_device/link_watch.dart';
 import '../screens/channel/channel_watch.dart';
 import '../screens/edit_bot/bot_watch.dart';
 import '../screens/not_mine/not_mine_watch.dart';
@@ -19,7 +20,9 @@ class OverPages extends StatelessWidget {
     child: PlaysReactions(
       child: TalkWatch(
         child: ChannelWatch(
-          child: BotWatch(child: NotMineWatch(child: child)),
+          child: BotWatch(
+            child: NotMineWatch(child: LinkWatch(child: child)),
+          ),
         ),
       ),
     ),
