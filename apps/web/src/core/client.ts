@@ -203,8 +203,13 @@ export class FoldClient {
 
   /** The exact text of each command that may be sent again. */
   readonly #texts = new Map<CommandId, string>();
-  /** Whom a command that this tab loaded with was asked of. Null: what was kept does not say. One that it made itself is of the service that the state is of. */
+  /**
+   * Whom each command was asked of: what the service of the space on screen calls this browser. Null: what was kept does not say.
+   * Not `clientId` of the state, which is another service's from its welcome on, while the space is still the one before.
+   */
   readonly #askedOf = new Map<CommandId, ClientId | null>();
+  /** By the last state read, what its service calls this browser. */
+  #spaceOf: ClientId | null = null;
   readonly #busyTries = new Map<CommandId, number>();
   /** Commands a busy service gets again after a wait. */
   readonly #waiting = new Map<CommandId, Cancel>();
@@ -660,23 +665,16 @@ export class FoldClient {
   }
 
   /** The browser keeps what is filled in, and the exact text of a bot that has no answer yet. */
-  #keptNewBot(state: ClientState): string | null {
-    const { draft, making } = state;
-    const asked = making?.status === "sending" ? this.#asked(state, making.commandId) : null;
+  #keptNewBot({ draft, making }: ClientState): string | null {
+    const asked = making?.status === "sending" ? this.#asked(making.commandId) : null;
     return encodeKept({ draft: draft?.touched === true || asked !== null ? draft : null, asked });
   }
 
   /** What the browser keeps of a command with no answer yet. */
-  #asked({ clientId }: ClientState, commandId: CommandId): Asked | null {
+  #asked(commandId: CommandId): Asked | null {
     const text = this.#texts.get(commandId);
-    const of = this.#whose(commandId, clientId);
-    return text === undefined ? null : { text, ...(of === null ? {} : { clientId: of }) };
-  }
-
-  /** What the service that a command was asked of calls this browser. `now`: the one that the state is of. */
-  #whose(commandId: CommandId, now: ClientId | null): ClientId | null {
-    const loadedWith = this.#askedOf.get(commandId);
-    return loadedWith === undefined ? now : loadedWith;
+    const clientId = this.#askedOf.get(commandId) ?? null;
+    return text === undefined ? null : { text, ...(clientId === null ? {} : { clientId }) };
   }
 
   // The channel the owner makes, changes or removes
@@ -984,6 +982,7 @@ export class FoldClient {
         // The service would close the connection over a frame it cannot decode.
         decodeCommandEnvelope(text);
         this.#texts.set(envelope.commandId, text);
+        this.#askedOf.set(envelope.commandId, this.#spaceOf);
       } catch {
         state = refused(state, envelope.commandId, "invalid");
       }
@@ -1069,6 +1068,7 @@ export class FoldClient {
     for (const command of wanted) {
       const envelope: CommandEnvelope = { commandId: this.#newCommandId(), command };
       this.#texts.set(envelope.commandId, JSON.stringify(encodeCommandEnvelope(envelope)));
+      this.#askedOf.set(envelope.commandId, this.#spaceOf);
       this.#set(sent(this.#state, envelope));
     }
   }
@@ -1269,6 +1269,7 @@ export class FoldClient {
     this.stop();
     if (!canPass(why)) this.#link = null;
     for (const held of [this.#texts, this.#askedOf, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
+    this.#spaceOf = null;
     this.#newBot.force(null);
     this.#newChannel.force(null);
     if (this.#state.removed.length > 0) this.#keepRemoved([]);
@@ -1384,7 +1385,7 @@ export class FoldClient {
       this.#busy(commandId, command);
       return;
     }
-    if (command.type === "hello" && reply.type === "welcome") this.#letGoOfOthers(reply.clientId);
+    if (command.type === "readState" && reply.type === "stateRead") this.#letGoOfOthers(); // before it is live, when all that waits goes
     this.#set(received(this.#state, frame, this.#now()));
     this.#forget(commandId);
     if (command.type === "hello") {
@@ -1422,22 +1423,24 @@ export class FoldClient {
   }
 
   /**
-   * The service calls this browser `clientId`. One that called it something else is another, at the same address: another tab
-   * can have paired with it meanwhile. What was asked of that one ends here, and the owner has what they wrote back as not sent.
+   * A service that calls this browser something else than the one before is another, at the same address: another tab can have
+   * paired with it meanwhile. What was asked on the space of that one ends here, and the owner has what they wrote back as not sent.
    */
-  #letGoOfOthers(clientId: ClientId): void {
-    const before = this.#state.clientId;
-    for (const [commandId, { type }] of this.#state.pending) {
-      if (type === "hello") continue;
-      const of = this.#whose(commandId, before);
+  #letGoOfOthers(): void {
+    const { clientId, pending } = this.#state;
+    for (const [commandId, { type }] of pending) {
+      if (type === "hello" || type === "readState" || type === "ping") continue; // of the connection, not of the space
+      const of = this.#askedOf.get(commandId) ?? null;
       if (of === null) this.#askedOf.set(commandId, clientId); // it goes to this one, and to no other after it
       if (of === null || of === clientId) continue;
       this.#set(refused(this.#state, commandId, "computerUnreachable"));
       this.#forget(commandId);
     }
-    if (before === null || before === clientId) return;
-    this.#marked.clear();
-    this.#toMark.clear();
+    if (this.#spaceOf !== null && this.#spaceOf !== clientId) {
+      this.#marked.clear();
+      this.#toMark.clear();
+    }
+    this.#spaceOf = clientId;
   }
 
   /** What was asked of an update on an older connection, and is not to go on this one. */
@@ -1550,7 +1553,7 @@ export class FoldClient {
     if (state.update.seen !== update.seen) this.#keepSeen(state.update.seen);
     if (state.update.now !== update.now) this.#timeChange();
     const channel = state.channelActs.get(null);
-    if (channel !== channelActs.get(null)) this.#newChannel.write(encodeChannel(channel?.status === "sending" && channel.commandId !== null ? this.#asked(state, channel.commandId) : null));
+    if (channel !== channelActs.get(null)) this.#newChannel.write(encodeChannel(channel?.status === "sending" && channel.commandId !== null ? this.#asked(channel.commandId) : null));
     if (state.draft !== draft || state.making !== making) this.#newBot.write(this.#keptNewBot(state));
     if (state.removed !== removed && !(state.removed.length === 0 && removed.length === 0)) this.#keepRemoved(state.removed);
     const endsAt = (of: ClientState["link"]) => (of?.step === "open" ? of.endsAt : null);

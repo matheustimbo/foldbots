@@ -249,6 +249,72 @@ describe("an address that leads to another computer, where this browser is in to
     expect([tab.state().status, owners(second)]).toEqual(["live", []]);
   });
 
+  describe("and says who it is before it says what it has, while the screen still shows the first", () => {
+    /** The second said its welcome, and its state is still on the way. The owner asks for everything on the screen of the first. */
+    const between = async (open: ReturnType<typeof browser>["open"]) => {
+      const tab = await open();
+      const second = another();
+      second.service.hold("readState");
+      tab.address.transport = second.transport;
+      tab.service.dropConnections();
+      await tab.clock.advance(RECONNECT_MAX_MS);
+      expect([tab.state().status, tab.state().clientId]).toEqual(["connecting", "client-of-another"]);
+      fill(tab, "Nuno");
+      expect(tab.client.makeBot(null)).toBe(true);
+      askChannel(tab, "abertura");
+      tab.client.postMessage(channelOf(BENTO), TYPED);
+      const unread = tab.state().channels.find((c) => c.unread > 0);
+      if (unread?.lastMessage == null) throw new Error("nothing to read");
+      tab.client.markRead(unread.channelId, unread.lastMessage.messageId);
+      return { tab, second };
+    };
+    const expectNotSent = (tab: Tab, second: ReturnType<typeof another>) => {
+      expect([tab.state().status, owners(second)]).toEqual(["live", []]);
+      expect(tab.state().outgoing).toMatchObject([{ text: TYPED, status: "failed" }]);
+      expect([tab.state().making?.status, tab.state().channelActs.get(null)?.status, tab.state().draft?.name]).toEqual(["failed", "failed", "Nuno"]);
+    };
+
+    it("gets nothing of it once its state comes", async () => {
+      const { open, asked, newChannel } = browser();
+      const { tab, second } = await between(open);
+      second.service.letGo();
+      await tab.clock.settle();
+      expectNotSent(tab, second);
+      expect([asked(), newChannel.read()]).toEqual([null, null]);
+    });
+
+    it("nor when the connection ended before its state came", async () => {
+      const { open } = browser();
+      const { tab, second } = await between(open);
+      second.service.dropConnections();
+      second.service.letGo();
+      await tab.clock.advance(RECONNECT_MAX_MS);
+      expectNotSent(tab, second);
+    });
+
+    it("and the first, when the address comes back to it before that, gets all of it once", async () => {
+      const { open, asked, newChannel } = browser();
+      const { tab, second } = await between(open);
+      tab.address.transport = tab.service.transport;
+      second.service.dropConnections();
+      await tab.clock.advance(RECONNECT_MAX_MS);
+      expect([tab.state().status, tab.state().clientId, owners(second)]).toEqual(["live", THIS_CLIENT, []]);
+      expect(owners(tab).sort()).toEqual(["makeBot", "makeChannel", "markRead", "postMessage"]);
+      expect([tab.state().making?.status, tab.state().channelActs.get(null)?.status, asked(), newChannel.read()]).toEqual(["made", "done", null, null]);
+    });
+
+    it("nor from what was kept, by a page that loads there", async () => {
+      const { open, asked, newChannel, draft } = browser();
+      const { tab } = await between(open);
+      tab.client.stop();
+      expect([asked() !== null, newChannel.read() !== null]).toEqual([true, true]);
+      const third = another();
+      const later = await open({}, third);
+      expect([later.state().status, owners(third)]).toEqual(["live", []]);
+      expect([draft(), asked(), newChannel.read()]).toEqual(["Nuno", null, null]);
+    });
+  });
+
   it("gets all of it when it is the same computer again", async () => {
     const { open } = browser();
     const tab = await waiting(open);
