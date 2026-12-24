@@ -902,7 +902,7 @@ where
             ));
         }
         // Before anything of the node is touched: another node may have it.
-        let mut door = match config.app.as_ref().map(|app| Door::open(app.home.path())) {
+        let mut door = match config.app.as_ref().map(|app| Door::open(&app.node())) {
             None => None,
             Some(Ok(door)) => Some(door),
             Some(Err(e)) => {

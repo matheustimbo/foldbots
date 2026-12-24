@@ -11,7 +11,7 @@ use crate::clock::millis;
 use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
-use crate::engine::{Body, Delivery, Key, Refused, Report, Written};
+use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Written};
 use crate::errands::Errand;
 use crate::limits::{Bucket, Limits, Timing};
 use crate::making::{self, Came};
@@ -187,8 +187,8 @@ impl Served {
 /// Where the core sends what the tasks around it do.
 pub(crate) struct Around {
     pub errands: mpsc::UnboundedSender<Errand>,
-    /// The bots that joined those the engine hears of.
-    pub joined: mpsc::UnboundedSender<BotId>,
+    /// The bots of the app for the engine to hear of: those there are at the start, and each new one.
+    pub joined: mpsc::UnboundedSender<AppBot>,
 }
 
 /// A command answered once the computer has.
@@ -270,9 +270,11 @@ impl Core {
                     if at_work {
                         reports::set_activity(tx, &bot, &BotActivity::Paused)?;
                     }
-                    if bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot))
-                        || making::is_app_bot(tx, &bot)?
+                    let app = making::app_bot(tx, &bot)?;
+                    if app.is_some()
+                        || bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot))
                     {
+                        tx.joined.extend(app);
                         let channels = tx.channels_of(&bot)?;
                         served.insert(bot, Served::new(channels, limits));
                     }
@@ -291,6 +293,9 @@ impl Core {
             .roll
             .publish(done.links, done.credentials, now, &limits);
         around.send(done.errands);
+        for bot in done.joined {
+            around.joined.send(bot).ok();
+        }
         if left > 0 {
             eprintln!(
                 "foldbots-central: bots of the space that the configuration does not name: {left}. They are paused, and keep their history"
@@ -700,12 +705,12 @@ impl Core {
     }
 
     fn tell(&self, done: Done) {
-        for (bot, channels) in done.joined {
-            let served = Served::new(channels, &self.shared.limits);
+        for bot in done.joined {
+            let served = Served::new(bot.channels.clone(), &self.shared.limits);
             let all = &self.shared.served;
             all.write()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(bot.clone(), served);
+                .insert(bot.bot.clone(), served);
             // Refused only when the service is stopping.
             self.around.joined.send(bot).ok();
         }

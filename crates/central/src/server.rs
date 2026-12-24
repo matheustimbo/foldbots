@@ -132,18 +132,20 @@ pub async fn serve<E: Engine>(
     serve_on(socket, store, options, engine).await
 }
 
-/// The parts of contract version 5 that work with this computer. The service does its part of these two
-/// alone, and the second takes the first.
+/// The parts of contract version 5 that work with this computer. The service does its part of these alone,
+/// and each takes the first.
 fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let can = computer.abilities();
-    let mut works = vec![];
-    for ability in [Ability::MakeBots, Ability::ExistingFolders] {
-        if !can.contains(&ability) {
-            break;
-        }
-        works.push(ability);
+    if !can.contains(&Ability::MakeBots) {
+        return vec![];
     }
-    works
+    let does = [
+        Ability::MakeBots,
+        Ability::ExistingFolders,
+        Ability::AsksFirst,
+    ];
+    let works = does.into_iter().filter(|ability| can.contains(ability));
+    works.collect()
 }
 
 /// As [`serve`], with the control socket already had: a program takes it before it opens the store.
@@ -195,6 +197,10 @@ pub(crate) async fn serve_on<E: Engine>(
 
     let reports = Reports::new(shared.clone());
     let engine = Arc::new(engine(reports.clone()));
+    // Those the core found in the store as it started, before anything is delivered to them.
+    while let Ok(bot) = joins.try_recv() {
+        engine.runs(bot);
+    }
     let mut around = JoinSet::new();
     let mut carrying = JoinSet::new();
     for (bot, _) in reports.bots() {
@@ -205,7 +211,9 @@ pub(crate) async fn serve_on<E: Engine>(
     let carrying = tokio::spawn(async move {
         loop {
             tokio::select! {
-                Some(bot) = joins.recv() => {
+                Some(joined) = joins.recv() => {
+                    let bot = joined.bot.clone();
+                    engine.runs(joined);
                     carrying.spawn(carry(carried.clone(), engine.clone(), bot));
                 }
                 _ = stops.wait_for(|stop| *stop) => break,

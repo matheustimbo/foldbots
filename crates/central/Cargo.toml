@@ -24,6 +24,7 @@ hmac = "0.13"
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+node-protocol = { path = "../node-protocol" }
 private-socket = { path = "../private-socket" }
 qrcodegen = "1.8"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }

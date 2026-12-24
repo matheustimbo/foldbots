@@ -4,6 +4,7 @@
 //! caused. The caller commits it, and only then lets an event or a reply out.
 
 use crate::clock::{Moment, Now};
+use crate::engine::AppBot;
 use crate::errands::Errand;
 use crate::links::Links;
 use crate::making;
@@ -80,8 +81,8 @@ pub(crate) struct Tx<'a> {
     pub credentials: Option<Credentials>,
     /// What to ask the computer once this is on the disk.
     pub errands: Vec<Errand>,
-    /// The bots that are new, each with its channels.
-    pub joined: Vec<(BotId, Vec<ChannelId>)>,
+    /// The bots of the app that the engine is to hear of.
+    pub joined: Vec<AppBot>,
 }
 
 /// What a commit lets out.
@@ -93,7 +94,7 @@ pub(crate) struct Done {
     pub links: Option<Links>,
     pub credentials: Option<Credentials>,
     pub errands: Vec<Errand>,
-    pub joined: Vec<(BotId, Vec<ChannelId>)>,
+    pub joined: Vec<AppBot>,
 }
 
 /// The part of the space's bound that must be free again before a full space has room: 1/64 of

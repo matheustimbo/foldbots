@@ -2,7 +2,7 @@
 //! (`crates/client-contract`, version 5, and from 2 up) to the owner's devices over a WebSocket. It can
 //! serve the files of the web app too, over HTTP on the same port. The system that runs the bots stays
 //! behind a port ([`engine`]), so this crate names none, and so does the computer they work on
-//! ([`computer`]).
+//! ([`computer`]). Of the second it has one real end, [`node`], which speaks to our own node service.
 //!
 //! `foldbots-central` runs it over one configuration file ([`Config`]), which must be its owner's
 //! alone (mode 0600) and in a folder that is too (0700): in one of mode 0755 it is refused.
@@ -144,15 +144,17 @@
 //! it is asked for: `takenByBot` always goes with the bot's id.
 //!
 //! **What the state lists.** An [`Ability`](client_contract::Ability) is there when the computer says that it
-//! can and this service does its part: `makeBots`, and `existingFolders` with it. The others are not:
+//! can and this service does its part: `makeBots`, and `existingFolders` and `asksFirst` with it. Whether a
+//! bot asks first is for the engine to hold, which hears it before the bot's first message
+//! ([`Engine::runs`](engine::Engine::runs)). The others are not there:
 //!
-//! - `asksFirst`: nothing tells a bot to ask first yet, so the choice would be a promise nobody keeps.
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
 //! - `editBots`, `changeFolder`, `pauseBots`, `removeBots`, `channels` and `spaces`: their commands are
 //!   `notOffered`.
 //!
-//! `foldbots-central` and every program of today have no computer to ask ([`computer::OutOfReach`]). The state
-//! then lists nothing and says nothing of a computer, because the bots of the file work, and "out of reach"
+//! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
+//! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The
+//! state then lists nothing and says nothing of a computer, because the bots of the file work, and "out of reach"
 //! would say that they do not.
 //!
 //! **The notice of a folder.** A bot made in a folder that existed carries one, on every device. Whoever holds
@@ -742,10 +744,10 @@
 //!
 //! # What it does not do yet
 //!
-//! - It has no adapter to a real engine and no link to the node service: [`engine`] and [`computer`] are the
-//!   ports they will use, and [`run`] is where the program that has an engine starts.
+//! - It has no adapter to a real engine: [`engine`] is the port it uses, and [`run`] is where the program that
+//!   has one starts.
 //! - It does not change or remove a bot while it runs. A bot of the file takes the file and a restart.
-//! - It tells the engine of a bot made from the app only by handing it what the owner writes.
+//! - It never tells the engine that a bot made from the app is paused, moved or gone: no command does that yet.
 //! - A message to one bot of a channel is not told to the others.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
@@ -774,6 +776,7 @@ mod limits;
 mod links;
 mod making;
 mod names;
+pub mod node;
 mod notices;
 mod origin;
 mod outbox;
@@ -799,7 +802,7 @@ pub use courier::Reports;
 pub use limits::{Limits, Timing};
 pub use origin::{Address, NotAnAddress, NotAnOrigin, Origin};
 pub use private::NotPrivate;
-pub use program::{Setup, run};
+pub use program::{Prepared, Setup, run};
 pub use server::{Central, Options, ServeError, serve};
 pub use space::{Seed, SeedChannel};
 pub use store::{Store, StoreError};

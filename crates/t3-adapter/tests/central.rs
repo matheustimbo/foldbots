@@ -1616,7 +1616,9 @@ impl Inside {
             .expect("good files");
         let mut engine = None;
         let central = serve(store, options, |reports| {
-            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some(make(reports)))));
+            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some((make.engine)(
+                reports,
+            )))));
             engine.insert(made).clone()
         });
         let central = central.await.expect("it serves");
@@ -1633,7 +1635,7 @@ impl Inside {
         let make = t3_adapter::central::engine(lab.setup())
             .await
             .expect("good files");
-        *engine = Some(make(self.central.reports()));
+        *engine = Some((make.engine)(self.central.reports()));
     }
 }
 

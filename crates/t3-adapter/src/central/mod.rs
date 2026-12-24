@@ -60,7 +60,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use central::engine::{Body, Delivery, Engine, EngineError};
-use central::{Reports, Setup};
+use central::{Prepared, Reports, Setup};
 use client_contract::{BotActivity, BotId, ChannelId};
 use futures_util::FutureExt;
 use serde::Deserialize;
@@ -90,9 +90,9 @@ struct SectionFile {
 
 /// Reads the `engine` section and the node service's file, and gives back what makes the engine.
 /// It connects to nothing, so T3 Code may start later.
-pub async fn engine(setup: Setup) -> Result<impl FnOnce(Reports) -> Connector, String> {
+pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
     let plan = Plan::read(setup)?;
-    Ok(|reports| plan.connect(reports))
+    Ok(Prepared::new(|reports| plan.connect(reports)))
 }
 
 /// What the files say, all of it checked.
