@@ -2,12 +2,12 @@
 // speaks the streamed Messages API and answers by the owner's last message: it has the bot write a
 // file, run a command, put a question to its owner, or say a long answer slowly. It keeps what was
 // asked of it, with no header but whether the made-up login came.
-// Usage: node first-bot-model.mjs <file with the made-up token> <file for its record>
-import { appendFileSync, readFileSync } from "node:fs";
+// Usage: node first-bot-model.mjs <file with the made-up token> <file for its record> <file that lets the held answer go>
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { setTimeout as wait } from "node:timers/promises";
 
-const [tokenFile, record] = process.argv.slice(2);
+const [tokenFile, record, letsGo] = process.argv.slice(2);
 const token = readFileSync(tokenFile, "utf8").trim();
 const note = (what) => appendFileSync(record, `${JSON.stringify({ at: new Date().toISOString(), ...what })}\n`);
 
@@ -35,7 +35,8 @@ const PLANS = [
   { word: "ten paragraphs", steps: [{ text: "REHEARSAL-4: that was the tenth.", slow: 10 }] },
   { word: "second message", steps: [{ text: "REHEARSAL-5: this is the second one." }] },
   { word: "long story", steps: [{ text: "REHEARSAL-6: the end of the story.", slow: 60 }] },
-  // Only an update ends the first try. T3 Code goes on by itself with what was cut, and that try is short.
+  // Only an update ends the first try. T3 Code goes on by itself with what was cut. That try is short, and held until
+  // the owner sees the bot at work again: a turn that is over before the service reads again is told as no news.
   { word: "story with no end", steps: [{ text: "REHEARSAL-9: the end, after all.", slow: 5000, once: true }] },
   { word: "still there", steps: [{ text: (body) => `REHEARSAL-7: still here. ${memory(body)}` }] },
   {
@@ -83,7 +84,8 @@ const cwdOf = (body) => /working directory: (\S+)/i.exec(JSON.stringify([body.sy
 const tried = new Set();
 async function answer(body, response) {
   const step = next(body);
-  const slow = tried.has(step) ? 0 : (step.slow ?? 0);
+  const again = tried.has(step);
+  const slow = again ? 0 : (step.slow ?? 0);
   if (step.once) tried.add(step);
   const write = (type, more) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...more })}\n\n`);
   const usage = { input_tokens: 12, output_tokens: 1 };
@@ -100,6 +102,10 @@ async function answer(body, response) {
     // T3 Code passes an answer on a paragraph at a time.
     for (let part = 1; part <= slow && !response.destroyed; part++) {
       write("content_block_delta", { index: 0, delta: { type: "text_delta", text: `Part ${part} of ${step.slow}.\n\n` } });
+      await wait(500);
+    }
+    while (again && step.once && !existsSync(letsGo) && !response.destroyed) {
+      write("ping", {});
       await wait(500);
     }
     write("content_block_delta", { index: 0, delta: { type: "text_delta", text: typeof step.text === "function" ? step.text(body) : step.text } });
