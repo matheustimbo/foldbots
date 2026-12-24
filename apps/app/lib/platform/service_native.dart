@@ -1,7 +1,11 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../words/words.dart';
 import 'device.dart';
-import 'kept_text.dart';
+import 'service.dart';
 
 /// The client of the service that this device is paired with. Null: nothing says where the service is.
 ///
@@ -9,18 +13,18 @@ import 'kept_text.dart';
 /// `--dart-define=FOLDBOTS_SERVICE=<address>` names a service for a try, with a key that lasts until the app closes.
 Future<FoldClient?> openClient(ThisDevice device) async {
   final address = serviceAddress(const [String.fromEnvironment('FOLDBOTS_SERVICE')], Uri.parse('https://localhost'));
-  return address == null ? null : clientOf(address, device, MemoryCredentialStore());
+  return address == null
+      ? null
+      : clientOf(address, device, MemoryCredentialStore(), name: appName(Platform.operatingSystem));
 }
 
-/// The client of the service at [address]. An app may be paired with one service and then with another, so what it keeps
-/// is under the name of the service: what one did not answer is never asked of the other.
-Future<FoldClient> clientOf(Uri address, ThisDevice device, CredentialStore store) async {
-  final origin = httpOf(address).origin;
-  return FoldClient(
-    webSocketTransport(address, await DeviceCredential.open(store, address)),
-    origin: origin,
-    removed: keptText(device, 'foldbots.removedDevices $origin'),
-    newBot: keptText(device, 'foldbots.newBot $origin'),
-    newChannel: keptText(device, 'foldbots.newChannel $origin'),
-  );
-}
+/// What this device calls itself on [system], for the owner to know it by in the list of devices.
+@visibleForTesting
+String appName(String system) => switch (system) {
+  'ios' => t.device.named(t.entry.app, 'iPhone'),
+  'android' => t.device.named(t.entry.app, 'Android'),
+  'macos' => t.device.named(t.entry.app, 'Mac'),
+  'windows' => t.device.named(t.entry.app, 'Windows'),
+  'linux' => t.device.named(t.entry.app, 'Linux'),
+  _ => t.entry.app,
+};
