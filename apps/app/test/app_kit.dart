@@ -1,6 +1,7 @@
 import 'package:app/app.dart';
 import 'package:app/platform/device.dart';
 import 'package:app/routes/history_memory.dart';
+import 'package:app/routes/router.dart';
 import 'package:app/store/select.dart';
 import 'package:app/theme/theme.dart';
 import 'package:app/ui/toast.dart';
@@ -62,6 +63,10 @@ Future<MemoryHistory> showApp(
   await tester.pumpWidget(FoldBotsApp(client: client, history: history, device: device ?? TestDevice()));
   moves ? await tester.pump(const Duration(seconds: 1)) : await tester.pumpAndSettle();
   return history;
+}
+
+extension AppOf on WidgetTester {
+  AppRouter get router => widget<RouterScope>(find.byType(RouterScope)).router;
 }
 
 void resize(WidgetTester tester, Size size) {

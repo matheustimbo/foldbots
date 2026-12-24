@@ -45,9 +45,11 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// The place that takes the focus may be built only now.
-  void _focusAfter(FocusNode node) => WidgetsBinding.instance.addPostFrameCallback((_) {
-    if (mounted) node.requestFocus();
-  });
+  void _focusAfter(FocusNode node) => WidgetsBinding.instance
+    ..addPostFrameCallback((_) {
+      if (mounted) node.requestFocus();
+    })
+    ..ensureVisualUpdate();
 
   KeyEventResult _searchKey(FocusNode _, KeyEvent event) {
     if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;

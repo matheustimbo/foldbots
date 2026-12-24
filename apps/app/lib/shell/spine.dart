@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import '../ui/notice.dart';
+import 'above_keyboard.dart';
 import 'layout.dart';
 
 /// The frame of what stands where the list does: the list itself and the settings. The bar at the top,
@@ -49,12 +50,16 @@ class Spine extends StatelessWidget {
                 padding: aside
                     ? EdgeInsets.only(left: Sizes.menuSide + safe.left)
                     : EdgeInsets.only(left: safe.left, bottom: placesFootHeight(context, box.maxWidth)),
-                child: Column(
-                  children: [
-                    const ConnectionBanner(),
-                    ?strip,
-                    Expanded(child: child),
-                  ],
+                // The keyboard is over the places too.
+                child: AboveKeyboard(
+                  spared: placesFootHeight(context, box.maxWidth),
+                  child: Column(
+                    children: [
+                      const ConnectionBanner(),
+                      ?strip,
+                      Expanded(child: child),
+                    ],
+                  ),
                 ),
               ),
             ),

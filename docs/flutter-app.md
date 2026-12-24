@@ -73,6 +73,9 @@ Select(
 | from 840 | `side` | The same, with the places down the side |
 | from 1200 | `three` | The same, and the panel beside an open conversation |
 
+The shell keeps a page, and the list, over a phone's keyboard (`AboveKeyboard`). What is in them finds no `viewInsets`,
+and makes no room of its own.
+
 The page is the same widget at every width, so a window that changes keeps what was written in it. Read the
 width with `context.shellWidth`, and `.beside` for "the list is next to this".
 
@@ -176,6 +179,7 @@ own: `test/ui/confirm_test.dart` and `test/ui/still_test.dart` hold the rule.
 
 | Use | For |
 |---|---|
+| `MenuLayer.of(context).open` | A small menu of `MenuRow`s in a `SheetRows.bare`: at the foot of a phone, beside its button with more room |
 | `Confirm` | One button that asks, and does it on the second press. `of` is all of what it is about: the bot and what is asked, not only a name. `loses` says whether something would be lost now; when not, one press does it |
 | `Confirm.link` | The same inside a sentence |
 | `Confirm.custom` | The same with a look of its own |
