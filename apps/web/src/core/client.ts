@@ -243,8 +243,8 @@ export class FoldClient {
     this.#newChannel = new Kept(options.newChannel, (text) => isRequest(text, "makeChannel"));
     const { removed } = options; // `options` has the code of a link: what is called later must not hold it
     this.#state = { ...initialState, removed: removed?.read() ?? [], update: { ...noUpdate, seen: options.update?.read() ?? [], arrived: options.update?.arrived ?? false } };
-    this.#restoreNewBot(this.#newBot.read());
-    this.#restore(this.#newChannel.read(), "makeChannel");
+    this.#restoreNewBot(this.#newBot.takeUp((text) => encodeKept(decodeKept(text)) !== null));
+    this.#restore(this.#newChannel.takeUp((text) => isRequest(text, "makeChannel")), "makeChannel");
     removed?.watch?.(() => {
       // Not by `#set`, which would write it back, over what the other tab wrote since.
       this.#state = { ...this.#state, removed: removed.read() };
@@ -1204,13 +1204,15 @@ export class FoldClient {
    * link lets this device into, whichever tab asked for it. What the owner filled in stays, because it goes only when they press.
    */
   #dropAsked(): void {
+    const { pending } = this.#state;
+    if (pending.size > 0) {
+      this.#set({ ...this.#state, pending: new Map(), making: null, channelActs: new Map() });
+      for (const commandId of pending.keys()) this.#forget(commandId);
+    }
+    // Another tab may have asked since this one loaded.
     const { draft, asked } = decodeKept(this.#newBot.read());
     if (asked !== null) this.#newBot.force(encodeKept({ draft, asked: null }));
     this.#newChannel.force(null);
-    const { pending } = this.#state;
-    if (pending.size === 0) return;
-    this.#set({ ...this.#state, pending: new Map(), making: null, channelActs: new Map() });
-    for (const commandId of pending.keys()) this.#forget(commandId);
   }
 
   /** The service said nothing of this device: the page no longer says that it is being authorised, until it asks again. */

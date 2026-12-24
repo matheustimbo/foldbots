@@ -14,12 +14,17 @@ export class Kept {
   /** Whether a text holds a request that has no answer yet. */
   readonly #asks: (text: string) => boolean;
   /** What this tab wrote last, or loaded with. */
-  #own: string | null;
+  #own: string | null = null;
 
   constructor(store: Store | undefined, asks: (text: string) => boolean) {
     this.#store = store;
     this.#asks = asks;
-    this.#own = this.read();
+  }
+
+  /** What is kept, for this tab to go on from. What another version of the app kept, which `canRead` says, is not this tab's to erase. */
+  takeUp(canRead: (text: string) => boolean): string | null {
+    const now = this.read();
+    return (this.#own = now !== null && canRead(now) ? now : null);
   }
 
   read(): string | null {

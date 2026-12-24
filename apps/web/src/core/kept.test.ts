@@ -114,6 +114,16 @@ describe("a new bot, in two tabs", () => {
   });
 });
 
+describe("what another version of the app kept", () => {
+  it("is not erased by a tab that only opens the page", async () => {
+    const { open, newBot } = browser();
+    const text = JSON.stringify({ version: 99, draft: { name: "Nuno" }, asked: null });
+    newBot.write(text);
+    (await open()).client.openDraft();
+    expect(newBot.read()).toBe(text);
+  });
+});
+
 describe("a new channel, in two tabs", () => {
   it("that was asked for and has no answer stays kept when the other tab's is made", async () => {
     const { open, newChannel } = browser();
@@ -134,24 +144,53 @@ describe("a new channel, in two tabs", () => {
 });
 
 describe("a browser that is refused", () => {
-  it("keeps no request of any tab, and with a link keeps the draft", async () => {
-    const { open, newBot, newChannel, asked, draft } = browser();
+  const entry = (door: MockDoor, link: string | null) => ({ door: door.browser(), key: "k".repeat(22), kept: true, name: "Navegador", link: link === null ? null : { code: link } });
+
+  it("and pairs by a link sends nothing that another tab asked for after this one opened, and its draft stays", async () => {
+    const { open, newChannel, asked, draft } = browser();
     const door = new MockDoor();
-    const a = await open();
-    const entry = { door: door.browser(), key: "k".repeat(22), kept: true, name: "Navegador", link: { code: door.link(MOCK_CODE) } };
     const answer = door.holdNext("/session");
-    const b = await open({ entry });
-    askBot(a, "Nuno"); // after the other tab loaded
-    askChannel(a, "abertura");
-    expect(asked()).not.toBeNull();
+    const a = await open({ entry: entry(door, door.link(MOCK_CODE)) });
+    const b = await open();
+    askBot(b, "Nuno");
+    askChannel(b, "abertura");
+    expect([asked() !== null, newChannel.read() !== null]).toEqual([true, true]);
     answer();
-    await b.clock.settle();
-    expect(b.state().entry?.step).toBe("naming");
+    await a.clock.settle();
+    expect(a.state().entry?.step).toBe("naming");
     expect([asked(), newChannel.read(), draft()]).toEqual([null, null, "Nuno"]);
 
-    fill(a, "Nuno");
-    await open({ entry: { ...entry, door: door.browser(), link: null } });
-    expect(newBot.read(), "without a link nothing stays").toBeNull();
+    b.client.stop();
+    expect(a.client.enter("Celular")).toBe(true);
+    await a.clock.settle();
+    expect(a.state().status).toBe("live");
+    const later = await open();
+    for (const { service } of [a, later]) expect([service.received("makeBot"), service.received("makeChannel")]).toEqual([[], []]);
+    expect(later.state().draft).toMatchObject({ name: "Nuno", job: "Textos" });
+  });
+
+  it("lets go of its own request, and leaves the draft that another tab typed since", async () => {
+    const { open, newBot, asked, draft } = browser();
+    askBot(await open(), "Nuno");
+    const door = new MockDoor();
+    const answer = door.holdNext("/session");
+    const a = await open({ entry: entry(door, door.link(MOCK_CODE)) });
+    const b = await open(); // it loads with the same request, and hears the answer
+    expect([b.state().making?.status, newBot.read()]).toEqual(["made", null]);
+    b.client.leaveMade();
+    askBot(b, "Lia");
+    answer();
+    await a.clock.settle();
+    expect([asked(), draft()]).toEqual([null, "Lia"]);
+  });
+
+  it("with no link keeps nothing of any tab", async () => {
+    const { open, newBot, newChannel } = browser();
+    const b = await open();
+    askBot(b, "Nuno");
+    askChannel(b, "abertura");
+    await open({ entry: entry(new MockDoor(), null) });
+    expect([newBot.read(), newChannel.read()]).toEqual([null, null]);
   });
 });
 
