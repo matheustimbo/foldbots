@@ -23,6 +23,7 @@ import { read, stands, watch } from "./approval-lock.mjs";
 import { end } from "./end.mjs";
 import { AGAINST, firstPaint } from "./first-paint.mjs";
 import { confirm, middle, press, steady, unfold } from "./moving.mjs";
+import { PlayedUpdater } from "./played-updater.mjs";
 import { TAILNET, layTailnet } from "./tailnet.mjs";
 import { tellable } from "./tell.mjs";
 
@@ -109,8 +110,9 @@ function commandReader() {
  */
 async function layWire() {
   const pairs = new Set();
-  const wire = { to: 0, loses: null, down: false, taken: 0, mayFail: false };
+  const wire = { to: 0, loses: null, holds: false, down: false, taken: 0, mayFail: false };
   let breaking = null;
+  let held = []; // what the pages are to hear later, in order
   const server = createTcpServer((page) => {
     wire.taken++;
     if (wire.down) return page.destroy();
@@ -136,6 +138,7 @@ async function layWire() {
       if (wire.loses !== "toService") service.write(bytes);
     });
     service.on("data", (bytes) => {
+      if (unheard === null && wire.holds) return held.push(() => page.write(bytes));
       if (unheard === null) return wire.loses === "toPage" || page.write(bytes);
       unheard.said += bytes.toString("latin1");
       if (unheard.said.includes(unheard.commandId) && !unheard.answered) {
@@ -146,6 +149,12 @@ async function layWire() {
     });
   });
   wire.port = await listen(server);
+  /** The pages hear all that came since `holds`. */
+  wire.frees = () => {
+    wire.holds = false;
+    for (const write of held) write();
+    held = [];
+  };
   /** Cuts every connection, with no close frame. */
   wire.drop = () => {
     for (const pair of pairs) for (const socket of pair) socket.destroy();
@@ -1889,7 +1898,174 @@ const flows = {
     // Two were lost and three made, and each was cancelled once, however many presses it took.
     for (const check of [asked("makeDeviceLink", 5), asked("endDeviceLink", 2)]) await check();
   },
+
+  async "an update from the app is offered, goes through its three steps with a yes, and the pages come back on the new version"(flow) {
+    const { open, service } = flow;
+    const updater = await withUpdater(flow);
+    const [page, other] = [await open(), await open()];
+    // Whoever opens the page has the computer look.
+    await toUpdate(page);
+    await saysOnCard(page, "Procurando", "Procurando uma versão nova…");
+    await updater.toHave("look");
+    updater.found();
+    await saysOnCard(page, "Versão nova", "Os bots aceitam fotos grandes.");
+    await other.goto(`${new URL(other.url()).origin}/#/ajustes`);
+    await other.getByRole("button", { name: /^Atualização.*Nova/ }).waitFor();
+    await saysYes(page);
+    await saysOnCard(page, "Atualizando", "Passo 1 de 3");
+    await updater.toHave("look", "start");
+    // The strip at the top of every other device, and never of the one that said yes.
+    const strip = (at) => at.getByText(/começou uma atualização$/);
+    await other.goto(`${new URL(other.url()).origin}/#/`);
+    // The device that came in before it is first in the strip.
+    await when(other, other.getByRole("button", { name: "Fui eu", exact: true }), () => strip(other).waitFor({ timeout: 900 }));
+    updater.enters("building");
+    await saysOnCard(page, "Atualizando", "Passo 2 de 3");
+    assert.equal(await strip(page).count(), 0);
+    updater.enters("changing");
+    await saysOnCard(page, "Atualizando", "Passo 3 de 3");
+    await other.locator(".band", { hasText: "Trocando de versão" }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "Cancelar a atualização", exact: true }).count(), 0, "a change is not to be left");
+    await changes(flow, () => updater.updated());
+    // Each page is of the version before, and loads itself again.
+    await saysOnCard(page, "Atualizado", "O FoldBots está na versão de");
+    await until(async () => assert.equal(await other.locator(".band").count(), 0));
+    assert.equal(await other.evaluate(() => performance.getEntriesByType("navigation")[0].type), "reload");
+    const now = await updateHeld(service);
+    assert.deepEqual([now.phase, now.offer, now.last.result, now.last.run.by.clientId], ["idle", undefined, "updated", (await welcomes(page)).at(-1)]);
+    assert.deepEqual(updater.taken, ["look", "start"]);
+    for (const at of [page, other]) assert.ok(!(await at.content()).includes("c0ffee"), "a page shows the name of a version");
+  },
+
+  async "an update that fails says why, and leads back to the offer"(flow) {
+    const { open } = flow;
+    const updater = await withUpdater(flow);
+    const page = await open();
+    await begun(page, updater);
+    updater.enters("building");
+    await saysOnCard(page, "Atualizando", "Passo 2 de 3");
+    updater.fails("cannotBuild");
+    await saysOnCard(page, "Não atualizou", "A versão nova não pôde ser montada.");
+    await page.reload();
+    await saysOnCard(page, "Não atualizou", "A versão nova não pôde ser montada.");
+    await page.getByRole("button", { name: "Tentar de novo", exact: true }).click();
+    await saysOnCard(page, "Versão nova", "Os bots aceitam fotos grandes.");
+    await saysYes(page);
+    await updater.toHave("look", "start", "start");
+    await saysOnCard(page, "Atualizando", "Passo 1 de 3");
+  },
+
+  async "an update that went back says which version runs, and the page stays"(flow) {
+    const { open, service } = flow;
+    const updater = await withUpdater(flow);
+    const page = await open();
+    await begun(page, updater);
+    updater.enters("changing");
+    await saysOnCard(page, "Atualizando", "Passo 3 de 3");
+    await changes(flow, () => updater.wentBack());
+    await saysOnCard(page, "Não atualizou", "A versão nova não ligou, e o FoldBots voltou para a de");
+    const { running, last } = await updateHeld(service);
+    assert.deepEqual([running.madeAt, last.result], ["2026-12-23T15:00:00Z", "wentBack"]);
+  },
+
+  async "a message sent while the version changes is neither lost nor shown twice"(flow) {
+    const { open, wire, service } = flow;
+    const updater = await withUpdater(flow);
+    updater.found();
+    const page = await open("ch_nino");
+    const teller = await Client.connect(service);
+    const { offer } = (await teller.state()).update;
+    assert.equal((await teller.ask({ type: "startUpdate", offerId: offer.offerId })).type, "commandAccepted");
+    await updater.toHave("start");
+    updater.enters("building");
+    // The service knows that the change began, and takes no message. The page is not told yet, and the owner writes one.
+    wire.holds = true;
+    updater.enters("changing");
+    await until(async () => assert.equal((await teller.state()).update.phase, "changing"));
+    await say(page, "Antes da troca");
+    await until(async () => assert.equal((await sentBy(page, "postMessage")).length, 1));
+    assert.deepEqual(await teller.post("ch_nino", "De outro aparelho"), { type: "commandRejected", reason: "busy" });
+    wire.frees();
+    const own = page.locator(".message-owner", { hasText: "Antes da troca" });
+    await page.locator(".band", { hasText: "Trocando de versão" }).waitFor();
+    // The app asks again by itself, says so meanwhile, and then says why it stopped.
+    const refused = page.getByText(/ocupado/);
+    await until(async () => {
+      assert.equal(await own.count(), 1);
+      assert.equal(await refused.count(), 1);
+    }, BUSY_WAITS + SLACK + WITHIN);
+    assert.equal((await sentBy(page, "postMessage")).length, BUSY_TRIES);
+    // What is written from then on stays in the field.
+    const field = page.getByRole("textbox", { name: /^Mensagem para/ });
+    await say(page, "Durante a troca");
+    await page.getByText("Ainda não dá para enviar. O texto continua aqui.").first().waitFor();
+    assert.equal(await field.inputValue(), "Durante a troca");
+    teller.leave();
+    await changes(flow, () => updater.updated());
+    // The page is of the version before, and waits for both: it would load itself again and lose them.
+    await page.locator(".band", { hasText: "O FoldBots foi atualizado" }).waitFor();
+    assert.deepEqual([await own.count(), await field.inputValue()], [1, "Durante a troca"]);
+    await page.getByRole("button", { name: "Tentar de novo", exact: true }).click();
+    const after = await Client.connect(service);
+    const held = async () => (await after.messages("ch_nino")).map((m) => m.text).filter((text) => !text.startsWith("You said"));
+    await until(async () => assert.deepEqual(await held(), ["Antes da troca"]));
+    await field.press("Enter");
+    await until(async () => assert.deepEqual(await held(), ["Antes da troca", "Durante a troca"]));
+    // Then nothing holds it, and it is the page of the new version, with each message once.
+    await until(async () => assert.equal(await page.locator(".band").count(), 0));
+    await until(async () => assert.equal(new Set(await welcomes(page)).size, 1));
+    await showsWhatIsHeld(page, after, "ch_nino");
+  },
+
 };
+
+/** Starts the service anew with an updater to ask, which the flow plays from here on. Before any page is open. */
+async function withUpdater({ service, wire, client }) {
+  client.leave();
+  await service.end("SIGTERM");
+  const updater = new PlayedUpdater(join(service.folder, "update"));
+  stops.push(() => updater.stop());
+  updater.toHave = (...words) => until(() => assert.deepEqual(updater.taken, words));
+  service.configure({ update: { folder: updater.folder } });
+  await service.start();
+  wire.to = service.port;
+  return updater;
+}
+
+/** The service stops for the change, the updater says how it ended, and the service is back. */
+async function changes({ service, wire }, ended) {
+  wire.mayFail = true;
+  await service.end("SIGTERM");
+  ended();
+  await service.start();
+  wire.to = service.port;
+}
+
+/** What the service holds of updates, read by another client. */
+async function updateHeld(service) {
+  const other = await Client.connect(service);
+  const { update } = await other.state();
+  other.leave();
+  return update;
+}
+
+const toUpdate = (page) => page.goto(`${new URL(page.url()).origin}/#/ajustes/atualizacao`);
+/** Says yes to the offer: a press, and a second one that counts once the button was still on screen for long enough. */
+async function saysYes(page) {
+  const before = (await sentBy(page, "startUpdate")).length;
+  await page.getByRole("button", { name: "Atualizar", exact: true }).click();
+  await when(page, page.getByRole("button", { name: "Confirmar: atualizar", exact: true }), async () => assert.equal((await sentBy(page, "startUpdate")).length, before + 1));
+}
+
+/** An update that this page looked for and began. */
+async function begun(page, updater) {
+  await toUpdate(page);
+  await updater.toHave("look");
+  updater.found();
+  await saysYes(page);
+  await updater.toHave("look", "start");
+  await saysOnCard(page, "Atualizando", "Passo 1 de 3");
+}
 
 /** Starts the service again as the computer `machine` of the tailnet, and gives its whole name there. */
 async function onTheTailnet(service, client, machine) {

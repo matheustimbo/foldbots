@@ -20,6 +20,7 @@ use crate::scalar::{
     ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
     PersonId, SpaceId, Timestamp, Uint64,
 };
+use crate::update::Update;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -212,11 +213,16 @@ pub struct StateRead {
     /// version 5, which does not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<ComputerState>,
-    /// The parts of version 5 that the service does, each once. Absent from an older service, which
+    /// The parts of the contract from version 5 on that the service does, each once. Absent from an older service, which
     /// does none: a client offers what takes an [`Ability`] only when it is here. No event changes
     /// it: a service that comes to do more starts again, and the client reads the state again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abilities: Option<List<Ability, ABILITIES_MAX>>,
+    /// The version that runs, and a newer one. A client offers to update only when `abilities` has
+    /// `updates` too. Without it, this still tells a page that it is of another version, and still
+    /// brings a notice. Absent from a service older than version 6, and from one that does not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update: Option<Box<Update>>,
 }
 
 /// A page of a channel's history, in answer to `readMessages`. It holds the messages as they are
@@ -502,6 +508,14 @@ open_enum!(
         NoticesFull = "noticesFull",
         /// The space has a bot or a channel, or is the last one.
         SpaceNotEmpty = "spaceNotEmpty",
+        /// The offer named is not the one the service shows now. A newer one came, or it runs already.
+        OfferGone = "offerGone",
+        /// An update is under way, from this device or another.
+        UpdateOpen = "updateOpen",
+        /// The change to the new version began, and it cannot be left any more.
+        UpdateChanging = "updateChanging",
+        /// This version is brought at the computer, and not from a client.
+        NeedsComputer = "needsComputer",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",

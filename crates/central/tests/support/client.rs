@@ -165,6 +165,13 @@ impl Client {
                     let frame = ServiceFrame::from_text(&text)
                         .unwrap_or_else(|e| panic!("a frame no client reads: {e}"));
                     check_taken(&frame);
+                    assert!(
+                        !holds_a_commit(&text),
+                        "the name of a version is in a frame: {text}"
+                    );
+                    if let Some(update) = update_in(&frame) {
+                        check_update(self.held.update.as_ref(), update);
+                    }
                     self.check_order(&frame);
                     self.held.take(&frame);
                     self.frames.push(frame.clone());
@@ -274,6 +281,21 @@ impl Client {
         }
     }
 
+    /// What it reads of the updates now.
+    pub async fn update(&mut self) -> Update {
+        *self.state().await.update.expect("an update")
+    }
+
+    /// Reads until the updates are as `is` says.
+    pub async fn until(&mut self, is: impl Fn(&Update) -> bool) -> Update {
+        // The service asks now and then whether the client is there, so the whole wait is bounded.
+        soon(self.event(|event| match event {
+            Event::UpdateChanged(changed) if is(&changed.update) => Some(*changed.update.clone()),
+            _ => None,
+        }))
+        .await
+    }
+
     pub async fn page(&mut self, channel: &str, before: Option<&MessageId>) -> MessagesRead {
         let read = Command::ReadMessages(ReadMessages {
             channel_id: super::ch(channel),
@@ -332,6 +354,94 @@ fn check_taken(frame: &ServiceFrame) {
             assert!(r.bot_id.is_some(), "{r:?}");
         }
         _ => {}
+    }
+}
+
+/// 40 digits as git writes them, and not one letter that a test wrote 40 times. No client has a use for a
+/// version's name, and none hears it.
+fn holds_a_commit(text: &str) -> bool {
+    let is_digit = |b: &u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    text.as_bytes()
+        .split(|b| !is_digit(b))
+        .any(|digits| digits.len() >= 40 && digits.iter().any(u8::is_ascii_digit))
+}
+
+/// What a frame says of the updates.
+pub fn update_in(frame: &ServiceFrame) -> Option<&Update> {
+    match frame {
+        ServiceFrame::Event(e) => match &e.event {
+            Event::UpdateChanged(changed) => Some(&changed.update),
+            _ => None,
+        },
+        ServiceFrame::Reply(r) => match &r.reply {
+            Reply::StateRead(state) => state.update.as_deref(),
+            _ => None,
+        },
+    }
+}
+
+/// What the contract's types cannot say of an update, on every connection of every test: the rules of
+/// `every_recorded_update_agrees_with_itself` in the contract. `before` is what the client held.
+fn check_update(before: Option<&Update>, update: &Update) {
+    if let Some(before) = before.filter(|before| before.phase != update.phase) {
+        let (before, after) = (&before.since.0, &update.since.0);
+        assert!(
+            before < after,
+            "a phase since {after}, after {before}: {update:?}"
+        );
+    }
+    let ends = [
+        update.look.as_ref().map(|look| &look.at),
+        update.last.as_ref().map(|last| &last.at),
+        update.left.as_ref().map(|left| &left.at),
+    ];
+    let notices = update.notices.iter().map(|notice| &notice.at);
+    for end in ends.into_iter().flatten().chain(notices) {
+        assert!(
+            end.0 <= update.since.0,
+            "a phase before the end before it: {update:?}"
+        );
+    }
+    let under_way = !matches!(update.phase, UpdatePhase::Idle | UpdatePhase::Looking);
+    assert_eq!(update.run.is_some(), under_way, "who began it: {update:?}");
+    assert!(
+        !under_way || update.offer.is_some(),
+        "what it brings: {update:?}"
+    );
+    if let Some(run) = &update.run {
+        assert!(
+            run.at.0 <= update.since.0,
+            "a phase before its run: {update:?}"
+        );
+    }
+    if let Some(last) = &update.last {
+        let failed = last.result == UpdateResult::Failed;
+        let known = !matches!(last.result, UpdateResult::Unknown(_));
+        assert!(
+            !known || last.problem.is_some() == failed,
+            "why it failed: {update:?}"
+        );
+        assert!(
+            last.run.at.0 <= last.at.0,
+            "an end before its run: {update:?}"
+        );
+    }
+    if let (Some(last), Some(left)) = (&update.last, &update.left) {
+        assert!(
+            last.at.0 <= left.at.0,
+            "one left before the last: {update:?}"
+        );
+        assert!(
+            last.run.run_id != left.run.run_id,
+            "one run, two ends: {update:?}"
+        );
+    }
+    if let [first, second] = &update.notices[..] {
+        assert!(
+            first.client_id != second.client_id,
+            "two of one device: {update:?}"
+        );
+        assert!(first.waiting > second.waiting, "what waits: {update:?}");
     }
 }
 

@@ -265,22 +265,25 @@ These steps are from [Anthropic's help page](https://support.claude.com/en/artic
 
 ## 10. Get a newer version
 
-With the test running:
+With the test running, open `Ajustes` in the app, and then `Atualização`. The page looks for a newer version by itself, and says what changed. Press `Atualizar`, and then the same button again when it says `Confirmar: atualizar`. A press in its first second does nothing. The page shows three steps, and at the end it loads itself again and says `O FoldBots está na versão de` and the day. You can close it meanwhile. While the first two steps run, `Cancelar a atualização` ends it, and nothing changed.
+
+**If `Atualização` is not there,** your version is from before the button. Type this once, and from then on the button is there:
 
 ```sh
+git pull
 scripts/first-bot.sh update
 ```
 
-It looks for a newer version, says of which day it is, and asks. Type `yes`. Then:
+`scripts/first-bot.sh update` does the same as the button, at any time. It looks for a newer version, says of which day it is, and asks. Type `yes`. Either way, this is what happens:
 
 1. **It prepares the new version, and everything goes on working.** The first time takes as long as the first `setup`, and later times less. You can close the terminal: it goes on. To end it, press Ctrl-C or run `stop` (which also stops the test). Nothing changed then.
-2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself. Load it again to get the new page. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
+2. **It changes to it.** Everything stops, the conversations are copied, and the new version starts. The page connects by itself, and loads itself again. If you wrote something and did not send it, the page waits, and says so. A bot that is at work stops in the middle, and what becomes of that depends on what it was doing:
    - **It was writing an answer.** It goes on by itself in the new version: the half answer stays on the page, and the whole one comes after it.
    - **It waited for a permission.** What it was doing ends there and does not go on. Ask it again.
    - **It waited for your answer to a question.** The question still waits, and it goes on when you answer.
    - **It had not begun to answer your message.** That message waits until you write another one.
 
-At the end you see `Updated: version 2, of ...`. No device needs a new link.
+At the end the terminal says `Updated: version 2, of ...`. No device needs a new link.
 
 **If you asked the bot to ask you first (section 5), do it again now.** The new version has a `central.json` of its own, without the line `asksFirst`, so the bot acts without asking until you put the line in that file and run `restart-server`. `update` does not say so.
 
@@ -292,7 +295,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours. No page of the app asks it yet: until one does, type `update`.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours.
 
 ## 11. Go back
 

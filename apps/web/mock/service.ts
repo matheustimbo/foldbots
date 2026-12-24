@@ -63,6 +63,7 @@ import { isAtWork } from "../src/core/edit-bot.ts";
 import { codePoints } from "../src/core/model.ts";
 import type { Connection, Transport, TransportHandlers } from "../src/core/transport.ts";
 import { BOTS_FOLDER, MockComputer } from "./computer.ts";
+import { HERE, MockUpdater, updateOf, type UpdatePace, type UpdateSeed } from "./update.ts";
 
 export interface MockSeed {
   readonly space: SpaceProfile;
@@ -116,12 +117,16 @@ export interface MockOptions {
   readonly address?: string;
   /** This browser's device was removed: its door is to say so too. */
   readonly onRemoved?: () => void;
+  /** What it says of updates. With it the service speaks version 6, and updates from the app. */
+  readonly update?: UpdateSeed;
+  /** How long each part of an update takes. Without it a test moves it on. */
+  readonly updatePace?: UpdatePace;
 }
-type Version = 2 | 3 | 4 | 5;
+type Version = 2 | 3 | 4 | 5 | 6;
 
 export const OWNER = PersonId("person-owner");
 /** The client every connection of this mock belongs to. */
-export const THIS_CLIENT = ClientId("client-this-browser");
+export const THIS_CLIENT = HERE.clientId;
 /** Messages in a history page: the contract's most. */
 export const PAGE = 16;
 /** Requests in a page of those that ended: fewer than the contract's most, so a test reaches the second one. */
@@ -185,6 +190,8 @@ export class MockService {
   #abilities: readonly Ability[];
   readonly #spaces: readonly Space[];
   readonly #computer: MockComputer;
+  /** What the computer does about versions, and what the other devices ask of it. */
+  readonly updater: MockUpdater;
   /** What each command that made a bot or a channel was answered with. */
   readonly #made = new Map<CommandId, Reply>();
   /** Every notice that was not dismissed, oldest first. */
@@ -217,7 +224,7 @@ export class MockService {
     this.#schedule = options.schedule ?? ((run, ms) => void setTimeout(run, ms));
     this.#now = options.now ?? (() => new Date());
     this.#streamStepMs = options.streamStepMs ?? 70;
-    this.#version = options.version ?? SERVED_VERSION;
+    this.#version = options.version ?? (options.update === undefined ? SERVED_VERSION : 6);
     this.#linkLastsMs = options.linkLastsMs ?? LINK_LASTS_MS;
     this.#address = options.address;
     this.#onRemoved = options.onRemoved ?? (() => {});
@@ -239,13 +246,27 @@ export class MockService {
       this.#places.set(requestId, { after: seed.messages.findLast((m) => m.channelId === channelId && Date.parse(m.sentAt) <= Date.parse(openedAt))?.messageId ?? null });
     }
     this.#away = seed.away;
-    this.#abilities = options.abilities ?? ["makeBots", "existingFolders"];
+    this.#abilities = options.abilities ?? ["makeBots", "existingFolders", ...(options.update === undefined ? [] : ["updates" as const])];
     this.#spaces = [{ spaceId: SPACE, name: seed.space.name }];
     this.#computer = new MockComputer(seed.folders, seed.moreFolders);
     for (const [botId, notices] of Object.entries(seed.notices ?? {})) this.#notices.set(BotId(botId), notices);
     this.#works = new Map(Object.entries(seed.works ?? {}).map(([botId, work]) => [BotId(botId), work]));
     this.#removedBots = seed.removedBots ?? [];
     this.#hadBots = seed.hadBots ?? (seed.bots.length > 0 || this.#removedBots.length > 0);
+    this.updater = new MockUpdater(options.update ?? updateOf("noUpdater", this.#now()), {
+      me: { clientId: THIS_CLIENT, name: this.#devices.find((d) => d.clientId === THIS_CLIENT)?.name ?? "Este navegador" },
+      now: this.#now,
+      schedule: this.#schedule,
+      pace: options.updatePace,
+      computerAway: () => this.#computerAway,
+      tell: (update) => {
+        if (this.#version >= 6) this.emit({ type: "updateChanged", update });
+      },
+      stop: (stopped) => {
+        this.#refuseConnections = stopped;
+        if (stopped) this.restart();
+      },
+    });
     this.transport = { connect: (handlers) => this.#connect(handlers) };
   }
 
@@ -307,6 +328,12 @@ export class MockService {
     const waiting = this.#waiting;
     this.#waiting = [];
     for (const { open, envelope } of waiting) this.#handle(open, envelope);
+  }
+
+  /** Those that wait were lost on the way: the service does none of them. The next ones do not wait. */
+  loseHeld(): void {
+    this.#held.clear();
+    this.#waiting = [];
   }
 
   /** The computer the bots run on no longer answers the service, or does again. */
@@ -888,6 +915,7 @@ export class MockService {
           ...(this.#version >= 3 ? { spaceFull: this.#full } : {}),
           ...(this.#version >= 4 ? { devices: this.#devices, ...(this.#link?.by === THIS_CLIENT ? { openLinkId: this.#link.linkId } : {}) } : {}),
           ...(this.#version >= 5 ? this.#five() : {}),
+          ...(this.#version >= 6 ? { update: this.updater.update } : {}),
         };
       case "readMessages": {
         const { channelId, before } = command;
@@ -983,6 +1011,13 @@ export class MockService {
       case "renameSpace":
       case "removeSpace":
         return rejected(this.#version >= 5 ? "notOffered" : "unknownCommand");
+      case "lookForUpdate":
+      case "startUpdate":
+      case "leaveUpdate":
+        if (this.#version < 6) return rejected("unknownCommand");
+        return this.#abilities.includes("updates") ? this.updater.answer(command) : rejected("notOffered");
+      case "dismissUpdateNotice":
+        return this.#version >= 6 ? this.updater.answer(command) : rejected("unknownCommand");
       case "answerAuthorization":
       case "$unknown":
         return rejected("unknownCommand");
@@ -1155,6 +1190,7 @@ export class MockService {
       case "botRequestOpened": // `ask` holds the whole request
       case "computerChanged": // `loseComputer` holds it
       case "spacesChanged":
+      case "updateChanged": // `updater` holds it
       case "messageAdded":
       case "messageDelta":
       case "taskStateChanged":

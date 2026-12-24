@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 5;
+const contractVersion = 6;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -394,9 +394,9 @@ String _tag(Map<String, Object?> o, String key, String at) =>
 ///   commands meanwhile. The same id sent again while the first is under way gets the same answer,
 ///   once there is one. When the computer does not answer, the client hears `computerUnreachable`, and
 ///   then nothing changed.
-/// - A client sends a command of version 5, from `readFolders` on in [`Command`], or a value or a
-///   field one of them brought, only to a service whose `welcome` says version 5 or later and whose
-///   state lists the [`Ability`](crate::Ability) it takes.
+/// - A client sends a command of version 5 or later, from `readFolders` on in [`Command`], or a value or
+///   a field one of them brought, only to a service whose `welcome` says that version or a later one and
+///   whose state lists the [`Ability`](crate::Ability) it takes. Version 6 begins at `lookForUpdate`.
 /// - A frame the service cannot decode, by the scan or by the types, gets no reply: the service
 ///   never answers by a command id it read from a frame it refused. It closes the connection,
 ///   with the reason `undecodableFrame`. The client must not send the same bytes again, on that
@@ -479,6 +479,10 @@ sealed class Command {
       'makeSpace' => MakeSpace.fromJson(o, at),
       'renameSpace' => RenameSpace.fromJson(o, at),
       'removeSpace' => RemoveSpace.fromJson(o, at),
+      'lookForUpdate' => CommandLookForUpdate.fromJson(o, at),
+      'startUpdate' => StartUpdate.fromJson(o, at),
+      'leaveUpdate' => LeaveUpdate.fromJson(o, at),
+      'dismissUpdateNotice' => DismissUpdateNotice.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1558,6 +1562,111 @@ final class RemoveSpace extends Command {
   };
 }
 
+/// Look for a newer version. The owner opened the page of updates, or asked there: a client never
+/// sends it by itself. The service answers `commandAccepted` once the look began, and `updateChanged`
+/// brings its end.
+///
+/// While a look is under way, or when the last one ended less than a minute ago, the answer is
+/// `commandAccepted` with `alreadyApplied`, and the state has what it found. While an update is under
+/// way it is `updateOpen`. When the updater does not answer it is `computerUnreachable`.
+final class CommandLookForUpdate extends Command {
+  const CommandLookForUpdate();
+  factory CommandLookForUpdate.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'lookForUpdate') {
+      _fail('$at.type', 'expected lookForUpdate');
+    }
+    return CommandLookForUpdate();
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'lookForUpdate'};
+}
+
+/// Bring the newer version the owner saw, all the way: the computer fetches it, builds it, and changes to
+/// it as soon as it is whole, whatever the bots are doing. No other command says when to change, because
+/// nothing waits for one. The owner said yes to all of it, and until `changing` they can leave it with
+/// [`LeaveUpdate`].
+///
+/// It names an offer, not a version: see [`UpdateOfferId`]. Any device may send it. The service writes
+/// the [notice](crate::UpdateNotice) for the others, sends `updateChanged`, and answers
+/// `commandAccepted`. Otherwise it answers with the first of these that holds: `updateOpen`,
+/// `offerGone`, `needsComputer`, `computerUnreachable`.
+///
+/// Sent again after the service came back, by a client that lost the answer, it gets `alreadyApplied` as
+/// every command does, and starts nothing.
+final class StartUpdate extends Command {
+  const StartUpdate({required this.offerId});
+  final UpdateOfferId offerId;
+  factory StartUpdate.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'startUpdate') {
+      _fail('$at.type', 'expected startUpdate');
+    }
+    return StartUpdate(
+      offerId: UpdateOfferId(_text(_need(o, 'offerId', at), '$at.offerId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'startUpdate',
+    'offerId': offerId.value,
+  };
+}
+
+/// Leave an update that is being fetched or built. Nothing changed, and the offer stays. Any device may.
+/// The service answers `commandAccepted` once the phase is `leaving`, and the `idle` that follows says in
+/// `left` which device did.
+///
+/// It names the [run](crate::UpdateRun), so one that arrives late never leaves a later try of the same
+/// offer. Once the phase is `changing` it gets `updateChanging`. A run that is being left, or that `left`
+/// names, gets `commandAccepted` with `alreadyApplied`, and every other run `notFound`.
+final class LeaveUpdate extends Command {
+  const LeaveUpdate({required this.runId});
+  final UpdateRunId runId;
+  factory LeaveUpdate.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'leaveUpdate') {
+      _fail('$at.type', 'expected leaveUpdate');
+    }
+    return LeaveUpdate(
+      runId: UpdateRunId(_text(_need(o, 'runId', at), '$at.runId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'leaveUpdate',
+    'runId': runId.value,
+  };
+}
+
+/// The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every
+/// client, and `updateChanged` brings the next that waits, or none.
+///
+/// The service dismisses it only while it is the one this device is shown: the oldest that another device
+/// left. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what
+/// the owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so
+/// never sends it.
+final class DismissUpdateNotice extends Command {
+  const DismissUpdateNotice({required this.noticeId});
+  final UpdateNoticeId noticeId;
+  factory DismissUpdateNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'dismissUpdateNotice') {
+      _fail('$at.type', 'expected dismissUpdateNotice');
+    }
+    return DismissUpdateNotice(
+      noticeId: UpdateNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'dismissUpdateNotice',
+    'noticeId': noticeId.value,
+  };
+}
+
 /// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
@@ -2416,6 +2525,18 @@ final class SeenNotice {
 /// same twice.
 extension type const FolderNoticeId(String value) {}
 
+/// One [newer version](crate::UpdateOffer) as it was shown to the owner. It says which offer they
+/// answer, and chooses no version: the service refuses every one but the offer it shows now.
+extension type const UpdateOfferId(String value) {}
+
+/// One [update](crate::UpdateRun), from the yes to its end. The service gives each its own, and never the
+/// same twice.
+extension type const UpdateRunId(String value) {}
+
+/// One [notice of an update](crate::UpdateNotice). The service gives each its own, and never the
+/// same twice.
+extension type const UpdateNoticeId(String value) {}
+
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
 sealed class ServiceFrame {
@@ -2525,6 +2646,7 @@ sealed class Event {
       'botRemoved' => BotRemoved.fromJson(o, at),
       'spacesChanged' => SpacesChanged.fromJson(o, at),
       'computerChanged' => ComputerChanged.fromJson(o, at),
+      'updateChanged' => UpdateChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -3280,6 +3402,27 @@ final class ComputerChanged extends Event {
   Map<String, Object?> toJson() => {
     'type': 'computerChanged',
     'computer': computer.toJson(),
+  };
+}
+
+/// Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update
+/// moved on, was left, or ended, or a notice came or went. Replaces what the client held, whole.
+final class UpdateChanged extends Event {
+  const UpdateChanged({required this.update});
+  final Update update;
+  factory UpdateChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'updateChanged') {
+      _fail('$at.type', 'expected updateChanged');
+    }
+    return UpdateChanged(
+      update: Update.fromJson(_need(o, 'update', at), '$at.update'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'updateChanged',
+    'update': update.toJson(),
   };
 }
 
@@ -4707,6 +4850,583 @@ final class ComputerStateUnknown implements ComputerState {
   String toJson() => raw;
 }
 
+/// What a client knows of the version that runs and of a newer one. The state has it, and
+/// [`UpdateChanged`](crate::UpdateChanged) replaces it whole.
+///
+/// It fits [`UPDATE_BYTES_MAX`](crate::bounds::UPDATE_BYTES_MAX) at its worst.
+final class Update {
+  const Update({
+    required this.running,
+    required this.phase,
+    required this.since,
+    this.run,
+    this.look,
+    this.offer,
+    this.last,
+    this.left,
+    required this.notices,
+  });
+  final RunningVersion running;
+  final UpdatePhase phase;
+
+  /// When this phase began, and not the update: that is the `at` of `run`. A client that finds `changing`
+  /// old, against the `at` of the frame that brought it, says that it takes longer than it should.
+  final Timestamp since;
+
+  /// The update that is under way. Absent when none is.
+  final UpdateRun? run;
+
+  /// How the last look for a newer version ended. Absent when nobody looked since the service
+  /// started. One that got an answer and left no `offer` means that nothing is newer.
+  final UpdateLook? look;
+
+  /// The newer version there is. While an update is under way it is the one being brought, and it does
+  /// not change. Absent when none is known, and once it runs.
+  final UpdateOffer? offer;
+
+  /// How the last update that was not left ended. Absent when there was none. It stays while another is
+  /// under way, and when that one is left, so nobody erases what the owner did not read yet by starting
+  /// an update and leaving it.
+  final EndedUpdate? last;
+
+  /// The last update, when it was left. It is newer than `last`. Absent once an update ends another way.
+  final LeftUpdate? left;
+
+  /// The oldest notice that waits, and behind it the oldest that another device than that one's left. Empty
+  /// when none waits.
+  ///
+  /// A client shows the first here that it did not leave itself. The same two serve every device, so the
+  /// event is the same for all.
+  final List<UpdateNotice> notices;
+  factory Update.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Update(
+      running: RunningVersion.fromJson(_need(o, 'running', at), '$at.running'),
+      phase: UpdatePhase.fromJson(_need(o, 'phase', at), '$at.phase'),
+      since: Timestamp(
+        _shaped(_need(o, 'since', at), '$at.since', 0, 40, Timestamp.shape),
+      ),
+      run: switch (o['run']) {
+        null => null,
+        final v => UpdateRun.fromJson(v, '$at.run'),
+      },
+      look: switch (o['look']) {
+        null => null,
+        final v => UpdateLook.fromJson(v, '$at.look'),
+      },
+      offer: switch (o['offer']) {
+        null => null,
+        final v => UpdateOffer.fromJson(v, '$at.offer'),
+      },
+      last: switch (o['last']) {
+        null => null,
+        final v => EndedUpdate.fromJson(v, '$at.last'),
+      },
+      left: switch (o['left']) {
+        null => null,
+        final v => LeftUpdate.fromJson(v, '$at.left'),
+      },
+      notices: [
+        for (final (i0, x0) in _list(
+          _need(o, 'notices', at),
+          '$at.notices',
+          2,
+        ).indexed)
+          UpdateNotice.fromJson(x0, '$at.notices[$i0]'),
+      ],
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'running': running.toJson(),
+    'phase': phase.toJson(),
+    'since': since.value,
+    if (run case final v?) 'run': v.toJson(),
+    if (look case final v?) 'look': v.toJson(),
+    if (offer case final v?) 'offer': v.toJson(),
+    if (last case final v?) 'last': v.toJson(),
+    if (left case final v?) 'left': v.toJson(),
+    'notices': [for (final x0 in notices) x0.toJson()],
+  };
+}
+
+/// The version of FoldBots that runs now.
+final class RunningVersion {
+  const RunningVersion({required this.versionId, required this.madeAt});
+
+  /// Another one after an update means that the page a client shows came with the version before. It
+  /// loads itself again, at once when nothing the owner wrote would be lost, and else when they say.
+  final RunningVersionId versionId;
+
+  /// When the version was made, not when it was brought. The owner knows a version by this date.
+  final Timestamp madeAt;
+  factory RunningVersion.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RunningVersion(
+      versionId: RunningVersionId(
+        _text(_need(o, 'versionId', at), '$at.versionId', 64),
+      ),
+      madeAt: Timestamp(
+        _shaped(_need(o, 'madeAt', at), '$at.madeAt', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'versionId': versionId.value,
+    'madeAt': madeAt.value,
+  };
+}
+
+/// The version of FoldBots that runs. It tells one from another, and nothing else: it is no commit,
+/// and no command takes it.
+extension type const RunningVersionId(String value) {}
+
+/// What is being done about a newer version. An update is under way in every phase but `idle` and
+/// `looking`, and `run` says which.
+///
+/// A client offers to look for a version only while this is `idle`, and to start the update then
+/// too, when there is an offer that does not need the computer. It offers to leave the update only
+/// while this is `fetching` or `building`. It takes a phase it does not know as one more of an update
+/// under way, and offers nothing.
+sealed class UpdatePhase {
+  static UpdatePhase fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in UpdatePhaseKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return UpdatePhaseUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum UpdatePhaseKnown implements UpdatePhase {
+  /// Nothing. `offer`, `look`, and `last` say the rest.
+  idle('idle'),
+
+  /// The computer looks for a newer version.
+  looking('looking'),
+
+  /// The computer brings the new version. Everything works, and the owner can leave the update.
+  fetching('fetching'),
+
+  /// The computer builds it, which takes longest. Everything works, and the owner can leave it.
+  building('building'),
+
+  /// The owner left the update, and the computer is putting an end to it. Everything works. It ends in
+  /// `idle`, with `left`.
+  leaving('leaving'),
+
+  /// The service stops, and starts again in the new version or in the one before. This cannot be
+  /// left. A client that loses the connection now says so, and not that it has no connection. It
+  /// connects again as always, and reads in the state how it ended.
+  changing('changing');
+
+  const UpdatePhaseKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class UpdatePhaseUnknown implements UpdatePhase {
+  const UpdatePhaseUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// One update, from the yes to its end.
+final class UpdateRun {
+  const UpdateRun({required this.runId, this.by, required this.at});
+
+  /// What `leaveUpdate` names it by. To try the same offer again is another run.
+  final UpdateRunId runId;
+
+  /// The device that began it. Absent when it was begun at the computer.
+  final UpdateDevice? by;
+
+  /// When it began. It never changes.
+  final Timestamp at;
+  factory UpdateRun.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return UpdateRun(
+      runId: UpdateRunId(_text(_need(o, 'runId', at), '$at.runId', 64)),
+      by: switch (o['by']) {
+        null => null,
+        final v => UpdateDevice.fromJson(v, '$at.by'),
+      },
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'runId': runId.value,
+    if (by case final v?) 'by': v.toJson(),
+    'at': at.value,
+  };
+}
+
+/// The device that did something to an update.
+final class UpdateDevice {
+  const UpdateDevice({required this.clientId, required this.deviceName});
+  final ClientId clientId;
+
+  /// What it called itself then. It may have left the list of devices since. A claim, as in
+  /// [`Device`](crate::Device).
+  final String deviceName;
+  factory UpdateDevice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return UpdateDevice(
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      deviceName: _text(_need(o, 'deviceName', at), '$at.deviceName', 40),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'clientId': clientId.value,
+    'deviceName': deviceName,
+  };
+}
+
+/// A look for a newer version that ended.
+final class UpdateLook {
+  const UpdateLook({required this.at, required this.failed});
+  final Timestamp at;
+
+  /// The computer got no answer from where the versions come. An `offer` from before stays.
+  final bool failed;
+  factory UpdateLook.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return UpdateLook(
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+      failed: _bool(_need(o, 'failed', at), '$at.failed'),
+    );
+  }
+  Map<String, Object?> toJson() => {'at': at.value, 'failed': failed};
+}
+
+/// A newer version, as the owner is told of it before they say yes.
+///
+/// The update that [`StartUpdate`](crate::StartUpdate) begins stops for no bot. So before the second tap
+/// a client says that a bot at work then stops in the middle, and how many are at work now. It counts
+/// them in the bots it holds. One is at work when its activity is `thinking`, `working`, `writing`, or
+/// one the client does not know. One that waits for the owner, `awaitingApproval` or `asking`, stops too,
+/// and is counted apart. The numbers are of now, and no promise about the moment of the change.
+final class UpdateOffer {
+  const UpdateOffer({
+    required this.offerId,
+    required this.madeAt,
+    required this.changes,
+    required this.moreChanges,
+    this.needsComputer,
+  });
+  final UpdateOfferId offerId;
+
+  /// When the version was made.
+  final Timestamp madeAt;
+
+  /// What the owner will notice, a sentence each, in the language of the owner. Shown as plain text:
+  /// no markup, and no link. Empty when nothing of it shows.
+  final List<String> changes;
+
+  /// How many more there are than `changes` holds.
+  final int moreChanges;
+
+  /// Why this one is brought at the computer, and not from a client: `startUpdate` gets `needsComputer`.
+  /// Absent when a client can start it.
+  final NeedsComputer? needsComputer;
+  factory UpdateOffer.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return UpdateOffer(
+      offerId: UpdateOfferId(_text(_need(o, 'offerId', at), '$at.offerId', 64)),
+      madeAt: Timestamp(
+        _shaped(_need(o, 'madeAt', at), '$at.madeAt', 0, 40, Timestamp.shape),
+      ),
+      changes: [
+        for (final (i0, x0) in _list(
+          _need(o, 'changes', at),
+          '$at.changes',
+          5,
+        ).indexed)
+          _text(x0, '$at.changes[$i0]', 200),
+      ],
+      moreChanges: _int(
+        _need(o, 'moreChanges', at),
+        '$at.moreChanges',
+        0,
+        4294967295,
+      ),
+      needsComputer: switch (o['needsComputer']) {
+        null => null,
+        final v => NeedsComputer.fromJson(v, '$at.needsComputer'),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'offerId': offerId.value,
+    'madeAt': madeAt.value,
+    'changes': [for (final x0 in changes) x0],
+    'moreChanges': moreChanges,
+    if (needsComputer case final v?) 'needsComputer': v.toJson(),
+  };
+}
+
+/// Why a newer version is brought at the computer. The computer can know it from the look on. Of one it
+/// does not know, a client says only that this version is brought at the computer.
+sealed class NeedsComputer {
+  static NeedsComputer fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in NeedsComputerKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return NeedsComputerUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum NeedsComputerKnown implements NeedsComputer {
+  /// Three updates to this version failed or went back. Those that were left do not count.
+  failedThreeTimes('failedThreeTimes'),
+
+  /// It asks what only somebody at the computer can answer.
+  needsAnswer('needsAnswer'),
+
+  /// It does not go on from the version that runs: the versions the computer follows were written
+  /// again. The client warns the owner that somebody else may have done it, and says to look at the
+  /// computer before going on.
+  historyChanged('historyChanged');
+
+  const NeedsComputerKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class NeedsComputerUnknown implements NeedsComputer {
+  const NeedsComputerUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// How an update ended that was not left.
+final class EndedUpdate {
+  const EndedUpdate({
+    required this.run,
+    required this.offerId,
+    required this.result,
+    this.problem,
+    required this.at,
+  });
+
+  /// Which it was, and who began it. A client tells by it that the update was its own.
+  final UpdateRun run;
+
+  /// The offer it was of. One that failed can be the offer still, and a newer one can have come.
+  final UpdateOfferId offerId;
+  final UpdateResult result;
+
+  /// Why it failed. There when the result is `failed`, and absent otherwise.
+  final UpdateProblem? problem;
+  final Timestamp at;
+  factory EndedUpdate.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return EndedUpdate(
+      run: UpdateRun.fromJson(_need(o, 'run', at), '$at.run'),
+      offerId: UpdateOfferId(_text(_need(o, 'offerId', at), '$at.offerId', 64)),
+      result: UpdateResult.fromJson(_need(o, 'result', at), '$at.result'),
+      problem: switch (o['problem']) {
+        null => null,
+        final v => UpdateProblem.fromJson(v, '$at.problem'),
+      },
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'run': run.toJson(),
+    'offerId': offerId.value,
+    'result': result.toJson(),
+    if (problem case final v?) 'problem': v.toJson(),
+    'at': at.value,
+  };
+}
+
+/// How an update ended. `running` is the version that runs since. Of one it does not know, a client
+/// says only that the update ended, and which version runs.
+sealed class UpdateResult {
+  static UpdateResult fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in UpdateResultKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return UpdateResultUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum UpdateResultKnown implements UpdateResult {
+  /// The new version runs.
+  updated('updated'),
+
+  /// It ended before the change. Nothing stopped, and nothing changed.
+  failed('failed'),
+
+  /// The new version did not start, and the one before runs again. No conversation was lost.
+  wentBack('wentBack');
+
+  const UpdateResultKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class UpdateResultUnknown implements UpdateResult {
+  const UpdateResultUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// Why an update failed. Of one it does not know, a client says only that it failed.
+sealed class UpdateProblem {
+  static UpdateProblem fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in UpdateProblemKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return UpdateProblemUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum UpdateProblemKnown implements UpdateProblem {
+  /// The computer has no room for it.
+  noRoom('noRoom'),
+
+  /// The computer lost the network on the way.
+  networkLost('networkLost'),
+
+  /// The new version could not be built.
+  cannotBuild('cannotBuild'),
+
+  /// The computer went off, or the updater stopped, on the way.
+  interrupted('interrupted'),
+
+  /// The new version does not go on from the one that runs. The offer says so in `needsComputer`.
+  historyChanged('historyChanged'),
+
+  /// The new version asks what only somebody at the computer can answer, which nobody knew before it
+  /// was fetched. The offer says so in `needsComputer`.
+  needsComputer('needsComputer');
+
+  const UpdateProblemKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class UpdateProblemUnknown implements UpdateProblem {
+  const UpdateProblemUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// An update that was left before the change. Nothing stopped, and nothing changed.
+final class LeftUpdate {
+  const LeftUpdate({required this.run, this.by, required this.at});
+  final UpdateRun run;
+
+  /// The device that left it. Absent when it was left at the computer.
+  final UpdateDevice? by;
+
+  /// When it ended.
+  final Timestamp at;
+  factory LeftUpdate.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return LeftUpdate(
+      run: UpdateRun.fromJson(_need(o, 'run', at), '$at.run'),
+      by: switch (o['by']) {
+        null => null,
+        final v => UpdateDevice.fromJson(v, '$at.by'),
+      },
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'run': run.toJson(),
+    if (by case final v?) 'by': v.toJson(),
+    'at': at.value,
+  };
+}
+
+/// A device began an update. The service writes it before anything else happens, so it is there however
+/// the update ends, and also when it was left. The other devices show it, until one of them dismisses it
+/// with [`DismissUpdateNotice`](crate::DismissUpdateNotice) or 30 days pass.
+///
+/// No notice takes the place of another. The device that left one is never shown it, cannot dismiss it, and
+/// is not held by it: it is shown the oldest that another device left. A device that begins the same offer
+/// again while its notice of it waits leaves no second one. An update begun at the computer leaves none.
+final class UpdateNotice {
+  const UpdateNotice({
+    required this.noticeId,
+    required this.clientId,
+    required this.deviceName,
+    required this.at,
+    required this.waiting,
+  });
+
+  /// What `dismissUpdateNotice` names it by.
+  final UpdateNoticeId noticeId;
+
+  /// The device that began the update.
+  final ClientId clientId;
+
+  /// What that device called itself then. It may have left the list of devices since. A claim, as
+  /// in [`Device`](crate::Device).
+  final String deviceName;
+
+  /// When it began the update, and the first one when it began the same offer again.
+  final Timestamp at;
+
+  /// How many wait behind this one, whichever device left them. It is the same number for every device, so
+  /// it can count some that the reader left and is not shown.
+  final int waiting;
+  factory UpdateNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return UpdateNotice(
+      noticeId: UpdateNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      deviceName: _text(_need(o, 'deviceName', at), '$at.deviceName', 40),
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+      waiting: _int(_need(o, 'waiting', at), '$at.waiting', 0, 4294967295),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'noticeId': noticeId.value,
+    'clientId': clientId.value,
+    'deviceName': deviceName,
+    'at': at.value,
+    'waiting': waiting,
+  };
+}
+
 /// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
 /// not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
 /// that reads the state or a page sits among the events.
@@ -4857,6 +5577,7 @@ final class StateRead extends Reply {
     this.hadBots,
     this.computer,
     this.abilities,
+    this.update,
   });
 
   /// The `seq` of the newest event this state holds.
@@ -4936,10 +5657,15 @@ final class StateRead extends Reply {
   /// version 5, which does not tell.
   final ComputerState? computer;
 
-  /// The parts of version 5 that the service does, each once. Absent from an older service, which
+  /// The parts of the contract from version 5 on that the service does, each once. Absent from an older service, which
   /// does none: a client offers what takes an [`Ability`] only when it is here. No event changes
   /// it: a service that comes to do more starts again, and the client reads the state again.
   final List<Ability>? abilities;
+
+  /// The version that runs, and a newer one. A client offers to update only when `abilities` has
+  /// `updates` too. Without it, this still tells a page that it is of another version, and still
+  /// brings a notice. Absent from a service older than version 6, and from one that does not tell.
+  final Update? update;
   factory StateRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'stateRead') {
@@ -5036,6 +5762,10 @@ final class StateRead extends Reply {
             Ability.fromJson(x0, '$at.abilities[$i0]'),
         ],
       },
+      update: switch (o['update']) {
+        null => null,
+        final v => Update.fromJson(v, '$at.update'),
+      },
     );
   }
   @override
@@ -5064,6 +5794,7 @@ final class StateRead extends Reply {
     if (hadBots case final v?) 'hadBots': v,
     if (computer case final v?) 'computer': v.toJson(),
     if (abilities case final v?) 'abilities': [for (final x0 in v) x0.toJson()],
+    if (update case final v?) 'update': v.toJson(),
   };
 }
 
@@ -5836,9 +6567,9 @@ final class BotFace {
 /// client shows closed what it takes and the service does not list. The service answers
 /// `notOffered` to a command, or to a value in one, whose ability it does not list.
 ///
-/// Every command of version 5 takes one, but three that work where a state shows a notice:
-/// `noticeBots`, `readFolderNotices`, and `readRemovedBotNotices`. The field `to` of `postMessage` takes none either,
-/// and works where a channel has more than one bot.
+/// Every command from version 5 on takes one, but those that work where a state shows a notice:
+/// `noticeBots`, `readFolderNotices`, `readRemovedBotNotices`, and `dismissUpdateNotice`.
+/// The field `to` of `postMessage` takes none either, and works where a channel has more than one bot.
 ///
 /// A service lists `existingFolders`, `editBots`, and `changeFolder` only together with `makeBots`:
 /// the pages that use them begin with `readFolders` and `readBotSettings`.
@@ -5884,7 +6615,11 @@ enum AbilityKnown implements Ability {
   asksFirst('asksFirst'),
 
   /// The value `onItsOwn` of [`Publishes`].
-  publishOnItsOwn('publishOnItsOwn');
+  publishOnItsOwn('publishOnItsOwn'),
+
+  /// `lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it
+  /// answers. From version 6.
+  updates('updates');
 
   const AbilityKnown(this.wire);
   final String wire;
@@ -6601,6 +7336,18 @@ enum CommandRejectionKnown implements CommandRejection {
 
   /// The space has a bot or a channel, or is the last one.
   spaceNotEmpty('spaceNotEmpty'),
+
+  /// The offer named is not the one the service shows now. A newer one came, or it runs already.
+  offerGone('offerGone'),
+
+  /// An update is under way, from this device or another.
+  updateOpen('updateOpen'),
+
+  /// The change to the new version began, and it cannot be left any more.
+  updateChanging('updateChanging'),
+
+  /// This version is brought at the computer, and not from a client.
+  needsComputer('needsComputer'),
 
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.

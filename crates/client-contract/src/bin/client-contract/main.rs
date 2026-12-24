@@ -675,6 +675,16 @@ mod tests {
         );
     }
 
+    /// A state at its worst has little room left, so what it says of an update is held to a bound of
+    /// its own.
+    #[test]
+    fn an_update_fits_its_bound_at_its_worst() {
+        let schema = client_contract::schema();
+        let bytes = sizes::Sizes::new(&schema).of("Update");
+        let max = client_contract::bounds::UPDATE_BYTES_MAX as u64;
+        assert!(bytes < max, "{bytes} bytes, and {max} is the bound");
+    }
+
     /// The count holds for a frame the contract writes: one whose every string is at its bound
     /// in control characters, measured as serde_json writes it.
     #[test]

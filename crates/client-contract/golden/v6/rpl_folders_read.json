@@ -1,0 +1,41 @@
+{
+  "commandId": "cmd_read_folders-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "foldersRead",
+    "folders": [
+      {
+        "name": "FoldBots",
+        "state": "holdsBot",
+        "git": false
+      },
+      {
+        "name": "Projetos",
+        "state": "openOnly",
+        "git": false
+      },
+      {
+        "name": "cartazes de São João",
+        "state": "free",
+        "git": false
+      },
+      {
+        "name": "loja",
+        "state": "free",
+        "git": true
+      },
+      {
+        "name": "site",
+        "state": "takenByBot",
+        "git": false,
+        "botId": "bot_bento"
+      },
+      {
+        "name": "x-unknown",
+        "state": "x-unknown-state",
+        "git": false
+      }
+    ],
+    "more": false
+  }
+}
