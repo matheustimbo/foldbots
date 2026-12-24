@@ -1606,16 +1606,13 @@ updater_keeps_version_0_with_its_file_lost_after_a_back() {
   is 0
   echo "said after back" >>"$test/central/said"
   rm "$test/central.json"
-  # The updater there may leave, since another version is taken for the one in use. A `start` brings one that stays.
-  kill -KILL "$(pid updater)"
-  run start
-  says "The updater had ended, and runs again"
   publish 3
   looks 1
   asks 2 start "$(newest)"
   answers 2 taken
   rests
   must_tell last_result updated
+  page_says '{"version":"3","said":["a message of the owner","said after back"],"devices":[]}'
   keeps_version_0 $'a message of the owner\nsaid after back\na thread'
 }
 updater_keeps_version_0_with_its_file_lost_after_a_setup() {
