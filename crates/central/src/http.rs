@@ -12,6 +12,7 @@ use serde::Serialize;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
@@ -89,10 +90,9 @@ pub(crate) async fn file(file: &File, asked: &HeaderMap) -> Response<Answer> {
         })),
         Kept::OnDisk(placed) => Answer::on_disk(placed.clone()).await,
     };
-    let Ok(body) = body else {
-        let why =
-            "this file of the page changed since the service started: start the service again";
-        return refusal(StatusCode::SERVICE_UNAVAILABLE, why);
+    let body = match body {
+        Ok(body) => body,
+        Err(error) => return refusal(StatusCode::SERVICE_UNAVAILABLE, unserved(&error)),
     };
     let mut response = Response::new(body);
     if has_it {
@@ -118,6 +118,21 @@ pub(crate) async fn file(file: &File, asked: &HeaderMap) -> Response<Answer> {
         response.extensions_mut().insert(nonce);
     }
     response
+}
+
+/// Why a file of the build is not served. The owner is told on the standard error at the first of each kind.
+fn unserved(error: &WebError) -> &'static str {
+    static TOLD: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+    let passes = error.may_pass();
+    let why = if passes {
+        "this file of the page cannot be opened now: ask again later"
+    } else {
+        "this file of the page changed since the service started: start the service again"
+    };
+    if !TOLD[usize::from(passes)].swap(true, Ordering::Relaxed) {
+        eprintln!("foldbots-central: {why} ({error}). Told once, whatever file is next");
+    }
+    why
 }
 
 /// Lets a page put in it a style with nothing inside. Flutter's text that can be selected does, with no nonce,

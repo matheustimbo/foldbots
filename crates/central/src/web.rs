@@ -119,13 +119,15 @@ pub(crate) struct Placed {
     seen: Seen,
 }
 
-/// Which file it was at the start. A write changes the time, and another in its place is another inode.
+/// Which file it was at the start. Another in its place is another inode. A write changes both times, and
+/// whoever puts the first back changes the second, which nobody sets.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Seen {
     device: u64,
     inode: u64,
     size: u64,
     written: (i64, i64),
+    changed: (i64, i64),
 }
 
 impl Seen {
@@ -136,6 +138,7 @@ impl Seen {
             inode: found.st_ino as u64,
             size: found.st_size as u64,
             written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
+            changed: (found.st_ctime as i64, found.st_ctime_nsec as i64),
         }
     }
 }
@@ -217,7 +220,8 @@ impl Opened {
         self.file.read_exact(&mut piece)?;
         self.left -= piece.len() as u64;
         if self.left == 0 && !self.is_the_same()? {
-            return Err(io::Error::other("the file changed on its way"));
+            let why = "the file changed on its way";
+            return Err(io::Error::new(io::ErrorKind::InvalidData, why));
         }
         Ok(piece.into())
     }
@@ -237,6 +241,23 @@ pub enum WebError {
     TooMany(PathBuf, usize),
     #[error("{0} holds more than {1} bytes")]
     TooLarge(PathBuf, usize),
+}
+
+impl WebError {
+    /// Of a file that was there at the start: whether it may be read later as it was, as when the process has
+    /// too many files open. Any other reason stays until the service starts again.
+    pub(crate) fn may_pass(&self) -> bool {
+        use io::ErrorKind::{
+            InvalidData, NotADirectory, NotFound, PermissionDenied, UnexpectedEof,
+        };
+        let Self::Io(_, error) = self else {
+            return false;
+        };
+        !matches!(
+            error.kind(),
+            NotFound | NotADirectory | PermissionDenied | UnexpectedEof | InvalidData
+        )
+    }
 }
 
 impl Web {
@@ -515,10 +536,12 @@ fn kind(asked: &str) -> &'static str {
 /// The `Cache-Control` of a file. One whose name carries the hash of its content never changes: the
 /// build puts those in `assets`, as `<name>-<8 characters of base64url>.<ending>`. A name counts only
 /// with a capital among the eight, as 98 in 100 hashes have, so that no word passes for one. One
-/// taken for a plain name is only asked for again.
+/// taken for a plain name is only asked for again. Only a file of `assets` itself counts: Flutter puts its
+/// own in folders of it, with no hash.
 fn cache(asked: &str) -> &'static str {
     let hashed = asked
         .strip_prefix("/assets/")
+        .filter(|name| !name.contains('/'))
         .and_then(|name| name.rsplit_once('.'))
         .and_then(|(stem, _)| stem.split_at_checked(stem.len().checked_sub(9)?))
         .and_then(|(_, end)| end.strip_prefix('-'))
@@ -714,6 +737,9 @@ mod tests {
             ("/assets/my-document.js", "no-cache"),
             ("/assets/release-20261222.js", "no-cache"),
             ("/assets/X.js", "no-cache"),
+            // Flutter's, which carry no hash.
+            ("/assets/assets/fonts/Figtree-SemiBold.ttf", "no-cache"),
+            ("/assets/packages/icons/lib/Icons-Outlined.otf", "no-cache"),
             ("/licenses/OFL.txt", "no-cache"),
             ("/index.html", "no-store"),
         ] {

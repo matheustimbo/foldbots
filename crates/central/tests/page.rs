@@ -10,6 +10,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::Duration;
 use support::http::*;
+use support::process::{Install, Process};
 use support::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -99,6 +100,7 @@ async fn a_file_that_is_not_the_one_of_the_start_is_not_served() {
         "gone.js",
         "open.js",
         "in/b.js",
+        "back.js",
     ];
     let files = names.map(|name| (name, &b"let a = 1;"[..]));
     let (world, web) = serving(&files).await;
@@ -109,6 +111,13 @@ async fn a_file_that_is_not_the_one_of_the_start_is_not_served() {
     };
     replace("a.js");
     fs::write(web.join("written.js"), "let b = 2;").expect("written");
+    // Another content of the same size, and the time of its change put back.
+    let back = web.join("back.js");
+    let before = fs::metadata(&back).and_then(|found| found.modified());
+    fs::write(&back, "let b = 2;").expect("written");
+    let file = fs::File::options().write(true).open(&back).expect("there");
+    file.set_modified(before.expect("a time"))
+        .expect("put back");
     fs::remove_file(web.join("linked.js")).expect("removed");
     symlink(above.join("secret.txt"), web.join("linked.js")).expect("link");
     fs::remove_file(web.join("gone.js")).expect("removed");
@@ -320,4 +329,74 @@ async fn a_page_with_a_place_for_a_nonce_gets_a_new_one_each_time() {
     let script = asks(&world, "/assets/index-8lZb2NOX.js", "").await;
     let policy = script.header("content-security-policy").expect("a policy");
     assert!(!policy.contains("nonce"), "{policy}");
+}
+
+/// The owner reads why a file is not served: one that changed waits for a start of the service, and one that
+/// cannot be opened now does not. Each is told once, however often it is asked for.
+#[tokio::test]
+async fn a_file_that_cannot_be_opened_now_is_not_called_changed() {
+    let install = Install::new();
+    let above = install.config().parent().expect("a folder").to_owned();
+    let web = fs::canonicalize(above).expect("there").join("web");
+    fs::create_dir(&web).expect("made");
+    fs::set_permissions(&web, fs::Permissions::from_mode(0o755)).expect("chmod");
+    for name in ["index.html", "a.js", "b.js", "large.bin"] {
+        write(&web.join(name), b"let a = 1;");
+    }
+    // More than what stays in memory.
+    let large = fs::File::options().write(true).open(web.join("large.bin"));
+    large.expect("there").set_len(16 << 20).expect("made large");
+    let config = serde_json::json!({
+        "store": install.store(),
+        "listen": "127.0.0.1:0",
+        "space": "Casa",
+        "machine": "torre",
+        "web": web,
+    });
+    install.write_config(&config.to_string(), 0o600);
+
+    let mut few = tokio::process::Command::new("/bin/sh");
+    few.args(["-c", r#"ulimit -n 64 && exec "$0" --config "$1""#])
+        .arg(env!("CARGO_BIN_EXE_foldbots-central"))
+        .arg(install.config())
+        .env_clear()
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut service = Process::listening(few).await;
+    let addr = service.addr();
+    let asks = async |name: &str| say(addr, request(addr, "GET", name, "").as_bytes()).await;
+    assert_eq!(asks("/a.js").await.status, 200);
+
+    // Each takes one of what the service may open, until there is one left, which the next request takes.
+    let mut idle = vec![];
+    let refused = loop {
+        assert!(idle.len() < 64, "every file was opened");
+        idle.push(TcpStream::connect(addr).await.expect("connected"));
+        let answer = asks("/a.js").await;
+        if answer.status != 200 {
+            break answer;
+        }
+    };
+    assert_eq!(refused.status, 503);
+    let said = String::from_utf8(refused.body).expect("text");
+    assert!(said.contains("cannot be opened now"), "{said}");
+    assert_eq!(asks("/b.js").await.status, 503);
+    drop(idle);
+    soon(async {
+        while asks("/a.js").await.status != 200 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    for name in ["a.js", "b.js"] {
+        fs::write(web.join(name), "let b = 2;").expect("written");
+        assert_eq!(asks(&format!("/{name}")).await.status, 503);
+    }
+    service.signal(rustix::process::Signal::TERM);
+    let mut told = String::new();
+    let mut stderr = service.child.stderr.take().expect("piped");
+    soon(stderr.read_to_string(&mut told)).await.expect("read");
+    assert_eq!(told.matches("cannot be opened now").count(), 1, "{told}");
+    assert_eq!(told.matches("start the service again").count(), 1, "{told}");
 }

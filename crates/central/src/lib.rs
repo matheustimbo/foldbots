@@ -461,7 +461,7 @@
 //! | `GET /`, `GET /pair` | The page, `index.html`, never cached. An upgrade at `/` opens the WebSocket |
 //! | `GET /<a file of the build>` | The file. One in `assets` whose name carries a hash may be cached for good. Any other is asked for again each time |
 //! | The same, with an `If-None-Match` that names what the file is now | 304, with no body |
-//! | The same, of a file that is no longer the one the service read at its start | 503, never cached |
+//! | The same, of a file that is no longer the one the service read at its start, or that cannot be opened now | 503, never cached, and which of the two |
 //! | `POST /pair` | Lets a device in, with `web` or without. The statuses are the contract's (`EntryRefusal`) |
 //! | `POST /session` | 204 for an authorised device, 401 with the reason for another |
 //! | Either, from an origin that may not connect | 403 |
@@ -484,8 +484,10 @@
 //! A build of 16 MiB or less (`web_held`) stays in memory, and one that changes later is served as it was. Of a
 //! larger one only the page stays. The rest is read from the disk each time, 64 KiB at once, through the
 //! folder that was opened at the start and through no link. A file that is not the one read at the start (its
-//! device, inode, size or time of change is another) is not served: it gets the 503, and one that changes on its
-//! way is cut before its end, so no client takes it for whole. **So put a new build in a folder of its own, or
+//! device, inode, size, or the time of its last write or change of state is another) is not served: it gets the 503,
+//! and one that changes on its way is cut before its end, so no client takes it for whole. The standard error
+//! says why at the first file that is not served, once for those that changed and once for those that could not
+//! be opened, as with too many files open. **So put a new build in a folder of its own, or
 //! start the service again after a change.**
 //!
 //! Each file but the page has an `ETag`, the SHA-256 of what is sent. A client that has the file sends it back
