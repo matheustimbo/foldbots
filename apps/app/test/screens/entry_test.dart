@@ -336,6 +336,8 @@ void main() {
       final client = naming();
       await showApp(tester, client: client);
       await tester.enterText(field, '   ');
+      FocusManager.instance.primaryFocus!.unfocus();
+      await tester.pump();
       await tester.tap(button('Entrar'));
       await tester.pumpAndSettle();
       expect(find.text('Escreva um nome para continuar.'), findsOneWidget);
