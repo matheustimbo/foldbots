@@ -12,7 +12,8 @@ use std::sync::Mutex;
 use central::engine::AppBot;
 use client_contract::{
     Ability, Acts, Command, CommandEnvelope, CommandRejection, ComputerState, FolderPath,
-    FolderProblem, List, MakeBot, Publishes, ReadFolders, Reply, Strength,
+    FolderProblem, List, MakeBot, MakeSpace, Publishes, ReadFolders, RemoveSpace, Reply, SpaceMade,
+    Strength,
 };
 use owner::client::{envelope, open};
 use owner::making::{asks_for, fresh, made, there, until_reachable};
@@ -370,6 +371,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         Ability::MakeBots,
         Ability::ExistingFolders,
         Ability::AsksFirst,
+        Ability::Spaces,
     ];
     assert_eq!(abilities, Some(owner::list(all)));
 
@@ -411,6 +413,52 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
     assert_eq!(owner.does("teo").await, BotActivity::Idle);
     clean(server.stop().await);
     clean(node.kill().await);
+}
+
+/// Neither the node nor T3 Code hears of a space. The bot works all the same, and stays in it.
+#[tokio::test]
+async fn a_bot_made_in_another_space_works_there_and_still_does_after_a_restart() {
+    let two = Two::new().await;
+    let _node = two.node().await;
+    let server = two.lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    until_reachable(&mut owner).await;
+    let name = owner::text("Trabalho");
+    let made_space = Command::MakeSpace(MakeSpace { name });
+    let Reply::SpaceMade(SpaceMade { space_id }) = owner.client.ask(made_space).await else {
+        panic!("no space");
+    };
+    let make = MakeBot {
+        space_id: space_id.clone(),
+        ..asks_for(&mut owner.client, "Pipa", fresh("convites")).await
+    };
+    let reply = owner.client.ask(Command::MakeBot(make)).await;
+    let pipa = made(&reply).bot_id.0.as_str();
+    two.talks(&mut owner, pipa, "first").await;
+    two.until_has(&[(pipa, "kept")]).await;
+    clean(server.stop().await);
+
+    let server = two.lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    until_reachable(&mut owner).await;
+    two.talks(&mut owner, pipa, "second").await;
+    let state = owner.client.state().await;
+    let its = |bot: &str| {
+        let bot = state.bots.iter().find(|b| b.bot_id.0 == bot);
+        bot.expect("there").space_id.clone().expect("a space")
+    };
+    assert_eq!(its(pipa), space_id);
+    assert_eq!(
+        its("lia"),
+        state.spaces.as_ref().expect("a list")[0].space_id
+    );
+    let remove = Command::RemoveSpace(RemoveSpace { space_id });
+    let refused = owner.client.ask(remove).await;
+    assert!(
+        matches!(&refused, Reply::CommandRejected(r) if r.reason == CommandRejection::SpaceNotEmpty),
+        "{refused:?}"
+    );
+    clean(server.stop().await);
 }
 
 /// The choices of the owner that the node has nothing to do with, for a bot in a folder that exists.
