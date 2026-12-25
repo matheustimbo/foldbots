@@ -700,6 +700,53 @@ mod tests {
         holds_what_schema_seven_had(&mut lab.open().expect("the same store again"));
     }
 
+    /// What waited for the engine before a bot could be in several channels goes to it as it would have.
+    #[test]
+    fn an_answer_that_waited_says_where_the_bot_asked() {
+        use crate::engine::{Answer, Body, Delivery};
+        let lab = Lab::new();
+        schema_seven(&lab);
+        let sql = Connection::open(lab.path()).expect("the recorded store");
+        sql.execute_batch(
+            r#"DELETE FROM deliveries;
+               INSERT INTO requests (request_id, bot_id, key, channel_id, opened_seq, digest, resolution)
+               SELECT 'r1', 'lia', 'k1', channel_id, 1, x'00', '{}' FROM channel_bots
+               WHERE bot_id = 'lia';
+               INSERT INTO deliveries (bot_id, body) VALUES
+                 ('lia', '{"Answer":{"request":"k1","answer":"Deny"}}'), ('lia', '"Resumed"');"#,
+        )
+        .expect("what waits");
+        let own = "SELECT channel_id FROM channel_bots WHERE bot_id = 'lia'";
+        let own: String = sql.query_row(own, [], |r| r.get(0)).expect("a channel");
+        drop(sql);
+        let store = lab.open().expect("the recorded store");
+        let mut waits = store
+            .sql
+            .prepare("SELECT body FROM deliveries ORDER BY id")
+            .expect("prepared");
+        let waits = waits
+            .query_map([], |r| r.get::<_, String>(0))
+            .expect("read");
+        let waits = waits.map(|body| serde_json::from_str(&body.expect("one")).expect("a body"));
+        let waits: Vec<Body> = waits.collect();
+        let [answer, Body::Resumed] = &waits[..] else {
+            panic!("other things wait: {waits:?}")
+        };
+        let answer = Delivery {
+            id: 1,
+            bot: client_contract::BotId("lia".into()),
+            body: answer.clone(),
+        };
+        assert_eq!(answer.channel().map(|c| c.0.as_str()), Some(&own[..]));
+        assert!(matches!(
+            answer.body,
+            Body::Answer {
+                answer: Answer::Deny,
+                ..
+            }
+        ));
+    }
+
     /// Whatever a command forgets to look at, the store takes no channel over two spaces.
     #[test]
     fn a_channel_takes_only_bots_of_its_own_space() {
