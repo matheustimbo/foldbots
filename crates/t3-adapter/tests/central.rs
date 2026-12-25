@@ -287,6 +287,29 @@ async fn a_message_reaches_the_bots_own_instance_and_its_answer_grows_in_the_app
     clean(server.stop().await);
 }
 
+/// The first turn is over before this program was shown the thread: the bot is done all the same. After a
+/// start of this program the same turn is no news.
+#[tokio::test]
+async fn a_turn_over_before_its_thread_was_read_is_told_as_done() {
+    let lab = Lab::new().await;
+    lab.t3.state().shows_late = true;
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.write("lia", "go").await;
+    lab.t3.until_asked(1).await;
+    lab.t3.say(1, "m1", "done", false);
+    lab.t3.run(1, "completed");
+    owner.until_reads_just("lia", &[Said::whole("done")]).await;
+    owner.until_it("lia", BotActivity::Done).await;
+    clean(server.stop().await);
+
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    assert!(!owner.did("lia").contains(&BotActivity::Done));
+    clean(server.stop().await);
+}
+
 #[tokio::test]
 async fn a_second_message_goes_in_while_the_bot_works_and_is_answered_after() {
     let lab = Lab::new().await;

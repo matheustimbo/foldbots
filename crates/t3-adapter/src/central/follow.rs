@@ -293,6 +293,7 @@ impl<'a> Thread<'a> {
             let ended = Trouble::Unreachable("the thread's stream ended");
             let sight = item.ok_or(ended)?.map_err(broken)?;
             self.story.sees(&sight);
+            self.story.awaits(&self.place.awaited());
             if let Some(about) = sight.thread {
                 self.about = Some(about);
             }
@@ -317,6 +318,9 @@ impl<'a> Thread<'a> {
                 }
             }
             self.story.read();
+            let mut awaited = self.place.awaited();
+            awaited.retain(|sent| !self.story.has_ended(sent));
+            drop(awaited);
             next = stream.next().now_or_never();
         }
         Ok(())
