@@ -41,6 +41,7 @@ typedef _Place<T> = ({T id, _Edge edge, double at});
 final class TalkLog with WidgetsBindingObserver {
   TalkLog({required this.onOlder, required this.onSeen}) {
     WidgetsBinding.instance.addObserver(this);
+    _keyboard = _keyboardNow;
   }
 
   final VoidCallback onOlder;
@@ -82,6 +83,10 @@ final class TalkLog with WidgetsBindingObserver {
   bool _wasAnswerable = true;
   double _height = 0;
   Size _window = Size.zero;
+  bool _isTurned = false;
+  double _keyboard = 0;
+  static double get _keyboardNow =>
+      WidgetsBinding.instance.platformDispatcher.views.fold(0, (tall, view) => max(tall, view.viewInsets.bottom));
   double _scrolled = 0;
   bool _heard = false;
   bool _gone = false;
@@ -127,6 +132,16 @@ final class TalkLog with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) => _soon();
 
+  /// A keyboard comes or goes in steps, and what was over it stays over it. The size of the window is the same.
+  @override
+  void didChangeMetrics() {
+    final keyboard = _keyboardNow;
+    if (keyboard == _keyboard) return;
+    _keyboard = keyboard;
+    _isTurned = true;
+    _soon();
+  }
+
   void dispose() {
     _gone = true;
     WidgetsBinding.instance.removeObserver(this);
@@ -159,7 +174,7 @@ final class TalkLog with WidgetsBindingObserver {
         still.where((place) => _focused.contains(place.id)).firstOrNull ??
         still.where((place) => place.edge == _Edge.bottom).lastOrNull ??
         still.firstOrNull;
-    final turned = window != _window;
+    final turned = _isTurned || window != _window;
     final wanted = _letters[_opening];
     var by = 0.0;
     if (kept != null && !(_atEnd && (turned || (_yields && log.end - log.start < _height)))) {
@@ -264,6 +279,7 @@ final class TalkLog with WidgetsBindingObserver {
     WidgetsBinding.instance
       ..addPostFrameCallback((_) {
         _waits = false;
+        _isTurned = false;
         if (_gone) return;
         _sayNews();
         _see();
