@@ -98,7 +98,9 @@ trap 'interrupted=INT; exit 130' INT
 trap 'interrupted=TERM; exit 143' TERM
 
 # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
-env -i PATH=/usr/bin:/bin HOME="$LAB" TMPDIR="$LAB" "$(command -v node)" \
+env -i PATH=/usr/bin:/bin HOME="$LAB" TMPDIR="$LAB" \
+  ${FOLDBOTS_WEB_CENTRAL_CONCURRENCY+FOLDBOTS_WEB_CENTRAL_CONCURRENCY="$FOLDBOTS_WEB_CENTRAL_CONCURRENCY"} \
+  "$(command -v node)" \
   apps/web/scripts/central.mjs "${target}/debug/foldbots-central" "$LAB" "$chromium" &
 driver=$!
 status=0
