@@ -15,6 +15,10 @@ fail() {
   exit 1
 }
 
+# It reads /proc: on another system it would build for minutes and then fail.
+[ "$(uname -s)" = Linux ] || [ -n "${FOLDBOTS_NOT_LINUX:-}" ] ||
+  fail "web-central runs whole on Linux alone. Run it there or leave it to CI, or see how far it gets here: FOLDBOTS_NOT_LINUX=1 mise run web-central"
+
 chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
 [ -x "$chromium" ] ||
   fail "this needs Chromium, and ${chromium} is not there. Install it, or name another: FOLDBOTS_CHROMIUM=/path/to/chromium mise run web-central"
