@@ -170,6 +170,37 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
     with.ends().await;
 }
 
+/// A turn that was over before its thread was read is the last thing the bot did, whatever came of the one in
+/// its other channel. Once the bot left, nothing of it is told.
+#[tokio::test]
+async fn a_turn_over_before_it_was_read_is_of_its_own_channel() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    let festa = with.makes("Festa", &[&pipa, "lia", "teo"]).await;
+    // From its start this program knows of both.
+    with.server.kill().await;
+    with.server = with.two.lab.server().await;
+    with.owner = Owner::open(with.server.addr()).await;
+    with.owner.write(&pipa, "at home").await;
+    with.t3().until_asked(1).await;
+    with.stands("Pipa", 1, "running");
+    with.owner.until_it(&pipa, BotActivity::Working).await;
+    with.stands("Pipa", 1, "failed");
+    with.owner.until_it(&pipa, BotActivity::Error).await;
+
+    with.t3().state().shows_late = true;
+    with.says(&festa, "be quick", &[&pipa]).await;
+    with.t3().until_asked(2).await;
+    a_while().await;
+    assert!(!with.owner.did(&pipa).contains(&BotActivity::Done));
+    with.answers("Pipa · Festa", 1, "quick");
+    with.owner.until_it(&pipa, BotActivity::Done).await;
+
+    with.puts(&festa, &["lia", "teo"]).await;
+    with.owner.until_it(&pipa, BotActivity::Error).await;
+    with.ends().await;
+}
+
 /// Each bot has the owner's message in its own thread, and what the other said comes with the next, marked.
 #[tokio::test]
 async fn a_bot_hears_the_others_as_others_and_writes_in_no_thread_of_theirs() {

@@ -45,21 +45,26 @@ struct At {
 impl Now {
     fn is(&mut self, channel: &ChannelId, activity: BotActivity) {
         let known = self.each.iter().position(|at| at.channel == *channel);
-        let works = weight(&activity) > 0;
-        match known {
-            Some(at) if !works => {
-                self.each[at].activity = activity;
-                return;
-            }
-            Some(at) => drop(self.each.remove(at)),
-            None => {}
-        }
+        let before = known.map(|at| &self.each[at]);
+        let worked = before.is_some_and(|at| at.worked);
+        let ends = before.is_some_and(|at| weight(&at.activity) > 0);
+        // It is told as done only of a turn that is news, which may have been too quick to be seen at work.
+        let done = activity == BotActivity::Done
+            && before.is_none_or(|at| at.activity != BotActivity::Done);
+        let works = weight(&activity) > 0 || done;
         let now = At {
             channel: channel.clone(),
             activity,
-            worked: works,
+            worked: worked || works,
         };
-        self.each.push(now);
+        match known {
+            Some(at) if !works && !ends => self.each[at] = now,
+            Some(at) => {
+                self.each.remove(at);
+                self.each.push(now);
+            }
+            None => self.each.push(now),
+        }
     }
 
     fn all(&self) -> Option<&BotActivity> {
@@ -135,6 +140,10 @@ mod tests {
             ("b", Writing, Asking),
             ("a", Done, Writing),
             ("b", Error, Error),
+            // A turn that was over before its thread was read: the bot was not seen at work there.
+            ("c", Done, Done),
+            ("b", Paused, Paused),
+            ("b", Error, Done),
         ] {
             now.is(&ChannelId(channel.into()), activity.clone());
             assert_eq!(now.all(), Some(&all), "{channel} is {activity:?}");
