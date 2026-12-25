@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { decodeServiceFrame, Timestamp, type Bot, type BotActivity, type Look } from "@foldbots/client-contract";
 import { parseLook } from "@foldbots/foldies/description";
 import { describe, expect, it } from "vitest";

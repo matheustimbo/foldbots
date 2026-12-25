@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KEY_WAIT_MS, browserKey, type KeyStore } from "./key.ts";
 

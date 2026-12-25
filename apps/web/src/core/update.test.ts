@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Updates: what the owner is told and can ask for, and the client against the mock service of version 6.
 import { Timestamp, UpdateNoticeId, UpdateRunId, decodeAbility, decodeBotActivity, decodeUpdate, type Bot, type Update } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";

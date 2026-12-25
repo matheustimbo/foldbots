@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Making, changing and removing a channel, as the client does it with the mock service.
 import { BotId, ChannelId, type Ability, type Channel, type Command } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";

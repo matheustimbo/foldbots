@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The file of what the owner notices from one version to the next. Nothing in the app reads it: the updater does, by
 // the rules of docs/update-files.md, and a file that breaks one of them offers a version with no sentence at all.
 import { expect, it } from "vitest";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Editing, pausing and removing a bot, as the client does them with the mock service.
 import { type BotId, FolderPath, type Ability, type Bot } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";
