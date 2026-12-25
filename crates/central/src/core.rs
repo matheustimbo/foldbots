@@ -230,8 +230,11 @@ impl Served {
 pub(crate) struct Around {
     pub errands: mpsc::UnboundedSender<Errand>,
     /// What the engine is to hear: of the bots there are at the start, and then of each change.
-    pub news: mpsc::UnboundedSender<News>,
+    pub news: mpsc::UnboundedSender<Heard>,
 }
+
+/// Something the engine is to hear, and who waits until it has.
+pub(crate) type Heard = (News, Option<oneshot::Sender<()>>);
 
 /// A command answered once the computer has.
 struct Waits {
@@ -363,7 +366,8 @@ impl Core {
             .publish(done.links, done.credentials, now, &limits);
         around.send(done.errands);
         for news in done.news {
-            around.news.send(news).ok();
+            // There is no engine yet. It hears this before anything else.
+            around.news.send((news, None)).ok();
         }
         if left > 0 {
             eprintln!(
@@ -985,7 +989,11 @@ impl Core {
         Ok(out)
     }
 
+    /// The engine hears first, and this waits for it. Once a client reads that a bot is paused or asks first,
+    /// the engine sends nothing new to the bot as it was. What was on its way by then can still arrive so: the
+    /// engine puts that right, or stops it when it sees it.
     fn tell(&self, done: Done) {
+        let mut heard = None;
         for news in done.news {
             let all = self.shared.served.write();
             let mut all = all.unwrap_or_else(PoisonError::into_inner);
@@ -1013,8 +1021,14 @@ impl Core {
                 }
                 News::Runs(_) | News::Pauses(..) => {}
             }
+            let (hears, last) = oneshot::channel();
             // Refused only when the service is stopping.
-            self.around.news.send(news).ok();
+            self.around.news.send((news, Some(hears))).ok();
+            heard = Some(last);
+        }
+        // They are heard in order. When the service is stopping nobody hears, and this ends too.
+        if let Some(heard) = heard {
+            heard.blocking_recv().ok();
         }
         self.around.send(done.errands);
         for event in done.events {

@@ -635,11 +635,7 @@ impl Link {
             return Err(Trouble::Archived);
         }
         self.check_folder(place, &thread).await?;
-        self.put_right(client, place, thread).await?;
-        if place.is_paused() {
-            return Err(Trouble::Paused);
-        }
-        Ok(())
+        self.put_right(client, place, thread).await
     }
 
     /// Sees that the bot is at work in this one of its channels no longer, and has T3 Code end the session
@@ -905,6 +901,9 @@ impl Link {
     /// Sees that the thread itself is on the bot's instance, since T3 Code begins turns there that
     /// no message of the connector names one for; that its next turn runs in the bot's own mode; and
     /// that T3 Code writes no title from what the owner wrote.
+    ///
+    /// Before each step it looks whether the bot is paused, as one is too that goes on at another place since
+    /// the owner edited it: the mode it had must not go over the one it has now.
     async fn put_right(
         &self,
         client: &T3Client,
@@ -912,6 +911,9 @@ impl Link {
         mut thread: ThreadSummary,
     ) -> Result<(), Trouble> {
         for _ in 0..ROUNDS {
+            if place.is_paused() {
+                return Err(Trouble::Paused);
+            }
             if !place.owns(Some(&thread.model_selection.instance_id)) {
                 self.put_instance(client, place, &thread).await?;
             } else if !place.in_its_mode(&thread) {

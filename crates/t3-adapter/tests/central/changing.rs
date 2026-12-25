@@ -14,6 +14,7 @@ use super::*;
 const STOP: &str = "thread.stop";
 const RESUME: &str = "queue.resume";
 const SEND: &str = "message.dispatch";
+const MODE: &str = "thread.runtime-mode.set";
 
 pub(super) fn id(bot: &str) -> BotId {
     BotId(bot.into())
@@ -44,6 +45,11 @@ fn edit(bot: &str, over: impl FnOnce(&mut EditBot)) -> Command {
     };
     over(&mut edit);
     Command::EditBot(edit)
+}
+
+fn asks_first(bot: &str) -> Command {
+    let first = client_contract::Acts::AsksFirst;
+    edit(bot, |edit| edit.acts = Some(first))
 }
 
 /// The two services, their owner, and one bot made from the app.
@@ -90,6 +96,22 @@ impl With {
         self.t3().until_asked(3).await;
         self.t3().run(1, "running");
         self.owner.until_it(bot, BotActivity::Working).await;
+    }
+
+    /// `bot` had its first message, and is done with it.
+    async fn has_answered_one(&mut self, bot: &str) {
+        self.owner.write(bot, "one").await;
+        self.t3().until_asked(1).await;
+        // A turn over before its thread is followed is no news, and the bot is never done.
+        self.owner.until_it(bot, BotActivity::Thinking).await;
+        self.t3().run(1, "completed");
+        self.owner.until_it(bot, BotActivity::Done).await;
+    }
+
+    /// The mode the one thread is in.
+    fn mode(&self) -> Value {
+        let thread = self.t3().thread();
+        self.t3().state().threads[&thread].about["runtimeMode"].clone()
     }
 
     /// The first turn is over, and what waits behind it is held.
@@ -390,30 +412,77 @@ async fn a_bot_paused_while_t3_code_is_away_is_stopped_once_it_is_back() {
 }
 
 /// T3 Code is slow with a message that goes to the bot as it was. It never gets there so: it goes to the bot
-/// as the owner has it now.
+/// as the owner has it now, and nothing sets the thread back to how the bot was.
 #[tokio::test]
 async fn a_message_on_its_way_goes_to_the_bot_as_it_is_now() {
     let mut with = With::pipa().await;
     let pipa = with.pipa.clone();
-    with.owner.write(&pipa, "one").await;
-    with.t3().until_asked(1).await;
-    // A turn over before its thread is followed is no news, and the bot is never done.
-    with.owner.until_it(&pipa, BotActivity::Thinking).await;
-    with.t3().run(1, "completed");
-    with.owner.until_it(&pipa, BotActivity::Done).await;
+    with.has_answered_one(&pipa).await;
     // Something else is put right first, and T3 Code is slow to answer that.
     with.t3().set("titleRenamed", json!(false));
     with.t3().hold("thread.metadata.update", true);
     with.owner.write(&pipa, "two").await;
     with.t3().until(|state| state.holds).await;
-    let first = client_contract::Acts::AsksFirst;
-    with.asks(edit(&pipa, |edit| edit.acts = Some(first))).await;
+    with.asks(asks_first(&pipa)).await;
+    // The thread asks first before the message goes on that was on its way to the bot as it was.
+    with.t3()
+        .until(|state| state.done.iter().any(|c| c["type"] == MODE))
+        .await;
     with.t3().answers_held();
     with.t3().until_asked(2).await;
-    let thread = with.t3().thread();
-    let mode = with.t3().state().threads[&thread].about["runtimeMode"].clone();
-    assert_eq!(mode, "approval-required");
+    assert_eq!(with.mode(), "approval-required");
+    let set = with.t3().done(MODE);
+    assert!(
+        set.iter().all(|c| c["runtimeMode"] == "approval-required"),
+        "{set:#?}"
+    );
     with.end().await;
+}
+
+/// T3 Code had the message before the owner changed the bot, and begins its turn after, in the mode the bot
+/// had. The turn is stopped, and the next one asks first.
+#[tokio::test]
+async fn a_turn_that_begins_as_the_bot_was_is_stopped() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.has_answered_one(&pipa).await;
+    with.t3().hold(SEND, false);
+    with.owner.write(&pipa, "two").await;
+    with.t3().until(|state| state.holds).await;
+    // The mode cannot be set before the turn is there.
+    let thread = with.t3().thread();
+    let background = |on: bool| {
+        let mut state = with.two.lab.t3.state();
+        state.threads.get_mut(&thread).expect("it").background = on;
+    };
+    background(true);
+    let first = asks_first(&pipa);
+    assert_eq!(with.owner.client.ask(first).await, ACCEPTED);
+    with.two
+        .lab
+        .t3
+        .until(|state| !state.refused.is_empty())
+        .await;
+    with.two.lab.t3.does_held();
+    with.two.lab.t3.run(2, "running");
+    with.two.lab.t3.answers_held();
+    with.two
+        .lab
+        .t3
+        .until(|state| state.threads[&thread].runs[1]["status"] == "interrupted")
+        .await;
+    with.t3()
+        .until(|state| state.threads[&thread].about["runtimeMode"] == "approval-required")
+        .await;
+    with.owner.write(&pipa, "three").await;
+    assert_eq!(with.t3().until_asked(3).await, ["one", "two", "three"]);
+    assert_eq!(with.mode(), "approval-required");
+    let said = with.server.stop().await;
+    assert!(
+        said.contains("in a mode in which it acts without asking you"),
+        "{said}"
+    );
+    clean(with.node.kill().await);
 }
 
 /// An edit of what the owner reads leaves the bot at its work.

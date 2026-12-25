@@ -324,7 +324,7 @@ pub(crate) async fn until_told(
     println!("listening on ws://{}", central.addr());
     tokio::select! {
         () = told.wait() => {}
-        () = central.failed() => return Err("the core stopped".into()),
+        () = central.failed() => return Err("the core stopped, or what hands the bots their work".into()),
     }
     // Off the list before the stop frees the store: the next service with it has the same place there.
     drop(listed);
