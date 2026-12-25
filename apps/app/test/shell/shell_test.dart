@@ -6,6 +6,7 @@ import 'package:app/screens/panel/panel_screen.dart';
 import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/empty_side.dart';
+import 'package:app/shell/menus.dart';
 import 'package:app/shell/places.dart';
 import 'package:app/ui/carry.dart';
 import 'package:app/words/words.dart';

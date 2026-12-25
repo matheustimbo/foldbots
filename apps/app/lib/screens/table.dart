@@ -2,6 +2,8 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
+import '../shell/menus.dart' deferred as menus;
+import '../shell/places.dart' show Makes;
 import '../theme/theme.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
@@ -12,6 +14,7 @@ import 'devices/devices_screen.dart' deferred as devices;
 import 'edit_bot/edit_bot_screen.dart' deferred as edit_bot;
 import 'entry/naming.dart' deferred as naming;
 import 'entry/refused.dart' deferred as refused;
+import 'home/home_list.dart' show HomeListState;
 import 'home/search_field.dart' deferred as search;
 import 'look/look_screen.dart' deferred as look;
 import 'new_bot/first_bot.dart' deferred as first_bot;
@@ -33,6 +36,7 @@ final _devices = Part(devices.loadLibrary);
 final _editBot = Part(edit_bot.loadLibrary);
 final _firstBot = Part(first_bot.loadLibrary);
 final _look = Part(look.loadLibrary);
+final _menus = Part(menus.loadLibrary);
 final _naming = Part(naming.loadLibrary);
 final _newBot = Part(new_bot.loadLibrary);
 final _notMine = Part(not_mine.loadLibrary);
@@ -44,7 +48,7 @@ final _talk = Part(talk.loadLibrary);
 final _update = Part(update.loadLibrary);
 
 /// What one press from the list shows. The shell asks for it once the list is on screen.
-final besideTheList = [_talk, _panel, _search, _settings];
+final besideTheList = [_menus, _talk, _panel, _search, _settings];
 
 /// For the tests.
 final everyPart = [
@@ -97,6 +101,14 @@ Widget profileOf(ChannelId channelId, {required VoidCallback onClose, required A
 /// empty side.
 Widget noBotYet({bool beside = false}) =>
     Deferred(_firstBot, () => first_bot.NoBotYet(beside: beside), meanwhile: const SizedBox());
+
+/// What the drawer has, and the menus over the list.
+Widget placesMenu({required void Function(ChannelId channelId) open}) => _menu(() => menus.Places(open: open));
+Widget plusMenu(Makes makes) => _menu(() => menus.PlusMenu(makes));
+Widget actionsMenu(Makes makes) => _menu(() => menus.ActionsMenu(makes));
+Widget rowMenu(HomeListState list, Bot bot, ChannelId channelId) => _menu(() => menus.RowMenu(list, bot, channelId));
+
+Widget _menu(Widget Function() child) => Deferred(_menus, child, meanwhile: const SizedBox(height: Sizes.touch));
 
 /// At the foot of the list. A field is an eighth of the program, which nobody needs to see the list.
 Widget searchField({
