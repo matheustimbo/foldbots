@@ -112,7 +112,7 @@ String generate(Json tokens, Json paints) {
     final tracking = (style['tracking'] ?? 0) as num;
     out.writeln(
       "  static const TextStyle ${_camel(key)} = TextStyle(fontFamily: $family, fontSize: $size, height: ${style['line']} / $size, "
-      'fontWeight: FontWeight(${style['weight']}), letterSpacing: ${tracking == 0 ? '0' : '$tracking * $size'}, '
+      'fontWeight: FontWeight.w${_hundred(style['weight'] as num)}, letterSpacing: ${tracking == 0 ? '0' : '$tracking * $size'}, '
       'leadingDistribution: TextLeadingDistribution.even, decoration: TextDecoration.none);',
     );
   }
@@ -150,3 +150,6 @@ void main(List<String> args) {
     scratch.deleteSync(recursive: true);
   }
 }
+
+/// Flutter takes 590 for 500, and a browser with a font of 400 and of 600 then shows the thin one.
+int _hundred(num weight) => (weight / 100).round() * 100;

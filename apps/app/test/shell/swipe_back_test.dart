@@ -25,7 +25,7 @@ void main() {
   const iOS = TargetPlatformVariant({TargetPlatform.iOS});
   const others = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.macOS, TargetPlatform.linux});
   const edge = Offset(5, 400);
-  const middle = Offset(120, 600);
+  const inside = Offset(63, 600);
   final iris = botNamed('Íris');
   final editIris = EditBotRoute(EditPart.all, iris);
   final faceOfIris = EditBotRoute(EditPart.face, iris);
@@ -85,10 +85,10 @@ void main() {
       await settles(tester);
     }, variant: iOS);
 
-    testWidgets('past half goes back, by the way of the arrow', (tester) async {
+    testWidgets('past a little more than a quarter goes back, by the way of the arrow', (tester) async {
       final history = await atLook(tester);
       expect(history.length, 3);
-      await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
+      await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 + 4, 0)));
       expect(tester.router.value, FixedRoute.look, reason: 'it goes when the page is out of sight');
       await settles(tester);
       expect((tester.router.value, history.length), (FixedRoute.settings, 2));
@@ -96,10 +96,10 @@ void main() {
       expect(left(tester, SettingsScreen), 0);
     }, variant: iOS);
 
-    testWidgets('that ends before half leaves the page as it was, and hides the one below again', (tester) async {
+    testWidgets('that ends before that leaves the page as it was, and hides the one below again', (tester) async {
       await atLook(tester);
       final page = tester.element(find.byType(LookScreen));
-      await letGo(tester, await pull(tester, edge, const Offset(150, 0)));
+      await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 - 4, 0)));
       await settles(tester);
       expect(tester.router.value, FixedRoute.look);
       expect(tester.element(find.byType(LookScreen)), same(page));
@@ -107,7 +107,7 @@ void main() {
       expect(find.byType(SettingsScreen), findsNothing);
     }, variant: iOS);
 
-    testWidgets('that is a quick flick goes back from before half, and one the other way stays from after it', (
+    testWidgets('that is a quick flick goes back from before that, and one the other way stays from after it', (
       tester,
     ) async {
       await atLook(tester);
@@ -127,13 +127,15 @@ void main() {
       expect(tester.router.value, FixedRoute.look);
     }, variant: iOS);
 
-    testWidgets('begins inside the content too, and never to the other side', (tester) async {
+    testWidgets('begins near the edge, and never to the other side', (tester) async {
       await atLook(tester);
-      final other = await pull(tester, const Offset(300, 600), const Offset(-200, 0));
-      expect(left(tester, LookScreen), 0);
-      expect(find.byType(SettingsScreen), findsNothing);
-      await letGo(tester, other);
-      await letGo(tester, await pull(tester, middle, const Offset(230, 0)));
+      for (final (from, by) in [(inside, 230.0), (const Offset(300, 600), -200.0), (const Offset(60, 600), -50.0)]) {
+        final other = await pull(tester, from, Offset(by, 0));
+        expect(left(tester, LookScreen), 0, reason: '$from');
+        expect(find.byType(SettingsScreen), findsNothing);
+        await letGo(tester, other);
+      }
+      await letGo(tester, await pull(tester, const Offset(61, 600), const Offset(230, 0)));
       await settles(tester);
       expect(tester.router.value, FixedRoute.settings);
     }, variant: iOS);
@@ -452,7 +454,7 @@ void main() {
     const its = ChannelId('talk-Íris');
     final talkOfIris = EditBotRoute(EditPart.all, iris, back: its);
     // No text is there, which would take the focus.
-    const header = Offset(150, 12);
+    const header = Offset(55, 12);
     // Every page there is: a new fixed one comes by itself.
     final pages = <AppRoute>[
       for (final place in FixedRoute.values)

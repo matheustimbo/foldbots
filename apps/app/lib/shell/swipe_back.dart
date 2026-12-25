@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -6,7 +7,9 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import '../theme/theme.dart';
 import '../ui/press.dart';
+import 'page_turn.dart';
 
 /// On iOS a page goes back under the finger, as the system's own pages do: it follows the finger, with what is below it
 /// in sight, and let go it goes on or comes back.
@@ -84,6 +87,9 @@ final class SwipeBack {
     if (_isHeld) _at.value += drag.primaryDelta! / _box.size.width;
   }
 
+  /// From this much of the width on, the page goes as it is let go.
+  static const _enough = 0.28;
+
   /// From this speed on, in widths a second, it is a flick, and only its direction counts.
   static const _flick = 1.0;
 
@@ -97,7 +103,7 @@ final class SwipeBack {
         // One that only touched it changes nothing.
         : (_at.value - _from).abs() * width < kTouchSlop
         ? _to == 1
-        : _at.value > 0.5;
+        : _at.value > _enough;
     if (goes && isWriting()) _writing = FocusManager.instance.primaryFocus?..unfocus();
     _settle(goes ? 1 : 0, speed);
   }
@@ -151,10 +157,13 @@ final class SwipeBack {
   /// a shade. One that was below and is the page now is still the same widget.
   Widget layer({required bool isBelow, required Widget child}) => Flow(
     clipBehavior: Clip.none,
-    delegate: _Moves(this, isBelow: isBelow, by: _reduced ? 0 : 0.3),
+    delegate: _Moves(this, isBelow: isBelow, by: _reduced ? 0 : besideBy),
     children: [
-      child,
-      const ColoredBox(color: Color(0xFF000000)),
+      ClipRRect(
+        clipper: _Round(this, isBelow: isBelow),
+        child: child,
+      ),
+      if (isBelow) Builder(builder: (context) => ColoredBox(color: context.fold.color.listBackground)),
     ],
   );
 }
@@ -167,7 +176,11 @@ class _DragToSide extends HorizontalDragGestureRecognizer {
 
   @override
   bool isPointerAllowed(PointerEvent event) =>
-      super.isPointerAllowed(event) && (_moves || swipe.mayBegin() && !_isOfText(event));
+      super.isPointerAllowed(event) && (_moves || _isAtEdge(event) && swipe.mayBegin() && !_isOfText(event));
+
+  /// From the left edge of the page: further in, a finger is on what the page has.
+  bool _isAtEdge(PointerEvent event) => swipe._box.globalToLocal(event.position).dx <= _edge;
+  static const _edge = 62.0;
 
   /// On a field, which moves its cursor; or on what is over the app, such as the ends of a selection.
   bool _isOfText(PointerEvent event) {
@@ -215,19 +228,33 @@ class _Moves extends FlowDelegate {
   /// How much of the width what is below comes from.
   final double by;
 
-  static const _shade = 0.1;
-
   @override
   void paintChildren(FlowPaintingContext context) {
     final at = swipe._at.value;
     final left = isBelow && swipe._moves.value ? 1 - at : 0.0;
     final x = isBelow ? -by * left : at;
     context.paintChild(0, transform: Matrix4.translationValues(x * context.size.width, 0, 0));
-    if (left > 0) context.paintChild(1, opacity: _shade * left);
+    if (left > 0) context.paintChild(1, opacity: (by == 0 ? 0.0 : besideVeil) * left);
   }
 
   @override
   bool shouldRepaint(_Moves old) => old.swipe != swipe || old.isBelow != isBelow || old.by != by;
+}
+
+/// The corners of the edge that a finger pulls in.
+class _Round extends CustomClipper<RRect> {
+  _Round(this.swipe, {required this.isBelow}) : super(reclip: isBelow ? null : swipe._at);
+  final SwipeBack swipe;
+  final bool isBelow;
+
+  @override
+  RRect getClip(Size size) {
+    final round = Radius.circular(isBelow || swipe._reduced ? 0 : min(26, swipe._at.value * size.width / 2));
+    return RRect.fromRectAndCorners(Offset.zero & size, topLeft: round, bottomLeft: round);
+  }
+
+  @override
+  bool shouldReclip(_Round old) => old.swipe != swipe || old.isBelow != isBelow;
 }
 
 /// Where each page was scrolled to, for when the owner comes back to it from one that it led to.

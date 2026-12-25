@@ -435,6 +435,8 @@ export const ptBR = {
     routines: "Rotinas",
     library: "Biblioteca",
     settings: "Ajustes",
+    favorites: "Favoritos",
+    actions: "Ações",
     newRequest: "Novo pedido",
     waiting: (n: number) => `${n} ${plural(n, "precisa", "precisam")} de você`,
     notYet: (place: string) => `${place}: ainda não existe nesta versão.`,

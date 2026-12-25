@@ -1,4 +1,5 @@
 import 'package:app/routes/route.dart';
+import 'package:app/screens/home/favorites.dart';
 import 'package:app/screens/home/home_list.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/home/talk_row.dart';
@@ -59,40 +60,78 @@ void main() {
     }
   });
 
-  testWidgets('says who needs the owner first, then the conversations, and who works in one line', (tester) async {
+  testWidgets('says who needs the owner first, who works, and then the conversations', (tester) async {
     await showApp(tester, client: FakeClient(ordinary()));
-    expect(rows(tester), ['Bento', 'Pipa', 'Tuca', 'Lila', 'Caju', 'casa']);
+    expect(rows(tester), ['Bento', 'Pipa', 'Coral', 'Nino', 'Tuca', 'Lila', 'Caju', 'casa']);
     expect(inRow('Bento', 'Posso enviar os 48 convites agora?'), findsOneWidget);
-    expect(inRow('Bento', t.home.question), findsOneWidget);
+    expect(find.descendant(of: row('Bento'), matching: find.bySemanticsLabel(RegExp(t.home.question))), findsOneWidget);
     expect(inRow('Pipa', t.home.stopped), findsOneWidget);
-    expect(find.text('\u2068Fotos\u2069 e \u2068Nino\u2069'), findsOneWidget);
+    expect(inRow('Nino', t.activity(BotActivityKnown.rateLimited)), findsOneWidget);
     expect(inRow('Tuca', t.home.finished), findsOneWidget);
-    expect(inRow('Tuca', t.home.newCount(2)), findsOneWidget);
+    expect(
+      find.descendant(of: row('Tuca'), matching: find.bySemanticsLabel(RegExp(t.home.unreadLabel(2)))),
+      findsOneWidget,
+    );
     expect(inRow('Tuca', 'Lista pronta: 12 itens, em compras.md'), findsOneWidget);
     expect(inRow('Lila', t.activity(BotActivityKnown.paused)), findsOneWidget);
   });
 
-  testWidgets('opens and closes a group', (tester) async {
+  testWidgets('closes and opens a group, and says what is in one that is closed', (tester) async {
     await showApp(tester, client: FakeClient(ordinary()));
-    await tester.tap(find.textContaining(t.home.working));
+    await tester.tap(find.text(t.home.working).first);
     await tester.pumpAndSettle();
-    expect(rows(tester), containsAll(['Coral', 'Nino']));
-    expect(inRow('Coral', t.activity(BotActivityKnown.working)), findsOneWidget);
+    expect(rows(tester), ['Bento', 'Pipa', 'Tuca', 'Lila', 'Caju', 'casa']);
+    expect(find.text('\u2068Fotos\u2069 e \u2068Nino\u2069'), findsOneWidget);
     await tester.tap(find.text(t.home.talks));
     await tester.pumpAndSettle();
-    expect(rows(tester), ['Bento', 'Pipa', 'Coral', 'Nino']);
+    expect(rows(tester), ['Bento', 'Pipa']);
     expect(find.text('${t.home.finishedCount(1)}, ${t.home.newCount(3)}'), findsOneWidget);
+    await tester.tap(find.text(t.home.working).first);
+    await tester.pumpAndSettle();
+    expect(rows(tester), ['Bento', 'Pipa', 'Coral', 'Nino']);
   });
 
   testWidgets('a closed group still shows the conversation that is open beside it', (tester) async {
     final client = FakeClient(ordinary());
     final history = await showApp(tester, client: client, size: side, at: TalkRoute(talkWith('Coral')).hash);
+    await tester.tap(find.text(t.home.working).first);
+    await tester.pumpAndSettle();
     expect(rows(tester), contains('Coral'));
     expect(rows(tester), isNot(contains('Nino')));
     await tester.tap(row('Caju'));
     await tester.pumpAndSettle();
     expect(history.hash, TalkRoute(talkWith('Caju')).hash);
     expect(rows(tester), isNot(contains('Coral')));
+  });
+
+  group('the bots that the owner pinned', () {
+    ClientState pinned() => space([
+      bot('Bento', job: 'Convites', activity: BotActivityKnown.awaitingApproval, pinned: true),
+      bot('Pipa', job: 'Site'),
+      bot('Coral', pinned: true),
+    ]);
+    Finder shortcut(String name) => find.descendant(of: find.byType(Favorites), matching: find.bySemanticsLabel(name));
+
+    testWidgets('stand over the list, and in their groups too', (tester) async {
+      await showApp(tester, client: FakeClient(pinned()));
+      expect(shortcut('Convites, Bento'), findsOneWidget);
+      expect(shortcut('Coral'), findsOneWidget);
+      expect(shortcut('Site, Pipa'), findsNothing);
+      expect(rows(tester).toSet(), {'Bento', 'Pipa', 'Coral'});
+      await tester.tap(shortcut('Coral'));
+      await tester.pumpAndSettle();
+      expect(tester.router.value, TalkRoute(talkWith('Coral')));
+    });
+
+    testWidgets('are not there while the owner looks for something, or with none', (tester) async {
+      await showApp(tester, client: FakeClient(pinned()));
+      await tester.enterText(find.byType(EditableText), 'coral');
+      await tester.pumpAndSettle();
+      expect(shortcut('Coral'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await showApp(tester, client: FakeClient(ordinary()));
+      expect(tester.getSize(find.byType(Favorites)).height, 0);
+    });
   });
 
   testWidgets('a bot that asks in a channel has a row for it, with the name of the channel', (tester) async {
@@ -128,54 +167,28 @@ void main() {
     expect(find.text(t.request.notAnswered(t.devices.noAnswer)), findsOneWidget);
   });
 
-  group('the names of the groups', () {
-    ClientState crowded() => space([
-      for (var i = 0; i < 12; i++) bot('P$i', activity: BotActivityKnown.error),
-      for (var i = 0; i < 12; i++) bot('T$i', activity: BotActivityKnown.working),
-      for (var i = 0; i < 30; i++) bot('C$i'),
-    ]);
-
-    testWidgets('stay in view, the first over the others', (tester) async {
-      await showApp(tester, client: FakeClient(crowded()));
-      final top = topOf(tester, find.textContaining(t.home.waiting));
-      scroll(tester).jumpTo(1200);
-      await tester.pump();
-      final list = tester.getTopLeft(find.byType(CustomScrollView)).dy;
-      expect(topOf(tester, find.textContaining(t.home.waiting)), closeTo(top - 4 - 14 * 0, 20));
-      expect(topOf(tester, find.textContaining(t.home.waiting)) - list, inInclusiveRange(0, 40));
-      expect(topOf(tester, find.text(t.home.talks)) - list, inInclusiveRange(40, 80));
-    });
-
-    testWidgets('go to the start of the group first, and close it then', (tester) async {
-      await showApp(tester, client: FakeClient(crowded()));
-      scroll(tester).jumpTo(1300);
-      await tester.pump();
-      await tester.tap(find.text(t.home.talks));
-      await tester.pumpAndSettle();
-      expect(rows(tester), contains('C0'));
-      // The first row is right under the two names.
-      final list = tester.getTopLeft(find.byType(CustomScrollView)).dy;
-      expect(topOf(tester, row('C0')) - list, closeTo(80, 0.5));
-      await tester.tap(find.text(t.home.talks));
-      await tester.pumpAndSettle();
-      expect(rows(tester), isNot(contains('C0')));
-    });
-
-    testWidgets('bring a group that opens out of view to its start', (tester) async {
-      await showApp(tester, client: FakeClient(crowded()));
-      scroll(tester).jumpTo(200);
-      await tester.pump();
-      await tester.tap(find.textContaining(t.home.working));
-      await tester.pumpAndSettle();
-      final list = tester.getTopLeft(find.byType(CustomScrollView)).dy;
-      expect(topOf(tester, row('T0')) - list, closeTo(80, 0.5));
-    });
+  testWidgets('brings a group that opens out of view to its start', (tester) async {
+    await showApp(
+      tester,
+      client: FakeClient(
+        space([
+          for (var i = 0; i < 8; i++) bot('P$i', activity: BotActivityKnown.error),
+          for (var i = 0; i < 12; i++) bot('T$i', activity: BotActivityKnown.working),
+          for (var i = 0; i < 30; i++) bot('C$i'),
+        ]),
+      ),
+    );
+    final name = find.text(t.home.working).first;
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    await tester.tap(name);
+    await tester.pumpAndSettle();
+    // Right under the title, and not under the buttons.
+    expect(topOf(tester, row('T0')), closeTo(76 + 44, 0.5));
   });
 
   group('the search', () {
     Future<void> look(WidgetTester tester, String text) async {
-      await tester.tap(find.bySemanticsLabel(t.home.openSearch));
-      await tester.pumpAndSettle();
       await tester.enterText(find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)), text);
       await tester.pumpAndSettle();
     }
@@ -201,7 +214,7 @@ void main() {
       expect(find.text(t.home.noMatch('\u2068nada\u2069')), findsOneWidget);
     });
 
-    testWidgets('Escape closes it, and the focus goes back to its button', (tester) async {
+    testWidgets('Escape empties it and leaves it', (tester) async {
       final history = await showApp(
         tester,
         client: FakeClient(ordinary()),
@@ -210,18 +223,17 @@ void main() {
       );
       await look(tester, 'nino');
       await press(tester, LogicalKeyboardKey.escape);
-      expect(find.descendant(of: find.byType(HomeScreen), matching: find.byType(EditableText)), findsNothing);
-      expect(rows(tester), hasLength(6));
+      expect(find.text('nino'), findsNothing);
+      expect(rows(tester), hasLength(8));
       expect(history.hash, TalkRoute(talkWith('Caju')).hash);
-      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the search');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
     });
   });
 
   group('the keyboard', () {
     testWidgets('walks the list with the arrows, and goes to its ends', (tester) async {
       await showApp(tester, client: FakeClient(many()), size: side);
-      await tester.tap(find.text(t.home.talks));
-      await tester.tap(find.text(t.home.talks));
+      await tester.tap(find.text(t.home.working).first);
       await tester.pumpAndSettle();
       focusIn(tester, row('Bot 1'));
       await tester.pump();
@@ -230,12 +242,12 @@ void main() {
       }
       final low = focused()!;
       final list = tester.getRect(find.byType(CustomScrollView));
-      expect(tester.getRect(row(low)).bottom, lessThanOrEqualTo(list.bottom + 0.5));
+      expect(tester.getRect(row(low)).bottom, lessThanOrEqualTo(list.bottom - 94 + 0.5));
       for (var i = 0; i < 15; i++) {
         await press(tester, LogicalKeyboardKey.arrowUp);
       }
-      // A row is not under the names that are pinned.
-      expect(tester.getRect(row(focused()!)).top, greaterThanOrEqualTo(list.top + 40 - 0.5));
+      // Nor is a row under the title.
+      expect(tester.getRect(row(focused()!)).top, greaterThanOrEqualTo(list.top + 76 - 0.5));
       await press(tester, LogicalKeyboardKey.end);
       expect(focused(), 'Bot 500');
       await press(tester, LogicalKeyboardKey.home);
@@ -245,13 +257,15 @@ void main() {
 
     testWidgets('goes on from the row with the focus when that was scrolled away', (tester) async {
       await showApp(tester, client: FakeClient(many()), size: side);
+      await tester.tap(find.text(t.home.working).first);
+      await tester.pumpAndSettle();
       focusIn(tester, row('Bot 3'));
       await tester.pump();
       scroll(tester).jumpTo(9000);
       await tester.pumpAndSettle();
       await press(tester, LogicalKeyboardKey.arrowDown);
       expect(focused(), 'Bot 4');
-      expect(scroll(tester).pixels, lessThan(300));
+      expect(scroll(tester).pixels, lessThan(400));
     });
 
     testWidgets('keeps the focus on a row that goes to another group', (tester) async {
@@ -263,6 +277,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(focused(), 'Pipa');
       client.change((state) => doing(state, 'Pipa', BotActivityKnown.working));
+      await tester.pumpAndSettle();
+      expect(focused(), 'Pipa');
+      await tester.tap(find.text(t.home.working).first);
       await tester.pumpAndSettle();
       // Its group is closed.
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
@@ -356,8 +373,8 @@ void main() {
     expect(node.label, isNot(contains(t.home.newCount(2))));
     expect(node, isSemantics(isButton: true, isSelected: true, hasTapAction: true));
     expect(
-      tester.getSemantics(find.textContaining(t.home.working)),
-      isSemantics(isHeader: true, isButton: true, hasExpandedState: true, isExpanded: false),
+      tester.getSemantics(find.text(t.home.working).first),
+      isSemantics(isHeader: true, isButton: true, hasExpandedState: true, isExpanded: true),
     );
     handle.dispose();
   });
@@ -375,16 +392,8 @@ void main() {
     for (final scale in const [1.0, 2.0, 3.0]) {
       testWidgets('has room for its text at $name, $scale times as large', (tester) async {
         await showApp(tester, client: FakeClient(ordinary()), size: size, textScale: scale);
-        await tester.scrollUntilVisible(
-          find.textContaining(t.home.working),
-          120,
-          scrollable: find.byType(Scrollable).first,
-        );
-        await tester.ensureVisible(find.textContaining(t.home.working));
+        await tester.scrollUntilVisible(row('Coral'), 120, scrollable: find.byType(Scrollable).first);
         await tester.pumpAndSettle();
-        await tester.tap(find.textContaining(t.home.working));
-        await tester.pumpAndSettle();
-        expect(row('Coral'), findsOneWidget, reason: 'the group is open');
         expect(tester.takeException(), isNull);
         final rects = [for (final row in find.byType(TalkRow).evaluate()) tester.getRect(find.byWidget(row.widget))];
         expect(rects.every((rect) => rect.height >= 58), isTrue);

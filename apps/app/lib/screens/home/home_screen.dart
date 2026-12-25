@@ -1,22 +1,25 @@
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
-import '../../shell/layout.dart';
 import '../../shell/notices.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
 import '../../store/select.dart';
-import '../../theme/theme.dart';
-import '../../ui/icon.dart';
-import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../words/words.dart';
 import '../table.dart';
 import 'home_list.dart';
 
-/// The list, with the name of the space or the search over it: `Home.tsx`.
+/// The list, with the name of the space over it and the search at its foot: `Home.tsx`.
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({this.list, super.key});
+  const HomeScreen({required this.placesNode, required this.open, this.list, super.key});
+
+  /// Of the button that opens the places.
+  final FocusNode placesNode;
+
+  /// Goes to a conversation, from the places.
+  final void Function(ChannelId channelId) open;
 
   /// For the shell to reach the list.
   final GlobalKey<HomeListState>? list;
@@ -27,112 +30,67 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _title = FocusNode(debugLabel: 'the name of the space', skipTraversal: true);
-  final _searchButton = FocusNode(debugLabel: 'the search');
+  final _searchFocus = FocusNode(debugLabel: 'the search');
+  late final TextEditingController _searched = TextEditingController()
+    ..addListener(() => _query.value = _searched.text);
 
-  /// What the owner looks for. Null: the name of the space is there instead.
-  String? _query;
+  /// What the owner looks for, which a move of the cursor does not change.
+  final _query = ValueNotifier('');
 
   @override
   void dispose() {
     _title.dispose();
-    _searchButton.dispose();
+    _searchFocus.dispose();
+    _searched.dispose();
+    _query.dispose();
     super.dispose();
   }
 
-  void _closeSearch() {
-    setState(() => _query = null);
-    _focusAfter(_searchButton);
-  }
-
-  /// The place that takes the focus may be built only now.
-  void _focusAfter(FocusNode node) => WidgetsBinding.instance
-    ..addPostFrameCallback((_) {
-      if (mounted) node.requestFocus();
-    })
-    ..ensureVisualUpdate();
-
+  /// Escape empties the search and leaves it.
   KeyEventResult _searchKey(FocusNode _, KeyEvent event) {
     if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
-    if (event is KeyDownEvent) _closeSearch();
+    if (event is KeyDownEvent) {
+      _searched.clear();
+      _title.requestFocus();
+    }
     return KeyEventResult.handled;
   }
 
+  void _toTitle() => WidgetsBinding.instance
+    ..addPostFrameCallback((_) {
+      if (mounted) _title.requestFocus();
+    })
+    ..ensureVisualUpdate();
+
   @override
   Widget build(BuildContext context) => Spine(
+    start: PlacesButton(focusNode: widget.placesNode, open: widget.open),
+    title: Select(
+      (state) => state.space?.name ?? '',
+      builder: (context, name, _) => Focus(
+        focusNode: _title,
+        child: Semantics(header: true, child: Said(name, lines: 1)),
+      ),
+    ),
+    end: const PlusButton(),
     strip: NoticesStrip(onLast: _title.requestFocus),
-    top: Row(
+    foot: Row(
+      spacing: 9,
       children: [
-        Expanded(child: _query == null ? _name() : _search()),
-        if (context.shellWidth.placesAside)
-          const Padding(
-            padding: EdgeInsets.only(left: 4, right: 14),
-            child: PlusButton(width: Sizes.newWidthTop, height: Sizes.newHeightTop),
-          ),
-      ],
-    ),
-    // While it searches, the name is not there to take the focus.
-    child: HomeList(
-      key: widget.list,
-      query: _query,
-      onLost: () => _focusAfter(_query == null ? _title : _searchButton),
-    ),
-  );
-
-  Widget _name() => Row(
-    children: [
-      Expanded(
-        child: Select(
-          (state) => state.space?.name ?? '',
-          builder: (context, name, _) => Focus(
-            focusNode: _title,
-            child: Semantics(header: true, child: Said(name, style: TextStyles.space, lines: 1)),
-          ),
-        ),
-      ),
-      _BarButton(
-        Pic.search,
-        label: t.home.openSearch,
-        focusNode: _searchButton,
-        onPress: () => setState(() => _query = ''),
-      ),
-    ],
-  );
-
-  Widget _search() => Focus(
-    canRequestFocus: false,
-    skipTraversal: true,
-    onKeyEvent: _searchKey,
-    child: Row(
-      children: [
-        const PicIcon(Pic.search, size: 20),
-        const SizedBox(width: 10),
+        const ActionsButton(),
         Expanded(
-          child: searchField(label: t.home.search, onChanged: (query) => setState(() => _query = query)),
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _searchKey,
+            child: searchField(label: t.home.search, hint: t.home.openSearch, text: _searched, focusNode: _searchFocus),
+          ),
         ),
-        const SizedBox(width: 10),
-        _BarButton(Pic.close, label: t.home.closeSearch, onPress: _closeSearch),
       ],
     ),
-  );
-}
-
-class _BarButton extends StatelessWidget {
-  const _BarButton(this.pic, {required this.label, required this.onPress, this.focusNode});
-  final Pic pic;
-  final String label;
-  final VoidCallback onPress;
-  final FocusNode? focusNode;
-
-  @override
-  Widget build(BuildContext context) => Press(
-    onPress: onPress,
-    label: label,
-    focusNode: focusNode,
-    focusColor: context.fold.color.focusTop,
-    radius: const BorderRadius.all(Radius.circular(12)),
-    child: SizedBox.square(
-      dimension: Sizes.touch,
-      child: Center(child: PicIcon(pic, size: 22)),
+    child: ValueListenableBuilder(
+      valueListenable: _query,
+      builder: (context, query, _) => HomeList(key: widget.list, query: query, onLost: _toTitle),
     ),
   );
 }

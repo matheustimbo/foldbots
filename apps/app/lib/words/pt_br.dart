@@ -900,6 +900,8 @@ class PlacesWords {
   String get routines => 'Rotinas';
   String get library => 'Biblioteca';
   String get settings => 'Ajustes';
+  String get favorites => 'Favoritos';
+  String get actions => 'Ações';
   String get newRequest => 'Novo pedido';
   String waiting(int n) => '$n ${_plural(n, 'precisa', 'precisam')} de você';
   String notYet(String place) => '$place: ainda não existe nesta versão.';

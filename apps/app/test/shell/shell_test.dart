@@ -1,10 +1,13 @@
 import 'package:app/routes/route.dart';
 import 'package:app/screens/home/home_screen.dart';
+import 'package:app/screens/home/search_field.dart';
+import 'package:app/screens/home/talk_row.dart';
 import 'package:app/screens/panel/panel_screen.dart';
 import 'package:app/screens/settings/settings_screen.dart';
 import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/shell/empty_side.dart';
 import 'package:app/shell/places.dart';
+import 'package:app/ui/carry.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -25,10 +28,9 @@ void main() {
   }
 
   group('puts things by the width of the window:', () {
-    testWidgets('a phone has the list, and the places at its foot', (tester) async {
+    testWidgets('a phone has the list, from side to side', (tester) async {
       await showApp(tester, client: client());
       expect(at(tester, HomeScreen), Offset.zero & phone);
-      expect(at(tester, Places), const Rect.fromLTRB(0, 844 - 64, 390, 844));
       expect(find.byType(EmptySide), findsNothing);
     });
 
@@ -36,14 +38,15 @@ void main() {
       await showApp(tester, client: client(), size: halves);
       expect(at(tester, HomeScreen), const Rect.fromLTRB(0, 0, 360, 800));
       expect(at(tester, EmptySide), const Rect.fromLTRB(360, 0, 720, 800));
-      expect(at(tester, Places), const Rect.fromLTRB(0, 800 - 64, 360, 800));
     });
 
-    testWidgets('from 840 the places go to the side, under the bar', (tester) async {
-      await showApp(tester, client: client(), size: side);
-      expect(at(tester, HomeScreen), const Rect.fromLTRB(0, 0, 460, 800));
-      expect(at(tester, Places), const Rect.fromLTRB(0, 64, 92, 800));
-      expect(at(tester, EmptySide), const Rect.fromLTRB(460, 0, 1000, 800));
+    testWidgets('from 840 the list is a third of it, no less than 305 and no more than 390', (tester) async {
+      for (final (width, list) in [(840.0, 305.0), (1000.0, 320.0), (1300.0, 390.0)]) {
+        await showApp(tester, client: client(), size: Size(width, 800));
+        expect(at(tester, HomeScreen).width, moreOrLessEquals(list), reason: '$width');
+        expect(at(tester, EmptySide), Rect.fromLTRB(list, 0, width, 800), reason: '$width');
+        await tester.pumpWidget(const SizedBox());
+      }
     });
 
     testWidgets('from 1200 a third column stands beside an open conversation, and only then', (tester) async {
@@ -52,7 +55,18 @@ void main() {
       await tester.tap(find.text('Pipa'));
       await tester.pumpAndSettle();
       expect(at(tester, PanelScreen), const Rect.fromLTRB(1000, 0, 1300, 900));
-      expect(at(tester, TalkScreen), const Rect.fromLTRB(460, 0, 1000, 900));
+      expect(at(tester, TalkScreen), const Rect.fromLTRB(390, 0, 1000, 900));
+    });
+
+    testWidgets('the buttons and the search float over the list, near the thumb and the top', (tester) async {
+      await showApp(tester, client: client(), size: const Size(402, 874));
+      final places = tester.getRect(find.byType(PlacesButton));
+      expect(places, const Rect.fromLTWH(14, 12, 44, 44));
+      expect(tester.getRect(find.byType(PlusButton)), const Rect.fromLTWH(344, 12, 44, 44));
+      expect(tester.getRect(find.byType(SearchField)), const Rect.fromLTRB(66, 815, 389, 861));
+      expect(tester.getRect(find.byType(ActionsButton)).left, 13);
+      expect(tester.getTopLeft(find.byType(CustomScrollView)).dy, 0, reason: 'the list goes under them');
+      expect(tester.getRect(find.byType(TalkRow).first).width, 372);
     });
   });
 
@@ -107,31 +121,152 @@ void main() {
     expect(find.byType(EmptySide), findsOneWidget);
   });
 
-  testWidgets('the settings take the place of the list, and give it back as it was', (tester) async {
-    await showApp(tester, client: client());
-    final list = tester.element(find.byType(HomeScreen));
-    await press(tester, t.places.settings);
-    expect(find.byType(SettingsScreen), findsOneWidget);
-    expect(find.text('Pipa').hitTestable(), findsNothing);
-    await press(tester, t.places.bots);
-    expect(find.byType(SettingsScreen), findsNothing);
-    expect(tester.element(find.byType(HomeScreen)), same(list));
+  group('the places', () {
+    Future<void> open(WidgetTester tester) => press(tester, t.places.label);
+
+    testWidgets('lead to the settings, which take the place of the list and give it back as it was', (tester) async {
+      await showApp(tester, client: client());
+      final list = tester.element(find.byType(HomeScreen));
+      await open(tester);
+      await press(tester, t.places.settings);
+      expect(find.byType(Places), findsNothing);
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(find.text('Pipa').hitTestable(), findsNothing);
+      await press(tester, t.conversation.back);
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(tester.element(find.byType(HomeScreen)), same(list));
+    });
+
+    testWidgets('open in a drawer of most of a phone, which Escape and the back of the device close', (tester) async {
+      await showApp(tester, client: client());
+      await open(tester);
+      expect(tester.getSize(find.byType(Places)).width, moreOrLessEquals(390 * 0.83));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(Places), findsNothing);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the places');
+      await open(tester);
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(Places), findsNothing);
+      await open(tester);
+      await press(tester, t.places.bots);
+      expect((find.byType(Places).evaluate().length, tester.router.value), (0, FixedRoute.home));
+    });
+
+    testWidgets('say what does not exist yet', (tester) async {
+      await showApp(tester, client: client());
+      await open(tester);
+      await press(tester, t.places.tasks);
+      expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.text(t.places.notYet(t.places.tasks)), findsNothing);
+    });
+
+    testWidgets('say how many bots need the owner', (tester) async {
+      final it = client();
+      await showApp(tester, client: it);
+      await open(tester);
+      it.change((state) => doing(state, 'Pipa', BotActivityKnown.error));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Bots, ${t.places.waiting(1)}'), findsOneWidget);
+    });
+
+    testWidgets('have the bots that the owner pinned, which lead to their conversations', (tester) async {
+      await showApp(tester, client: client());
+      await open(tester);
+      expect(find.text(t.places.favorites), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await showApp(tester, client: FakeClient(space([bot('Bento'), bot('Pipa', job: 'Site', pinned: true)])));
+      await open(tester);
+      expect(find.text(t.places.favorites), findsOneWidget);
+      await tester.tap(find.descendant(of: find.byType(Places), matching: find.bySemanticsLabel('Site, Pipa')));
+      await tester.pumpAndSettle();
+      expect(tester.router.value, TalkRoute(talkWith('Pipa')));
+      expect(find.byType(Places), findsNothing);
+    });
+
+    testWidgets('have room for the largest text, on the smallest phone', (tester) async {
+      await showApp(
+        tester,
+        client: FakeClient(space([bot('Pipa', job: 'Site', pinned: true)])),
+        size: const Size(320, 568),
+        textScale: 2,
+      );
+      await open(tester);
+      expect(tester.takeException(), isNull);
+    });
   });
 
-  testWidgets('a place that does not exist yet says so', (tester) async {
-    await showApp(tester, client: client());
-    await press(tester, t.places.tasks);
-    expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
-    await tester.pump(const Duration(seconds: 6));
-    expect(find.text(t.places.notYet(t.places.tasks)), findsNothing);
-  });
+  group('a page that turns', () {
+    Future<void> after(WidgetTester tester, int ms) async {
+      for (var i = 0; i < ms; i += 16) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
 
-  testWidgets('the place of the bots says how many need the owner', (tester) async {
-    final it = client();
-    await showApp(tester, client: it);
-    it.change((state) => doing(state, 'Pipa', BotActivityKnown.error));
-    await tester.pumpAndSettle();
-    expect(find.bySemanticsLabel('Bots, ${t.places.waiting(1)}'), findsOneWidget);
+    final carry = find.byType(CarryLayer);
+    bool carries(WidgetTester tester) => tester.state<CarryLayerState>(carry).carries;
+
+    testWidgets('opens out of its row, and the way back leaves only the list', (tester) async {
+      await showApp(tester, client: client(), moves: true);
+      await tester.tap(find.text('Pipa'));
+      await tester.pump();
+      await after(tester, 100);
+      expect(find.byType(HomeScreen), findsOneWidget, reason: 'the list is seen around it');
+      expect(carries(tester), isTrue);
+      await after(tester, 500);
+      expect(find.byType(HomeScreen), findsNothing);
+      expect((carries(tester), at(tester, TalkScreen)), (false, Offset.zero & phone));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await after(tester, 100);
+      expect(find.byType(TalkScreen), findsOneWidget, reason: 'on its way out');
+      expect(find.text('Coral').hitTestable(), findsOneWidget, reason: 'the list takes a press already');
+      await after(tester, 500);
+      expect(find.byType(TalkScreen), findsNothing);
+      expect(carries(tester), isFalse);
+    });
+
+    testWidgets('leaves nothing behind when another press comes before it is there', (tester) async {
+      await showApp(tester, client: client(), moves: true);
+      for (final wait in [0, 60, 200]) {
+        await tester.tap(find.text('Pipa'));
+        await tester.pump();
+        await after(tester, wait);
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await after(tester, wait);
+      }
+      await tester.tap(find.text('Coral'));
+      await tester.pump();
+      await after(tester, 700);
+      expect((find.byType(TalkScreen).evaluate().length, carries(tester)), (1, false));
+      expect(find.byType(HomeScreen), findsNothing);
+      expect(tester.router.value, const TalkRoute(ChannelId('talk-Coral')));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('is there at once when the window changes, or the owner asks for less motion', (tester) async {
+      await showApp(tester, client: client(), moves: true);
+      await tester.tap(find.text('Pipa'));
+      await tester.pump();
+      await after(tester, 60);
+      resize(tester, side);
+      await tester.pump();
+      expect(at(tester, TalkScreen), const Rect.fromLTRB(320, 0, 1000, 800));
+      expect(carries(tester), isFalse);
+      resize(tester, phone);
+      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await after(tester, 60);
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+      await tester.pump();
+      await tester.pump();
+      expect(find.byType(TalkScreen), findsNothing);
+      expect((carries(tester), at(tester, HomeScreen)), (false, Offset.zero & phone));
+    });
   });
 
   testWidgets('every route opens, at every width and with the largest text, with nothing cut', (tester) async {

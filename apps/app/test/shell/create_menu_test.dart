@@ -43,26 +43,61 @@ void main() {
     });
   }
 
-  testWidgets('stands at the foot of a phone, over a button at the foot, and under one at the top', (tester) async {
-    await showApp(tester, client: client());
+  testWidgets('stands under its button at the top, and over the one at the foot', (tester) async {
     Rect menu() => tester.getRect(
       find
           .ancestor(of: rows.first, matching: find.byWidgetPredicate((widget) => widget is SingleChildScrollView))
           .first,
     );
-    await open(tester);
-    expect((menu().left, menu().right, menu().bottom), (0, 390, 844));
-    resize(tester, halves);
+    for (final size in [phone, halves, side]) {
+      await showApp(tester, client: client(), size: size);
+      await open(tester);
+      expect((menu().width, menu().top), (300, tester.getRect(plus).bottom + 8), reason: '$size');
+      expect(menu().right, lessThanOrEqualTo(size.width - 12));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ActionsButton));
+      await tester.pumpAndSettle();
+      expect(menu().bottom, tester.getRect(find.byType(ActionsButton)).top - 8, reason: '$size');
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
+  testWidgets('of the actions has what the service makes, and the look of the app', (tester) async {
+    final history = await showApp(tester, client: client());
+    List<String> names() => [
+      for (final row in tester.widgetList<MenuRow>(rows))
+        if (!row.off) row.name,
+    ];
+    await tester.tap(find.byType(ActionsButton));
     await tester.pumpAndSettle();
-    final button = tester.getRect(plus);
-    expect((menu().width, menu().bottom), (340, button.top - 8));
-    // The button is another one there.
-    resize(tester, side);
+    expect(names(), [t.create.bot.name, t.create.channel.name, t.settings.look]);
+    await tester.tap(find.text(t.settings.look));
     await tester.pumpAndSettle();
+    expect(history.hash, FixedRoute.look.hash);
+    await tester.pumpWidget(const SizedBox());
+    await showApp(tester, client: client(const {}));
+    await tester.tap(find.byType(ActionsButton));
+    await tester.pumpAndSettle();
+    expect(names(), [t.settings.look]);
+  });
+
+  testWidgets('comes and goes with its motion, and takes no press on its way out', (tester) async {
+    await showApp(tester, client: client(), moves: true);
+    await tester.tap(plus);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(rows, findsNWidgets(3));
+    // Closed before it was all there.
+    await tester.tapAt(const Offset(200, 700));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(rows, findsNWidgets(3), reason: 'a picture of it goes');
+    expect(rows.hitTestable(), findsNothing);
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
     expect(rows, findsNothing);
-    await open(tester);
-    expect((menu().width, menu().top), (340, tester.getRect(plus).bottom + 8));
-    expect(menu().left, tester.getRect(plus).left);
+    expect(focused(), 'the plus button');
   });
 
   testWidgets('says what this service does not make, and closes', (tester) async {
@@ -125,7 +160,7 @@ void main() {
     await open(tester);
     expect(find.semantics.byLabel(RegExp('Bento')), findsNothing);
     expect(find.semantics.byLabel(t.create.label), findsOne);
-    await tester.tapAt(const Offset(200, 100));
+    await tester.tapAt(const Offset(200, 700));
     await tester.pumpAndSettle();
     expect((rows.evaluate().length, focused()), (0, 'the plus button'));
     expect(find.semantics.byLabel(RegExp('Bento')), findsAtLeast(1));

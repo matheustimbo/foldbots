@@ -1,6 +1,7 @@
-import 'dart:math';
+import 'dart:async';
 import 'dart:ui' show SemanticsRole;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -8,11 +9,15 @@ import '../routes/route.dart';
 import '../routes/router.dart';
 import '../store/groups.dart';
 import '../store/select.dart';
+import '../text/names.dart';
 import '../theme/theme.dart';
+import '../ui/avatar.dart';
 import '../ui/icon.dart';
 import '../ui/menu.dart';
 import '../ui/press.dart';
+import '../ui/round_button.dart';
 import '../ui/rows.dart';
+import '../ui/said.dart';
 import '../ui/svg_path.dart';
 import '../ui/toast.dart';
 import '../words/words.dart';
@@ -25,14 +30,14 @@ const _notYet = Duration(seconds: 5);
 void sayMissing(BuildContext context, String place) => Toaster.of(context).say(t.places.notYet(place), stays: _notYet);
 
 enum PlaceName {
-  bots(BotPaint.peach),
-  tasks(BotPaint.sun),
-  routines(BotPaint.iris),
-  library(BotPaint.mint),
-  settings(BotPaint.grape);
+  bots(Pic.bot),
+  tasks(Pic.tasks),
+  routines(Pic.clock),
+  library(Pic.library),
+  settings(Pic.sliders);
 
-  const PlaceName(this.paint);
-  final BotPaint paint;
+  const PlaceName(this.pic);
+  final Pic pic;
 
   String get word => switch (this) {
     bots => t.places.bots,
@@ -46,202 +51,341 @@ enum PlaceName {
   bool get exists => this == bots || this == settings;
 }
 
-/// The places of the app: at the foot of the list, or down its side.
-class Places extends StatelessWidget {
-  const Places({required this.here, required this.bots, required this.settings, this.focusHere, super.key});
-  final PlaceName here;
+/// Opens the drawer of the places. It stands at the left of the list, at every width.
+class PlacesButton extends StatelessWidget {
+  const PlacesButton({required this.focusNode, required this.open, super.key});
+  final FocusNode focusNode;
 
-  /// Goes to the list, and to the settings.
-  final VoidCallback bots;
-  final VoidCallback settings;
-
-  /// Of the place that is open.
-  final FocusNode? focusHere;
+  /// Goes to a conversation, from a favorite.
+  final void Function(ChannelId channelId) open;
 
   @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    final aside = context.shellWidth.placesAside;
-    final safe = MediaQuery.paddingOf(context);
-    return Semantics(
-      container: true,
-      explicitChildNodes: true,
-      role: SemanticsRole.navigation,
+  Widget build(BuildContext context) => RoundButton(
+    Pic.drawer,
+    label: t.places.label,
+    focusNode: focusNode,
+    onPress: () => MenuLayer.of(context).openDrawer(
+      opener: focusNode,
       label: t.places.label,
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final narrow = !aside && isNarrow(context, box.maxWidth);
-          final tight = !aside && (box.maxWidth < 360);
-          Widget place(PlaceName name) => _Place(
-            name: name,
-            here: name == here,
-            aside: aside,
-            narrow: narrow,
-            focusNode: name == here ? focusHere : null,
-            onPress: switch (name) {
-              PlaceName.bots => bots,
-              PlaceName.settings => settings,
-              _ => () => sayMissing(context, name.word),
-            },
-          );
-          return DecoratedBox(
-            decoration: BoxDecoration(
-              color: aside ? color.menuSide : color.menuBottom,
-              border: aside
-                  ? Border(
-                      right: BorderSide(color: color.menuBorder, width: Sizes.border),
-                    )
-                  : Border(
-                      top: BorderSide(color: color.menuBorder, width: Sizes.border),
-                    ),
-            ),
-            child: aside
-                ? SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(8 + safe.left, 6, 8, safe.bottom),
-                    child: Column(
-                      spacing: 4,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [for (final name in PlaceName.values) place(name)],
-                    ),
-                  )
-                : Padding(
-                    padding: EdgeInsets.fromLTRB((tight ? 2 : 6) + safe.left, 0, tight ? 8 : 12, safe.bottom),
-                    child: Row(
-                      spacing: tight ? 4 : 8,
-                      children: [
-                        Expanded(
-                          child: Row(children: [for (final name in PlaceName.values) Expanded(child: place(name))]),
-                        ),
-                        PlusButton(width: tight ? 46 : Sizes.newWidth, height: Sizes.newHeight),
-                      ],
-                    ),
-                  ),
-          );
-        },
-      ),
-    );
-  }
+      rows: (_) => Places(open: open),
+    ),
+  );
 }
 
-class _Place extends StatelessWidget {
-  const _Place({
-    required this.name,
-    required this.here,
-    required this.aside,
-    required this.narrow,
-    required this.onPress,
-    this.focusNode,
-  });
-  final PlaceName name;
-  final bool here;
-  final bool aside;
+/// The places of the app, and the bots that the owner pinned: what the drawer has.
+class Places extends StatefulWidget {
+  const Places({required this.open, super.key});
+  final void Function(ChannelId channelId) open;
 
-  /// Only its picture fits. Its name is still read aloud.
-  final bool narrow;
-  final VoidCallback onPress;
-  final FocusNode? focusNode;
+  @override
+  State<Places> createState() => _PlacesState();
+}
+
+class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
+  late final _way = AnimationController(vsync: this, value: 1);
+  final _rows = GlobalKey();
+
+  /// The row that the light goes to, and where it was.
+  Rect? _to;
+  Rect? _from;
+
+  @override
+  void dispose() {
+    _way.dispose();
+    super.dispose();
+  }
+
+  /// The light goes to the row in [context], which has the pointer or the focus now.
+  void _light(BuildContext context) {
+    final rows = _rows.currentContext?.findRenderObject();
+    final row = context.findRenderObject();
+    if (rows is! RenderBox || row is! RenderBox) return;
+    final to = MatrixUtils.transformRect(row.getTransformTo(rows), Offset.zero & row.size);
+    if (to == _to) return;
+    _from = _to;
+    _to = to;
+    final time = Motion.of(this.context, Motion.rail);
+    if (_from == null || time == Duration.zero) {
+      _way.value = 0;
+      _way.value = 1;
+      return;
+    }
+    _way.duration = time;
+    unawaited(_way.forward(from: 0));
+  }
 
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    final size = aside ? Sizes.menuSideIcon : Sizes.menuIcon;
-    const radius = BorderRadius.all(Radius.circular(Sizes.placeRadius));
-    final picture = CustomPaint(size: Size.square(size), painter: _PlacePainter(name));
-    Widget figure(int waiting) => Stack(
-      clipBehavior: Clip.none,
-      children: [
-        if (here && !aside)
-          Positioned(
-            top: -3,
-            bottom: -3,
-            left: narrow ? -5 : -15,
-            right: narrow ? -5 : -15,
-            child: DecoratedBox(
-              decoration: BoxDecoration(color: color.placeMarkBottom, borderRadius: radius),
-            ),
-          ),
-        picture,
-        if (waiting > 0) Positioned(top: -6, left: size - 4, child: _Count(waiting)),
-      ],
-    );
-    Widget button(int waiting) => Press(
-      onPress: onPress,
-      focusNode: focusNode,
-      label: waiting > 0 ? '${name.word}, ${t.places.waiting(waiting)}' : name.word,
-      selected: here,
-      dim: !name.exists,
-      radius: radius,
-      color: here && aside ? color.placeMarkSide : null,
-      focusColor: color.focusTop,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: aside ? Sizes.placeHeight : placeHeight(context, narrow)),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(1, 8, 1, narrow ? 8 : (aside ? 0 : 3)),
+    final router = RouterScope.of(context);
+    final beside = context.shellWidth.beside;
+    final menu = MenuLayer.of(context);
+    final here = router.value.isSettings ? PlaceName.settings : PlaceName.bots;
+    void press(PlaceName place) {
+      menu.close();
+      switch (place) {
+        case PlaceName.bots:
+          router.toBots(beside: beside);
+        case PlaceName.settings:
+          router.toSettings(beside: beside);
+        case _:
+          sayMissing(context, place.word);
+      }
+    }
+
+    return SafeArea(
+      right: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
+        child: CustomPaint(
+          painter: _RailPainter(_way, () => (_from, _to), color.wash),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 3,
+            key: _rows,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              figure(waiting),
-              if (!narrow)
-                // None is cut, however large its letters are.
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    name.word,
-                    maxLines: 1,
-                    style: TextStyles.place.copyWith(color: here ? color.topText : color.place),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 22),
+                child: Semantics(
+                  header: true,
+                  child: Select(
+                    (state) => state.space?.name ?? '',
+                    builder: (context, name, _) => Said(name, style: TextStyles.role.copyWith(fontSize: 21), lines: 2),
                   ),
                 ),
+              ),
+              Semantics(
+                container: true,
+                explicitChildNodes: true,
+                role: SemanticsRole.navigation,
+                label: t.places.label,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final place in PlaceName.values)
+                      _DrawerRow(
+                        lit: place == here,
+                        onLit: _light,
+                        dim: !place.exists,
+                        selected: place == here,
+                        waits: place == PlaceName.bots,
+                        name: place.word,
+                        onPress: () => press(place),
+                        face: PicIcon(place.pic, size: 20, stroke: 1.75, color: place.exists ? color.text : color.hint),
+                        gap: 13,
+                        child: Text(
+                          place.word,
+                          style: TextStyles.place.copyWith(color: place.exists ? color.text : color.hint),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              Select<List<(Bot, ChannelId)>>(
+                favoritesOf,
+                same: listEquals,
+                builder: (context, favorites, _) =>
+                    favorites.isEmpty ? const SizedBox(height: 20) : _favorites(context, favorites, menu),
+              ),
+              _DrawerRow(
+                onLit: _light,
+                name: t.create.close,
+                onPress: menu.close,
+                face: PicIcon(Pic.close, size: 20, stroke: 1.75, color: color.hint),
+                gap: 9,
+                child: Text(t.create.close, style: TextStyles.place.copyWith(color: color.hint)),
+              ),
             ],
           ),
         ),
       ),
     );
-    if (name != PlaceName.bots) return button(0);
-    return Select((state) => groupsOf(state).waiting.length, builder: (context, waiting, _) => button(waiting));
+  }
+
+  Widget _favorites(BuildContext context, List<(Bot, ChannelId)> favorites, MenuLayerState menu) {
+    final color = context.fold.color;
+    return Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.only(top: 18, bottom: 6),
+            decoration: BoxDecoration(
+              border: Border(
+                top: BorderSide(color: color.divider, width: Sizes.border),
+              ),
+            ),
+            child: Semantics(
+              header: true,
+              child: Text(t.places.favorites, style: TextStyles.group.copyWith(color: color.hint)),
+            ),
+          ),
+          for (final (bot, channelId) in favorites)
+            _DrawerRow(
+              key: ValueKey(channelId),
+              onLit: _light,
+              name: spokenName(bot),
+              onPress: () {
+                menu.leave();
+                widget.open(channelId);
+              },
+              face: Avatar(bot, size: 28),
+              gap: 9,
+              child: Said.bot(
+                bot,
+                style: TextStyles.place.copyWith(color: color.text),
+                beside: TextStyles.aside.copyWith(color: color.hint),
+                lines: 1,
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 
-/// How many rows need the owner. The place itself says it aloud.
-class _Count extends StatelessWidget {
-  const _Count(this.waiting);
-  final int waiting;
+class _DrawerRow extends StatefulWidget {
+  const _DrawerRow({
+    required this.onLit,
+    required this.name,
+    required this.onPress,
+    required this.face,
+    required this.gap,
+    required this.child,
+    this.lit = false,
+    this.dim = false,
+    this.selected,
+    this.waits = false,
+    super.key,
+  });
+
+  /// The light is here as the drawer opens.
+  final bool lit;
+  final ValueChanged<BuildContext> onLit;
+  final String name;
+  final VoidCallback onPress;
+  final Widget face;
+  final double gap;
+  final Widget child;
+  final bool dim;
+  final bool? selected;
+
+  /// It says how many rows need the owner.
+  final bool waits;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: context.fold.color.countBackground,
-      borderRadius: const BorderRadius.all(Radius.circular(9)),
-    ),
+  State<_DrawerRow> createState() => _DrawerRowState();
+}
+
+class _DrawerRowState extends State<_DrawerRow> {
+  late final _node = FocusNode(debugLabel: 'the place ${widget.name}')..addListener(_focused);
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.lit) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onLit(context);
+    });
+  }
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  void _focused() {
+    if (_node.hasFocus) widget.onLit(context);
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.waits ? Select((state) => groupsOf(state).waiting.length, builder: (_, n, _) => _row(n)) : _row(0);
+
+  Widget _row(int waiting) => Press(
+    onPress: widget.onPress,
+    focusNode: _node,
+    label: waiting > 0 ? '${widget.name}, ${t.places.waiting(waiting)}' : widget.name,
+    selected: widget.selected,
+    dim: widget.dim,
+    radius: const BorderRadius.all(Radius.circular(14)),
+    onGround: (over) => over ? widget.onLit(context) : null,
     child: ConstrainedBox(
-      constraints: const BoxConstraints(minWidth: 18),
+      constraints: const BoxConstraints(minHeight: 49),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5),
-        child: Text(
-          waiting > 99 ? '99+' : '$waiting',
-          textAlign: TextAlign.center,
-          // Beside a picture that does not grow with the letters.
-          textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.3),
-          style: TextStyles.count.copyWith(color: context.fold.color.countText),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Row(
+          children: [
+            widget.face,
+            SizedBox(width: widget.gap),
+            Expanded(child: widget.child),
+            if (waiting > 0) Count(waiting),
+          ],
         ),
       ),
     ),
   );
 }
 
-/// The plus: at the foot, or at the end of the bar over the list. What it opens is the thread's that
-/// writes the menu of what to make; until then it says so.
+/// The light under a row of the drawer, on its way from the one before it.
+class _RailPainter extends CustomPainter {
+  _RailPainter(this.way, this.rects, this.color) : super(repaint: way);
+  final Animation<double> way;
+  final (Rect?, Rect?) Function() rects;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (from, to) = rects();
+    if (to == null) return;
+    var rect = to;
+    if (from != null && way.value < 1) {
+      final at = Motion.railCurve.transform(way.value);
+      final off = from.top - to.top;
+      final away = along(at, [(0, off), (0.5, off * 0.23), (1, 0)]);
+      final tall = along(at, const [(0, 1), (0.5, 1.18), (1, 1)]);
+      rect = Rect.fromCenter(center: to.center.translate(0, away), width: to.width, height: to.height * tall);
+    }
+    canvas.drawRRect(RRect.fromRectAndRadius(rect, const Radius.circular(14)), Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_RailPainter old) => old.way != way || old.color != color;
+}
+
+/// How many there are, in a round of its own.
+class Count extends StatelessWidget {
+  const Count(this.count, {super.key});
+  final int count;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: context.fold.color.countBackground,
+      borderRadius: const BorderRadius.all(Radius.circular(10)),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      child: Text('$count', style: TextStyles.count.copyWith(color: context.fold.color.countText)),
+    ),
+  );
+}
+
+/// What a menu of things to make can make here. With no bot there is one thing to make, and the plus goes there.
+typedef _Makes = ({bool bots, bool channels, bool first});
+
+_Makes _makes(ClientState state) =>
+    (bots: canMakeBots(state), channels: canMakeChannels(state), first: hasNoBotYet(state));
+
+/// The plus over the list, and the menu of what it makes.
 class PlusButton extends StatefulWidget {
-  const PlusButton({required this.width, required this.height, super.key});
-  final double width;
-  final double height;
+  const PlusButton({super.key});
 
   @override
   State<PlusButton> createState() => _PlusButtonState();
 }
-
-/// What the plus button can make here. With no bot there is one thing to make, and it goes there.
-typedef _Makes = ({bool bots, bool channels, bool first});
 
 class _PlusButtonState extends State<PlusButton> {
   final _node = FocusNode(debugLabel: 'the plus button');
@@ -252,20 +396,12 @@ class _PlusButtonState extends State<PlusButton> {
     super.dispose();
   }
 
-  void _go(AppRoute to) => RouterScope.of(context).go(to, beside: context.shellWidth.beside);
-
   void _press(_Makes makes) {
     if (!makes.bots && !makes.channels) return sayMissing(context, t.places.newRequest);
-    if (makes.first) return _go(FixedRoute.newBot);
-    final menu = MenuLayer.of(context);
-    VoidCallback later(String name) => () {
-      menu.close();
-      sayMissing(context, name);
-    };
-    menu.open(
+    if (makes.first) return _go(context, FixedRoute.newBot);
+    MenuLayer.of(context).open(
       opener: _node,
       label: t.create.label,
-      over: !context.shellWidth.placesAside,
       rows: (_) => SheetRows.bare(
         children: [
           MenuRow(
@@ -273,22 +409,9 @@ class _PlusButtonState extends State<PlusButton> {
             name: t.create.request.name,
             says: t.create.request.says,
             off: true,
-            onPress: later(t.create.request.name),
+            onPress: _later(context, t.create.request.name),
           ),
-          MenuRow(
-            icon: Pic.bot,
-            name: t.create.bot.name,
-            says: t.create.bot.says,
-            off: !makes.bots,
-            onPress: makes.bots ? () => _go(FixedRoute.newBot) : later(t.create.bot.name),
-          ),
-          MenuRow(
-            icon: Pic.talk,
-            name: t.create.channel.name,
-            says: t.create.channel.says,
-            off: !makes.channels,
-            onPress: makes.channels ? () => _go(FixedRoute.newChannel) : later(t.create.channel.name),
-          ),
+          ..._made(context, makes, says: true),
         ],
       ),
     );
@@ -296,8 +419,9 @@ class _PlusButtonState extends State<PlusButton> {
 
   @override
   Widget build(BuildContext context) => Select(
-    (state) => (bots: canMakeBots(state), channels: canMakeChannels(state), first: hasNoBotYet(state)),
-    builder: (context, makes, _) => Press(
+    _makes,
+    builder: (context, makes, _) => RoundButton(
+      Pic.plus,
       onPress: () => _press(makes),
       label: !makes.bots && !makes.channels
           ? t.places.newRequest
@@ -306,109 +430,105 @@ class _PlusButtonState extends State<PlusButton> {
           : t.create.open,
       dim: !makes.bots && !makes.channels,
       focusNode: _node,
-      color: context.fold.color.newBackground,
-      radius: const BorderRadius.all(Radius.circular(12)),
-      focusColor: context.fold.color.focusTop,
-      focusOutside: true,
-      child: SizedBox(
-        width: widget.width,
-        height: widget.height,
-        child: Center(child: PicIcon(Pic.plus, size: 22, stroke: 2.1, color: context.fold.color.newSign)),
-      ),
     ),
   );
 }
 
-/// The mark of the app: the bots' own.
+/// At the foot of the list, near the thumb: what to make, and the look of the app.
+class ActionsButton extends StatefulWidget {
+  const ActionsButton({super.key});
+
+  @override
+  State<ActionsButton> createState() => _ActionsButtonState();
+}
+
+class _ActionsButtonState extends State<ActionsButton> {
+  final _node = FocusNode(debugLabel: 'the actions');
+
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  void _press() {
+    final makes = _makes(ClientScope.of(context).state);
+    MenuLayer.of(context).open(
+      opener: _node,
+      label: t.places.actions,
+      rows: (_) => SheetRows.bare(
+        children: [
+          ..._made(context, makes, says: false),
+          MenuRow(icon: Pic.theme, name: t.settings.look, onPress: () => _go(context, FixedRoute.look)),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RoundButton(Pic.actions, label: t.places.actions, focusNode: _node, onPress: _press);
+}
+
+void _go(BuildContext context, AppRoute to) => RouterScope.of(context).go(to, beside: context.shellWidth.beside);
+
+VoidCallback _later(BuildContext context, String name) => () {
+  MenuLayer.of(context).close();
+  sayMissing(context, name);
+};
+
+List<Widget> _made(BuildContext context, _Makes makes, {required bool says}) => [
+  MenuRow(
+    icon: Pic.bot,
+    name: t.create.bot.name,
+    says: says ? t.create.bot.says : null,
+    off: !makes.bots,
+    onPress: makes.bots ? () => _go(context, FixedRoute.newBot) : _later(context, t.create.bot.name),
+  ),
+  MenuRow(
+    icon: Pic.talk,
+    name: t.create.channel.name,
+    says: says ? t.create.channel.says : null,
+    off: !makes.channels,
+    onPress: makes.channels ? () => _go(context, FixedRoute.newChannel) : _later(context, t.create.channel.name),
+  ),
+];
+
+/// The mark of the app: the paper cut-out of a bot, on a 32 grid.
 class Mark extends StatelessWidget {
   const Mark({required this.size, super.key});
   final double size;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(size: Size.square(size), painter: const _PlacePainter(PlaceName.bots));
+  Widget build(BuildContext context) => CustomPaint(size: Size.square(size), painter: const _MarkPainter());
 }
 
-/// Paper cut-outs on a 32 grid: the paper, its light fold, the dark sheet behind, and what is drawn in
-/// ink.
-class _PlacePainter extends CustomPainter {
-  const _PlacePainter(this.name);
-  final PlaceName name;
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter();
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.scale(size.width / 32);
-    final paper = botColors[name.paint.index];
-    final light = Color.lerp(const Color(0xFFFFFFFF), paper, 0.45)!;
-    final dark = Color.lerp(SignColors.ink, paper, 0.72)!;
+    final paper = botColors[BotPaint.peach.index];
     void fill(String d, Color color) => canvas.drawPath(svgPath(d), Paint()..color = color);
-    void edged(String d, Color color) => canvas
-      ..drawPath(svgPath(d), Paint()..color = color)
-      ..drawPath(
-        svgPath(d),
-        Paint()
-          ..color = color
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2
-          ..strokeJoin = StrokeJoin.round,
-      );
-    void ink(String d, double width) => canvas.drawPath(
-      svgPath(d),
+    fill('M7 3H25Q29 3 29 7V20L20 29H7Q3 29 3 25V7Q3 3 7 3Z', paper);
+    fill('M29 20H23Q20 20 20 23V29Z', Color.lerp(const Color(0xFFFFFFFF), paper, 0.45)!);
+    fill(
+      'M8.7 13.5a2.3 3.3 0 1 0 4.6 0a2.3 3.3 0 1 0-4.6 0zM17.7 13.5a2.3 3.3 0 1 0 4.6 0a2.3 3.3 0 1 0-4.6 0z',
+      SignColors.ink,
+    );
+    canvas.drawPath(
+      svgPath('M12.5 20Q15 22.4 17.5 20'),
       Paint()
         ..color = SignColors.ink
         ..style = PaintingStyle.stroke
-        ..strokeWidth = width
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round,
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round,
     );
-    void dot(double radius, Color color) => canvas.drawCircle(const Offset(16, 16), radius, Paint()..color = color);
-    switch (name) {
-      case PlaceName.bots:
-        fill('M7 3H25Q29 3 29 7V20L20 29H7Q3 29 3 25V7Q3 3 7 3Z', paper);
-        fill('M29 20H23Q20 20 20 23V29Z', light);
-        fill(
-          'M8.7 13.5a2.3 3.3 0 1 0 4.6 0a2.3 3.3 0 1 0-4.6 0zM17.7 13.5a2.3 3.3 0 1 0 4.6 0a2.3 3.3 0 1 0-4.6 0z',
-          SignColors.ink,
-        );
-        ink('M12.5 20Q15 22.4 17.5 20', 2);
-      case PlaceName.tasks:
-        fill('M9 1.5L29 5.5L25 28L5 24Z', dark);
-        fill('M4 5H27V21L19 29H4Z', paper);
-        fill('M27 21H21.5Q19 21 19 23.5V29Z', light);
-        ink('M9.5 15.5L13.7 19.7L21 10.8', 3.4);
-      case PlaceName.routines:
-        dot(13.5, paper);
-        fill('M16 2.5A13.5 13.5 0 0 1 29.5 16H19Q16 16 16 13Z', light);
-        ink('M16 8.5V16L10.8 20', 3);
-      case PlaceName.library:
-        fill('M3 5H11V29H3Z', paper);
-        fill('M12 10H18.5V29H12Z', light);
-        fill('M19.3 6.6L25.6 4.6L31 27L24.4 29Z', dark);
-        ink('M5.6 10H8.4M14 15H16.5M22.6 11L25 10.3', 2.2);
-      case PlaceName.settings:
-        edged(_gearBehind, dark);
-        edged(_gear, paper);
-        dot(6.6, light);
-        dot(3.1, SignColors.ink);
-    }
   }
 
   @override
-  bool shouldRepaint(_PlacePainter old) => old.name != name;
-}
-
-final _gear = _wheel(0);
-final _gearBehind = _wheel(22.5);
-
-/// A wheel of eight teeth, turned by [turn] degrees.
-String _wheel(double turn) {
-  final corners = [
-    for (var tooth = 0; tooth < 8; tooth++)
-      for (final (aside, radius) in const [(-0.31, 9.6), (-0.19, 13.2), (0.19, 13.2), (0.31, 9.6)])
-        (((tooth * 45 + turn) * pi) / 180 + aside, radius),
-  ];
-  String at(double n) => n.toStringAsFixed(2);
-  return 'M${corners.map((c) => '${at(16 + c.$2 * sin(c.$1))} ${at(16 - c.$2 * cos(c.$1))}').join('L')}Z';
+  bool shouldRepaint(_MarkPainter old) => false;
 }
 
 /// Where a press on a place goes, with the app at [route].

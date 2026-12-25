@@ -30,7 +30,9 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
   final _placed = ValueNotifier<Matrix4>(Matrix4.identity());
   Rect? _from;
   _CarryPointState? _to;
-  final _quiet = <_CarryPointState>{};
+
+  /// The others of the same bot. Those where a face may land come back at the end, and the rest only once it is there.
+  final _quiet = <_CarryPointState, bool>{};
 
   /// Whether a face is on its way.
   bool get carries => _to != null;
@@ -96,11 +98,12 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
       if (to == null) return;
       _from = from;
       _way.duration = time;
-      // The same bot elsewhere on the page comes and goes with less.
-      _quiet.addAll(_points.where((point) => point != to && point.widget.id == id && point.mounted));
+      for (final point in _points) {
+        if (point != to && point.widget.id == id) _quiet[point] = places.contains(point.widget.place);
+      }
       setState(() => _to = to);
       to._show(0);
-      for (final point in _quiet) {
+      for (final point in _quiet.keys) {
         point._show(0);
       }
       _step();
@@ -115,7 +118,7 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
     final to = _to;
     if (to == null) return;
     to._show(1);
-    for (final point in _quiet) {
+    for (final point in _quiet.keys) {
       point._show(1);
     }
     _quiet.clear();
@@ -146,8 +149,8 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
       ..scaleByDouble(size, size, 1, 1)
       ..translateByDouble(-rect.width / 2, -rect.height / 2, 0, 1);
     final twin = along(_way.value, const [(0, 0), (0.57, 0), (1, 1)]);
-    for (final point in _quiet) {
-      point._show(twin);
+    for (final MapEntry(key: point, value: comesBack) in _quiet.entries) {
+      if (comesBack) point._show(twin);
     }
   }
 
@@ -202,7 +205,7 @@ class _CarryScope extends InheritedWidget {
 class CarryPoint extends StatefulWidget {
   const CarryPoint({required this.id, required this.place, required this.child, super.key});
 
-  /// The bot, or what stands for the one that is being made.
+  /// That of the bot (`BotId.value`), or what stands for the one that is being made.
   final Object id;
   final FacePlace place;
   final Widget child;

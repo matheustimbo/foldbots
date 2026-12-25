@@ -127,6 +127,8 @@ void main() {
       final client = FakeClient(with_(ConnectionStatus.offline));
       await showApp(tester, client: client);
       expect(find.text(t.app.reconnecting), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(t.places.label).first);
+      await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel(t.places.settings).first);
       await tester.pumpAndSettle();
       expect(find.text(t.app.reconnecting), findsOneWidget);

@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
+import '../theme/theme.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
 import 'bot_folder/bot_folder_screen.dart' deferred as bot_folder;
@@ -93,11 +94,16 @@ Widget panelOf(ChannelId channelId) =>
 Widget noBotYet({bool beside = false}) =>
     Deferred(_firstBot, () => first_bot.NoBotYet(beside: beside), meanwhile: const SizedBox());
 
-/// In the bar over the list. A field is an eighth of the program, which nobody needs to see the list.
-Widget searchField({required String label, required ValueChanged<String> onChanged}) => Deferred(
+/// At the foot of the list. A field is an eighth of the program, which nobody needs to see the list.
+Widget searchField({
+  required String label,
+  required String hint,
+  required TextEditingController text,
+  required FocusNode focusNode,
+}) => Deferred(
   _search,
-  () => search.SearchField(label: label, onChanged: onChanged),
-  meanwhile: const SizedBox(),
+  () => search.SearchField(label: label, hint: hint, text: text, focusNode: focusNode),
+  meanwhile: const SizedBox(height: Sizes.touch),
 );
 
 /// The letter of the door that says why this device is not in, and how it gets in.

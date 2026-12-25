@@ -7,7 +7,15 @@ import '../theme/theme.dart';
 /// The ground of a control that floats over what scrolls: the tint of the theme over a blur of what is behind it, with
 /// an edge, and light at its top. Only what is behind the control itself is read, and never the whole screen.
 class Glass extends StatelessWidget {
-  const Glass({required this.radius, required this.child, this.strength = 1, this.edge, this.halo, super.key});
+  const Glass({
+    required this.radius,
+    required this.child,
+    this.strength = 1,
+    this.edge,
+    this.halo,
+    this.isStill = true,
+    super.key,
+  });
 
   /// Of a field at the foot, and of a menu, which let more through.
   static const double field = 0.88;
@@ -23,6 +31,9 @@ class Glass extends StatelessWidget {
 
   /// Light around it, as of a field with the focus.
   final Color? halo;
+
+  /// While it moves it is only a tint, and a stronger one: a blur would be read again at each step.
+  final bool isStill;
   final Widget child;
 
   static final _blur = ImageFilter.compose(
@@ -54,8 +65,13 @@ class Glass extends StatelessWidget {
         borderRadius: radius,
         child: BackdropFilter.grouped(
           filter: _blur,
+          enabled: isStill,
           child: CustomPaint(
-            painter: _GlassPainter(tint.withValues(alpha: tint.a * strength), edge ?? color.edge, radius),
+            painter: _GlassPainter(
+              tint.withValues(alpha: isStill ? tint.a * strength : 0.94),
+              edge ?? color.edge,
+              radius,
+            ),
             child: child,
           ),
         ),

@@ -63,7 +63,7 @@ class Strip extends StatelessWidget {
                   lineGap: 8,
                   children: [
                     Share(
-                      from: long ? 230 : 150,
+                      from: long ? 250 : 150,
                       of: 1000,
                       child: Row(
                         spacing: 10,
