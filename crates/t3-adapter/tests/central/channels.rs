@@ -125,8 +125,8 @@ async fn a_while() {
     tokio::time::sleep(Duration::from_millis(700)).await;
 }
 
-/// The promise: a long turn in one channel delays the other and loses nothing, and neither knows of what was
-/// said in the other.
+/// The promise: a long turn in one channel delays the other and loses nothing, and what was said in one is
+/// not put in the other.
 #[tokio::test]
 async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
     let mut with = With::pipa().await;

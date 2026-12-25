@@ -533,7 +533,7 @@ async fn a_bot_hears_what_the_others_said_since_its_last_message_there() {
 }
 
 #[tokio::test]
-async fn what_is_said_in_one_channel_is_not_known_in_another() {
+async fn what_is_said_in_one_channel_is_not_handed_over_in_another() {
     let mut home = Home::new().await;
     let (pipa, teca) = (home.pipa.id.clone(), home.teca.id.clone());
     let festa = home.makes("Festa", &[&pipa, &teca]).await;

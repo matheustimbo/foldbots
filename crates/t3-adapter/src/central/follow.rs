@@ -1,5 +1,5 @@
-//! Follows one thread of a bot, of which it has one for each of its channels, for as long as the program runs: what the bot writes, does and asks goes
-//! to its owner, and what the owner answers to a request goes back.
+//! Follows one thread of a bot, of which it has one for each of its channels, for as long as the program runs:
+//! what the bot writes, does and asks goes to its owner, and what the owner answers to a request goes back.
 //!
 //! **The wall.** The bot's confinement is that of its own instance. T3 Code lets any client with a
 //! session of `orchestration:operate` write in the thread for another instance, which then has the
