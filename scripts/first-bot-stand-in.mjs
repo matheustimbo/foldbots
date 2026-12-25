@@ -88,12 +88,17 @@ const node = () => {
 };
 
 const server = () => {
-  const { listen, store } = JSON.parse(readFileSync(after("--config"), "utf8"));
+  const { listen, store, address } = JSON.parse(readFileSync(after("--config"), "utf8"));
   const socket = join(store, "../control.sock");
   note("server-home", `${args[0] === "pair" ? "pair" : "serve"} ${process.env.HOME}`);
   if (args[0] === "pair" || args[0] === "remove") {
     const asked = connect(socket, () => asked.write(args.join(" ")));
-    asked.on("data", (code) => console.log(args[0] === "pair" ? `On this computer:   http://${listen}/pair#${code}\n\nWaiting...` : `${code}`));
+    asked.on("data", (told) => {
+      if (args[0] !== "pair") return console.log(`${told}`);
+      // As the real one: the same code at both, and the second line is empty when there is no address.
+      const [code, address] = `${told}`.split(" ");
+      console.log(`On this computer:   http://${listen}/pair#${code}\n${address ? `On another device:  ${address}/pair#${code}\n` : ""}\nWaiting...`);
+    });
     asked.on("close", () => process.exit(args[0] === "pair" ? 1 : 0));
     asked.on("error", () => process.exit(1));
     return;
@@ -111,7 +116,7 @@ const server = () => {
     asked.on("error", () => {});
     asked.on("data", (order) => {
       if (existsSync(join(orders, "no-link"))) return asked.destroy();
-      if (!`${order}`.startsWith("remove --all")) return asked.write(`${secret("code")}${made++}`);
+      if (!`${order}`.startsWith("remove --all")) return asked.write(`${secret("code")}${made++}${address ? ` ${address}` : ""}`);
       writeFileSync(devices, "");
       asked.end("Removed\n");
     });
