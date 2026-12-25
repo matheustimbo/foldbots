@@ -110,6 +110,8 @@ take() {
     *'"type":"control_cancel_request"'*) note '{"cancel":true}' ;;
     *'"type":"user"'*)
       note '{"user":true}'
+      # T3 Code put something of its own at the end, for a link it found in the message.
+      case "$line" in *'<assistant_citations>'* | *'<t3_context '*) note '{"opened":true}' ;; esac
       if [ "$at" -lt "${#steps[@]}" ]; then unexpected "a user message in a running play"; fi
       steps=() at=0
       begun

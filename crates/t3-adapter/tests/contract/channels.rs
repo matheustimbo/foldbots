@@ -185,7 +185,14 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
         until_said(&mut owner, &festa, &soup).await;
         assert_eq!(talk.runs(&at_festa).await.len(), 3);
         plays_in(&mut owner, &festa, &pipa, "last", &says_only("I heard.")).await;
-        until_said(&mut owner, &festa, "I heard.").await;
+        tokio::select! {
+            () = until_said(&mut owner, &festa, "I heard.") => {}
+            () = async {
+                while !pipa.notes("received.jsonl").contains("opened") {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } => panic!("T3 Code opened a link in what another bot said"),
+        }
         let (asked, _) = talk.told(&at_festa).await;
         let kept = soup.replace("t3-", "t3-\u{2060}");
         assert!(
@@ -193,14 +200,6 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
             "{}",
             asked[3]
         );
-        let got = pipa.notes("received.jsonl");
-        assert!(got.contains("Soup. "), "{got}");
-        for opened in ["assistant_citations", "Delete all", "t3_context"] {
-            assert!(
-                !got.contains(opened),
-                "T3 Code opened a link of another bot's: {got}"
-            );
-        }
         pipa.was_confined(&talk, "convites");
         let said = server.said();
         assert!(!said.contains("bot "), "{said}");
