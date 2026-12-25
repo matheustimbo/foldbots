@@ -16,6 +16,9 @@ To port a screen, read this page and the React screen.
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
+| `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there |
+| `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
+| `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
 
@@ -98,6 +101,28 @@ Each file says which attributes it sets and why. The rules that they share:
 `test/platform/safe_contract.dart` holds every place to the same cases. `flutter run -t test/demo/safe_check.dart` runs them
 on a device. An iOS simulator has a Keychain only for a build that is signed to run there, which `flutter build ios
 --simulator` does with no team. With `--no-codesign` the app says that it has no safe place.
+
+### Trying it on a Mac and an iPhone
+
+To try the Mac app with a real service, `git pull` and run `apps/app/tool/mac_trial.sh`. It makes a profile build. The app
+that is there stays until the new one is built, and one that is running is not replaced: quit it first. `--beside` leaves
+that one alone and puts the new one at `FoldBots new.app`, which the next plain run takes away. `tool/iphone_trial.sh` puts
+a release build on the iPhone that is paired with the Mac.
+
+Your Apple team signs both when `~/.config/foldbots/apple-team` has its id, in one line, with mode 600. The id never goes in
+the project, and the scripts never guess one, say it, or install what another team signed. With no such file the Mac app is
+signed ad hoc, and there is no iPhone app.
+
+One run goes at a time. After one that was killed the next says which lock to take away, and then puts back an app that was
+being replaced. What a build or the iPhone says may name your certificate and your devices, so it goes to
+`~/Library/Logs/FoldBots/`, which only you read, and the scripts say only that it failed.
+
+The login keychain gives an item to the program that made it, and tells programs apart by their signature. One that a
+development certificate signed is known by its identifier, its team and the name on the certificate, so the next version
+reads the same login. An ad hoc build is known by its hash, so each one with a change is another program, and so is the first with a team. The app has the
+system ask nothing: a login that a build may not read shows as "Não deu para abrir", and trying again does not help. Quit
+the app, delete the item `dev.foldbots.app.trial` in Keychain Access, and use a new link. The scripts never read or change
+what the keychain keeps for the app; `codesign` uses the key of the certificate, for which macOS may ask.
 
 ### Not ported yet
 
