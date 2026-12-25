@@ -3628,8 +3628,11 @@ ports="$(cat "$LAB/ports")"
 made_up_claude "$LAB/claude"
 declare -A running=()
 # How many go at once. A case mostly waits. But with all of them on the four cores of a small computer each is so
-# slow that what the script itself waits for comes too late.
+# slow that what the script itself waits for comes too late. And no more than those four cores take, however
+# many there are: a big computer has other work, and all the cases at once took 27 minutes on a full one.
 most=$(($(nproc) * 8))
+[ "$most" -le 32 ] || most=32
+most="${FOLDBOTS_FIRST_BOT_CASES_AT_ONCE:-$most}"
 for case in $cases; do
   [ -z "$wanted" ] || [[ " $wanted " = *" $case "* ]] || continue
   # One more is there: it holds the ports.
