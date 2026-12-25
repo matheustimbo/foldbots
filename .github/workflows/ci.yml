@@ -157,7 +157,15 @@ jobs:
         with:
           cache_key_prefix: mise-rust
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Keyed on all that makes it: the tarball's SHA-256, the flags (`v1`: raise it with them) and the
+      # runner's image. A pull request cannot write the cache that main and others read.
+      - id: git
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/git
+          key: git-v1-ubuntu-24.04-${{ runner.arch }}-${{ matrix.git.version }}-${{ matrix.git.sha256 }}
       - name: Build git ${{ matrix.git.version }}
+        if: steps.git.outputs.cache-hit != 'true'
         env:
           GIT_VERSION: ${{ matrix.git.version }}
           GIT_SHA256: ${{ matrix.git.sha256 }}
@@ -172,6 +180,9 @@ jobs:
           make -C git-src -j"$(nproc)" prefix="$RUNNER_TEMP/git" CFLAGS="-O2 -std=gnu17" \
             NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1 NO_CURL=1 NO_OPENSSL=1 \
             INSTALL_SYMLINKS=1 all install >/dev/null
+      # The suite itself fails when this git is not the matrix's.
+      - name: Use git ${{ matrix.git.version }}
+        run: |
           "$RUNNER_TEMP/git/bin/git" version
           echo "FOLDBOTS_GITFERRY_GIT=$RUNNER_TEMP/git/bin/git" >> "$GITHUB_ENV"
       # Two tests mount a folder in a user namespace of their own, which Ubuntu's AppArmor refuses
