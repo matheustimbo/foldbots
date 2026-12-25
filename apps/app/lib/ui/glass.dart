@@ -1,0 +1,130 @@
+import 'dart:ui';
+
+import 'package:flutter/widgets.dart';
+
+import '../theme/theme.dart';
+
+/// The ground of a control that floats over what scrolls: the tint of the theme over a blur of what is behind it, with
+/// an edge, and light at its top. Only what is behind the control itself is read, and never the whole screen.
+class Glass extends StatelessWidget {
+  const Glass({required this.radius, required this.child, this.strength = 1, this.edge, this.halo, super.key});
+
+  /// Of a field at the foot, and of a menu, which let more through.
+  static const double field = 0.88;
+  static const double menu = 0.82;
+
+  final BorderRadius radius;
+
+  /// Of the tint.
+  final double strength;
+
+  /// The colour of the edge. Null: that of the theme.
+  final Color? edge;
+
+  /// Light around it, as of a field with the focus.
+  final Color? halo;
+  final Widget child;
+
+  static final _blur = ImageFilter.compose(
+    outer: const ColorFilter.matrix(_saturated),
+    inner: ImageFilter.blur(sigmaX: 12, sigmaY: 12, tileMode: TileMode.mirror),
+  );
+
+  /// Of 145%.
+  static const _saturated = <double>[
+    1.3542, -0.3218, -0.0325, 0, 0, //
+    -0.0957, 1.1282, -0.0325, 0, 0, //
+    -0.0957, -0.3218, 1.4175, 0, 0, //
+    0, 0, 0, 1, 0,
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final color = context.fold.color;
+    final tint = color.glass;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          const BoxShadow(color: Color(0x12000000), offset: Offset(0, 3), blurRadius: 10, blurStyle: BlurStyle.outer),
+          if (halo case final halo?) BoxShadow(color: halo, spreadRadius: 3, blurStyle: BlurStyle.outer),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter.grouped(
+          filter: _blur,
+          child: CustomPaint(
+            painter: _GlassPainter(tint.withValues(alpha: tint.a * strength), edge ?? color.edge, radius),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassPainter extends CustomPainter {
+  const _GlassPainter(this.tint, this.edge, this.radius);
+  final Color tint;
+  final Color edge;
+  final BorderRadius radius;
+
+  static const _light = Color(0x0BFFFFFF);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final all = radius.toRRect(Offset.zero & size);
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    canvas
+      ..drawRRect(all, Paint()..color = tint)
+      ..save()
+      ..clipRect(Rect.fromLTWH(0, 0, size.width, all.tlRadiusY.clamp(2, size.height)))
+      ..drawRRect(all.deflate(1.5), line..color = _light)
+      ..restore()
+      ..drawRRect(all.deflate(0.5), line..color = edge);
+  }
+
+  @override
+  bool shouldRepaint(_GlassPainter old) => old.tint != tint || old.edge != edge || old.radius != radius;
+}
+
+/// What scrolls goes out of sight at an end of the screen: [color] there, and less of it further in. It takes no press.
+class Fades extends StatelessWidget {
+  const Fades.top({required this.color, super.key})
+    : _stops = const [0, 0.34, 1],
+      _alphas = const [1, 0.84, 0],
+      _up = false;
+  const Fades.foot({required this.color, super.key})
+    : _stops = const [0, 0.37, 1],
+      _alphas = const [1, 0.8, 0],
+      _up = true;
+
+  /// The header of a form, which has words with no glass of their own.
+  const Fades.form({required this.color, super.key})
+    : _stops = const [0, 0.62, 1],
+      _alphas = const [1, 0.97, 0],
+      _up = false;
+
+  final Color color;
+  final List<double> _stops;
+  final List<double> _alphas;
+  final bool _up;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: _up ? Alignment.bottomCenter : Alignment.topCenter,
+          end: _up ? Alignment.topCenter : Alignment.bottomCenter,
+          stops: _stops,
+          colors: [for (final alpha in _alphas) color.withValues(alpha: alpha)],
+        ),
+      ),
+      child: const SizedBox.expand(),
+    ),
+  );
+}

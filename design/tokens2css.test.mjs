@@ -14,6 +14,12 @@ const luminance = (hex) => {
   const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 };
+/** `#RRGGBBAA` as it shows over an opaque ground. */
+const over = (hex, ground) => {
+  const at = (from, i) => parseInt(from.slice(i, i + 2), 16);
+  const alpha = hex.length === 9 ? at(hex, 7) / 255 : 1;
+  return `#${[1, 3, 5].map((i) => Math.round(at(ground, i) + (at(hex, i) - at(ground, i)) * alpha).toString(16).padStart(2, "0")).join("")}`;
+};
 const contrast = (a, b) => {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi + 0.05) / (lo + 0.05);
@@ -25,14 +31,25 @@ test("a bot has one colour, the one its face is painted with", () => {
   for (const [name, hex] of Object.entries(paints)) assert.ok(!own.includes(hex), `tokens.json has its own ${name}`);
 });
 
-test("a conversation takes its colours from its bot, less so from the two that turn brown in the dark", () => {
-  // Worked out by hand from the design's table.
-  assert.equal(themes.dark.talks.sky.balloon, "#2E3040");
-  assert.equal(themes.dark.talks.peach.top, "#231C20");
-  assert.equal(themes.dark.talks.sky.own, paints.sky);
-  assert.equal(themes.light.talks.sky.own, "#C2DEF6");
-  assert.equal(themes.blue.talks.sky.balloon, "#202B3E");
-  assert.deepEqual(themes.blue.talks.peach, themes.blue.talks.sky);
+test("a bot's colour is on its face, its send button and its own actions, and on nothing else of its conversation", () => {
+  for (const [theme, { rows, talks }] of Object.entries(themes)) {
+    for (const [bot, hex] of Object.entries(paints)) {
+      const { send, sendText, action, actionText, ...rest } = talks[bot];
+      assert.deepEqual([send, sendText, action, actionText], [hex, "#131E29", hex, "#111C28"], `${theme} ${bot}`);
+      assert.deepEqual(rest, (({ send: _, sendText: _s, action: _a, actionText: _t, ...others }) => others)(talks.channel), `${theme} ${bot}`);
+      assert.deepEqual(rows[bot], rows.channel, `${theme} ${bot} row`);
+    }
+  }
+});
+
+test("the themes are the ones the owner approved", () => {
+  const is = (theme) => {
+    const { color: c, talks } = themes[theme];
+    return [talks.channel.background, c.listBackground, c.text, c.hint, c.faint, c.wash, c.edge, c.glass, c.brand, talks.channel.own, c.finished, c.stopped];
+  };
+  assert.deepEqual(is("blue"), ["#101824", "#0E1621", "#F2F5FA", "#A4B0C2", "#8595AA", "#FFFFFF0B", "#D2E4FF1B", "#253143CC", "#ABCCFF", "#263C59", "#97DABF", "#FFB3B2"]);
+  assert.deepEqual(is("dark"), ["#141416", "#101012", "#F2F5FA", "#AFAFB8", "#8595AA", "#FFFFFF0B", "#D2E4FF1B", "#2A2A2ACC", "#EEEEFA", "#353538", "#97DABF", "#FFB3B2"]);
+  assert.deepEqual(is("light"), ["#F9FAFC", "#F0F3F7", "#172337", "#526177", "#526177", "#17253D0B", "#23374920", "#FFFFFFC9", "#224E90", "#E0EBFC", "#146149", "#A8283B"]);
 });
 
 test("every text meets WCAG AA (4.5:1) on every surface it sits on, in the three themes", () => {
@@ -66,6 +83,20 @@ test("every text meets WCAG AA (4.5:1) on every surface it sits on, in the three
       check(`${theme} ${bot} letter title`, talk.letterTitle, talk.balloon);
     }
   }
+  // What passes behind a glass control is a text of the page at worst, so its words are held to that too.
+  for (const [theme, { color: c, talks }] of Object.entries(themes)) {
+    const page = talks.channel.background;
+    for (const behind of [page, c.listBackground, c.sheet]) {
+      for (const text of ["text", "hint"]) check(`${theme} ${text}/glass`, c[text], over(c.glass, behind));
+      for (const text of ["text", "hint", "brand"]) check(`${theme} ${text}/wash`, c[text], over(c.wash, behind));
+    }
+    check(`${theme} removed`, c.stopped, over(tokens.sign.removed, over(c.wash, page)));
+    check(`${theme} added`, c.finished, over(tokens.sign.added, over(c.wash, page)));
+    for (const [bot, talk] of Object.entries(talks)) {
+      check(`${theme} ${bot} send`, talk.sendText, talk.send);
+      check(`${theme} ${bot} action`, talk.actionText, talk.action);
+    }
+  }
   assert.deepEqual(low, []);
 });
 
@@ -77,9 +108,9 @@ test("the line around a field and the one of a pressed choice are told from what
 
 test("each theme names its scheme with only, so no browser repaints it, and is chosen by the page's own mark", () => {
   const rule = (selector) => css.split(`\n${selector} {\n`)[1]?.split("}")[0] ?? "";
-  assert.match(rule(':root,\n[data-theme="dark"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #17151B;/);
-  assert.match(rule('[data-theme="blue"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #0F1521;/);
-  assert.match(rule('[data-theme="light"]'), /color-scheme: only light;[^]*--fb-color-list-background: #EAEBEE;/);
+  assert.match(rule(':root,\n[data-theme="dark"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #101012;/);
+  assert.match(rule('[data-theme="blue"]'), /color-scheme: only dark;[^]*--fb-color-list-background: #0E1621;/);
+  assert.match(rule('[data-theme="light"]'), /color-scheme: only light;[^]*--fb-color-list-background: #F0F3F7;/);
   assert.doesNotMatch(css, /^\s*color-scheme: (?!only )/m);
 });
 
@@ -90,8 +121,8 @@ test("the device's own scheme colours the page only until the page says its them
 });
 
 test("no text style is below the minimum size, and every size follows the reader's font size", () => {
-  assert.match(css, /\.fb-text-body \{[^}]*font-size: 1rem;[^}]*line-height: 1\.375rem;/);
-  assert.match(css, /\.fb-text-question \{[^}]*font-family: var\(--fb-font-letter\);[^}]*font-weight: 800;[^}]*letter-spacing: -0\.03em;/);
+  assert.match(css, /\.fb-text-field \{[^}]*font-size: 1rem;[^}]*line-height: 1\.375rem;/);
+  assert.match(css, /\.fb-text-title \{[^}]*font-family: var\(--fb-font-sans\);[^}]*font-weight: 570;[^}]*letter-spacing: -0\.028em;/);
   assert.doesNotMatch(css, /font-size: [\d.]+px/);
-  assert.throws(() => tokensToCss({ ...tokens, text: { tiny: { family: "sans", size: 11, line: 16, weight: 400 } } }, paints), /below the minimum/);
+  assert.throws(() => tokensToCss({ ...tokens, text: { tiny: { family: "sans", size: 10, line: 16, weight: 400 } } }, paints), /below the minimum/);
 });
