@@ -78,6 +78,8 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    /// The channel it never answers for.
+    hangs_in: Mutex<Option<ChannelId>>,
     /// The one channel it takes something for, while it is at work there.
     at_work: Mutex<Option<ChannelId>>,
     slow: AtomicBool,
@@ -128,7 +130,10 @@ impl Engine for Hand {
         if at_work.is_some() && at_work.as_ref() != delivery.channel() {
             return Err(EngineError);
         }
-        if self.0.hangs.load(Ordering::SeqCst) {
+        let hangs_in = self.0.hangs_in.lock();
+        let hangs_in = hangs_in.unwrap_or_else(|e| panic!("{e}")).clone();
+        let hangs_here = hangs_in.is_some() && hangs_in.as_ref() == delivery.channel();
+        if hangs_here || self.0.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         self.0
@@ -187,6 +192,11 @@ impl Hand {
     /// It takes only what is for this channel, or everything again.
     pub fn busy_but_for(&self, channel: Option<ChannelId>) {
         *self.0.at_work.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
+    }
+
+    /// It never answers for what is for this channel, or answers for everything again.
+    pub fn hangs_in(&self, channel: Option<ChannelId>) {
+        *self.0.hangs_in.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
     }
 
     /// Whether it takes a while to hear of a bot of the app.

@@ -28,7 +28,7 @@ pub(super) fn resume(bot: &str) -> Command {
     Command::ResumeBot(ResumeBot { bot_id: id(bot) })
 }
 
-fn remove(bot: &str) -> Command {
+pub(super) fn remove(bot: &str) -> Command {
     Command::RemoveBot(RemoveBot { bot_id: id(bot) })
 }
 

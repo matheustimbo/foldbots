@@ -8,7 +8,7 @@ use client_contract::{
 use owner::client::ACCEPTED;
 use owner::requests::note;
 
-use super::changing::{With, id, pause, resume};
+use super::changing::{With, id, pause, remove, resume};
 use super::*;
 
 const SEND: &str = "message.dispatch";
@@ -113,6 +113,12 @@ impl With {
         assert_eq!(self.t3().state().clashes, Vec::<String>::new());
         self.end().await;
     }
+}
+
+/// Fails a test that waits for what never comes, and does not leave it waiting.
+async fn within(test: impl Future<Output = ()>) {
+    let ended = tokio::time::timeout(Duration::from_secs(120), test).await;
+    ended.expect("the test ends");
 }
 
 async fn a_while() {
@@ -235,71 +241,77 @@ async fn a_bot_hears_the_others_as_others_and_writes_in_no_thread_of_theirs() {
 /// waited, and goes on elsewhere. When it comes again nothing of before begins.
 #[tokio::test]
 async fn a_bot_that_leaves_a_channel_stops_there_and_only_there() {
-    let mut with = With::pipa().await;
-    let pipa = with.pipa.clone();
-    let festa = with.makes("Festa", &[&pipa, "lia", "teo"]).await;
-    with.says(&festa, "one", &[&pipa]).await;
-    with.t3().until_asked(1).await;
-    with.stands("Pipa · Festa", 1, "running");
-    with.says(&festa, "two", &[&pipa]).await;
-    with.t3().until_asked(2).await;
-    with.owner.write(&pipa, "at home").await;
-    with.owner.until_it(&pipa, BotActivity::Working).await;
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia", "teo"]).await;
+        with.says(&festa, "one", &[&pipa]).await;
+        with.t3().until_asked(1).await;
+        with.stands("Pipa · Festa", 1, "running");
+        with.says(&festa, "two", &[&pipa]).await;
+        with.t3().until_asked(2).await;
+        with.owner.write(&pipa, "at home").await;
+        with.owner.until_it(&pipa, BotActivity::Working).await;
 
-    with.puts(&festa, &["lia", "teo"]).await;
-    assert_eq!(with.t3().until_asked(3).await[2], "at home");
-    let ended = [
-        ("interrupted".to_owned(), false),
-        ("cancelled".to_owned(), true),
-    ];
-    let runs = with.runs("Pipa · Festa");
-    let status = |runs: &[(String, bool)]| runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
-    assert_eq!(status(&runs), status(&ended));
-    with.answers("Pipa", 1, "here I am");
-    with.owner.until_it(&pipa, BotActivity::Done).await;
-    with.says(&festa, "she does not hear this", &["lia"]).await;
-    with.t3().until_asked(4).await;
+        with.puts(&festa, &["lia", "teo"]).await;
+        assert_eq!(with.t3().until_asked(3).await[2], "at home");
+        let ended = [
+            ("interrupted".to_owned(), false),
+            ("cancelled".to_owned(), true),
+        ];
+        let runs = with.runs("Pipa · Festa");
+        let status = |runs: &[(String, bool)]| runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
+        assert_eq!(status(&runs), status(&ended));
+        with.answers("Pipa", 1, "here I am");
+        with.owner.until_it(&pipa, BotActivity::Done).await;
+        with.says(&festa, "she does not hear this", &["lia"]).await;
+        with.t3().until_asked(4).await;
 
-    with.puts(&festa, &["lia", "teo", &pipa]).await;
-    with.says(&festa, "welcome back", &[&pipa]).await;
-    let asked = with.t3().until_asked(5).await[4].clone();
-    assert!(asked.ends_with("\n\nwelcome back"), "{asked}");
-    assert!(!asked.contains("she does not hear"), "{asked}");
-    let threads = with.t3().threads_on(&instance(&pipa)).len();
-    assert_eq!(threads, 2, "it goes on in the thread it had there");
-    with.answers("Pipa · Festa", 3, "thanks");
-    with.until_said(&festa, "thanks").await;
-    assert_eq!(status(&with.runs("Pipa · Festa"))[..2], status(&ended));
-    with.ends().await;
+        with.puts(&festa, &["lia", "teo", &pipa]).await;
+        with.says(&festa, "welcome back", &[&pipa]).await;
+        let asked = with.t3().until_asked(5).await[4].clone();
+        assert!(asked.ends_with("\n\nwelcome back"), "{asked}");
+        assert!(!asked.contains("she does not hear"), "{asked}");
+        let threads = with.t3().threads_on(&instance(&pipa)).len();
+        assert_eq!(threads, 2, "it goes on in the thread it had there");
+        with.answers("Pipa · Festa", 3, "thanks");
+        with.until_said(&festa, "thanks").await;
+        assert_eq!(status(&with.runs("Pipa · Festa"))[..2], status(&ended));
+        with.ends().await;
+    })
+    .await;
 }
 
 /// The service hears of a channel that goes while T3 Code is away, and dies before it is back.
 #[tokio::test]
 async fn a_bot_stops_in_a_channel_that_was_removed_while_t3_code_was_away() {
-    let mut with = With::pipa().await;
-    let pipa = with.pipa.clone();
-    let festa = with.makes("Festa", &[&pipa, "lia"]).await;
-    with.says(&festa, "one", &[&pipa]).await;
-    with.t3().until_asked(1).await;
-    with.stands("Pipa · Festa", 1, "running");
-    with.owner.until_it(&pipa, BotActivity::Working).await;
-    with.two.lab.t3.stop().await;
-    let remove = RemoveChannel {
-        channel_id: ch(&festa),
-    };
-    with.asks(Command::RemoveChannel(remove)).await;
-    with.server.kill().await;
-    with.two.lab.t3.again().await;
-    with.server = with.two.lab.server().await;
-    with.owner = Owner::open(with.server.addr()).await;
-    let over = |state: &t3::State| {
-        let mut threads = state.threads.values();
-        threads.all(|thread| thread.runs[0]["status"] == "interrupted")
-    };
-    with.t3().until(over).await;
-    with.owner.write(&pipa, "at home").await;
-    assert_eq!(with.t3().until_asked(2).await[1], "at home");
-    with.ends().await;
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.says(&festa, "one", &[&pipa]).await;
+        with.t3().until_asked(1).await;
+        with.stands("Pipa · Festa", 1, "running");
+        with.owner.until_it(&pipa, BotActivity::Working).await;
+        with.two.lab.t3.stop().await;
+        let remove = RemoveChannel {
+            channel_id: ch(&festa),
+        };
+        with.asks(Command::RemoveChannel(remove)).await;
+        with.server.kill().await;
+        with.two.lab.t3.again().await;
+        with.server = with.two.lab.server().await;
+        with.owner = Owner::open(with.server.addr()).await;
+        let over = |state: &t3::State| {
+            let mut threads = state.threads.values();
+            threads.all(|thread| thread.runs[0]["status"] == "interrupted")
+        };
+        with.t3().until(over).await;
+        with.owner.write(&pipa, "at home").await;
+        assert_eq!(with.t3().until_asked(2).await[1], "at home");
+        with.ends().await;
+    })
+    .await;
 }
 
 /// What a bot asks in one channel is answered there while something for another waits.
@@ -338,59 +350,150 @@ async fn a_request_in_one_channel_is_answered_while_another_waits() {
 /// the answer reaches it although the second still waits.
 #[tokio::test]
 async fn a_resumed_bot_goes_on_in_each_of_its_channels() {
-    let mut with = With::pipa().await;
-    let festa = with.makes("Festa", &["lia", "teo"]).await;
-    with.owner.write("lia", "at home").await;
-    with.t3().until_asked(1).await;
-    with.answers("Lia", 1, "yes");
-    with.owner.until_it("lia", BotActivity::Done).await;
-    with.says(&festa, "at the party", &["lia"]).await;
-    with.t3().until_asked(2).await;
-    with.stands("Lia · Festa", 1, "running");
-    with.says(&festa, "waits at the party", &["lia"]).await;
-    with.t3().until_asked(3).await;
-    // One more is held at home, as when the owner stopped that thread in T3 Code.
-    let home = with.titled("Lia");
-    let held = json!({
-        "id": "run-2", "threadId": home, "status": "queued", "queueHeld": true,
-        "userMessageId": "held", "providerInstanceId": instance("lia")
-    });
-    with.t3().tell_in(&home, "run.updated", held);
-    with.asks(pause("lia")).await;
-    with.until_still().await;
-    with.asks(resume("lia")).await;
-    let starts = |state: &t3::State| {
-        let mut threads = state.threads.values();
-        let going = |run: &Value| run["status"] == "starting";
-        threads.any(|thread| thread.runs.iter().any(going))
-    };
-    with.t3().until(starts).await;
-    a_while().await;
-    let first = |with: &With| {
-        let at = |title: &str| with.runs(title)[1].0 == "starting";
-        match (at("Lia"), at("Lia · Festa")) {
-            (true, false) => ("Lia", "Lia · Festa"),
-            (false, true) => ("Lia · Festa", "Lia"),
-            both => panic!("not one of the two: {both:?}"),
-        }
-    };
-    let (first, second) = first(&with);
-    with.stands(first, 2, "running");
-    let thread = with.titled(first);
-    with.two
-        .lab
-        .raise_command_in(&thread, "run-2", "r", "rm -r build");
-    let asked = with.owner.asked("lia").await;
-    with.owner.answers(&asked, note("Not now")).await;
-    let answered = |state: &t3::State| {
-        let mut done = state.done.iter();
-        done.any(|command| command["type"] == "runtime-request.respond")
-    };
-    with.t3().until(answered).await;
-    assert_eq!(with.runs(second)[1].0, "queued");
-    with.answers(first, 2, "done here");
-    with.t3().until(starts).await;
-    assert_eq!(with.runs(second)[1].0, "starting");
-    with.answers(second, 2, "and here");
-    with.ends().await;
+    within(async {
+        let mut with = With::pipa().await;
+        let festa = with.makes("Festa", &["lia", "teo"]).await;
+        with.owner.write("lia", "at home").await;
+        with.t3().until_asked(1).await;
+        with.answers("Lia", 1, "yes");
+        with.owner.until_it("lia", BotActivity::Done).await;
+        with.says(&festa, "at the party", &["lia"]).await;
+        with.t3().until_asked(2).await;
+        with.stands("Lia · Festa", 1, "running");
+        with.says(&festa, "waits at the party", &["lia"]).await;
+        with.t3().until_asked(3).await;
+        // One more is held at home, as when the owner stopped that thread in T3 Code.
+        let home = with.titled("Lia");
+        let held = json!({
+            "id": "run-2", "threadId": home, "status": "queued", "queueHeld": true,
+            "userMessageId": "held", "providerInstanceId": instance("lia")
+        });
+        with.t3().tell_in(&home, "run.updated", held);
+        with.asks(pause("lia")).await;
+        with.until_still().await;
+        with.asks(resume("lia")).await;
+        let starts = |state: &t3::State| {
+            let mut threads = state.threads.values();
+            let going = |run: &Value| run["status"] == "starting";
+            threads.any(|thread| thread.runs.iter().any(going))
+        };
+        with.t3().until(starts).await;
+        a_while().await;
+        let first = |with: &With| {
+            let at = |title: &str| with.runs(title)[1].0 == "starting";
+            match (at("Lia"), at("Lia · Festa")) {
+                (true, false) => ("Lia", "Lia · Festa"),
+                (false, true) => ("Lia · Festa", "Lia"),
+                both => panic!("not one of the two: {both:?}"),
+            }
+        };
+        let (first, second) = first(&with);
+        with.stands(first, 2, "running");
+        let thread = with.titled(first);
+        with.two
+            .lab
+            .raise_command_in(&thread, "run-2", "r", "rm -r build");
+        let asked = with.owner.asked("lia").await;
+        with.owner.answers(&asked, note("Not now")).await;
+        let answered = |state: &t3::State| {
+            let mut done = state.done.iter();
+            done.any(|command| command["type"] == "runtime-request.respond")
+        };
+        with.t3().until(answered).await;
+        assert_eq!(with.runs(second)[1].0, "queued");
+        with.answers(first, 2, "done here");
+        with.t3().until(starts).await;
+        assert_eq!(with.runs(second)[1].0, "starting");
+        with.answers(second, 2, "and here");
+        with.ends().await;
+    })
+    .await;
+}
+
+/// T3 Code begins a turn by itself where the bot was let go of already, as when something it left there is done.
+/// The bot is at work there again, and what is for another channel waits.
+#[tokio::test]
+async fn a_turn_that_t3_code_begins_where_the_bot_was_keeps_the_other_waiting() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.owner.write(&pipa, "at home").await;
+        with.t3().until_asked(1).await;
+        with.answers("Pipa", 1, "yes");
+        with.owner.until_it(&pipa, BotActivity::Done).await;
+        with.says(&festa, "at the party", &[&pipa]).await;
+        with.t3().until_asked(2).await;
+        with.answers("Pipa · Festa", 1, "here");
+        with.until_said(&festa, "here").await;
+
+        let home = with.titled("Pipa");
+        let run = |status: &str| {
+            json!({
+                "id": "run-2", "threadId": home, "status": status, "userMessageId": "t3s",
+                "providerInstanceId": instance(&pipa)
+            })
+        };
+        with.t3().tell_in(&home, "run.updated", run("running"));
+        with.owner.until_it(&pipa, BotActivity::Working).await;
+        with.says(&festa, "still there?", &[&pipa]).await;
+        a_while().await;
+        assert_eq!(with.t3().done(SEND).len(), 2, "it is at work at home");
+        with.t3().tell_in(&home, "run.updated", run("completed"));
+        with.t3().until_asked(3).await;
+        // T3 Code's own, as it began that turn. What this program sent opened no second session.
+        assert_eq!(with.t3().state().clashes.len(), 1);
+        with.end().await;
+    })
+    .await;
+}
+
+/// A turn that T3 Code holds is no work: it begins only when the owner says so.
+#[tokio::test]
+async fn a_turn_that_is_held_in_one_channel_does_not_hold_back_another() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.owner.write(&pipa, "at home").await;
+        with.t3().until_asked(1).await;
+        with.answers("Pipa", 1, "yes");
+        with.owner.until_it(&pipa, BotActivity::Done).await;
+        let home = with.titled("Pipa");
+        let held = json!({
+            "id": "run-2", "threadId": home, "status": "queued", "queueHeld": true,
+            "userMessageId": "held", "providerInstanceId": instance(&pipa)
+        });
+        with.t3().tell_in(&home, "run.updated", held);
+        with.says(&festa, "at the party", &[&pipa]).await;
+        let asked = with.t3().until_asked(2).await;
+        assert!(asked[1].ends_with("\n\nat the party"), "{asked:?}");
+        assert_eq!(with.runs("Pipa")[1], ("queued".to_owned(), true));
+        with.ends().await;
+    })
+    .await;
+}
+
+/// A bot that is removed stops wherever it is, and not in its own conversation alone.
+#[tokio::test]
+async fn a_removed_bot_stops_in_the_channels_it_shares() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia", "teo"]).await;
+        with.says(&festa, "one", &[&pipa]).await;
+        with.t3().until_asked(1).await;
+        with.stands("Pipa · Festa", 1, "running");
+        with.owner.until_it(&pipa, BotActivity::Working).await;
+        with.asks(remove(&pipa)).await;
+        let over = |state: &t3::State| {
+            let mut threads = state.threads.values();
+            threads.any(|thread| {
+                thread.about["title"] == "Pipa · Festa" && thread.runs[0]["status"] == "interrupted"
+            })
+        };
+        with.t3().until(over).await;
+        with.ends().await;
+    })
+    .await;
 }

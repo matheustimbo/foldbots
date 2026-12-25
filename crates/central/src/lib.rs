@@ -341,7 +341,9 @@
 //! still writing comes with the next message after it ended. One that ended cut comes as far as it went. All of
 //! it is fixed in the unit of work that takes the owner's message, so a delivery that is repeated is the same.
 //! It is 32,768 characters at most, the newest, and the engine is told when there was more. Nothing that was
-//! said before the bot came goes to it, nor what began before that, nor what is said once it left. **No bot is
+//! said before the bot came goes to it, nor what began before that, nor what is said once it left. What a bot
+//! hears in one channel is not put in its conversation in another, but its own tools can reach it: its folder and
+//! its home are one, for all its channels. **No bot is
 //! given a turn by another**: only a message of the owner's is delivered.
 //!
 //! **Who leaves** stops there: what it asked there ends as `taskCancelled`, what it was writing there as

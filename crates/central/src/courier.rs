@@ -193,7 +193,8 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
                     wait = shared.timing.retry;
                     continue;
                 }
-                if matches!(handed, Ok(Err(_))) && held.back(&body) {
+                // Not taken, or not in time: an engine that got it all the same knows it again by its id.
+                if !matches!(handed, Ok(Ok(()))) && held.back(&body) {
                     continue;
                 }
             }

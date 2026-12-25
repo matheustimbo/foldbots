@@ -49,8 +49,9 @@ pub trait Engine: Send + Sync + 'static {
     /// [`DenyWithNote`](Answer::DenyWithNote) to the bot as a message. And when a bot's turn is cut because the
     /// computer stopped the bot, what waited behind that turn waits until [`Body::Resumed`].
     ///
-    /// **A bot has a conversation in each of its channels, and none knows of another.** What it is told, asks
-    /// and says in one is not there in the next. An engine that runs one of them at a time gives a message for
+    /// **A bot has a conversation in each of its channels.** What it is told, asks and says in one is not put in
+    /// another. That is no wall: the bot is one, with one folder and one home, and what its own tools find
+    /// there of another conversation it can read. An engine that runs one of them at a time gives a message for
     /// another back as an error for as long as the first is at work: it is handed over again when the bot is
     /// reported at rest, and at the latest after a while. A bot comes to a channel with the first message there,
     /// and leaves it with [`Body::Left`].

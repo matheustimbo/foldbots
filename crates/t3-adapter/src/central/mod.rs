@@ -32,7 +32,8 @@
 //!
 //! - **One thread for each bot in each of its channels**, made when the owner first writes to it there, in the
 //!   project of the bot's folder. Only the bot's confined instance answers there: see `link.rs`. So what is
-//!   said in one channel is not in the thread of another.
+//!   said in one channel is not put in the thread of another. That is no wall between them: the bot has one
+//!   folder and one home, where Claude Code keeps what was said in every thread, and its tools can read both.
 //! - **A bot is at work in one of its threads at a time.** It is confined in one session at once, and Claude
 //!   Code has one for each thread. What goes to one channel is given back to the central service while the bot
 //!   is at work in another, and once it is not, T3 Code ends that session first: see `Link::let_go`.

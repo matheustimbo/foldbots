@@ -234,14 +234,14 @@ pub(crate) fn hears(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<Option
     )?;
     let Some(name) = name else { return Ok(None) };
     let mut said = tx.sql.prepare(
-        "SELECT messages.ord, bots.name, text FROM messages LEFT JOIN bots USING (bot_id)
+        "SELECT bots.name, text FROM messages LEFT JOIN bots USING (bot_id)
          WHERE channel_id = ?1 AND ended_seq > ?2 AND messages.ord > ?3 AND bot_id IS NOT ?4
-         ORDER BY ended_seq DESC",
+         ORDER BY messages.ord DESC",
     )?;
     let mut said = said.query(params![channel.0, heard, came, bot.0])?;
     let (mut others, mut room, mut cut) = (Vec::new(), HEARD_MAX, false);
     while let Some(row) = said.next()? {
-        let (ord, by, text): (i64, _, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let (by, text): (_, String) = (row.get(0)?, row.get(1)?);
         if is_blank(&text) {
             continue;
         }
@@ -253,13 +253,12 @@ pub(crate) fn hears(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<Option
         cut = long > room;
         let text = text.chars().skip(long.saturating_sub(room)).collect();
         room -= long.min(room);
-        others.push((ord, Said { by, text }));
+        others.push(Said { by, text });
         if cut {
             break;
         }
     }
-    others.sort_by_key(|(ord, _)| *ord);
-    let others = others.into_iter().map(|(_, said)| said).collect();
+    others.reverse();
     Ok(Some(Shared { name, others, cut }))
 }
 

@@ -594,6 +594,38 @@ async fn only_the_newest_of_what_was_said_comes_when_it_is_too_much() {
     assert!(shared.others[0].text.starts_with('a'));
 }
 
+/// Two write at once, and the one that began first ends last. What was cut is still the first of what comes, as
+/// the engine is told.
+#[tokio::test]
+async fn what_was_cut_is_the_first_of_what_is_heard() {
+    let mut home = Home::new().await;
+    let (pipa, teca, nino) = (
+        home.pipa.id.clone(),
+        home.teca.id.clone(),
+        home.nino.id.clone(),
+    );
+    let festa = home.makes("Festa", &[&pipa, &teca, &nino]).await;
+    home.begins(&teca, &festa, "Pela metade").await;
+    for letter in ["a", "b"] {
+        let long = letter.repeat(bounds::MESSAGE_TEXT_MAX - 1);
+        home.says(&nino, &festa, &long).await;
+    }
+    home.ends(&teca, "Pela metade").await;
+    home.writes(&festa, "e aí?", &[&pipa]).await;
+    let taken = home.world.hand.wait(1).await;
+    let Body::Message {
+        shared: Some(shared),
+        ..
+    } = &taken[0].body
+    else {
+        panic!("{taken:?}");
+    };
+    assert!(shared.cut);
+    let starts: Vec<_> = shared.others.iter().map(|said| &said.text[..2]).collect();
+    assert_eq!(starts, ["de", "aa", "bb"]);
+    assert_eq!(shared.others[0].text, "de");
+}
+
 // ---------- who leaves ----------
 
 #[tokio::test]
@@ -814,15 +846,18 @@ async fn a_long_history_goes_in_pieces() {
     home.world.stop().await;
     assert!(home.world.count(LEFT) > 1200);
     home.world.timing.tick = Duration::from_millis(1);
-    let mut before = home.world.count(LEFT);
-    while before > 0 {
-        home.world.start().await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        home.world.stop().await;
-        let left = home.world.count(LEFT);
-        assert!(left <= before);
-        before = left;
-    }
+    soon(async {
+        let mut before = home.world.count(LEFT);
+        while before > 0 {
+            home.world.start().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            home.world.stop().await;
+            let left = home.world.count(LEFT);
+            assert!(left <= before);
+            before = left;
+        }
+    })
+    .await;
 }
 
 // ---------- one bot in two channels ----------
@@ -859,6 +894,36 @@ async fn what_waits_for_one_channel_does_not_hold_back_another() {
         .expect("taken");
     let heard = home.until_heard(&pipa, "da festa").await;
     assert_eq!(heard, ["answer to at-home", "de casa", "da festa"]);
+}
+
+/// The engine never answers for one of the bot's channels, as when its thread cannot be read. The other goes on,
+/// and in the first each goes once and in order when it answers again.
+#[tokio::test]
+async fn a_channel_that_the_engine_never_answers_for_does_not_hold_back_another() {
+    let mut home = Home::new().await;
+    let (pipa, teca, own) = (
+        home.pipa.id.clone(),
+        home.teca.id.clone(),
+        home.pipa.own.clone(),
+    );
+    let festa = home.makes("Festa", &[&pipa, &teca]).await;
+    home.world.stop().await;
+    home.world.timing.delivery = Duration::from_millis(50);
+    // Nothing is handed over again unless something says so.
+    home.world.timing.retry = HANG * 2;
+    home.world.start().await;
+    home.client = home.world.client("web").await;
+    home.world.hand.hangs_in(Some(festa.clone()));
+    home.writes(&festa, "um", &[&pipa]).await;
+    home.writes(&festa, "dois", &[&pipa]).await;
+    home.writes(&own, "de casa", &[]).await;
+    assert_eq!(home.until_heard(&pipa, "de casa").await, ["de casa"]);
+    home.world.hand.hangs_in(None);
+    home.reports(&pipa, Report::Activity(BotActivity::Done))
+        .await
+        .expect("taken");
+    let heard = home.until_heard(&pipa, "dois").await;
+    assert_eq!(heard, ["de casa", "um", "dois"]);
 }
 
 /// The engine lets one conversation of a resumed bot go on at a time, so it gives the word of that back while
@@ -955,7 +1020,9 @@ async fn a_kill_at_any_step_leaves_a_channel_as_before_or_as_told() {
             assert_eq!(next.count(HAS), after, "{step:?} {sent:?}");
             killed.gate.thaw();
         }
-        home.client.ask_with(&sent).await;
-        home.client.state().await;
+        // One that stood idle meanwhile answered no ping, and the service may have let it go.
+        let mut client = home.world.client("web").await;
+        client.ask_with(&sent).await;
+        client.state().await;
     }
 }
