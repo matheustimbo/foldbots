@@ -27,7 +27,7 @@ pub const MAX_JSON_VALUES: usize = 1 << 18;
 /// The most memory the tree of one value takes, its share of the arrays and objects that hold
 /// it included: a [`Json`] and an object key's place, twice over for the room a growing `Vec`
 /// keeps, plus the set that finds a duplicate key. Measured against a body of nothing but
-/// values in `tests/memory.rs`.
+/// values in `tests/integration/memory.rs`.
 pub(crate) const TREE_BYTES_PER_VALUE: usize = 160;
 
 /// What judging a body of `len` bytes may hold at most besides the body: its tree, the strings

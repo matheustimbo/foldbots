@@ -19,7 +19,7 @@
 //!
 //! - **No bot half confined.** A bot runs only with every part: a failure at any step leaves no
 //!   program the engine could start for it, and its exit closed. It is reported, and the other
-//!   bots run (`tests/node.rs`).
+//!   bots run (`tests/integration/node.rs`).
 //! - **No bot half registered.** Before any bot starts, every bot known not to run now (refused
 //!   at load, refused in its `run` folder, or gone from the configuration) loses the service's
 //!   files in `run` and its registration with the engine. A bot that waits for room
@@ -38,7 +38,7 @@
 //! - **A bot from the app is one bot's matter.** Its bad record, a place that touches another's or the
 //!   owner's, a name the file has, and a publishing rule its login forbids refuse it alone; the
 //!   file's bots, and the policy they share, stay as they are. It comes and goes with no call of
-//!   another bot lost (`tests/app.rs`).
+//!   another bot lost (`tests/integration/app.rs`).
 //! - **A bot from the app is known before anything of it is there.** Its record is written before its
 //!   places and its registration, and removed after them, so a node killed at any point finds at
 //!   its next start what each one left belongs to.
@@ -79,7 +79,7 @@
 //!   ([`node::UpstreamAuth::ClaudeLogin`]), and with such a bot the upstream is
 //!   [`node::MODEL_API`] or a loopback address, or the node does not start. A policy that lets such
 //!   a bot, or one that shares a project of the policy with it, publish without the owner's grant is
-//!   refused whole, at the start and at each reload (`tests/claude_login.rs`). A bot counts
+//!   refused whole, at the start and at each reload (`tests/integration/claude_login.rs`). A bot counts
 //!   once its entry has a `model_credential`, a word typed wrong too, or a `claude_config_dir`, and
 //!   also when it is refused itself: it may have written the token there before.
 //! - **No bot is shown a Claude login.** One with a place that is, or holds, the login another

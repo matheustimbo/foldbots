@@ -1,5 +1,5 @@
 //! `T3Engine`, the broker's engine, against real T3 Code servers: the shapes its unit tests
-//! (`tests/engine.rs`) assume.
+//! (`tests/integration/engine.rs`) assume.
 
 use std::collections::HashMap;
 
