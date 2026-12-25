@@ -166,9 +166,41 @@ fn casefold_probe() {
         }
     }
     assert!(dir.join("X").exists(), "the folder is not casefold");
+    // Over a million code points, and a name that is not there may cost a look at the whole folder:
+    // the lookups are shared out among the processors.
+    let points: Vec<char> = (0x80..=0x10ffff).filter_map(char::from_u32).collect();
+    let workers = std::thread::available_parallelism().map_or(1, usize::from);
+    let (folded, wrong) = std::thread::scope(|scope| {
+        let shares: Vec<_> = points
+            .chunks(points.len().div_ceil(workers))
+            .map(|share| scope.spawn(|| misread(&dir, share)))
+            .collect();
+        let mut all = (0, Vec::new());
+        for share in shares {
+            let (folded, wrong) = share.join().expect("a share of the code points");
+            all.0 += folded;
+            all.1.extend(wrong);
+        }
+        all
+    });
+    eprintln!("{folded} names with a code point open an ASCII name here");
+    assert!(folded > 0);
+    // Outside the mount, so the test that ran this sees it.
+    std::fs::write(dir.join("../../probe-ran"), "").expect("mark");
+    assert!(
+        wrong.is_empty(),
+        "{} not folded: {:?}",
+        wrong.len(),
+        &wrong[..wrong.len().min(40)]
+    );
+}
+
+/// How many names with one of `points` open a file of `dir`, and those that the fold reads as another
+/// name than the file's.
+fn misread(dir: &std::path::Path, points: &[char]) -> (usize, Vec<String>) {
     let mut folded = 0;
     let mut wrong = Vec::new();
-    for c in (0x80..=0x10ffff).filter_map(char::from_u32) {
+    for &c in points {
         // At the end of a name and in its middle.
         for candidate in [format!("x{c}"), format!("x{c}y")] {
             let Ok(real) = std::fs::read_to_string(dir.join(&candidate)) else {
@@ -183,16 +215,7 @@ fn casefold_probe() {
             }
         }
     }
-    eprintln!("{folded} names with a code point open an ASCII name here");
-    assert!(folded > 0);
-    // Outside the mount, so the test that ran this sees it.
-    std::fs::write(dir.join("../../probe-ran"), "").expect("mark");
-    assert!(
-        wrong.is_empty(),
-        "{} not folded: {:?}",
-        wrong.len(),
-        &wrong[..wrong.len().min(40)]
-    );
+    (folded, wrong)
 }
 
 /// Names a folder on a casefold filesystem the host prepared, such as CI's ext4 image made with
