@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tool/flutter.sh
+# shellcheck source=scripts/at-once.sh
+source ../../scripts/at-once.sh
 
 flutter pub get
 echo "== no machine's signing is in the projects"
@@ -16,13 +18,14 @@ if [ -n "$teams" ]; then
 fi
 echo "== format"
 dart format --output none --set-exit-if-changed lib test tool
-echo "== analyze"
-flutter analyze --no-pub
-echo "== the theme's tokens are what design/ says"
-dart run tool/tokens.dart --check
-echo "== tests"
-flutter test --no-pub --reporter failures-only "$@"
-echo "== tests in Chrome"
-chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
-if [ -n "${FOLDBOTS_CHROMIUM:-}" ] || [ -x "$chromium" ]; then export CHROME_EXECUTABLE="$chromium"; fi
-flutter test --no-pub --platform chrome test/platform/device_web_test.dart
+
+in_chrome() {
+  local chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
+  if [ -n "${FOLDBOTS_CHROMIUM:-}" ] || [ -x "$chromium" ]; then export CHROME_EXECUTABLE="$chromium"; fi
+  flutter test --no-pub --platform chrome test/platform/device_web_test.dart
+}
+at_once "analyze" flutter analyze --no-pub
+at_once "the theme's tokens are what design/ says" dart run tool/tokens.dart --check
+at_once "tests" flutter test --no-pub --reporter failures-only "$@"
+at_once "tests in Chrome" in_chrome
+all_ended
