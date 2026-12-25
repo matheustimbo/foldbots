@@ -105,7 +105,12 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
         plays_in(&mut owner, &festa, &pipa, "cake", &says_only("Cake.")).await;
         // Longer than the launcher waits before it refuses the bot a second session.
         tokio::time::sleep(Duration::from_secs(14)).await;
-        let started = |pipa: &Made| pipa.notes("received.jsonl").matches("\"started\"").count();
+        // T3 Code also starts the provider to ask what it can do, and keeps no session of that.
+        let started = |pipa: &Made| {
+            pipa.notes("received.jsonl")
+                .matches("\"kept\":true")
+                .count()
+        };
         assert_eq!(started(&pipa), 1, "a second session began");
         assert_eq!(owner.reads(&pipa.id).await, [Said::growing(&first)]);
         write(&pipa.state.join("home"), "", 0o600);
