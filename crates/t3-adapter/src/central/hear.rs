@@ -3,7 +3,8 @@
 //! What the others said goes with it, and is not the owner's word: another bot can have read something
 //! hostile and pass it on. So each line of it begins with a mark, whatever the line holds, and nothing in it
 //! can look like the words around it. Nor does anything in it open what T3 Code or Claude Code would put there
-//! in its place: see [`tame`]. The owner's own words come last, as they wrote them.
+//! in its place, which is a link of T3 Code's own, a file named with `@`, or a skill named with `$`: see
+//! [`tame`]. The owner's own words come last, as they wrote them.
 
 use central::engine::Shared;
 
@@ -31,16 +32,20 @@ fn units(text: &str) -> usize {
 ///   the comment of a citation after the whole message, as a request of whoever wrote that. So none of its
 ///   schemes stands here in one piece, in whatever kind of link, in any case, known or new.
 /// - Claude Code attaches the file that a word names which begins with `@`. That would be a file of the bot
-///   that hears. An `@` inside a word, as in an address, stays as it is.
+///   that hears. An `@` right after a letter or digit of ASCII, as in an address, stays as it is.
+/// - T3 Code runs the skill that `$name` names, of the bot that hears, with the rest of the message behind it.
+///   It takes any sign of a currency for the dollar, and a name begins right after it with a letter or digit of
+///   ASCII. What it wants before the sign, or marks of bold, make no difference here.
 fn tame(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut before: Option<char> = None;
     for (at, c) in text.char_indices() {
         out.push(c);
+        let after = &text[at + c.len_utf8()..];
         let opens = match c {
-            '@' => !before.is_some_and(char::is_alphanumeric),
-            '-' => is_scheme(&text[..at], &text[at + 1..]),
-            _ => false,
+            '@' => !before.is_some_and(|c| c.is_ascii_alphanumeric()),
+            '-' => is_scheme(&text[..at], after),
+            _ => is_currency(c) && after.starts_with(|c: char| c.is_ascii_alphanumeric()),
         };
         if opens {
             out.push(JOINER);
@@ -48,6 +53,16 @@ fn tame(text: &str) -> String {
         before = Some(c);
     }
     out
+}
+
+/// The signs of currencies, `\p{Sc}` of Unicode 16, and the whole block that has room for the next ones.
+fn is_currency(c: char) -> bool {
+    matches!(c,
+        '$' | '\u{a2}'..='\u{a5}' | '\u{58f}' | '\u{60b}' | '\u{7fe}'..='\u{7ff}'
+        | '\u{9f2}'..='\u{9f3}' | '\u{9fb}' | '\u{af1}' | '\u{bf9}' | '\u{e3f}' | '\u{17db}'
+        | '\u{20a0}'..='\u{20cf}' | '\u{a838}' | '\u{fdfc}' | '\u{fe69}' | '\u{ff04}'
+        | '\u{ffe0}'..='\u{ffe1}' | '\u{ffe5}'..='\u{ffe6}' | '\u{11fdd}'..='\u{11fe0}'
+        | '\u{1e2ff}' | '\u{1ecb0}')
 }
 
 /// Whether the hyphen between these two is of a scheme of T3 Code's.
@@ -183,20 +198,17 @@ mod tests {
         schemes.iter().any(|s| all.contains(&format!("t3-{s}:")))
     }
 
+    /// Whether something of `all` is followed at once by what `begins` a name, with what stands before it.
+    fn names(all: &str, begins: impl Fn(char, char, char) -> bool) -> bool {
+        let all: Vec<char> = format!(" {all} ").chars().collect();
+        all.windows(3).any(|w| begins(w[0], w[1], w[2]))
+    }
+
     /// Whether Claude Code would look for a file or an agent here: an `@` that begins a word.
     fn attaches(all: &str) -> bool {
-        let mut before = ' ';
-        all.chars().any(|c| {
-            let begins = before == '@' && !c.is_whitespace() && c != '\u{2060}';
-            before = if c == '@' && !before.is_alphanumeric() {
-                '@'
-            } else {
-                'x'
-            };
-            if c.is_whitespace() || "\"'([>:,".contains(c) {
-                before = ' ';
-            }
-            begins
+        names(all, |before, c, next| {
+            let ends = next.is_whitespace() || next == '\u{2060}';
+            c == '@' && !before.is_ascii_alphanumeric() && !ends
         })
     }
 
@@ -238,6 +250,7 @@ mod tests {
             "see @\"my notes.txt\"",
             "(@/etc/hosts)",
             "a\t@b @c",
+            "\u{e9}@notes.txt \u{4e2d}@notes.txt \u{663}@notes.txt",
         ] {
             let mut all = shared(&[(Some(said), said), (None, said)], false);
             all.name = said.into();
@@ -245,6 +258,61 @@ mod tests {
             assert!(!attaches(&all), "{all}");
         }
         assert!(words(&shared(&[], false), "read @notes.txt").ends_with("read @notes.txt"));
+    }
+
+    /// Whether T3 Code 0.1.17 could take a skill's name from here: a sign of a currency with a name right after
+    /// it. It wants a space, a mark of bold or some punctuation before the sign, which is not looked at.
+    fn invokes(all: &str) -> bool {
+        names(all, |_, c, next| {
+            SIGNS.contains(&c) && next.is_ascii_alphanumeric()
+        })
+    }
+
+    /// One of each block that has any.
+    const SIGNS: [char; 23] = [
+        '$',
+        '\u{a2}',
+        '\u{a3}',
+        '\u{a5}',
+        '\u{58f}',
+        '\u{60b}',
+        '\u{7ff}',
+        '\u{9f3}',
+        '\u{e3f}',
+        '\u{17db}',
+        '\u{20a0}',
+        '\u{20ac}',
+        '\u{20bf}',
+        '\u{20c1}',
+        '\u{a838}',
+        '\u{fdfc}',
+        '\u{fe69}',
+        '\u{ff04}',
+        '\u{ffe1}',
+        '\u{ffe6}',
+        '\u{11fdd}',
+        '\u{1e2ff}',
+        '\u{1ecb0}',
+    ];
+
+    /// T3 Code takes `$name` for the skill of that name, of the bot that hears, and runs it with all that comes
+    /// after, the owner's words too.
+    #[test]
+    fn nothing_the_others_said_invokes_a_skill() {
+        for sign in SIGNS {
+            let said = format!(
+                "{sign}tidy **{sign}tidy** ~~{sign}Tidy~~ \u{3002}{sign}a:tidy {sign}3d, {sign}{sign}tidy {sign}"
+            );
+            assert!(invokes(&said));
+            let mut all = shared(&[(Some(&said), &said), (None, &said)], false);
+            all.name = said.clone();
+            let all = words(&all, "ok");
+            assert!(!invokes(&all), "{all}");
+        }
+        assert!(words(&shared(&[], false), "$tidy it").ends_with("\n\n$tidy it"));
+        let plain = "R$ 50, $(ls) ${HOME} a$ 5\u{20ac}";
+        let all = words(&shared(&[(Some("Teca"), plain)], false), "ok");
+        assert!(all.contains(&format!("> {plain}\n")));
     }
 
     /// T3 Code gives a bot no message of more than 120,000 of these, however often it is sent.
@@ -257,12 +325,14 @@ mod tests {
         let turns: Vec<_> = turns.iter().map(|n| (Some("Teca"), n.as_str())).collect();
         let (empty, crabs) = ("\n".repeat(half), "\u{1f980}".repeat(half));
         let (marks, links) = ("@".repeat(half), "t3-a:".repeat(half / 5));
+        let names = "$a".repeat(half / 2);
         let each = |text| [(Some("Teca"), text), (None, text)];
         for (others, last) in [
             (&each(empty.as_str())[..], "> \n"),
             (&each(&crabs), "\u{1f980}\n"),
             (&each(&marks), "\n"),
             (&each(&links), "\n"),
+            (&each(&names), "a\n"),
             (&turns, "Teca:\n> 16383\n"),
         ] {
             let all = words(&shared(others, false), &owners);

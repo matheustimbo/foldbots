@@ -112,6 +112,8 @@ take() {
       note '{"user":true}'
       # T3 Code put something of its own at the end, for a link it found in the message.
       case "$line" in *'<assistant_citations>'* | *'<t3_context '*) note '{"opened":true}' ;; esac
+      # It made a block of its own of a skill it found named in the message.
+      case "$line" in *'"type":"text","text":"/'*) note '{"skill":true}' ;; esac
       if [ "$at" -lt "${#steps[@]}" ]; then unexpected "a user message in a running play"; fi
       steps=() at=0
       begun

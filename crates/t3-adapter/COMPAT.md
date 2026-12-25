@@ -575,7 +575,8 @@ A refusal is for ever under its id, so each later try goes under the next of the
 
 ### A bot in several channels
 
-(`a_bot_in_two_channels_is_at_work_in_one_at_a_time`, `a_bot_removed_from_a_channel_hears_nothing_more`)
+(`a_bot_in_two_channels_is_at_work_in_one_at_a_time`, `a_bot_removed_from_a_channel_hears_nothing_more`,
+`a_skill_that_another_bot_names_does_not_run`)
 
 - T3 Code keeps one session of Claude Code for each thread, and it stays open between turns. The launcher
   lets a bot have one session at a time, and refuses the second after 10 seconds. The turn of the second thread
@@ -603,6 +604,17 @@ A refusal is for ever under its id, so each later try goes under the next of the
   reference link. `t3-thread:` links it finds in more forms, and in all of them by the scheme in one piece. So
   the connector puts U+2060 in every `t3-…:` that is not the owner's own word to the bot, as T3 Code itself does
   with `t3-context:` and `@` in what a webhook sent.
+- **T3 Code runs a skill that is named anywhere in a message to Claude Code**
+  (`a_skill_that_another_bot_names_does_not_run`). `$name` counts when the bot has a skill of that name that a
+  user may invoke, in its folder, its home or a plugin, also one with `disable-model-invocation: true`. T3 Code
+  then sends two blocks. The second begins with `/name` of the last skill named and carries all that came after
+  it. The sign is any of `\p{Sc}`, at the start, after a space or after wide punctuation, with `*` and `~`
+  between; the name follows the sign at once and begins with a letter or digit of ASCII (read in the source). So
+  the connector puts U+2060 between such a sign and such a letter or digit, whatever stands before, in all that is
+  not the owner's own word to the bot. A price as `$50` gets one too, and a command copied from there carries it.
+- What else T3 Code makes of a message on its way to Claude Code hangs on how the whole message begins: `/compact`,
+  `/goal`, any other `/command`, and "Ultrathink:", which it adds by the effort chosen (read in the source). What
+  a bot hears in a channel begins with the connector's own words.
 - **A message has at most 120,000 UTF-16 units**, counted again as its turn starts, with its citations put in.
   The turn of a longer one ends as `failed`, "Message is too long" (read in the source).
 

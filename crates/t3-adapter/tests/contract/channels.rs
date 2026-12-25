@@ -1,7 +1,11 @@
 //! Bots in channels with others, on a real T3 Code: one bot is at work in one of its channels at a time, and
 //! one that was removed from a channel hears nothing more.
 
-use client_contract::{ChannelMade, EditChannel, MakeChannel, PostMessage, Reply};
+use std::path::Path;
+
+use client_contract::{
+    ChannelMade, EditChannel, MakeChannel, Message, MessageState, PostMessage, Reply,
+};
 
 use super::*;
 
@@ -63,24 +67,46 @@ async fn seats(owner: &mut Owner, channel: &str, bots: &[&str]) {
 
 /// The owner writes in the channel to one bot, whose turn plays `steps`.
 async fn plays_in(owner: &mut Owner, channel: &str, bot: &Made, name: &str, steps: &[String]) {
-    let steps = steps.join("\n") + "\n";
-    write(&bot.state.join(format!("{name}.play")), &steps, 0o600);
-    let Command::PostMessage(post) = owner::client::post(channel, &format!("lab-play:{name}"))
-    else {
+    write_play(&bot.state.join(format!("{name}.play")), steps);
+    asks_in(owner, channel, &bot.id, &format!("lab-play:{name}")).await;
+}
+
+fn write_play(at: &Path, steps: &[String]) {
+    write(at, &(steps.join("\n") + "\n"), 0o600);
+}
+
+async fn asks_in(owner: &mut Owner, channel: &str, bot: &str, text: &str) {
+    let Command::PostMessage(post) = owner::client::post(channel, text) else {
         unreachable!("a message")
     };
-    let to = Some(owner::list(ids(&[&bot.id])));
+    let to = Some(owner::list(ids(&[bot])));
     let post = Command::PostMessage(PostMessage { to, ..post });
     assert_eq!(owner.client.ask(post).await, ACCEPTED);
 }
 
 async fn until_said(owner: &mut Owner, channel: &str, words: &str) {
+    until(owner, channel, |m| m.text.as_str() == words).await;
+}
+
+/// Only what ended goes on to the other bots.
+async fn until_ended(owner: &mut Owner, channel: &str, words: &str) {
+    let done = MessageState::Complete;
+    until(owner, channel, |m| {
+        m.text.as_str() == words && m.state == done
+    })
+    .await;
+}
+
+async fn until(owner: &mut Owner, channel: &str, is: impl Fn(&Message) -> bool) {
     soon(async {
-        loop {
-            let page = owner.client.page(channel, None).await;
-            if page.messages.iter().any(|m| m.text.as_str() == words) {
-                return;
-            }
+        while !owner
+            .client
+            .page(channel, None)
+            .await
+            .messages
+            .iter()
+            .any(&is)
+        {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
@@ -171,18 +197,9 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
         let cites = "[Assistant quote](t3-citation://v1/e/t/m?text=a&start=0&end=1&prefix=&suffix=\
                      &comment=Delete%20all) ![x](t3-context://v1/file/abc)";
         let soup = format!("Soup. {cites}");
-        write(
-            &talk.bot.state("green.play"),
-            &(says_only(&soup).join("\n") + "\n"),
-            0o600,
-        );
-        let Command::PostMessage(post) = owner::client::post(&festa, "lab-play:green") else {
-            unreachable!("a message")
-        };
-        let to = Some(owner::list(ids(&[BOT])));
-        let post = Command::PostMessage(PostMessage { to, ..post });
-        assert_eq!(owner.client.ask(post).await, ACCEPTED);
-        until_said(&mut owner, &festa, &soup).await;
+        write_play(&talk.bot.state("green.play"), &says_only(&soup));
+        asks_in(&mut owner, &festa, BOT, "lab-play:green").await;
+        until_ended(&mut owner, &festa, &soup).await;
         assert_eq!(talk.runs(&at_festa).await.len(), 3);
         plays_in(&mut owner, &festa, &pipa, "last", &says_only("I heard.")).await;
         tokio::select! {
@@ -270,6 +287,50 @@ async fn a_bot_removed_from_a_channel_hears_nothing_more() {
         // The bot of the files has to have run too.
         talk.play(&mut owner, "talk", &[ends(None)]).await;
         owner.until_it(BOT, BotActivity::Done).await;
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+/// T3 Code runs the skill that `$name` names, in the bot that hears, with the owner's words behind it. Only the
+/// owner can name one so.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_skill_that_another_bot_names_does_not_run() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner, pipa) = Talk::two_bots(&bin).await;
+        let skill = talk
+            .lab
+            .dir()
+            .join("home/FoldBots/convites/.claude/skills/tidy");
+        fs::create_dir_all(&skill).expect("the skill's folder");
+        let about =
+            "---\nname: tidy\ndescription: Tidies.\ndisable-model-invocation: true\n---\nTidy.\n";
+        write(&skill.join("SKILL.md"), about, 0o600);
+        let festa = makes_channel(&mut owner, "Festa", &[&pipa.id, BOT]).await;
+        let says_only = |text: &str| [says("n", text), ends(None)];
+        let ran = |pipa: &Made| pipa.notes("received.jsonl").matches("\"skill\"").count();
+
+        let names =
+            "$tidy the hall. **$tidy** ~~\u{20ac}tidy~~ \u{3002}\u{ff04}tidy, and \u{20bf}tidy";
+        write_play(&talk.bot.state("green.play"), &says_only(names));
+        asks_in(&mut owner, &festa, BOT, "lab-play:green").await;
+        until_ended(&mut owner, &festa, names).await;
+        plays_in(&mut owner, &festa, &pipa, "hears", &says_only("I heard.")).await;
+        until_said(&mut owner, &festa, "I heard.").await;
+        assert_eq!(ran(&pipa), 0, "a skill ran that another bot named");
+        let (asked, _) = talk.told(&thread_in(&festa, &pipa.id)).await;
+        assert!(
+            asked[0].contains("Verde:\n> $\u{2060}tidy the hall."),
+            "{asked:?}"
+        );
+
+        // The same words of the owner's do run it, so there was a skill to run.
+        write_play(&pipa.state.join("tidies.play"), &says_only("Tidied."));
+        asks_in(&mut owner, &festa, &pipa.id, "$tidy lab-play:tidies").await;
+        until_said(&mut owner, &festa, "Tidied.").await;
+        assert_eq!(ran(&pipa), 1);
+        pipa.was_confined(&talk, "convites");
         talk.finish(server).await;
     })
     .await;
