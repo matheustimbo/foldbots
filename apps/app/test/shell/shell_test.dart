@@ -210,7 +210,7 @@ void main() {
 
     testWidgets('opens out of its row, and the way back leaves only the list', (tester) async {
       await showApp(tester, client: client(), moves: true);
-      await tester.tap(find.text('Pipa'));
+      await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Pipa')));
       await tester.pump();
       await after(tester, 100);
       expect(find.byType(HomeScreen), findsOneWidget, reason: 'the list is seen around it');
@@ -231,14 +231,14 @@ void main() {
     testWidgets('leaves nothing behind when another press comes before it is there', (tester) async {
       await showApp(tester, client: client(), moves: true);
       for (final wait in [0, 60, 200]) {
-        await tester.tap(find.text('Pipa'));
+        await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Pipa')));
         await tester.pump();
         await after(tester, wait);
         await tester.binding.handlePopRoute();
         await tester.pump();
         await after(tester, wait);
       }
-      await tester.tap(find.text('Coral'));
+      await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Coral')));
       await tester.pump();
       await after(tester, 700);
       expect((find.byType(TalkScreen).evaluate().length, carries(tester)), (1, false));
@@ -249,7 +249,7 @@ void main() {
 
     testWidgets('is there at once when the window changes, or the owner asks for less motion', (tester) async {
       await showApp(tester, client: client(), moves: true);
-      await tester.tap(find.text('Pipa'));
+      await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Pipa')));
       await tester.pump();
       await after(tester, 60);
       resize(tester, side);

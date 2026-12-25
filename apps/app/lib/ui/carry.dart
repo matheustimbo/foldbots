@@ -51,13 +51,23 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
     super.dispose();
   }
 
+  /// A keyboard that comes or goes moves no page. A window with another size does.
   @override
-  void didChangeMetrics() => stop();
+  void didChangeMetrics() {
+    final size = View.of(context).physicalSize;
+    if (size != _window) stop();
+    _window = size;
+  }
+
+  Size? _window;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _window ??= View.of(context).physicalSize;
+  }
 
   @override
-  void didChangeAccessibilityFeatures() {
-    if (Motion.isReduced(context)) stop();
-  }
+  void didChangeAccessibilityFeatures() => whenReduced(stop);
 
   RenderBox get _box => context.findRenderObject()! as RenderBox;
 
@@ -225,6 +235,17 @@ class _CarryPointState extends State<CarryPoint> {
     if (layer == _layer) return;
     _layer?._points.remove(this);
     _layer = layer?.._points.add(this);
+  }
+
+  @override
+  void didUpdateWidget(CarryPoint old) {
+    super.didUpdateWidget(old);
+    // Another face stands here now: nothing goes to the one that was.
+    if (old.id != widget.id || old.place != widget.place) {
+      scheduleMicrotask(() {
+        if (_layer?._to == this) _layer!.stop();
+      });
+    }
   }
 
   @override

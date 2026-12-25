@@ -84,6 +84,16 @@ abstract final class Motion {
   static Duration of(BuildContext context, Duration duration) => isReduced(context) ? Duration.zero : duration;
 }
 
+extension AsksForLess on State {
+  /// What an observer does in `didChangeAccessibilityFeatures`: [stop], when the device asks for less motion now. The
+  /// app reads that in the frame after it was told.
+  void whenReduced(VoidCallback stop) => WidgetsBinding.instance
+    ..addPostFrameCallback((_) {
+      if (mounted && Motion.isReduced(context)) stop();
+    })
+    ..ensureVisualUpdate();
+}
+
 /// Values at given moments of a motion, from 0 to 1, with a straight line between each two.
 double along(double at, List<(double, double)> stops) {
   for (var i = 1; i < stops.length; i++) {

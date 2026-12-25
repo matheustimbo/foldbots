@@ -8,7 +8,6 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/avatar.dart';
-import '../../ui/card.dart';
 import '../../ui/folded.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
@@ -32,10 +31,9 @@ import 'seen.dart';
 // it asks, and the answers, of equal weight. Only an answer the bot recommends stands out, and an approval never does.
 // An approval is offered only under the whole of what it approves.
 
-/// Above this many characters the question takes the smaller type: the large one would fill a phone.
-const _largeQuestion = 140;
-
-const _side = EdgeInsets.symmetric(horizontal: 18);
+/// Between the edges of a letter and what is in it.
+const _in = 15.0;
+const _side = EdgeInsets.symmetric(horizontal: _in);
 
 bool _isStopped(Bot bot) => bot.activity == BotActivityKnown.error;
 
@@ -76,8 +74,7 @@ class _Sheet extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: Sizes.letterMax),
             child: Folded(
               color: talk.balloon,
-              line: talk.border,
-              flap: isStopped ? SignColors.stopped : talk.fold,
+              flap: isStopped ? SignColors.stopped : null,
               child: SizedBox(width: double.infinity, child: child),
             ),
           ),
@@ -100,22 +97,16 @@ class _Head extends StatelessWidget {
     final color = isStopped ? context.fold.color.stoppedTalk : talk.letterTitle;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: CustomPaint(
-        painter: DashedUnder(talk.border),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
-            spacing: 7,
-            children: [
-              PicIcon(pic, size: 17, stroke: 1.9, color: color),
-              Expanded(
-                child: Text.rich(says, style: TextStyles.noteStrong.copyWith(color: color)),
-              ),
-              if (time case final time?)
-                Now((context, now) => Text(agoTime(time, now), style: TextStyles.note.copyWith(color: talk.support))),
-            ],
+      child: Row(
+        spacing: 7,
+        children: [
+          PicIcon(pic, size: 16, stroke: 1.9, color: color),
+          Expanded(
+            child: Text.rich(says, style: TextStyles.noteStrong.copyWith(color: color)),
           ),
-        ),
+          if (time case final time?)
+            Now((context, now) => Text(agoTime(time, now), style: TextStyles.note.copyWith(color: talk.support))),
+        ],
       ),
     );
   }
@@ -143,13 +134,10 @@ class _Title extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) {
-    final style = codePoints(text) > _largeQuestion ? TextStyles.answered : TextStyles.question;
-    return Semantics(
-      header: true,
-      child: Said(text, style: style.copyWith(color: context.fold.color.text)),
-    );
-  }
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    child: Said(text, style: TextStyles.question.copyWith(color: context.fold.color.text)),
+  );
 }
 
 /// A letter that waits, or whose answer is on its way.
@@ -319,7 +307,7 @@ class ClosedLetter extends StatelessWidget {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: Sizes.answer),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 22, 12),
+                        padding: const EdgeInsets.fromLTRB(_in, 12, 22, 12),
                         child: Row(
                           spacing: 7,
                           children: [
@@ -383,10 +371,10 @@ class _Shrunk extends StatelessWidget {
         explicitChildNodes: true,
         liveRegion: isLive,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 15),
+          padding: const EdgeInsets.fromLTRB(_in, 14, _in, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 11,
+            spacing: 8,
             children: [
               _Head(
                 pic: isAnswered ? Pic.check : Pic.letter,
@@ -395,7 +383,7 @@ class _Shrunk extends StatelessWidget {
               ),
               Semantics(
                 header: true,
-                child: Said(question, style: TextStyles.answered.copyWith(color: context.fold.color.text)),
+                child: Said(question, style: TextStyles.question.copyWith(color: context.fold.color.text)),
               ),
             ],
           ),
@@ -477,7 +465,7 @@ class StoppedLetter extends StatelessWidget {
     label: '${t.request.stopped}. ${t.stopped.title}',
     isStopped: true,
     child: Padding(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+      padding: const EdgeInsets.fromLTRB(_in, 14, _in, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -486,7 +474,7 @@ class StoppedLetter extends StatelessWidget {
             says: TextSpan(text: t.request.stopped),
             isStopped: true,
           ),
-          const SizedBox(height: 13),
+          const SizedBox(height: 10),
           _Title(t.stopped.title),
           const SizedBox(height: 8),
           Text(t.stopped.next, style: TextStyles.body),
@@ -661,19 +649,19 @@ class _AskState extends State<_Ask> {
         _about = '${_id.value} ${request == null ? '' : jsonEncode(request.toJson())}';
       }
       _seen.watch(read.fresh);
-      final log = LogHeight.of(context);
+      final log = LogRoom.heightOf(context);
       // Little height, as at 200% zoom or on a phone on its side: the letter scrolls with the conversation.
       final room = log < 360 ? double.infinity : log - 36;
       return ConstrainedBox(
         constraints: BoxConstraints(maxHeight: room),
         child: SingleChildScrollView(
           child: Padding(
-            padding: const EdgeInsets.only(top: 16, bottom: 18),
+            padding: const EdgeInsets.symmetric(vertical: 14),
             child: request == null
                 ? _unread(read)
                 : ListenableBuilder(
                     listenable: _seen,
-                    builder: (context, _) => _whole(context, read, request, room - 16 - 18),
+                    builder: (context, _) => _whole(context, read, request, room - 28),
                   ),
           ),
         ),
@@ -687,7 +675,7 @@ class _AskState extends State<_Ask> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         widget.head,
-        const SizedBox(height: 13),
+        const SizedBox(height: 10),
         _Title(questionOf(widget.request)),
         const SizedBox(height: 12),
         if (read.refusal case final refusal?) ...[
@@ -725,7 +713,7 @@ class _AskState extends State<_Ask> {
       // Over the request and not under it: a letter is held by its foot, and this comes and goes with the connection.
       if (isOpen && approves && waits != null)
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+          padding: const EdgeInsets.fromLTRB(_in, 12, _in, 0),
           child: Text(waits, style: TextStyles.note.copyWith(color: context.talk.support)),
         ),
     ];
@@ -737,13 +725,13 @@ class _AskState extends State<_Ask> {
       children: [
         ...said,
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 7),
           child: KeyScroll(
             scroll: _scroll,
             label: t.request.detail(spokenName(bot)),
             child: SingleChildScrollView(
               controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(8, 13, 8, 0),
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
               child: Column(
                 key: _seen.region,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -755,12 +743,12 @@ class _AskState extends State<_Ask> {
         ),
         if (answer?.status case Failed(:final reason))
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            padding: const EdgeInsets.fromLTRB(_in, 12, _in, 0),
             child: _Status(t.request.notAnswered(whyNot(reason)), isTrouble: true),
           ),
         if (isOpen)
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+            padding: const EdgeInsets.fromLTRB(_in, 14, _in, 0),
             child: LogAnswers(
               log: talk.log,
               requestId: _id,

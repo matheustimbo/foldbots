@@ -4,20 +4,37 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../shell/layout.dart';
 import '../../theme/theme.dart';
 import '../../ui/ring.dart';
 
-/// The height of the log, for the letters in it: a tall one scrolls inside itself.
-class LogHeight extends InheritedWidget {
-  const LogHeight({required this.height, required super.child, super.key});
-  final double height;
+/// The room of the log. What floats over it covers its [top] and its [foot], and what is there is not on screen: a
+/// request behind the glass was not read.
+class LogRoom extends InheritedWidget {
+  const LogRoom({required this.height, required this.top, required this.foot, required super.child, super.key});
 
-  static double of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<LogHeight>()?.height ?? double.infinity;
+  /// Between the two, for the letters: a tall one scrolls inside itself.
+  final double height;
+  final double top;
+  final double foot;
+
+  static LogRoom? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<LogRoom>();
+
+  static double heightOf(BuildContext context) => maybeOf(context)?.height ?? double.infinity;
 
   @override
-  bool updateShouldNotify(LogHeight old) => old.height != height;
+  bool updateShouldNotify(LogRoom old) => old.height != height || old.top != top || old.foot != foot;
 }
+
+/// What scrolls under something else, at its top and at its foot.
+abstract interface class Covered {
+  double get coveredTop;
+  double get coveredFoot;
+}
+
+/// At each side of the column of a conversation.
+double columnMargin(BuildContext context) =>
+    context.shellWidth.placesAside ? Sizes.columnMarginWide : Sizes.columnMargin;
 
 /// No wider than a part of its room, and than [max].
 class PartOfWidth extends SingleChildRenderObjectWidget {
@@ -130,6 +147,7 @@ class KeyScroll extends StatefulWidget {
     required this.child,
     this.focusNode,
     this.reverse = false,
+    this.covered,
     super.key,
   });
   final ScrollController scroll;
@@ -140,6 +158,9 @@ class KeyScroll extends StatefulWidget {
 
   /// Its offset grows upwards.
   final bool reverse;
+
+  /// How much of it something else is over.
+  final ValueGetter<double>? covered;
   final Widget child;
 
   @override
@@ -153,7 +174,7 @@ class _KeyScrollState extends State<KeyScroll> {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || !node.hasPrimaryFocus || !widget.scroll.hasClients) return KeyEventResult.ignored;
     final at = widget.scroll.position;
-    final page = at.viewportDimension * 0.9;
+    final page = (at.viewportDimension - (widget.covered?.call() ?? 0)) * 0.9;
     final whole = at.maxScrollExtent - at.minScrollExtent;
     final by = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowDown => _step,

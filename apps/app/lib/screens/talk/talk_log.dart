@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -21,6 +23,7 @@ import 'letter.dart';
 import 'log.dart';
 import 'message_row.dart';
 import 'open_talk.dart';
+import 'talk_frame.dart';
 
 /// Everything a conversation has, as one scroll laid out from its end. Each part reads its own piece of the state: a
 /// text that a bot writes builds its own message again, and nothing else.
@@ -65,11 +68,10 @@ class _TalkLogViewState extends State<TalkLogView> {
         child: KeyScroll(
           scroll: _talk.log.scroll,
           reverse: true,
+          covered: () => _talk.log.covered,
           focusNode: _talk.logFocus,
           label: t.conversation.messages(kind.name),
-          child: LayoutBuilder(
-            builder: (context, room) => LogHeight(height: room.maxHeight, child: _slivers(kind)),
-          ),
+          child: LogRoomOf(child: _slivers(kind)),
         ),
       );
     },
@@ -133,7 +135,7 @@ class _Column extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.fromLTRB(Sizes.columnMargin, top, Sizes.columnMargin, bottom),
+    padding: EdgeInsets.fromLTRB(columnMargin(context), top, columnMargin(context), bottom),
     child: Center(
       heightFactor: 1,
       child: ConstrainedBox(
@@ -366,10 +368,18 @@ class _Arrival extends StatelessWidget {
     },
   );
 
-  static Widget _centred(Widget child) => SliverFillRemaining(
-    hasScrollBody: false,
-    child: _Column(child: Center(child: child)),
+  /// In the middle of what is not covered, or as tall as it is.
+  static Widget _centred(Widget child) => SliverToBoxAdapter(
+    child: Builder(
+      builder: (context) => ConstrainedBox(
+        constraints: BoxConstraints(minHeight: max(0, LogRoom.heightOf(context) - _around)),
+        child: _Column(child: Center(child: child)),
+      ),
+    ),
   );
+
+  /// The room over it and under it in the log.
+  static const _around = 20.0;
 }
 
 typedef _TailView = ({

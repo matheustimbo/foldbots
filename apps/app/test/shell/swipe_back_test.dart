@@ -191,16 +191,18 @@ void main() {
     testWidgets('leaves a finger nothing to press until the page is in its place', (tester) async {
       await showApp(tester, client: bento(), at: '#/c/c1', moves: true);
       await settles(tester);
-      final pencil = find.byWidgetPredicate(
-        (widget) => widget is Press && widget.focusNode?.debugLabel == 'the pencil of a conversation',
+      final actions = find.byWidgetPredicate(
+        (widget) => widget is Press && widget.focusNode?.debugLabel == 'the actions of a conversation',
       );
       await letGo(tester, await pull(tester, edge, const Offset(60, 0)));
       await tester.pump(const Duration(milliseconds: 100));
       expect(left(tester, TalkScreen), greaterThan(0));
-      await tester.tap(pencil, warnIfMissed: false);
+      await tester.tap(actions, warnIfMissed: false);
       await settles(tester);
       expect((tester.router.value, left(tester, TalkScreen)), (const TalkRoute(talkId), 0));
-      await tester.tap(pencil);
+      await tester.tap(actions);
+      await settles(tester);
+      await tester.tap(find.text('Editar Bento'));
       await settles(tester);
       expect(tester.router.value, isA<EditBotRoute>());
     }, variant: iOS);
@@ -650,7 +652,7 @@ void main() {
       await letGo(tester, await pull(tester, edge, const Offset(230, 0)));
       await tester.pumpAndSettle();
       expect(client.commandsOf<MarkRead>(), hasLength(1));
-      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the pencil of a conversation');
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'the actions of a conversation');
     }, variant: iOS);
   });
 

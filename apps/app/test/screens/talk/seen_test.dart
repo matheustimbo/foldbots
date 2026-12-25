@@ -1,3 +1,5 @@
+import 'package:app/screens/talk/boxes.dart';
+import 'package:app/screens/talk/log.dart';
 import 'package:app/screens/talk/seen.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -110,6 +112,52 @@ void main() {
     for (final state in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
       tester.binding.handleAppLifecycleStateChanged(state);
     }
+    await tester.pump();
+    expect(seen.isWhole, isTrue);
+  });
+
+  testWidgets('nor what floats over the conversation', (tester) async {
+    final log = TalkLog(onOlder: () {}, onSeen: (_) {});
+    addTearDown(log.dispose);
+    final seen = SeenWhole();
+    addTearDown(seen.dispose);
+    Future<void> put({required double top, required double foot}) => showWidget(
+      tester,
+      SizedBox(
+        height: 400,
+        child: LogRoom(
+          height: 400 - top - foot,
+          top: top,
+          foot: foot,
+          child: LogView(
+            log: log,
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  key: seen.region,
+                  children: [for (var i = 0; i < 3; i++) const SizedBox(height: 100, width: 200)],
+                ),
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 800)),
+            ],
+          ),
+        ),
+      ),
+    );
+    await put(top: 80, foot: 60);
+    seen.watch('a read');
+    await tester.pump();
+    expect(seen.isWhole, isFalse, reason: 'its first line is behind the header');
+    log.scroll.jumpTo(20);
+    await tester.pump();
+    expect(seen.isWhole, isFalse, reason: 'half of what was hidden of it still is');
+    log.scroll.jumpTo(40);
+    await tester.pump();
+    expect(seen.isWhole, isTrue);
+    seen.watch('another');
+    await tester.pump();
+    expect(seen.isWhole, isFalse, reason: 'its last line is behind the field');
+    log.scroll.jumpTo(0);
     await tester.pump();
     expect(seen.isWhole, isTrue);
   });

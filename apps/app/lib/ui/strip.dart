@@ -48,7 +48,6 @@ class Strip extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(10, 10, 10, 2),
         child: Folded(
           color: talk.balloon,
-          line: talk.border,
           flap: SignColors.question,
           fold: 14,
           radius: 14,

@@ -15,6 +15,7 @@ import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
+import '../../ui/round_button.dart';
 import '../../ui/said.dart';
 import '../../ui/toast.dart';
 import '../../words/time.dart';
@@ -25,6 +26,7 @@ import 'facts.dart';
 import 'log.dart';
 import 'memory.dart';
 import 'open_talk.dart' hide Held;
+import 'talk_frame.dart';
 import 'talk_header.dart';
 import 'talk_log.dart';
 
@@ -40,7 +42,7 @@ class TalkScreen extends StatefulWidget {
 
 class _TalkScreenState extends State<TalkScreen> {
   late final OpenTalk _talk;
-  final _pencil = FocusNode(debugLabel: 'the pencil of a conversation');
+  final _actions = FocusNode(debugLabel: 'the actions of a conversation');
   final _composer = GlobalKey<ComposerState>();
   bool _isOpen = false;
 
@@ -61,7 +63,7 @@ class _TalkScreenState extends State<TalkScreen> {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) (edited && _pencil.context != null ? _pencil : _talk.title).requestFocus();
+        if (mounted) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
       });
     });
   }
@@ -69,7 +71,7 @@ class _TalkScreenState extends State<TalkScreen> {
   @override
   void dispose() {
     _talk.dispose();
-    _pencil.dispose();
+    _actions.dispose();
     super.dispose();
   }
 
@@ -95,6 +97,8 @@ class _TalkScreenState extends State<TalkScreen> {
     composer.type(character);
     return KeyEventResult.handled;
   }
+
+  void _openProfile() {}
 
   @override
   Widget build(BuildContext context) => Select(
@@ -135,16 +139,18 @@ class _TalkScreenState extends State<TalkScreen> {
           ),
           child: DefaultTextStyle.merge(
             style: TextStyle(color: color.text),
-            child: Column(
+            child: TalkFrame(
               key: _talk.box,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TalkHeader(talk: _talk, pencil: _pencil),
+              head: TalkHeader(
+                talk: _talk,
+                actions: _actions,
+                onProfile: context.shellWidth == ShellWidth.three ? null : _openProfile,
                 // Beside the list, the list has it.
-                if (!beside) NoticesStrip(onLast: _talk.title.requestFocus),
-                Expanded(child: TalkLogView(talk: _talk)),
-                _Writing(talk: _talk, composer: _composer),
-              ],
+                strip: beside ? null : NoticesStrip(onLast: _talk.title.requestFocus),
+              ),
+              log: TalkLogView(talk: _talk),
+              foot: _Writing(talk: _talk, composer: _composer),
+              jump: _Jump(_talk),
             ),
           ),
         ),
@@ -152,6 +158,9 @@ class _TalkScreenState extends State<TalkScreen> {
     );
   }
 }
+
+/// Between the field and the edges of the page.
+const _aside = 13.0;
 
 /// Under the log: what arrived out of sight, why a text waits, and the field.
 class _Writing extends StatelessWidget {
@@ -168,15 +177,16 @@ class _Writing extends StatelessWidget {
   Widget build(BuildContext context) {
     final short = isShort(context);
     final gap = short ? 4.0 : 8.0;
-    final under = short ? 4.0 : (context.shellWidth.beside ? 14.0 : 10.0);
+    final under = short ? 4.0 : _aside;
     final below = MediaQuery.paddingOf(context).bottom;
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, under + below),
+      padding: EdgeInsets.fromLTRB(_aside, 0, _aside, under + below),
       child: Center(
         heightFactor: 1,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 668),
+          constraints: const BoxConstraints(maxWidth: Sizes.composer),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ValueListenableBuilder(
@@ -210,6 +220,31 @@ class _Writing extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Back to the end of the conversation, from far. What arrived has a button of its own, which goes there too.
+class _Jump extends StatelessWidget {
+  const _Jump(this.talk);
+  final OpenTalk talk;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([talk.log.isAway, talk.log.news]),
+    builder: (context, _) => talk.log.isAway.value && talk.log.news.value == null
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            child: RoundButton(
+              Pic.chevronDown,
+              label: t.conversation.toEnd,
+              onPress: () {
+                talk.log.toEnd();
+                // The button goes.
+                talk.logFocus.requestFocus();
+              },
+            ),
+          )
+        : const SizedBox.shrink(),
+  );
 }
 
 /// What arrived below. It stands under the log and not over it: it must hide nothing of a request.

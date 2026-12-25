@@ -8,6 +8,7 @@ import 'icon.dart';
 import 'notice.dart';
 import 'peek.dart';
 import 'press.dart';
+import 'round_button.dart';
 import 'stays_beside.dart';
 
 /// A page over the list, or beside it: its header, what scrolls, and what stays at its foot.
@@ -279,7 +280,11 @@ class _Columns extends InheritedWidget {
 
 /// The way back of a page, in its header. On iOS a drag of the page does the same, and finds it here.
 class BackArrow extends StatelessWidget {
-  const BackArrow({required this.label, required this.onPress, this.width = Sizes.touch, super.key});
+  const BackArrow({required this.label, required this.onPress, this.width = Sizes.touch, super.key}) : isRound = false;
+
+  /// On glass, over what scrolls.
+  const BackArrow.round({required this.label, required this.onPress, super.key}) : width = Sizes.touch, isRound = true;
+  final bool isRound;
   final String label;
   final VoidCallback onPress;
   final double width;
@@ -301,8 +306,9 @@ class BackArrow extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      IconButtonOf(Pic.arrowLeft, label: label, onPress: onPress, size: 23, width: width);
+  Widget build(BuildContext context) => isRound
+      ? RoundButton(Pic.back, label: label, onPress: onPress)
+      : IconButtonOf(Pic.arrowLeft, label: label, onPress: onPress, size: 23, width: width);
 }
 
 /// A button that is only a picture, in the room of a finger. [label] is what it says aloud.

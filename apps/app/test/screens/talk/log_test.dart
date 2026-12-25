@@ -1,3 +1,4 @@
+import 'package:app/screens/talk/boxes.dart';
 import 'package:app/screens/talk/log.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,9 @@ void main() {
   late List<(String, double)> rows;
   late List<(String, double, bool)> letters;
   late double height;
+
+  /// What floats over the log, at its top and at its foot.
+  late (double, double) covered;
   final seen = <String>[];
   var older = 0;
 
@@ -16,6 +20,7 @@ void main() {
     rows = [for (var i = 0; i < 40; i++) ('m$i', 100)];
     letters = [];
     height = 600;
+    covered = (0, 0);
     seen.clear();
     older = 0;
     log = TalkLog(onOlder: () => older++, onSeen: (id) => seen.add(id.value));
@@ -39,52 +44,57 @@ void main() {
           alignment: Alignment.topLeft,
           child: SizedBox(
             height: height,
-            child: LogView(
-              log: log,
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Column(
-                    children: [
-                      for (final (id, height, answerable) in letters)
-                        LogLetter(
-                          log: log,
-                          requestId: BotRequestId(id),
-                          child: SizedBox(
-                            height: height,
-                            width: 400,
-                            child: answerable
-                                ? Align(
-                                    alignment: Alignment.bottomCenter,
-                                    child: LogAnswers(
-                                      log: log,
-                                      requestId: BotRequestId(id),
-                                      child: const SizedBox(height: 50, width: 100),
-                                    ),
-                                  )
-                                : null,
+            child: LogRoom(
+              height: height - covered.$1 - covered.$2,
+              top: covered.$1,
+              foot: covered.$2,
+              child: LogView(
+                log: log,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
+                      children: [
+                        for (final (id, height, answerable) in letters)
+                          LogLetter(
+                            log: log,
+                            requestId: BotRequestId(id),
+                            child: SizedBox(
+                              height: height,
+                              width: 400,
+                              child: answerable
+                                  ? Align(
+                                      alignment: Alignment.bottomCenter,
+                                      child: LogAnswers(
+                                        log: log,
+                                        requestId: BotRequestId(id),
+                                        child: const SizedBox(height: 50, width: 100),
+                                      ),
+                                    )
+                                  : null,
+                            ),
                           ),
-                        ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                SliverList.builder(
-                  itemCount: rows.length,
-                  findChildIndexCallback: (key) {
-                    final at = rows.indexWhere((row) => ValueKey(row.$1) == key);
-                    return at < 0 ? null : rows.length - 1 - at;
-                  },
-                  itemBuilder: (_, at) {
-                    final (id, height) = rows[rows.length - 1 - at];
-                    return LogRow(
-                      key: ValueKey(id),
-                      log: log,
-                      messageId: MessageId(id),
-                      isWhole: !id.startsWith('w'),
-                      child: SizedBox(height: height, width: 400, child: Text(id)),
-                    );
-                  },
-                ),
-              ],
+                  SliverList.builder(
+                    itemCount: rows.length,
+                    findChildIndexCallback: (key) {
+                      final at = rows.indexWhere((row) => ValueKey(row.$1) == key);
+                      return at < 0 ? null : rows.length - 1 - at;
+                    },
+                    itemBuilder: (_, at) {
+                      final (id, height) = rows[rows.length - 1 - at];
+                      return LogRow(
+                        key: ValueKey(id),
+                        log: log,
+                        messageId: MessageId(id),
+                        isWhole: !id.startsWith('w'),
+                        child: SizedBox(height: height, width: 400, child: Text(id)),
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -261,5 +271,96 @@ void main() {
     expect(older, 0);
     await drag(tester, 200);
     expect(older, greaterThan(0));
+  });
+
+  group('under what floats over it', () {
+    setUp(() => covered = (100, 60));
+
+    testWidgets('its last message stands over the field, and scrolls under it', (tester) async {
+      await show(tester);
+      expect(tester.getBottomLeft(find.text('m39')).dy, 540);
+      await drag(tester, 100);
+      expect(topOf(tester, 'm39'), 540);
+      expect(tester.getSize(find.byType(LogView)).height, 600);
+    });
+
+    testWidgets('the first one goes down to under the header', (tester) async {
+      rows = [for (var i = 0; i < 7; i++) ('m$i', 100)];
+      await show(tester);
+      await drag(tester, 900);
+      expect(topOf(tester, 'm0'), 100);
+    });
+
+    testWidgets('a letter the owner opens is brought between them, and a tall one to its start', (tester) async {
+      for (final (tall, at) in [(300.0, 240.0), (900.0, 114.0)]) {
+        letters = [('r1', 200, true), ('r2', 50, false)];
+        await show(tester);
+        await tester.pump(const Duration(seconds: 1));
+        log.toLetter(const BotRequestId('r2'));
+        letters = [('r1', 200, true), ('r2', tall, true)];
+        await show(tester);
+        expect(tester.getRect(find.byType(LogLetter).last).top, at);
+        log.toEnd();
+      }
+    });
+
+    testWidgets('a field that grows takes the end up with it, and by itself moves no letter', (tester) async {
+      letters = [('r1', 200, true)];
+      await show(tester);
+      final was = letterAt(tester);
+      expect(was.bottom, 540);
+      covered = (100, 90);
+      await show(tester);
+      expect(letterAt(tester), was);
+      log.makeRoom();
+      covered = (100, 120);
+      await show(tester);
+      expect(letterAt(tester).bottom, 480);
+    });
+
+    testWidgets('what says something over it moves nothing', (tester) async {
+      letters = [('r1', 200, true)];
+      await show(tester);
+      final was = letterAt(tester);
+      covered = (140, 60);
+      await show(tester);
+      expect(letterAt(tester), was);
+    });
+
+    testWidgets('a message behind the field was not read', (tester) async {
+      await show(tester, unread: 3);
+      expect(seen.last, 'm39');
+      seen.clear();
+      await drag(tester, 50);
+      expect(seen.last, 'm38');
+    });
+
+    testWidgets('the owner who scrolls away can go back to the end, unless answers are there', (tester) async {
+      await show(tester);
+      expect(log.isAway.value, isFalse);
+      await drag(tester, 70);
+      expect(log.isAway.value, isFalse);
+      await drag(tester, 20);
+      expect(log.isAway.value, isTrue);
+      letters = [('r1', 200, true)];
+      await show(tester);
+      log.toEnd();
+      await tester.pumpAndSettle();
+      await drag(tester, 90);
+      expect(log.isAway.value, isFalse, reason: 'the letter is where the button would be');
+      await drag(tester, 200);
+      expect(log.isAway.value, isTrue);
+    });
+
+    testWidgets('what the keyboard goes to is not left behind them', (tester) async {
+      await show(tester);
+      await drag(tester, 1000);
+      final at = tester.renderObject(find.text('m30'));
+      for (final (alignment, edge) in [(0.0, 540.0), (1.0, 200.0)]) {
+        await log.scroll.position.ensureVisible(at, alignment: alignment);
+        await tester.pumpAndSettle();
+        expect(tester.getBottomLeft(find.byKey(const ValueKey('m30'))).dy, edge);
+      }
+    });
   });
 }

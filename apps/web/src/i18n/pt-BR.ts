@@ -798,6 +798,7 @@ export const ptBR = {
   conversation: {
     back: "Voltar ao início",
     messages: (name: string) => `Mensagens com ${name}`,
+    toEnd: "Ir para o fim da conversa",
     orInWords: "Ou responda com suas palavras",
     /** The field's name, while what is written in it answers this question. */
     answerTo: (question: string) => `Responder com suas palavras: ${question}`,
@@ -834,6 +835,8 @@ export const ptBR = {
     /** What a screen reader calls the parts of a message that scroll by themselves. */
     code: "Código",
     table: "Tabela",
+    /** Over a patch that names no file. */
+    patch: "Alterações",
     /** Also for a reason this build does not know, or that the service did not say. */
     failed: "Parou antes de terminar esta mensagem.",
     failedWhy: {

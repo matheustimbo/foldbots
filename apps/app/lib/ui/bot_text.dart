@@ -12,6 +12,7 @@ import '../text/address.dart';
 import '../text/marks.dart';
 import '../theme/theme.dart';
 import '../words/words.dart';
+import 'patch.dart';
 import 'ring.dart';
 import 'said.dart';
 import 'scroll_box.dart';
@@ -104,7 +105,6 @@ class _Flow extends StatelessWidget {
   double _gapAfter(int i) => switch ((blocks[i], blocks[i + 1])) {
     (Heading(), _) => 4,
     (Paragraph(), Listing()) when inItem => 4,
-    (Paragraph(), Paragraph()) when !inItem => 22,
     _ => Sizes.talkGap,
   };
 
@@ -140,16 +140,24 @@ class _BlockView extends StatelessWidget {
       // The headings of the page are the app's: who goes through them by ear must find none that a bot wrote.
       case Heading(:final pieces):
         return _Words(pieces, style: TextStyles.answered);
+      case CodeBlock(:final text, isPatch: true):
+        return PatchView(text);
       case CodeBlock(:final text):
-        const radius = Radius.circular(10);
         return DecoratedBox(
-          decoration: BoxDecoration(color: talk.background, borderRadius: const BorderRadius.all(radius)),
-          child: ScrollBox(
-            label: t.conversation.code,
-            radius: radius,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: Text(text, softWrap: false, style: TextStyles.command, textDirection: TextDirection.ltr),
+          decoration: BoxDecoration(color: talk.balloon, borderRadius: const BorderRadius.all(codeCorner)),
+          child: SizedBox(
+            width: double.infinity,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              heightFactor: 1,
+              child: ScrollBox(
+                label: t.conversation.code,
+                radius: codeCorner,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  child: Text(text, softWrap: false, style: TextStyles.command, textDirection: TextDirection.ltr),
+                ),
+              ),
             ),
           ),
         );
@@ -192,7 +200,8 @@ class _List extends StatelessWidget {
   Widget build(BuildContext context) {
     final digits = items.fold(0, (most, item) => max(most, item.number == null ? 0 : '${item.number}'.length));
     final narrow = _Narrow.of(context);
-    final em = MediaQuery.textScalerOf(context).scale(TextStyles.body.fontSize!);
+    final style = DefaultTextStyle.of(context).style;
+    final em = MediaQuery.textScalerOf(context).scale(style.fontSize!);
     final inLine = digits > 0 && narrow;
     // Room for the longest number, which stands before the text.
     final indent = switch (digits) {
@@ -213,7 +222,7 @@ class _List extends StatelessWidget {
                 SizedBox(
                   width: indent,
                   child: number == null
-                      ? _Bullet(em)
+                      ? _Bullet(em, line: em * style.height!)
                       : inLine
                       ? null
                       : _Marker('$number.'),
@@ -249,12 +258,13 @@ class _Marker extends StatelessWidget {
 }
 
 class _Bullet extends StatelessWidget {
-  const _Bullet(this.em);
+  const _Bullet(this.em, {required this.line});
   final double em;
+  final double line;
 
   @override
   Widget build(BuildContext context) => SizedBox(
-    height: em * TextStyles.body.height!,
+    height: line,
     child: Center(
       child: DecoratedBox(
         decoration: BoxDecoration(color: context.talk.support, shape: BoxShape.circle),
@@ -450,7 +460,7 @@ class _WordsState extends State<_Words> {
     final parts = _Parts(
       mixed: _mayReorder.hasMatch(plain),
       support: talk.support,
-      code: TextStyles.command.fontFamily,
+      code: TextStyles.code.copyWith(color: context.fold.color.brand),
     );
     if (widget.number case final number?) {
       parts.app(
@@ -462,21 +472,18 @@ class _WordsState extends State<_Words> {
     }
     final home = ClientScope.of(context).home;
     var way = 0;
-    for (final (i, piece) in widget.pieces.indexed) {
+    for (final piece in widget.pieces) {
       switch (piece) {
         case Run():
-          final next = widget.pieces.elementAtOrNull(i + 1);
-          parts.run(piece, beforeCode: next is Run && next.code);
+          parts.run(piece);
         case Link(:final to):
           parts.link(piece, leadsHome(to, home) ? null : _ways[way++]);
       }
     }
     final children = parts.end();
     final style = DefaultTextStyle.of(context).style.merge(widget.style);
-    return _Grounds(
-      code: parts.codes,
+    return _Rings(
       ring: parts.ringed,
-      codeColor: talk.background,
       ringColor: context.fold.color.focus,
       child: RichText(
         text: TextSpan(
@@ -522,10 +529,9 @@ class _Parts {
   /// other piece and nothing of the app's. In every other text the isolates would only go along when it is copied.
   final bool mixed;
   final Color support;
-  final String? code;
+  final TextStyle code;
 
   final _spans = <InlineSpan>[];
-  final codes = <TextRange>[];
   final ringed = <TextRange>[];
   int _length = 0;
 
@@ -540,41 +546,31 @@ class _Parts {
       // A line that ends, ends every isolate.
       text.split('\n').map((line) => line.isEmpty ? line : '$how$line\u2069').join('\n');
 
-  /// The room at each side of a code, inside its ground.
-  static const codeRoom = 4.0;
-
-  void run(Run run, {_Way? way, bool underlined = false, bool beforeCode = false}) {
+  void run(Run run, {_Way? way, bool underlined = false}) {
     final said = closed(run.text);
     // From the left in a code, and from its first letter in the others.
     final text = mixed ? _isolate(said, run.code ? '\u2066' : '\u2068') : said;
-    if (run.code) codes.add(TextRange(start: _length, end: _length + text.length));
-    final style = TextStyle(
-      fontWeight: run.bold ? FontWeight.w600 : null,
-      fontStyle: run.italic ? FontStyle.italic : null,
-      fontFamily: run.code ? code : null,
-      fontSize: run.code ? _codeSize : null,
-      decoration: TextDecoration.combine([
-        if (run.struck) TextDecoration.lineThrough,
-        if (underlined) TextDecoration.underline,
-      ]),
-    );
-    void add(String text, TextStyle style) => _add(
+    _add(
       TextSpan(
         text: text,
         recognizer: way?.tap,
         mouseCursor: way == null ? MouseCursor.defer : SystemMouseCursors.click,
-        style: style,
+        style: TextStyle(
+          color: run.code ? code.color : null,
+          fontWeight: run.bold ? FontWeight.w600 : null,
+          fontStyle: run.italic ? FontStyle.italic : null,
+          fontFamily: run.code ? code.fontFamily : null,
+          fontSize: run.code ? code.fontSize : null,
+          letterSpacing: run.code ? code.letterSpacing : null,
+          decoration: TextDecoration.combine([
+            if (run.struck) TextDecoration.lineThrough,
+            if (underlined) TextDecoration.underline,
+          ]),
+        ),
       ),
       text.length,
     );
-    // The room is what the last letter leaves after it, so that it is no character of the text.
-    final last = run.code ? text.characters.lastOrNull : (beforeCode && text.endsWith(' ') ? ' ' : null);
-    if (last == null) return add(text, style);
-    if (last.length < text.length) add(text.substring(0, text.length - last.length), style);
-    add(last, style.copyWith(letterSpacing: codeRoom));
   }
-
-  static final double _codeSize = 0.875 * TextStyles.body.fontSize!;
 
   /// A link, with its whole address in sight before it is followed. With no [way] it is only text.
   void link(Link link, _Way? way) {
@@ -616,71 +612,49 @@ class _Parts {
   List<InlineSpan> end() => _spans;
 }
 
-/// Draws under its text the ground of each code, and around it the ring of the focus: a text's own background is as tall
-/// as the line and has no round corner.
-class _Grounds extends SingleChildRenderObjectWidget {
-  const _Grounds({
-    required this.code,
-    required this.ring,
-    required this.codeColor,
-    required this.ringColor,
-    required RichText super.child,
-  });
-  final List<TextRange> code;
+/// Draws around its text the ring of the focus.
+class _Rings extends SingleChildRenderObjectWidget {
+  const _Rings({required this.ring, required this.ringColor, required RichText super.child});
   final List<TextRange> ring;
-  final Color codeColor;
   final Color ringColor;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderGrounds(this);
+  RenderObject createRenderObject(BuildContext context) => _RenderRings(this);
   @override
   void updateRenderObject(BuildContext context, covariant RenderObject renderObject) =>
-      (renderObject as _RenderGrounds).look = this;
+      (renderObject as _RenderRings).look = this;
 }
 
-class _RenderGrounds extends RenderProxyBox {
-  _RenderGrounds(this._look);
-  _Grounds _look;
-  set look(_Grounds look) {
+class _RenderRings extends RenderProxyBox {
+  _RenderRings(this._look);
+  _Rings _look;
+  set look(_Rings look) {
     _look = look;
     markNeedsPaint();
   }
 
-  void _boxes(
-    List<TextRange> ranges,
-    Offset offset,
-    Canvas canvas,
-    Paint paint,
-    double before,
-    double after,
-    double above,
-  ) {
-    for (final TextRange(:start, :end) in ranges) {
-      final text = child! as RenderParagraph;
-      for (final box in text.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end))) {
-        final around = box.toRect().shift(offset);
-        canvas.drawRRect(
-          RRect.fromLTRBR(
-            around.left - before,
-            around.top - above,
-            around.right + after,
-            around.bottom + above,
-            const Radius.circular(Sizes.balloonCorner),
-          ),
-          paint,
-        );
-      }
-    }
-  }
-
   @override
   void paint(PaintingContext context, Offset offset) {
-    _boxes(_look.code, offset, context.canvas, Paint()..color = _look.codeColor, _Parts.codeRoom, 0, 0);
     super.paint(context, offset);
     final ring = Paint()
       ..color = _look.ringColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
-    _boxes(_look.ring, offset, context.canvas, ring, 2, 2, 1);
+    final text = child! as RenderParagraph;
+    for (final TextRange(:start, :end) in _look.ring) {
+      for (final box in text.getBoxesForSelection(TextSelection(baseOffset: start, extentOffset: end))) {
+        final around = box.toRect().shift(offset);
+        context.canvas.drawRRect(
+          RRect.fromLTRBR(
+            around.left - 2,
+            around.top - 1,
+            around.right + 2,
+            around.bottom + 1,
+            const Radius.circular(5),
+          ),
+          ring,
+        );
+      }
+    }
   }
 }

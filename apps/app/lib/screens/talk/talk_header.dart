@@ -9,10 +9,16 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/aloud.dart';
 import '../../ui/avatar.dart';
+import '../../ui/carry.dart';
 import '../../ui/channel_faces.dart';
+import '../../ui/glass.dart';
 import '../../ui/icon.dart';
+import '../../ui/menu.dart';
 import '../../ui/notice.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/press.dart';
+import '../../ui/round_button.dart';
+import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
@@ -23,11 +29,30 @@ import 'open_talk.dart';
 
 typedef _Top = ({Channel channel, Bot? bot, String name, RemovedBot? removed, Timestamp? waitsSince, bool canEdit});
 
-/// Who the owner talks to, and what they do now. Over it, for a moment, why a press did nothing.
+/// Between the buttons of the header and what is in its middle.
+const _beside = Sizes.headSide + Sizes.touch + 4;
+
+/// Who the owner talks to, over the conversation: the face, and a tag with the job and the name, which open the profile;
+/// and the buttons at its sides. Under them, on a phone, what the app says of the connection and of the space. For a
+/// moment, it says why a press did nothing.
 class TalkHeader extends StatelessWidget {
-  const TalkHeader({required this.talk, required this.pencil, super.key});
+  const TalkHeader({
+    required this.talk,
+    required this.actions,
+    required this.onProfile,
+    required this.strip,
+    super.key,
+  });
   final OpenTalk talk;
-  final FocusNode pencil;
+
+  /// Of the button with the actions.
+  final FocusNode actions;
+
+  /// Null: who it is stands beside the conversation already.
+  final VoidCallback? onProfile;
+
+  /// On a phone, what the list says elsewhere.
+  final Widget? strip;
 
   _Top? _pick(ClientState state) {
     final channel = talkIn(state, talk.channelId);
@@ -66,91 +91,172 @@ class TalkHeader extends StatelessWidget {
   Widget _look(BuildContext context, _Top top) {
     final (:channel, :bot, :name, :removed, :waitsSince, :canEdit) = top;
     final color = context.fold.color;
-    final colors = context.talk;
     final beside = context.shellWidth.beside;
     final safe = MediaQuery.paddingOf(context);
-    final title = TextStyles.title.copyWith(color: color.text);
-    final hasFace = !canEdit || MediaQuery.widthOf(context) >= 260;
-    return Stack(
+    final said = bot == null ? name : spokenName(bot);
+    final (profile, edit) = (onProfile, canEdit ? bot : null);
+    final under = beside ? 8.0 : 0.0;
+    // The tag is over the foot of the face.
+    final who = Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: colors.top,
-            border: Border(
-              bottom: BorderSide(color: color.border, width: Sizes.border),
-            ),
-          ),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: (beside ? Sizes.talkTopWide : Sizes.talkTop) + safe.top),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(beside ? 16 : 2, 4 + safe.top, beside && canEdit ? 2 : 12, 4),
-              child: Row(
-                children: [
-                  if (!beside) BackArrow(label: t.conversation.back, onPress: RouterScope.of(context).up),
-                  if (hasFace)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 9),
-                      child: SizedBox.square(
-                        dimension: Sizes.rowFace,
-                        child: bot == null
-                            ? ChannelFaces(channel.botIds, around: colors.top)
-                            : Center(child: Avatar(bot, size: Sizes.talkBot)),
-                      ),
-                    ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Focus(
-                          focusNode: talk.title,
-                          child: Semantics(
-                            container: true,
-                            header: true,
-                            child: bot == null
-                                ? Said(name, style: title, lines: 1)
-                                : Said.bot(
-                                    bot,
-                                    style: title,
-                                    lines: 1,
-                                    beside: TextStyles.hint.copyWith(color: colors.support),
-                                  ),
-                          ),
-                        ),
-                        _Under(
-                          noticed: !beside,
-                          child: Semantics(
-                            container: true,
-                            child: _Situation(channel: channel, bot: bot, removed: removed, waitsSince: waitsSince),
-                          ),
-                        ),
-                      ],
-                    ),
+        Align(
+          heightFactor: (Sizes.talkBot - 3) / Sizes.talkBot,
+          alignment: Alignment.topCenter,
+          child: SizedBox.square(
+            dimension: Sizes.talkBot,
+            child: bot == null
+                ? Center(child: ChannelFaces(channel.botIds, around: context.talk.top))
+                : CarryPoint(
+                    id: bot.botId.value,
+                    place: FacePlace.head,
+                    child: Avatar(bot, size: Sizes.talkBot),
                   ),
-                  if (canEdit)
-                    IconButtonOf(
-                      Pic.pencil,
-                      label: t.editBot.open(spokenName(bot!)),
-                      focusNode: pencil,
-                      size: 21,
-                      stroke: 1.9,
-                      width: 46,
-                      onPress: () => openBotEdit(context, bot.botId, back: talk.channelId),
-                    ),
-                ],
-              ),
-            ),
           ),
         ),
-        // Over the header and not beside it: it must move nothing, and hide nothing of a request.
-        Positioned.fill(child: _Refused(talk)),
-        Positioned(
-          left: 0,
-          top: 0,
-          child: ValueListenableBuilder(valueListenable: talk.announcer, builder: (_, says, _) => Aloud(says)),
+        Glass(
+          radius: const BorderRadius.all(Radius.circular(Sizes.tagRadius)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              spacing: 4,
+              children: [
+                Flexible(
+                  child: bot == null
+                      ? Said(name, style: TextStyles.tag.copyWith(color: color.text), lines: 1)
+                      : Said.bot(
+                          bot,
+                          style: TextStyles.tag.copyWith(color: color.text),
+                          beside: TextStyles.aside.copyWith(color: context.talk.support),
+                          lines: 1,
+                        ),
+                ),
+                if (profile != null) PicIcon(Pic.chevronRight, size: 12, color: context.talk.support),
+              ],
+            ),
+          ),
         ),
       ],
     );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Stack(
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(minHeight: safe.top + (beside ? Sizes.talkStartWide : Sizes.talkStart)),
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(_beside, safe.top + 7 + under, _beside, 19),
+                child: Center(
+                  heightFactor: 1,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 320),
+                    child: Focus(
+                      focusNode: talk.title,
+                      child: Semantics(
+                        container: true,
+                        explicitChildNodes: true,
+                        header: true,
+                        label: said,
+                        child: profile == null
+                            ? ExcludeSemantics(child: who)
+                            : Press(
+                                label: t.bot.details(said),
+                                onPress: profile,
+                                radius: const BorderRadius.all(Radius.circular(Sizes.tagRadius)),
+                                child: who,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            // What it does is on its face and in its profile. Who does not see the face hears it here.
+            Positioned(
+              top: safe.top,
+              left: _beside,
+              child: _Situation(channel: channel, bot: bot, removed: removed, waitsSince: waitsSince),
+            ),
+            if (!beside)
+              Positioned(
+                left: Sizes.headSide,
+                top: safe.top + Sizes.headTop,
+                child: BackArrow.round(label: t.conversation.back, onPress: RouterScope.of(context).up),
+              ),
+            if (profile != null || edit != null)
+              Positioned(
+                right: Sizes.headSide,
+                top: safe.top + Sizes.headTop + under,
+                child: RoundButton(
+                  Pic.more,
+                  label: t.places.actions,
+                  focusNode: actions,
+                  onPress: () => _openActions(context, said, profile, edit),
+                ),
+              ),
+            // Over the header and not beside it: it must move nothing, and hide nothing of a request.
+            Positioned(left: Sizes.headSide, right: Sizes.headSide, top: safe.top + 6, child: _Refused(talk)),
+            Positioned(
+              left: 0,
+              top: 0,
+              child: ValueListenableBuilder(valueListenable: talk.announcer, builder: (_, says, _) => Aloud(says)),
+            ),
+          ],
+        ),
+        if (!beside) const _Connection(),
+        ?strip,
+      ],
+    );
   }
+
+  void _openActions(BuildContext context, String said, VoidCallback? profile, Bot? edit) {
+    final menu = MenuLayer.of(context);
+    menu.open(
+      opener: actions,
+      label: t.places.actions,
+      rows: (_) => SheetRows.bare(
+        children: [
+          if (profile != null)
+            MenuRow(
+              icon: Pic.bot,
+              name: t.bot.details(said),
+              onPress: () {
+                menu.close();
+                profile();
+              },
+            ),
+          if (edit != null)
+            MenuRow(
+              icon: Pic.pencil,
+              name: t.editBot.open(said),
+              onPress: () {
+                menu.leave();
+                openBotEdit(context, edit.botId, back: talk.channelId);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Words of the app that float over the conversation. While they are there nothing is read through them.
+class _Pill extends StatelessWidget {
+  const _Pill({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    heightFactor: 1,
+    child: Glass(
+      radius: const BorderRadius.all(Radius.circular(Sizes.tagRadius)),
+      isStill: false,
+      child: Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7), child: child),
+    ),
+  );
 }
 
 class _Refused extends StatelessWidget {
@@ -165,26 +271,34 @@ class _Refused extends StatelessWidget {
         children: [
           Aloud(why),
           if (why != null)
-            Positioned.fill(
-              child: ExcludeSemantics(
-                child: ColoredBox(
-                  color: context.talk.top,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(16, MediaQuery.paddingOf(context).top, 16, 0),
-                    child: Center(
-                      child: Text(
-                        why,
-                        textAlign: TextAlign.center,
-                        style: TextStyles.hintStrong.copyWith(color: context.fold.color.text),
-                      ),
-                    ),
-                  ),
+            ExcludeSemantics(
+              child: _Pill(
+                child: Text(
+                  why,
+                  textAlign: TextAlign.center,
+                  style: TextStyles.hintStrong.copyWith(color: context.fold.color.text),
                 ),
               ),
             ),
         ],
       ),
     ),
+  );
+}
+
+/// The connection's notice comes and goes over the conversation, which stays where it is. Beside the list, the list has it.
+class _Connection extends StatelessWidget {
+  const _Connection();
+
+  @override
+  Widget build(BuildContext context) => Select(
+    isToTellOfConnection,
+    builder: (context, isToTell, _) => isToTell
+        ? const Padding(
+            padding: EdgeInsets.fromLTRB(Sizes.headSide, 0, Sizes.headSide, 10),
+            child: _Pill(child: ConnectionBanner.bare()),
+          )
+        : const SizedBox.shrink(),
   );
 }
 
@@ -198,29 +312,27 @@ class _Situation extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final quiet = TextStyles.situation.copyWith(color: context.talk.support);
     final (bot, removed, since) = (this.bot, this.removed, waitsSince);
-    if (removed != null) return Now((_, now) => Text(t.removedBot.on(onDay(removed.removedAt, now)), style: quiet));
-    if (bot == null) return Text(t.channel.members(channel.botIds.length), style: quiet);
-    final stopped = bot.activity == BotActivityKnown.error;
-    if (!stopped && since != null) return Now((_, now) => Text(time.waitsSince(since, now), style: quiet));
-    return Text(situationText(bot), style: stopped ? quiet.copyWith(color: context.fold.color.stoppedTalk) : quiet);
+    return Now(
+      (_, now) => Semantics(
+        container: true,
+        label: situationOf(channel: channel, bot: bot, removed: removed, waitsSince: since, now: now),
+        // One with no size is left out of what is read.
+        child: const SizedBox.square(dimension: 1),
+      ),
+    );
   }
 }
 
-/// The connection's notice comes and goes in the room of the line under the name, and moves nothing. Beside the list,
-/// the list has it.
-class _Under extends StatelessWidget {
-  const _Under({required this.noticed, required this.child});
-  final bool noticed;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => !noticed
-      ? child
-      : Select(
-          isToTellOfConnection,
-          child: child,
-          builder: (context, isToTell, child) => isToTell ? const ConnectionBanner.bare() : child!,
-        );
+String situationOf({
+  required Channel channel,
+  required Bot? bot,
+  required RemovedBot? removed,
+  required Timestamp? waitsSince,
+  required DateTime now,
+}) {
+  if (removed != null) return t.removedBot.on(onDay(removed.removedAt, now));
+  if (bot == null) return t.channel.members(channel.botIds.length);
+  if (bot.activity != BotActivityKnown.error && waitsSince != null) return time.waitsSince(waitsSince, now);
+  return situationText(bot);
 }

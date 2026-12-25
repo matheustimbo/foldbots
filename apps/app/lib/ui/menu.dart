@@ -75,11 +75,10 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
   }
 
   @override
-  void didChangeAccessibilityFeatures() {
-    if (!Motion.isReduced(context)) return;
+  void didChangeAccessibilityFeatures() => whenReduced(() {
     _dropGone();
     if (_menu != null) _way.value = 1;
-  }
+  });
 
   void _measure() {
     final layer = _layer.currentContext!.findRenderObject()! as RenderBox;

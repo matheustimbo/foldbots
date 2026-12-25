@@ -546,8 +546,6 @@ class _Card extends StatelessWidget {
     final talk = context.talk;
     return Folded(
       color: talk.balloon,
-      line: talk.border,
-      flap: talk.fold,
       child: Padding(
         padding: const EdgeInsets.only(top: 16, bottom: 18),
         child: Column(

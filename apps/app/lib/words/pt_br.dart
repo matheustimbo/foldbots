@@ -1511,6 +1511,7 @@ class ConversationWords {
   const ConversationWords();
   String get back => 'Voltar ao início';
   String messages(String name) => 'Mensagens com $name';
+  String get toEnd => 'Ir para o fim da conversa';
   String get orInWords => 'Ou responda com suas palavras';
 
   /// The field's name, while what is written in it answers this question.
@@ -1556,6 +1557,9 @@ class ConversationWords {
   /// What a screen reader calls the parts of a message that scroll by themselves.
   String get code => 'Código';
   String get table => 'Tabela';
+
+  /// Over a patch that names no file.
+  String get patch => 'Alterações';
 
   /// Also for a reason this build does not know, or that the service did not say.
   String get failed => 'Parou antes de terminar esta mensagem.';

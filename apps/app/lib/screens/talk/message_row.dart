@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../shell/layout.dart';
 import '../../store/select.dart';
 import '../../text/marks.dart';
 import '../../text/names.dart';
@@ -17,6 +18,9 @@ import '../../words/words.dart';
 import 'boxes.dart';
 import 'facts.dart';
 
+/// The letters of a conversation, a little larger where it has more room.
+TextStyle talkText(BuildContext context) => context.shellWidth.placesAside ? TextStyles.talkWide : TextStyles.talk;
+
 /// A text of the owner's, in their own balloon.
 class OwnBalloon extends StatelessWidget {
   const OwnBalloon(this.text, {this.isFailed = false, this.under = const [], super.key});
@@ -28,43 +32,47 @@ class OwnBalloon extends StatelessWidget {
 
   static const _radius = BorderRadius.only(
     topLeft: Radius.circular(Sizes.balloonRadius),
-    topRight: Radius.circular(Sizes.balloonCorner),
+    topRight: Radius.circular(Sizes.balloonRadius),
     bottomLeft: Radius.circular(Sizes.balloonRadius),
-    bottomRight: Radius.circular(Sizes.balloonRadius),
+    bottomRight: Radius.circular(Sizes.balloonCorner),
   );
 
   @override
   Widget build(BuildContext context) {
     final talk = context.talk;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      spacing: 4,
-      children: [
-        PartOfWidth(
-          part: 0.76,
-          max: Sizes.ownMax,
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: talk.own,
-              borderRadius: _radius,
-              boxShadow: [
-                if (isFailed) ...[
-                  BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
-                  BoxShadow(color: talk.background, spreadRadius: 2),
+    // A little more room around it than between the lines of a bot.
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        spacing: 4,
+        children: [
+          PartOfWidth(
+            part: 0.86,
+            max: Sizes.ownMax,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: talk.own,
+                borderRadius: _radius,
+                boxShadow: [
+                  if (isFailed) ...[
+                    BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
+                    BoxShadow(color: talk.background, spreadRadius: 2),
+                  ],
                 ],
-              ],
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Semantics(
-                container: true,
-                child: Said(text, style: TextStyles.body.copyWith(color: talk.ownText)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                child: Semantics(
+                  container: true,
+                  child: Said(text, style: talkText(context).copyWith(color: talk.ownText)),
+                ),
               ),
             ),
           ),
-        ),
-        ...under,
-      ],
+          ...under,
+        ],
+      ),
     );
   }
 }
@@ -171,13 +179,6 @@ class MessageView extends StatelessWidget {
   /// The bot whose conversation it is.
   final BotId? own;
 
-  static const _radius = BorderRadius.only(
-    topLeft: Radius.circular(Sizes.balloonCorner),
-    topRight: Radius.circular(Sizes.balloonRadius),
-    bottomLeft: Radius.circular(Sizes.balloonRadius),
-    bottomRight: Radius.circular(Sizes.balloonRadius),
-  );
-
   @override
   Widget build(BuildContext context) {
     final talk = context.talk;
@@ -204,44 +205,28 @@ class MessageView extends StatelessWidget {
             padding: const EdgeInsets.only(bottom: 4),
             child: _MessageHead(writer: writer, sentAt: message.sentAt, inChannel: inChannel),
           ),
-        PartOfWidth(
-          part: inChannel ? 1 : 0.85,
-          max: Sizes.balloonMax,
-          child: DecoratedBox(
-            decoration: BoxDecoration(color: talk.balloon, borderRadius: _radius),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_isDots)
-                    Semantics(label: t.conversation.writing, child: const Dots())
-                  else
-                    MessageText(
-                      message,
-                      after: headed
-                          ? null
-                          : Text(clockTime(message.sentAt), style: TextStyles.clock.copyWith(color: talk.support)),
-                    ),
-                  if (message.state == MessageStateKnown.failed)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(
-                        failedText(message),
-                        style: TextStyles.note.copyWith(color: context.fold.color.stoppedTalk),
-                      ),
-                    ),
-                  if (attached != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text(attached, style: TextStyles.note.copyWith(color: talk.support)),
-                    ),
-                ],
-              ),
-            ),
-          ),
+        // On the page itself: only what the owner wrote has a balloon.
+        DefaultTextStyle.merge(
+          style: talkText(context),
+          child: _isDots
+              ? Semantics(label: t.conversation.writing, child: const Dots())
+              : MessageText(
+                  message,
+                  after: headed
+                      ? null
+                      : Text(clockTime(message.sentAt), style: TextStyles.clock.copyWith(color: talk.support)),
+                ),
         ),
+        if (message.state == MessageStateKnown.failed)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(failedText(message), style: TextStyles.note.copyWith(color: context.fold.color.stoppedTalk)),
+          ),
+        if (attached != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(attached, style: TextStyles.note.copyWith(color: talk.support)),
+          ),
       ],
     );
     return Semantics(

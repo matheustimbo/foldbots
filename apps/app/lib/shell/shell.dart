@@ -87,6 +87,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     super.dispose();
   }
 
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(_finishTurn);
+
+  /// What was on its way is there at once.
+  void _finishTurn() {
+    if (!_turn.isOn) return;
+    _turn.stop();
+    _list.currentState?.moves.stop();
+    _covered.value = pageOf(_allowed(_router.value)) != null;
+  }
+
   void _moved() {
     // A page that a finger took away is out of sight already.
     final wasDragged = _below.value != null;
