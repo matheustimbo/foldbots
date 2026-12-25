@@ -78,6 +78,11 @@ async fn a_download_goes_too_when_it_has_been_there_longest() {
     let quiet = silent(&world, 1).await.remove(0);
     let page = get(world.addr(), "/").await;
     assert_eq!(page.status, 200);
+    // macOS loses a reset that comes while the reader's window is full, and this one's is. The next byte
+    // to a peer that is gone brings another. Elsewhere it would take the error that the read is to see.
+    // So there this says that the service let go, by a reset or by an end. That it is a reset, Linux says.
+    #[cfg(target_os = "macos")]
+    deaf.write_all(b"a").await.ok();
     let mut left = vec![];
     let end = soon(deaf.read_to_end(&mut left)).await;
     assert!(end.is_err(), "it got {} bytes and an end", left.len());
