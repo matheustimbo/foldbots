@@ -400,7 +400,6 @@ mod tests {
             selection,
             "/p".into(),
             crate::command::RuntimeMode::FullAccess,
-            Arc::default(),
         );
         let mut teller = Teller::new(reports, &place);
         let message = json!({

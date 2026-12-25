@@ -325,7 +325,8 @@ async fn the_owner_makes_edits_and_removes_a_channel() {
     };
     let mut there = in_festa(&home);
     let mut meant = vec![pipa.clone(), nino.clone()];
-    (there.sort(), meant.sort());
+    there.sort();
+    meant.sort();
     assert_eq!(there, meant);
 
     let at = home.client.frames.len();

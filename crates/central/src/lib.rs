@@ -452,9 +452,10 @@
 //!   `messageFailed` with the reason `serviceRestarted`, because no one is writing it now, and a bot that was
 //!   thinking, working or writing is `paused` until its engine reports again.
 //! - **The engine gets every message and answer of the owner at least once, per bot and channel, each kind in
-//!   order and the answers first.** What it does not take for one channel does not hold back another. They wait in the store until it takes them. **It may get the same one twice, with the same
-//!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
-//!   must recognize the id and act once; the service cannot do that for it.
+//!   order and the answers first.** What it does not take for one channel does not hold back another. They
+//!   wait in the store until it takes them. **It may get the same one twice, with the same id**: after a
+//!   crash, or when it took one and the service did not hear so in time. The engine must recognize the id and
+//!   act once; the service cannot do that for it.
 //! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
 //!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
 //!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,

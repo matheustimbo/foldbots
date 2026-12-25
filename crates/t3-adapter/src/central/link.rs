@@ -236,14 +236,13 @@ impl Place {
         selection: ModelSelection,
         program: PathBuf,
         mode: RuntimeMode,
-        doing: Arc<Doing>,
     ) -> Self {
         Self {
             bot,
             name: StdMutex::new(name),
             channel,
             among: StdMutex::default(),
-            doing,
+            doing: Arc::default(),
             folder,
             selection,
             program,
@@ -262,6 +261,11 @@ impl Place {
             stirs: AtomicU64::new(1),
             rested: AtomicU64::new(0),
         }
+    }
+
+    /// The same, of a bot that does other things elsewhere.
+    pub fn of(self, doing: Arc<Doing>) -> Self {
+        Self { doing, ..self }
     }
 
     /// Others are in the channel too, which has this name.

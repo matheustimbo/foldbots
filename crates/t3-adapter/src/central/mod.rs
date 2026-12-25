@@ -357,8 +357,8 @@ impl Runs {
             planned.selection,
             planned.program,
             planned.mode,
-            self.doing.clone(),
-        );
+        )
+        .of(self.doing.clone());
         place.pause(self.paused);
         Arc::new(place)
     }
