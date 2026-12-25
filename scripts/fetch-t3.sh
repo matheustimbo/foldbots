@@ -71,7 +71,7 @@ staging=
 trap 'rm -rf -- "$tmp" "$staging"' EXIT
 if [ ! -f "$package" ]; then
   tmp="$(mktemp "${package}.XXXXXX")"
-  curl --fail --location --silent --show-error --output "$tmp" "$url"
+  curl --fail --location --silent --show-error --retry 6 --retry-all-errors --retry-max-time 180 --output "$tmp" "$url"
   verified "$tmp" || { echo "${url} does not match the pinned SHA-256 ${sha256}" >&2; exit 1; }
   mv -T -- "$tmp" "$package"
 fi
