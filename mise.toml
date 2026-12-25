@@ -52,6 +52,10 @@ description = "The central service end to end: the contract's recorded sequences
 tools = { node = "26.13.1" }
 run = "scripts/central.sh"
 
+[tasks.test-at-once]
+description = "The tests of one crate with its test programs at once, for the loop of a change: mise run test-at-once central [test program ...]. No gate: the crate's own task is"
+run = "scripts/test-at-once.sh"
+
 [tasks.node]
 description = "The node service end to end: two bots at once, each in a real jail over a real filter mount with a real exit, hostile providers inside, judged from the host"
 run = "scripts/node.sh"
