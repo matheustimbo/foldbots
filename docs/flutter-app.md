@@ -20,7 +20,7 @@ To port a screen, read this page and the React screen.
 | `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
 | `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
-| `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
+| `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes. `SIZES=320x568,1060x780` takes other windows |
 
 Flutter is the version in `.fvmrc`. The scripts take it from PATH, from fvm, or from `FOLDBOTS_FLUTTER`, and
 refuse any other. Run the commands that are not of `mise` in `apps/app`.
@@ -159,16 +159,36 @@ Select(
 
 | Width | `context.shellWidth` | What stands there |
 |---|---|---|
-| below 600 | `phone` | The list, or one page over it. Places at the foot |
+| below 600 | `phone` | The list, or one page over it |
 | from 600 | `halves` | The list and the page, half each |
-| from 840 | `side` | The same, with the places down the side |
-| from 1200 | `three` | The same, and the panel beside an open conversation |
+| from 840 | `side` | The same, with more room around the page |
+| from 1200 | `three` | The same, and the profile beside an open conversation. Below this it opens over the conversation |
+
+The places are in a drawer, at every width. The button at the left of the list opens it.
 
 The shell keeps a page, and the list, over a phone's keyboard (`AboveKeyboard`). What is in them finds no `viewInsets`,
 and makes no room of its own.
 
 The page is the same widget at every width, so a window that changes keeps what was written in it. Read the
 width with `context.shellWidth`, and `.beside` for "the list is next to this".
+
+## Motion
+
+`Motion` in `theme/motion.dart` has every time and curve, by what moves. A motion says what happened: a page opens out of
+the row that was pressed, the face of its bot goes along, a message rises from the field, and an answered request folds
+into the answer. With less motion asked for, `Motion.of(context, time)` is zero, and what was moving is where it goes at
+once. Nothing waits for a motion to end: a press works while it runs.
+
+| Use | For |
+|---|---|
+| `CarryPoint` around an `Avatar` | A face that goes along to another page, with the `FacePlace` where it stands. The shell says which face goes for which route (`_faceOf`) |
+| `Moved`, `Drawing` | A thing that moves, shrinks or fades with a clock. They only paint again: nothing is built or laid out |
+| `Folded` | What opens and closes in its place |
+| `TalkMotionScope` | What a conversation moves: the message on its way up, and the answered request |
+| `Glass` | A button or a field that floats over what scrolls. While it moves it is only a tint, because a blur is read again at each frame |
+| `Fades` | The edge under which the list goes out of sight |
+
+To look at one, build the demo with `--dart-define=slow=10`: it takes ten times as long.
 
 ## Routes
 
@@ -280,7 +300,7 @@ own: `test/ui/confirm_test.dart` and `test/ui/still_test.dart` hold the rule.
 
 | Use | For |
 |---|---|
-| `MenuLayer.of(context).open` | A small menu of `MenuRow`s in a `SheetRows.bare`: at the foot of a phone, beside its button with more room |
+| `MenuLayer.of(context).open` | A small menu of `MenuRow`s in a `SheetRows.bare`, which grows out of its button. What it holds goes in `shell/menus.dart`, a late part |
 | `Confirm` | One button that asks, and does it on the second press. `of` is all of what it is about: the bot and what is asked, not only a name. `loses` says whether something would be lost now; when not, one press does it |
 | `Confirm.link` | The same inside a sentence |
 | `Confirm.custom` | The same with a look of its own |
