@@ -13,3 +13,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
+
+# File and line in a backtrace, and no more: a test program of 105 MB was 84% debug info, and there are
+# over seventy of them. For a debugger: CARGO_PROFILE_DEV_DEBUG=full cargo test ...
+[profile.dev]
+debug = "line-tables-only"
