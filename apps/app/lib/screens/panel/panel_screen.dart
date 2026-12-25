@@ -128,25 +128,23 @@ class _GroundState extends State<_Ground> {
         ),
         child: over == null
             ? page
-            : BackdropGroup(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    page,
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      top: 0,
-                      height: safe.top + _start,
-                      child: Fades.top(color: color),
-                    ),
-                    Positioned(
-                      left: Sizes.headSide,
-                      top: safe.top + Sizes.headTop,
-                      child: RoundButton(Pic.close, label: t.profile.close, focusNode: _close, onPress: over.onClose),
-                    ),
-                  ],
-                ),
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  page,
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    height: safe.top + _start,
+                    child: Fades.top(color: color),
+                  ),
+                  Positioned(
+                    left: Sizes.headSide,
+                    top: safe.top + Sizes.headTop,
+                    child: RoundButton(Pic.close, label: t.profile.close, focusNode: _close, onPress: over.onClose),
+                  ),
+                ],
               ),
       ),
     );

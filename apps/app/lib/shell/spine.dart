@@ -45,92 +45,92 @@ class Spine extends StatelessWidget {
           builder: (context) {
             // The keyboard is over the device's own bar too.
             final under = MediaQuery.paddingOf(context).bottom;
-            return BackdropGroup(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  LayoutBuilder(
-                    builder: (context, page) => CustomMultiChildLayout(
-                      delegate: _Under(head),
-                      children: [
-                        LayoutId(
-                          id: _Part.strip,
-                          child: Column(mainAxisSize: MainAxisSize.min, children: [const ConnectionBanner(), ?strip]),
-                        ),
-                        LayoutId(
-                          id: _Part.child,
-                          child: LayoutBuilder(
-                            builder: (context, box) {
-                              // With something to say over it, it begins under that, and not under the title.
-                              final isWhole = box.maxHeight == page.maxHeight;
-                              return MediaQuery(
-                                data: MediaQuery.of(context).copyWith(
-                                  padding: EdgeInsets.fromLTRB(
-                                    safe.left,
-                                    isWhole ? head : 0,
-                                    0,
-                                    (foot == null ? 16 : Sizes.listFoot) + under,
-                                  ),
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                LayoutBuilder(
+                  builder: (context, page) => CustomMultiChildLayout(
+                    delegate: _Under(head),
+                    children: [
+                      LayoutId(
+                        id: _Part.strip,
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [const ConnectionBanner(), ?strip]),
+                      ),
+                      LayoutId(
+                        id: _Part.child,
+                        child: LayoutBuilder(
+                          builder: (context, box) {
+                            // With something to say over it, it begins under that, and not under the title.
+                            final isWhole = box.maxHeight == page.maxHeight;
+                            return MediaQuery(
+                              data: MediaQuery.of(context).copyWith(
+                                padding: EdgeInsets.fromLTRB(
+                                  safe.left,
+                                  isWhole ? head : 0,
+                                  0,
+                                  (foot == null ? 16 : Sizes.listFoot) + under,
                                 ),
-                                child: child,
-                              );
-                            },
+                              ),
+                              child: child,
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  height: head,
+                  child: Fades.top(color: color.listBackground),
+                ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: 0,
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      Sizes.headSide + safe.left,
+                      Sizes.headTop + safe.top,
+                      Sizes.headSide,
+                      0,
+                    ),
+                    child: Row(
+                      spacing: 8,
+                      children: [
+                        start,
+                        Expanded(
+                          child: DefaultTextStyle.merge(
+                            style: TextStyles.space.copyWith(color: color.topText),
+                            textAlign: TextAlign.center,
+                            child: title,
                           ),
                         ),
+                        end ?? const SizedBox(width: Sizes.touch),
                       ],
                     ),
                   ),
+                ),
+                if (foot case final foot?) ...[
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: 0,
-                    height: head,
-                    child: Fades.top(color: color.listBackground),
+                    bottom: 0,
+                    height: Sizes.listFoot + under,
+                    child: Fades.foot(color: color.listBackground),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
-                    top: 0,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        Sizes.headSide + safe.left,
-                        Sizes.headTop + safe.top,
-                        Sizes.headSide,
-                        0,
-                      ),
-                      child: Row(
-                        spacing: 8,
-                        children: [
-                          start,
-                          Expanded(
-                            child: DefaultTextStyle.merge(
-                              style: TextStyles.space.copyWith(color: color.topText),
-                              textAlign: TextAlign.center,
-                              child: title,
-                            ),
-                          ),
-                          end ?? const SizedBox(width: Sizes.touch),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (foot case final foot?) ...[
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      height: Sizes.listFoot + under,
-                      child: Fades.foot(color: color.listBackground),
-                    ),
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
+                    bottom: 0,
+                    child: BackdropGroup(
                       child: Padding(padding: EdgeInsets.fromLTRB(13 + safe.left, 0, 13, 13 + under), child: foot),
                     ),
-                  ],
+                  ),
                 ],
-              ),
+              ],
             );
           },
         ),

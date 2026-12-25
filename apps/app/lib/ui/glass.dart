@@ -36,18 +36,7 @@ class Glass extends StatelessWidget {
   final bool isStill;
   final Widget child;
 
-  static final _blur = ImageFilter.compose(
-    outer: const ColorFilter.matrix(_saturated),
-    inner: ImageFilter.blur(sigmaX: 12, sigmaY: 12, tileMode: TileMode.mirror),
-  );
-
-  /// Of 145%.
-  static const _saturated = <double>[
-    1.3542, -0.3218, -0.0325, 0, 0, //
-    -0.0957, 1.1282, -0.0325, 0, 0, //
-    -0.0957, -0.3218, 1.4175, 0, 0, //
-    0, 0, 0, 1, 0,
-  ];
+  static final _blur = ImageFilter.blur(sigmaX: 9, sigmaY: 9, tileMode: TileMode.clamp);
 
   @override
   Widget build(BuildContext context) {

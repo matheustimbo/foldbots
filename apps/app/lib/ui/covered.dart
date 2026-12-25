@@ -52,21 +52,19 @@ class CoveredPage extends StatelessWidget {
         ),
       ),
     );
-    return BackdropGroup(
-      child: FocusTraversalGroup(
-        policy: OrderedTraversalPolicy(),
-        child: CustomMultiChildLayout(
-          delegate: _Layout(light),
-          children: [
-            part(_Part.body, 1, body),
-            LayoutId(id: _Part.headFade, key: const ValueKey(_Part.headFade), child: headFade),
-            if (footFade case final fade? when foot != null)
-              LayoutId(id: _Part.footFade, key: const ValueKey(_Part.footFade), child: fade),
-            if (jump case final jump?) part(_Part.jump, 2, jump),
-            part(_Part.head, 0, head),
-            if (foot case final foot?) part(_Part.foot, 3, foot),
-          ],
-        ),
+    return FocusTraversalGroup(
+      policy: OrderedTraversalPolicy(),
+      child: CustomMultiChildLayout(
+        delegate: _Layout(light),
+        children: [
+          part(_Part.body, 1, body),
+          LayoutId(id: _Part.headFade, key: const ValueKey(_Part.headFade), child: headFade),
+          if (footFade case final fade? when foot != null)
+            LayoutId(id: _Part.footFade, key: const ValueKey(_Part.footFade), child: fade),
+          if (jump case final jump?) part(_Part.jump, 2, jump),
+          part(_Part.head, 0, head),
+          if (foot case final foot?) part(_Part.foot, 3, foot),
+        ],
       ),
     );
   }
