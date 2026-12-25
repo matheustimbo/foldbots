@@ -40,6 +40,7 @@ enum FixedRoute implements AppRoute {
   devices('#/ajustes/aparelhos'),
   addDevice('#/ajustes/aparelhos/adicionar'),
   look('#/ajustes/aparencia'),
+  update('#/ajustes/atualizacao'),
   newBot('#/novo-bot'),
   botFace('#/novo-bot/rosto'),
   botFolder('#/novo-bot/pasta'),
@@ -54,7 +55,7 @@ enum FixedRoute implements AppRoute {
   @override
   AppRoute get parent => switch (this) {
     home || settings || newBot || newChannel || notMine => home,
-    devices || look => settings,
+    devices || look || update => settings,
     addDevice => devices,
     botFace || botFolder => newBot,
   };
@@ -128,7 +129,7 @@ final class EditBotRoute extends AppRoute {
 
 extension KindOfPlace on AppRoute {
   bool get isSettings => switch (this) {
-    FixedRoute.settings || FixedRoute.devices || FixedRoute.addDevice || FixedRoute.look => true,
+    FixedRoute.settings || FixedRoute.devices || FixedRoute.addDevice || FixedRoute.look || FixedRoute.update => true,
     _ => false,
   };
 

@@ -981,6 +981,7 @@ async fn a_look_that_gets_old_while_the_node_starts_holds_up_no_start() {
     let _look = HeldLook::after(1, &mut config);
     let looks = &mut config.app.as_mut().unwrap().looks;
     looks.good_for = Duration::ZERO;
+    looks.dear = 0;
     // Time for the first look to end on a busy computer. The start takes this long, for the second.
     looks.at_start = Duration::from_secs(10);
     let starting = Node::start(config, LabEngine::default());
@@ -1062,12 +1063,18 @@ async fn a_late_look_is_what_a_waiting_bot_is_judged_by() {
     let mut config = app.config();
     let mut look = HeldLook::after(1, &mut config);
     let looks = &mut config.app.as_mut().unwrap().looks;
-    looks.good_for = Duration::from_secs(2);
+    let good_for = Duration::from_secs(2);
+    looks.good_for = good_for;
+    looks.dear = 0;
     looks.at_start = Duration::from_secs(10);
-    // The first look is old when the first bot is up.
+    // The first look is old when the first bot is up: it ended before the engine was asked for that bot.
     let (engine, answers) = slow_for("k");
+    let asked = engine.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        while times_asked(&asked, "k") == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(good_for).await;
         answers.store(true, Ordering::Relaxed);
     });
     let mut node = Node::start(config, engine).await.unwrap();
@@ -1236,6 +1243,7 @@ async fn a_link_made_while_the_node_runs_is_seen() {
     let mut config = app.config();
     let section = config.app.as_mut().unwrap();
     section.looks.good_for = Duration::ZERO;
+    section.looks.dear = 0;
     let (record, written) = (app.record("c"), Arc::new(AtomicBool::new(false)));
     let seen = written.clone();
     section.steps = Steps::new(move || {

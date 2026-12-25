@@ -15,7 +15,10 @@ final class PageMemory {
   /// The [T] that is there, or the one that [make] makes the first time.
   T one<T extends Object>(T Function() make) => (_kept[T] ??= make()) as T;
 
-  static PageMemory of(BuildContext context) => context.getInheritedWidgetOfExactType<_MemoryScope>()!.memory;
+  static PageMemory of(BuildContext context) => maybeOf(context)!;
+
+  /// Null at the door, where there is no space.
+  static PageMemory? maybeOf(BuildContext context) => context.getInheritedWidgetOfExactType<_MemoryScope>()?.memory;
 }
 
 /// Gives the memory to what is under it, for as long as it is on screen.
@@ -47,4 +50,13 @@ class _MemoryScope extends InheritedWidget {
 final class OpenDevice extends ValueNotifier<ClientId?> {
   OpenDevice() : super(null);
   static OpenDevice of(BuildContext context) => PageMemory.of(context).one(OpenDevice.new);
+}
+
+/// What the owner typed in a form that keeps it for itself alone, by field, while that form is on screen. A field whose
+/// text is in no state of the client and in no other memory tells of it here, or a page that loads itself again takes
+/// it: `useTyped`.
+final class Typed {
+  final texts = <String, String>{};
+  bool get isEmpty => texts.values.every(isBlank);
+  static Typed of(BuildContext context) => PageMemory.of(context).one(Typed.new);
 }

@@ -2,7 +2,7 @@
 // say what the real ones say when they start, each on its own port, and do nothing else. The first
 // argument is which one it is, with the version it is of behind an `@`, and the second the folder of the
 // case; the rest is what scripts/first-bot.sh gave. Each writes its version into the data it opens.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as createSocket } from "node:net";
 import { dirname, join } from "node:path";
@@ -47,10 +47,17 @@ const engine = () => {
   // What it is told before it starts, as the desktop app tells the real one.
   const { mode, shellEnvironmentPrepared, desktopBootstrapToken } = JSON.parse(readFileSync(Number(after("--bootstrap-fd")), "utf8"));
   note("told", JSON.stringify({ flag: after("--mode"), mode, shellEnvironmentPrepared, desktopBootstrapToken }));
-  // Which providers it found by itself, as the real one leaves it.
+  // Which providers it found by itself, as the real one leaves it. A case may give the whole file.
   const caches = join(after("--base-dir"), "caches");
   mkdirSync(caches, { recursive: true });
-  for (const driver of ["claudeAgent", "codex"]) writeFileSync(join(caches, `${driver}.json`), JSON.stringify({ driver, installed: existsSync(join(orders, `finds-${driver}`)) }));
+  for (const driver of ["claudeAgent", "codex"]) {
+    const [found, odd] = [join(orders, `finds-${driver}`), join(orders, `leaves-${driver}`)];
+    const says = existsSync(found)
+      ? { installed: true, version: "2.1.355", status: "ready", auth: { status: "authenticated", email: "MADE-UP-owner@example.invalid" }, checkedAt: "2026-12-24T10:00:00.000Z" }
+      : { installed: false, version: null, status: "error", auth: { status: "unknown" }, checkedAt: "2026-12-24T10:00:00.000Z", message: "Claude Agent CLI (`claude`) was not found on PATH." };
+    writeFileSync(join(caches, `${driver}.json`), existsSync(odd) ? readFileSync(odd) : `${JSON.stringify({ ...says, driver }, null, 2)}\n`);
+    if (existsSync(join(orders, `locks-${driver}`))) chmodSync(join(caches, `${driver}.json`), 0);
+  }
   const port = Number(after("--port"));
   createServer((_, response) => response.end("{}")).listen(port, "127.0.0.1", () => {
     console.log(`[10:00:00.000] INFO (#1): Listening on http://127.0.0.1:${port}`);
@@ -81,12 +88,17 @@ const node = () => {
 };
 
 const server = () => {
-  const { listen, store } = JSON.parse(readFileSync(after("--config"), "utf8"));
+  const { listen, store, address } = JSON.parse(readFileSync(after("--config"), "utf8"));
   const socket = join(store, "../control.sock");
   note("server-home", `${args[0] === "pair" ? "pair" : "serve"} ${process.env.HOME}`);
   if (args[0] === "pair" || args[0] === "remove") {
     const asked = connect(socket, () => asked.write(args.join(" ")));
-    asked.on("data", (code) => console.log(args[0] === "pair" ? `On this computer:   http://${listen}/pair#${code}\n\nWaiting...` : `${code}`));
+    asked.on("data", (told) => {
+      if (args[0] !== "pair") return console.log(`${told}`);
+      // As the real one: the same code at both, and the second line is empty when there is no address.
+      const [code, address] = `${told}`.split(" ");
+      console.log(`On this computer:   http://${listen}/pair#${code}\n${address ? `On another device:  ${address}/pair#${code}\n` : ""}\nWaiting...`);
+    });
     asked.on("close", () => process.exit(args[0] === "pair" ? 1 : 0));
     asked.on("error", () => process.exit(1));
     return;
@@ -104,7 +116,7 @@ const server = () => {
     asked.on("error", () => {});
     asked.on("data", (order) => {
       if (existsSync(join(orders, "no-link"))) return asked.destroy();
-      if (!`${order}`.startsWith("remove --all")) return asked.write(`${secret("code")}${made++}`);
+      if (!`${order}`.startsWith("remove --all")) return asked.write(`${secret("code")}${made++}${address ? ` ${address}` : ""}`);
       writeFileSync(devices, "");
       asked.end("Removed\n");
     });

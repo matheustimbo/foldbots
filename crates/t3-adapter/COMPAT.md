@@ -531,12 +531,27 @@ Claude Code (`talk` in `tests/contract.rs`).
 | A turn that is over, with something in the background, and no other began since | what is in the background ends | the same (read in the source) | not for this |
 | A turn that is over, with nothing there | refused, as above | taken, and does nothing (read in the source) | not for this |
 | A turn that has no `startedAt` yet | ends as `interrupted`, still without one | not checked | not for this |
-| Messages that wait behind it | go on by themselves | are held until the owner writes another | go on |
+| Messages that wait behind it | go on by themselves | are held until the owner writes another, or `queue.resume` | go on |
 
-The connector ends every turn with `run.interrupt`, the bot's own too, and takes a waiting one back
+The connector ends one turn with `run.interrupt`, the bot's own too, and takes a waiting one back
 with `queued-run.cancel`. A `thread.stop` would also end a turn that began between the look and the
-command, and hold a message of the owner's. It is sent only for a turn that comes without an id, which
-0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
+command, and hold a message of the owner's. It is sent for a turn that comes without an id, which
+0.1.17 was not seen to send, and for a bot that is paused or was removed, where all of that is wanted.
+What T3 Code holds for any other reason is told on the terminal.
+
+**A pause is a `thread.stop`, and its end a `queue.resume`.**
+(`what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed`,
+`a_paused_bot_stops_in_its_turn_and_a_removed_one_for_good`) `queue.resume` clears every `queueHeld` of
+the thread, and the messages begin one after the other in the order they came. A new message clears them
+too, but T3 Code then answers that one first, so the connector sends `queue.resume` before the first
+message that waited in the central service. T3 Code takes both commands where there is nothing to stop or
+to let go on. It refuses `queue.resume` in a thread that is archived.
+
+**A turn that fails because its instance went holds what waits behind it, with no `thread.stop`.**
+(`what_waited_is_answered_after_a_removal_that_came_to_nothing`) The node service stops a bot and takes
+its instance away. The turn under way ends as `failed`, and up to two seconds later every message behind
+it has `queueHeld: true`. Once the instance is there again, `queue.resume` lets them go on, in order. Not
+checked: a turn that ends well in the moment before its instance goes, so that the next begins on none.
 
 An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
 another instance before it interrupts one. When T3 Code gives no answer to that which can be read, the

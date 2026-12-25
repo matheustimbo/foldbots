@@ -80,7 +80,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap
           cd "$RUNNER_TEMP"
-          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -167,7 +167,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev
           cd "$RUNNER_TEMP"
-          curl -fsSL -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
           echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -
           mkdir git-src
           tar -xJf git.tar.xz -C git-src --strip-components=1
@@ -311,7 +311,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build
           cd "$RUNNER_TEMP"
-          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -371,7 +371,7 @@ jobs:
           # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils
           cd "$RUNNER_TEMP"
-          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -423,7 +423,7 @@ jobs:
           # python3: the jail's probe lab runs its kernel probes with /usr/bin/python3.
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils python3
           cd "$RUNNER_TEMP"
-          curl -fsSL -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -497,7 +497,7 @@ jobs:
       - name: Install the pinned Flutter
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL -o flutter.tar.xz "$FLUTTER_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o flutter.tar.xz "$FLUTTER_URL"
           echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
           tar -xJf flutter.tar.xz
           rm flutter.tar.xz
@@ -515,6 +515,45 @@ jobs:
           fi
       - run: mise run app-check
       - run: mise run app-web
+
+  app-central:
+    name: Flutter app against the central service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Flutter comes as in the job of the app's checks.
+    env:
+      FLUTTER_URL: https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.1-stable.tar.xz
+      FLUTTER_SHA256: 4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache_key_prefix: mise-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the pinned Flutter
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o flutter.tar.xz "$FLUTTER_URL"
+          echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
+          tar -xJf flutter.tar.xz
+          rm flutter.tar.xz
+          echo "FOLDBOTS_FLUTTER=$RUNNER_TEMP/flutter" >> "$GITHUB_ENV"
+          # The archive is another user's to git, and Flutter asks git for its version.
+          git config --global --add safe.directory "$RUNNER_TEMP/flutter"
+          flutter/bin/flutter --version
+      # As in the job of the client in Dart, for the tests that run in Chromium: only on hosted,
+      # single-use runners, never on a self-hosted one.
+      - name: Allow unprivileged user namespaces
+        if: runner.environment == 'github-hosted'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: mise run app-central
+        env:
+          CARGO_TERM_COLOR: always
 
   client-dart:
     name: Client in Dart, alone and against the central service

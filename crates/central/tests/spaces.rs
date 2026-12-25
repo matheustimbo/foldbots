@@ -453,6 +453,84 @@ async fn a_space_with_a_removed_bot_goes_and_its_conversation_is_read_in_the_fir
     );
 }
 
+/// The owner removes the only bot of a space. Until it is gone it holds the space, and from then on it does not.
+#[tokio::test]
+async fn a_bot_the_owner_removes_is_told_of_in_its_own_space_and_frees_it() {
+    let tower = Tower::whole();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let casa = first(&mut client).await;
+    let work = made(client.ask(make("Trabalho")).await);
+    let pipa = makes_bot(&mut client, &casa, "Pipa").await;
+    let bento = makes_bot(&mut client, &work, "Bento").await;
+    let channel = &bento.channel_id;
+    assert_eq!(client.ask(post(&channel.0, "oi")).await, ACCEPTED);
+    let is_kept = |bot: &BotId| {
+        let is = |has: &support::computer::Resident| has.at.bot == *bot && has.state == State::Kept;
+        tower.bots().iter().any(is)
+    };
+    soon(async {
+        while !is_kept(&bento.bot_id) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+
+    // The computer stops it, and its word comes later.
+    tower.settles(false);
+    let mut phone = world.client("phone").await;
+    let gone = envelope(Command::RemoveBot(RemoveBot {
+        bot_id: bento.bot_id.clone(),
+    }));
+    phone.send(&gone).await;
+    let stop = Question::Stop(bento.bot_id.clone());
+    tower.until_asked(&stop, 1).await;
+    let holds = client.ask(remove(&work)).await;
+    assert_eq!(holds, rejected(Why::SpaceNotEmpty));
+    tower.settles(true);
+    tower.go();
+    tower.come();
+    assert_eq!(phone.reply_to(&gone.command_id).await, ACCEPTED);
+
+    let state = client.state().await;
+    let left = client.frames.iter().find_map(|frame| match frame {
+        ServiceFrame::Event(EventEnvelope {
+            seq,
+            event: Event::BotRemoved(e),
+            ..
+        }) => Some((seq.0, e.bot.clone())),
+        _ => None,
+    });
+    let (seq, bot) = left.expect("the event");
+    assert_eq!((&bot.bot_id, &bot.space_id), (&bento.bot_id, &work));
+    assert_eq!(state.removed_bots, Some(list(vec![bot.clone()])));
+    let there: Vec<_> = state.bots.iter().map(|b| &b.bot_id).collect();
+    assert_eq!(there, [&pipa.bot_id]);
+
+    // The space goes, and what is left of the bot is read in the first one.
+    assert_eq!(client.ask(remove(&work)).await, ACCEPTED);
+    let in_the_first = RemovedBot {
+        space_id: casa,
+        ..bot.clone()
+    };
+    let removed = Some(list(vec![in_the_first]));
+    assert_eq!(client.state().await.removed_bots, removed);
+    drop((client, phone));
+    world.stop().await;
+    let sql = rusqlite::Connection::open(world.path()).expect("the store");
+    let wrote = "SELECT removed_seq, removed_at FROM bots WHERE removed_at IS NOT NULL";
+    let wrote: (u64, String) = sql
+        .query_row(wrote, [], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))
+        .expect("one row");
+    assert_eq!(wrote, (seq, bot.removed_at.0));
+    drop(sql);
+    world.start().await;
+    let mut client = world.client("web").await;
+    assert_eq!(client.state().await.removed_bots, removed);
+    let page = client.page(&channel.0, None).await;
+    assert_eq!(page.messages[0].text.as_str(), "oi");
+}
+
 /// The ones removed first are left out, and the state says that there are others. All leave within one second:
 /// the service writes no zero at the end of a fraction, so their times as text are in another order.
 #[tokio::test]

@@ -302,7 +302,7 @@ pub(crate) struct Listing {
 impl Listing {
     /// The answer, and why on the terminal when it is a refusal.
     fn run(self, limit: Limit) -> (Answer, Option<No>) {
-        let Some(linked) = self.links.by(limit.work) else {
+        let Some(linked) = self.links.to_list(limit.work) else {
             return (no(node_protocol::No::TooLong), Some(late()));
         };
         // The answer names the folder that will not do, and this is none's fault.

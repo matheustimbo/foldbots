@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use central::engine::{AppBot, Body, Delivery, Engine, EngineError};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
-use client_contract::{Acts, BotActivity, BotId, ChannelId, Strength};
+use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
 use futures_util::FutureExt;
 use serde::Deserialize;
 use service::config::{Config, Models, OwnerKind};
@@ -80,8 +80,9 @@ use crate::command::{ModelSelection, RuntimeMode};
 use crate::engine::instance_for;
 use crate::node;
 use crate::secret::SessionToken;
+use desk::Came;
 use follow::Order;
-use link::{Link, Place};
+use link::{Link, Place, Trouble};
 use say::say;
 
 /// The `engine` section of the central service's file.
@@ -315,7 +316,7 @@ impl Engine for Connector {
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
         let at = self.all().get(&delivery.bot).and_then(|bot| bot.at.clone());
         let (place, orders) = at.ok_or(EngineError)?;
-        let taken = AssertUnwindSafe(self.take(&place, &orders, delivery.body)).catch_unwind();
+        let taken = AssertUnwindSafe(self.take(&place, &orders, delivery)).catch_unwind();
         taken.await.unwrap_or_else(|_| {
             place.say("this program made a mistake with what you wrote, which waits");
             Err(EngineError)
@@ -323,13 +324,21 @@ impl Engine for Connector {
     }
 
     fn runs(&self, app: AppBot) {
-        let same = |bot: &Bot| bot.told.as_ref() == Some(&app);
-        if self.all().get(&app.bot).is_some_and(same) {
+        if let Some(bot) = self.all().get_mut(&app.bot)
+            && bot.told.as_ref().is_some_and(|told| goes_on(told, &app))
+        {
+            if let Some((place, _)) = &bot.at {
+                place.rename(app.name.clone());
+                place.pause(app.paused);
+            }
+            bot.told = Some(app);
             return;
         }
         let place = match &self.app {
-            _ if app.paused => None,
-            Some(home) => place(&app.bot, &app.channels, home.planned(&app)),
+            Some(home) => {
+                let place = place(&app.bot, &app.channels, home.planned(&app));
+                place.inspect(|place| place.pause(app.paused))
+            }
             None => {
                 say(&format!(
                     "bot {}: it was made from the app, and the node service's file has no `app` section \
@@ -341,6 +350,47 @@ impl Engine for Connector {
         };
         self.puts(app.bot.clone(), Some(app), place);
     }
+
+    fn pauses(&self, bot: BotId, paused: bool) {
+        if let Some((place, _)) = self.all().get(&bot).and_then(|bot| bot.at.as_ref()) {
+            place.pause(paused);
+        }
+    }
+
+    fn leaves(&self, app: AppBot) {
+        let mut all = self.all();
+        let before = all.remove(&app.bot);
+        // From here on nothing goes to it, also what is on its way.
+        let at = before.as_ref().and_then(|bot| bot.at.as_ref());
+        if let Some((place, _)) = at {
+            place.pause(true);
+        }
+        let home = self.app.as_ref();
+        let place = home.and_then(|home| place(&app.bot, &app.channels, home.planned(&app)));
+        let Some(place) = place else { return };
+        let link = self.link.clone();
+        let task = tokio::spawn(async move {
+            if let Some(mut before) = before {
+                before.task.abort();
+                (&mut before.task).await.ok();
+            }
+            follow::leave(link, Arc::new(place)).await;
+        });
+        let (told, at) = (Some(app.clone()), None);
+        all.insert(app.bot, Bot { told, at, task });
+    }
+}
+
+/// Whether what the service says of a bot now leaves it where it goes on: its name and whether it is paused
+/// change there.
+fn goes_on(before: &AppBot, now: &AppBot) -> bool {
+    let AppBot { name, paused, .. } = now.clone();
+    let before = AppBot {
+        name,
+        paused,
+        ..before.clone()
+    };
+    before == *now
 }
 
 impl Connector {
@@ -352,7 +402,13 @@ impl Connector {
     /// that follow one thread would each answer for it.
     fn puts(&self, bot: BotId, told: Option<AppBot>, place: Option<Place>) {
         let mut all = self.all();
-        let before = all.remove(&bot).inspect(|before| before.task.abort());
+        let before = all.remove(&bot).inspect(|before| {
+            before.task.abort();
+            // What is on its way to it as it was goes to it as it is.
+            if let Some((place, _)) = &before.at {
+                place.pause(true);
+            }
+        });
         let (link, reports, id) = (self.link.clone(), self.reports.clone(), bot.clone());
         let place = place.map(Arc::new);
         let (order, orders) = mpsc::unbounded_channel();
@@ -374,22 +430,42 @@ impl Connector {
         &self,
         place: &Place,
         orders: &mpsc::UnboundedSender<Order>,
-        body: Body,
+        Delivery { id, body, .. }: Delivery,
     ) -> Result<(), EngineError> {
+        if place.is_paused() {
+            return Err(EngineError);
+        }
         let (message, text) = match body {
             Body::Message { message, text, .. } => (message, text),
+            Body::Resumed => {
+                let gone_on = self.link.go_on(place, id).await;
+                return self.after(place, gone_on).await;
+            }
             Body::Answer { request, answer } => {
-                let (done, taken) = oneshot::channel();
+                let words = answer::in_words(&answer);
+                // Again for the same request, it is the same message.
+                let message = MessageId(format!("answer {}", request.as_str()));
+                let (done, came) = oneshot::channel();
                 let order = Order {
                     request,
                     answer,
                     done,
                 };
                 orders.send(order).map_err(|_| EngineError)?;
-                return taken.await.map_err(|_| EngineError);
+                match (came.await.map_err(|_| EngineError)?, words) {
+                    (Came::TooLate, Some(words)) => (message, words),
+                    _ => return Ok(()),
+                }
             }
         };
-        match self.link.send(place, &message, &text).await {
+        let sent = self.link.send(place, &message, &text).await;
+        self.after(place, sent).await
+    }
+
+    /// What became of something for the bot. One that is paused has nothing in its way.
+    async fn after(&self, place: &Place, sent: Result<(), Trouble>) -> Result<(), EngineError> {
+        match sent {
+            Err(Trouble::Paused) => Err(EngineError),
             Ok(()) => {
                 place.delivering.well();
                 place.halted.store(false, Ordering::SeqCst);

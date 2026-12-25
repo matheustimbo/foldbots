@@ -114,8 +114,10 @@ pub(super) struct Story {
     notes: Vec<Note>,
     /// The thread was deleted.
     gone: bool,
-    /// Until the first snapshot was read whole, what it tells is old.
+    /// Until the first snapshot was read whole, what it tells is old, but for the turns of `awaited`.
     begun: bool,
+    /// The messages this program sent whose turn it did not see end.
+    awaited: HashSet<MessageId>,
 }
 
 impl Story {
@@ -136,6 +138,7 @@ impl Story {
             notes: Vec::new(),
             gone: false,
             begun: false,
+            awaited: HashSet::new(),
         }
     }
 
@@ -145,6 +148,19 @@ impl Story {
             gone: true,
             ..Self::new(own)
         }
+    }
+
+    /// Until the first snapshot was read, a turn of one of these is news also when it is over there.
+    pub fn awaits(&mut self, sent: &HashSet<MessageId>) {
+        if !self.begun {
+            self.awaited.clone_from(sent);
+        }
+    }
+
+    /// Whether the turn of this message is over.
+    pub fn has_ended(&self, message: &MessageId) -> bool {
+        let mut turns = self.turns.iter();
+        turns.any(|turn| turn.run.message_id == *message && turn.run.status.ended())
     }
 
     /// Takes one change, and gives back the messages of the bot it tells of.
@@ -308,6 +324,13 @@ impl Story {
         })
     }
 
+    /// The turn under way, or the first of those that are to begin and that T3 Code does not hold.
+    pub fn works_on(&self) -> Option<RunId> {
+        let waits = || self.turns.iter().find(|turn| turn.works());
+        self.under_way()
+            .or_else(|| waits().map(|turn| turn.run.id.clone()))
+    }
+
     /// The bot's turn under way, if it began before `then`. What was asked then, it asked: T3 Code runs
     /// one turn at a time in a thread.
     pub fn under_way_since(&self, then: &str) -> Option<RunId> {
@@ -348,7 +371,8 @@ impl Story {
             }
         };
         if ended && news && self.is_own(&run) {
-            self.rests = rest_after(&run.status, self.begun);
+            let news = self.begun || self.awaited.contains(&run.message_id);
+            self.rests = rest_after(&run.status, news);
         }
     }
 
@@ -493,6 +517,14 @@ impl Story {
         self.gone = true;
     }
 
+    /// What ended just now was stopped by the owner, however T3 Code has it: it may say that the turn failed,
+    /// since the bot's instance goes with a pause. So it is no news, and the bot rests as after any other stop.
+    pub fn is_stopped(&mut self) {
+        self.rests = BotActivity::Idle;
+        self.notes
+            .retain(|note| !matches!(note, Note::Failed(_) | Note::Held));
+    }
+
     pub fn notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
     }
@@ -553,7 +585,8 @@ fn asked(request: &Unread) -> String {
 }
 
 /// What a bot does after a turn that ended so. A turn that ended before the connector began to
-/// read is no news but for a failure, which stands until the bot does something else.
+/// read, and that it did not send, is no news but for a failure, which stands until the bot does
+/// something else.
 fn rest_after(status: &RunStatus, news: bool) -> BotActivity {
     match status {
         RunStatus::Failed => BotActivity::Error,
@@ -710,6 +743,24 @@ mod tests {
         snapshot(&mut story, &runs, &[], &[failure("r1", "first")]);
         assert_eq!(story.activity(), BotActivity::Idle);
         assert_eq!(story.notes(), []);
+    }
+
+    /// The connector sent a message, and its turn was over before the thread was read.
+    #[test]
+    fn a_turn_of_what_was_sent_is_news_also_when_it_is_over_at_the_first_snapshot() {
+        let sent = HashSet::from([MessageId::new("asks-r2")]);
+        let mut story = Story::new(own());
+        story.awaits(&sent);
+        snapshot(&mut story, &[run("r1", "completed")], &[], &[]);
+        assert_eq!(story.activity(), BotActivity::Idle, "another's");
+        assert!(!story.has_ended(&MessageId::new("asks-r2")));
+
+        let mut story = Story::new(own());
+        story.awaits(&sent);
+        let runs = [run("r1", "completed"), run("r2", "completed")];
+        snapshot(&mut story, &runs, &[], &[]);
+        assert_eq!(story.activity(), BotActivity::Done);
+        assert!(story.has_ended(&MessageId::new("asks-r2")));
     }
 
     /// The failure comes before or after the turn's end, and again with every snapshot.
