@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../routes/router.dart';
 import '../shell/layout.dart';
 import '../theme/theme.dart';
+import 'back_arrow.dart';
 import 'covered.dart';
 import 'glass.dart';
 import 'icon.dart';
@@ -13,7 +14,8 @@ import 'moved.dart';
 import 'notice.dart';
 import 'peek.dart';
 import 'press.dart';
-import 'round_button.dart';
+
+export 'back_arrow.dart';
 
 /// A page over the list, or beside it: one column that scrolls under its header, and under what stands at its foot.
 class PageFrame extends StatefulWidget {
@@ -336,32 +338,6 @@ class _WhileWriting extends StatelessWidget {
           ),
         )
       : builder(context, false);
-}
-
-/// The way back of a page, in its header. On iOS a drag of the page does the same, and finds it here.
-class BackArrow extends StatelessWidget {
-  const BackArrow.round({required this.label, required this.onPress, super.key});
-  final String label;
-  final VoidCallback onPress;
-
-  /// What the arrow of the page in [context] does now. Null: it has none.
-  static VoidCallback? under(BuildContext context) {
-    VoidCallback? found;
-    void look(Element element) {
-      if (found != null) return;
-      if (element.widget case final BackArrow arrow) {
-        found = arrow.onPress;
-      } else {
-        element.visitChildren(look);
-      }
-    }
-
-    context.visitChildElements(look);
-    return found;
-  }
-
-  @override
-  Widget build(BuildContext context) => RoundButton(Pic.back, label: label, onPress: onPress);
 }
 
 /// A button that is only a picture, in the room of a finger. [label] is what it says aloud.

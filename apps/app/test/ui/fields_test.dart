@@ -31,7 +31,7 @@ void main() {
     isEnabled(tester, 1);
     await showWidget(
       tester,
-      SearchField(label: t.home.search, hint: t.home.openSearch, text: TextEditingController(), focusNode: FocusNode()),
+      SearchField(label: t.home.search, hint: t.home.openSearch, query: ValueNotifier(''), focusNode: FocusNode()),
     );
     isEnabled(tester, 1);
   });

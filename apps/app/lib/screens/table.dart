@@ -2,9 +2,13 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
+import '../shell/empty_side.dart' deferred as empty_side;
 import '../shell/menus.dart' deferred as menus;
+import '../shell/notices.dart' deferred as notices;
 import '../shell/places.dart' show Makes;
+import '../store/select.dart';
 import '../theme/theme.dart';
+import '../words/words.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
 import 'bot_folder/bot_folder_screen.dart' deferred as bot_folder;
@@ -34,12 +38,14 @@ final _botFolder = Part(bot_folder.loadLibrary);
 final _channel = Part(channel.loadLibrary);
 final _devices = Part(devices.loadLibrary);
 final _editBot = Part(edit_bot.loadLibrary);
+final _emptySide = Part(empty_side.loadLibrary);
 final _firstBot = Part(first_bot.loadLibrary);
 final _look = Part(look.loadLibrary);
 final _menus = Part(menus.loadLibrary);
 final _naming = Part(naming.loadLibrary);
 final _newBot = Part(new_bot.loadLibrary);
 final _notMine = Part(not_mine.loadLibrary);
+final _notices = Part(notices.loadLibrary);
 final _panel = Part(panel.loadLibrary);
 final _refused = Part(refused.loadLibrary);
 final _search = Part(search.loadLibrary);
@@ -48,7 +54,7 @@ final _talk = Part(talk.loadLibrary);
 final _update = Part(update.loadLibrary);
 
 /// What one press from the list shows. The shell asks for it once the list is on screen.
-final besideTheList = [_menus, _talk, _panel, _search, _settings];
+final besideTheList = [_emptySide, _menus, _notices, _talk, _panel, _search, _settings];
 
 /// For the tests.
 final everyPart = [
@@ -110,15 +116,45 @@ Widget rowMenu(HomeListState list, Bot bot, ChannelId channelId) => _menu(() => 
 
 Widget _menu(Widget Function() child) => Deferred(_menus, child, meanwhile: const SizedBox(height: Sizes.touch));
 
+/// The side beside the list, when no conversation or settings page is open.
+Widget emptySide({required bool inSettings}) => Deferred(
+  _emptySide,
+  () => inSettings
+      ? empty_side.SideGround(
+          child: Builder(
+            builder: (context) =>
+                Text(t.settings.choose, style: TextStyles.emptySide.copyWith(color: context.fold.color.hint)),
+          ),
+        )
+      : empty_side.EmptySide(),
+  meanwhile: const SizedBox.expand(),
+);
+
+/// What another device did, over the list or conversation. Loads only when there is something to tell.
+Widget noticesStrip({required VoidCallback onLast}) => Select(
+  (state) => noticeQueue(state).isNotEmpty,
+  builder: (context, has, _) => has
+      ? Deferred(_notices, () => notices.NoticesStrip(onLast: onLast), meanwhile: const SizedBox())
+      : const SizedBox(),
+);
+
+/// What another device did, read out once when it arrives.
+Widget noticesAloud({required bool shown}) => Select(
+  (state) => noticeQueue(state).isNotEmpty,
+  builder: (context, has, _) => has
+      ? Deferred(_notices, () => notices.NoticesAloud(shown: shown), meanwhile: const SizedBox())
+      : const SizedBox(),
+);
+
 /// At the foot of the list. A field is an eighth of the program, which nobody needs to see the list.
 Widget searchField({
   required String label,
   required String hint,
-  required TextEditingController text,
+  required ValueNotifier<String> query,
   required FocusNode focusNode,
 }) => Deferred(
   _search,
-  () => search.SearchField(label: label, hint: hint, text: text, focusNode: focusNode),
+  () => search.SearchField(label: label, hint: hint, query: query, focusNode: focusNode),
   meanwhile: const SizedBox(height: Sizes.touch),
 );
 

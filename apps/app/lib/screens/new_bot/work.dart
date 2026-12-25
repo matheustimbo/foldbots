@@ -6,11 +6,12 @@ import '../../ui/icon.dart';
 import '../../ui/picks.dart';
 import '../../words/words.dart';
 import 'controls.dart';
+import 'work_part.dart';
+
+export 'work_part.dart';
 
 /// How a bot works: its strength, how it acts and what it publishes. A value that a newer service sends has no words
 /// here, and shows as none chosen.
-
-enum WorkPart { strength, acts, publishes }
 
 typedef _Told = ({String name, String says});
 

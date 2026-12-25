@@ -2,7 +2,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
-import '../../shell/notices.dart';
 import '../../shell/places.dart';
 import '../../shell/spine.dart';
 import '../../store/select.dart';
@@ -31,8 +30,6 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _title = FocusNode(debugLabel: 'the name of the space', skipTraversal: true);
   final _searchFocus = FocusNode(debugLabel: 'the search');
-  late final TextEditingController _searched = TextEditingController()
-    ..addListener(() => _query.value = _searched.text);
 
   /// What the owner looks for, which a move of the cursor does not change.
   final _query = ValueNotifier('');
@@ -41,7 +38,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _title.dispose();
     _searchFocus.dispose();
-    _searched.dispose();
     _query.dispose();
     super.dispose();
   }
@@ -50,7 +46,7 @@ class _HomeScreenState extends State<HomeScreen> {
   KeyEventResult _searchKey(FocusNode _, KeyEvent event) {
     if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
     if (event is KeyDownEvent) {
-      _searched.clear();
+      _query.value = '';
       _title.requestFocus();
     }
     return KeyEventResult.handled;
@@ -73,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     ),
     end: const PlusButton(),
-    strip: NoticesStrip(onLast: _title.requestFocus),
+    strip: noticesStrip(onLast: _title.requestFocus),
     foot: Row(
       spacing: 9,
       children: [
@@ -83,7 +79,7 @@ class _HomeScreenState extends State<HomeScreen> {
             canRequestFocus: false,
             skipTraversal: true,
             onKeyEvent: _searchKey,
-            child: searchField(label: t.home.search, hint: t.home.openSearch, text: _searched, focusNode: _searchFocus),
+            child: searchField(label: t.home.search, hint: t.home.openSearch, query: _query, focusNode: _searchFocus),
           ),
         ),
       ],

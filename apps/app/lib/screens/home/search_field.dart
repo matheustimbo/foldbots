@@ -9,14 +9,14 @@ import '../../ui/selectable.dart';
 
 /// The field of the search, of glass at the foot of the list. It says that it has the focus with its edge.
 class SearchField extends StatefulWidget {
-  const SearchField({required this.label, required this.hint, required this.text, required this.focusNode, super.key});
+  const SearchField({required this.label, required this.hint, required this.query, required this.focusNode, super.key});
 
   /// What a screen reader says of it.
   final String label;
 
   /// In it while it is empty.
   final String hint;
-  final TextEditingController text;
+  final ValueNotifier<String> query;
   final FocusNode focusNode;
 
   @override
@@ -24,6 +24,7 @@ class SearchField extends StatefulWidget {
 }
 
 class _SearchFieldState extends State<SearchField> implements TextSelectionGestureDetectorBuilderDelegate {
+  late final _text = TextEditingController(text: widget.query.value)..addListener(_wrote);
   late final _gestures = TextSelectionGestureDetectorBuilder(delegate: this);
 
   @override
@@ -34,18 +35,54 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
   bool get selectionEnabled => true;
 
   @override
+  void initState() {
+    super.initState();
+    widget.query.addListener(_sync);
+  }
+
+  @override
+  void didUpdateWidget(SearchField old) {
+    super.didUpdateWidget(old);
+    if (old.query != widget.query) {
+      old.query.removeListener(_sync);
+      widget.query.addListener(_sync);
+      _sync();
+    }
+  }
+
+  void _wrote() {
+    if (widget.query.value != _text.text) widget.query.value = _text.text;
+  }
+
+  void _sync() {
+    if (_text.text != widget.query.value) {
+      _text.value = TextEditingValue(
+        text: widget.query.value,
+        selection: TextSelection.collapsed(offset: widget.query.value.length),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.query.removeListener(_sync);
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
     return Semantics(
       enabled: true,
       label: widget.label,
       child: ListenableBuilder(
-        listenable: Listenable.merge([widget.text, widget.focusNode]),
+        listenable: Listenable.merge([_text, widget.focusNode]),
         child: _gestures.buildGestureDetector(
           behavior: HitTestBehavior.translucent,
           child: EditableText(
             key: editableTextKey,
-            controller: widget.text,
+            controller: _text,
             focusNode: widget.focusNode,
             style: TextStyles.field.copyWith(color: color.text),
             cursorColor: color.brand,
@@ -62,7 +99,7 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
           child: Stack(
             alignment: AlignmentDirectional.centerStart,
             children: [
-              if (widget.text.text.isEmpty) ExcludeSemantics(child: SearchHint(widget.hint)),
+              if (_text.text.isEmpty) ExcludeSemantics(child: SearchHint(widget.hint)),
               field!,
             ],
           ),

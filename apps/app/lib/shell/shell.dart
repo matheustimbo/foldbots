@@ -13,16 +13,13 @@ import '../screens/home/home_screen.dart';
 import '../screens/table.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
+import '../ui/back_arrow.dart';
 import '../ui/carry.dart';
 import '../ui/haptics.dart';
 import '../ui/menu.dart';
-import '../ui/page_frame.dart';
 import '../ui/peek.dart';
-import '../words/words.dart';
 import 'above_keyboard.dart';
-import 'empty_side.dart';
 import 'layout.dart';
-import 'notices.dart';
 import 'over_pages.dart';
 import 'page_turn.dart';
 import 'swipe_back.dart';
@@ -360,14 +357,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
                       child: ListenableBuilder(
                         listenable: Listenable.merge([_turn, _below]),
                         builder: (context, _) => page == null && width.beside
-                            ? inSettings
-                                  ? SideGround(
-                                      child: Text(
-                                        t.settings.choose,
-                                        style: TextStyles.emptySide.copyWith(color: context.fold.color.hint),
-                                      ),
-                                    )
-                                  : const EmptySide()
+                            ? emptySide(inSettings: inSettings)
                             : Stack(
                                 key: _pages,
                                 fit: StackFit.expand,
@@ -389,7 +379,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
             ),
           ),
         ),
-        Positioned(left: 0, top: 0, child: NoticesAloud(shown: aloud)),
+        Positioned(left: 0, top: 0, child: noticesAloud(shown: aloud)),
       ],
     );
   }
