@@ -1,3 +1,4 @@
+// @vitest-environment node
 // What two tabs of one browser keep of a new bot and a new channel, under one name each: two clients over one storage.
 import { FolderPath, type Ability } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";

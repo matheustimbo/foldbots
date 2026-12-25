@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The owner's devices as the screens order them, and what the contract's cases say of them.
 import { ClientId, DeviceLinkCode, Timestamp, decodeDevice, decodeReply, type Device } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
