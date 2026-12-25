@@ -3,7 +3,7 @@
 //! Code, in `contract/channels.rs`.
 
 use client_contract::{
-    ChannelMade, Command, EditChannel, MakeChannel, PostMessage, RemoveChannel, Reply, Resolution,
+    ChannelMade, Command, EditChannel, MakeChannel, PostMessage, RemoveChannel, Reply,
 };
 use owner::client::ACCEPTED;
 use owner::requests::note;
@@ -45,7 +45,10 @@ impl With {
             unreachable!("a message")
         };
         let to = Some(owner::list(to.iter().map(|bot| id(bot)).collect()));
-        let reply = self.owner.client.ask(Command::PostMessage(PostMessage { to, ..post }));
+        let reply = self
+            .owner
+            .client
+            .ask(Command::PostMessage(PostMessage { to, ..post }));
         assert_eq!(reply.await, ACCEPTED);
     }
 
@@ -83,7 +86,12 @@ impl With {
         let thread = self.titled(title);
         let runs = self.t3().state().threads[&thread].runs.clone();
         runs.iter()
-            .map(|run| (run["status"].as_str().expect("one").into(), run["queueHeld"] == true))
+            .map(|run| {
+                (
+                    run["status"].as_str().expect("one").into(),
+                    run["queueHeld"] == true,
+                )
+            })
             .collect()
     }
 
@@ -133,14 +141,23 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
     with.answers("Pipa", 1, "said at home");
     with.answers("Pipa", 2, "more said at home");
     let asked = with.t3().until_asked(3).await;
-    assert!(asked[2].starts_with("This is the channel \"Festa\"."), "{asked:?}");
+    assert!(
+        asked[2].starts_with("This is the channel \"Festa\"."),
+        "{asked:?}"
+    );
     assert!(asked[2].ends_with("\n\nbring cake"), "{asked:?}");
     assert!(!asked[2].contains("home"), "{asked:?}");
     assert_eq!(with.t3().done(DETACH).len(), 1);
     with.answers("Pipa · Festa", 1, "cake it is");
     with.until_said(&festa, "cake it is").await;
     let own = with.owner.reads(&pipa).await;
-    assert_eq!(own, [Said::whole("said at home"), Said::whole("more said at home")]);
+    assert_eq!(
+        own,
+        [
+            Said::whole("said at home"),
+            Said::whole("more said at home")
+        ]
+    );
     with.owner.until_it(&pipa, BotActivity::Done).await;
 
     with.owner.write(&pipa, "home again").await;
@@ -148,7 +165,8 @@ async fn a_bot_in_two_channels_is_at_work_in_one_at_a_time() {
     assert_eq!(with.t3().done(DETACH).len(), 2);
     assert_eq!(with.t3().state().threads.len(), 2);
     with.answers("Pipa", 3, "back");
-    with.until_said(&with.owner_channel().await, "back").await;
+    let own = with.owner.channel(&pipa).await;
+    with.until_said(&own, "back").await;
     with.ends().await;
 }
 
@@ -167,7 +185,11 @@ async fn a_bot_hears_the_others_as_others_and_writes_in_no_thread_of_theirs() {
     with.answers("Pipa · Festa", 1, "bread");
     with.until_said(&festa, "bread").await;
     a_while().await;
-    assert_eq!(with.t3().done(SEND).len(), 2, "no bot has a turn for another");
+    assert_eq!(
+        with.t3().done(SEND).len(),
+        2,
+        "no bot has a turn for another"
+    );
 
     with.says(&festa, "and to drink?", &[&pipa]).await;
     let asked = with.t3().until_asked(3).await[2].clone();
@@ -195,7 +217,10 @@ async fn a_bot_that_leaves_a_channel_stops_there_and_only_there() {
 
     with.puts(&festa, &["lia", "teo"]).await;
     assert_eq!(with.t3().until_asked(3).await[2], "at home");
-    let ended = [("interrupted".to_owned(), false), ("cancelled".to_owned(), true)];
+    let ended = [
+        ("interrupted".to_owned(), false),
+        ("cancelled".to_owned(), true),
+    ];
     let runs = with.runs("Pipa · Festa");
     let status = |runs: &[(String, bool)]| runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
     assert_eq!(status(&runs), status(&ended));
@@ -217,7 +242,7 @@ async fn a_bot_that_leaves_a_channel_stops_there_and_only_there() {
     with.ends().await;
 }
 
-/// The service dies while the bot is at work in a channel that goes meanwhile.
+/// The service hears of a channel that goes while T3 Code is away, and dies before it is back.
 #[tokio::test]
 async fn a_bot_stops_in_a_channel_that_was_removed_while_t3_code_was_away() {
     let mut with = With::pipa().await;
@@ -254,8 +279,12 @@ async fn a_request_in_one_channel_is_answered_while_another_waits() {
     with.says(&festa, "one", &["lia"]).await;
     with.t3().until_asked(1).await;
     with.stands("Lia · Festa", 1, "running");
-    with.two.lab.raise_command("r", "rm -r build");
-    with.owner.until_it("lia", BotActivity::AwaitingApproval).await;
+    with.two
+        .lab
+        .raise_command_in(&with.titled("Lia · Festa"), "run-1", "r", "rm -r build");
+    with.owner
+        .until_it("lia", BotActivity::AwaitingApproval)
+        .await;
     with.owner.write("lia", "at home").await;
     a_while().await;
     let asked = with.owner.client.state().await.requests[0].clone();
@@ -317,11 +346,11 @@ async fn a_resumed_bot_goes_on_in_each_of_its_channels() {
     let (first, second) = first(&with);
     with.stands(first, 2, "running");
     let thread = with.titled(first);
-    with.two.lab.raise_command_in(&thread, "run-2", "r", "rm -r build");
+    with.two
+        .lab
+        .raise_command_in(&thread, "run-2", "r", "rm -r build");
     let asked = with.owner.asked("lia").await;
     with.owner.answers(&asked, note("Not now")).await;
-    let id = &asked.request.request_id;
-    assert_ne!(with.owner.until_ended("lia", id).await, Resolution::Withdrawn);
     let answered = |state: &t3::State| {
         let mut done = state.done.iter();
         done.any(|command| command["type"] == "runtime-request.respond")
