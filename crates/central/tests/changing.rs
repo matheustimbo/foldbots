@@ -677,6 +677,18 @@ async fn the_engine_hears_of_a_change_before_the_owner_reads_that_it_is_done() {
     assert!(last().paused);
 }
 
+/// Without what tells the engine no bot gets anything any more, so the service does not go on in silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_panics_at_a_change_ends_the_service() {
+    let tower = Tower::whole();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = pipa(&mut client, &tower).await.bot_id;
+    world.hand.breaks();
+    client.send(&envelope(pause(&bot))).await;
+    world.until_failed().await;
+}
+
 /// Asks until the computer has taken back what it did for the last one.
 async fn once_it_may(client: &mut Client, command: Command) -> Reply {
     soon(async {

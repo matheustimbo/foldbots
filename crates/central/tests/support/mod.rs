@@ -79,6 +79,7 @@ struct HandState {
     down: AtomicBool,
     hangs: AtomicBool,
     slow: AtomicBool,
+    breaks: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
     heard: Mutex<Vec<Word>>,
     changed: Notify,
@@ -104,6 +105,7 @@ impl Engine for Hand {
         if self.0.slow.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(200));
         }
+        assert!(!self.0.breaks.load(Ordering::SeqCst), "a bug of the engine");
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
         told.push((bot, tries));
@@ -178,6 +180,11 @@ impl Hand {
     /// Whether it takes a while to hear of a bot of the app.
     pub fn slow(&self, slow: bool) {
         self.0.slow.store(slow, Ordering::SeqCst);
+    }
+
+    /// It panics when it hears of a bot of the app.
+    pub fn breaks(&self) {
+        self.0.breaks.store(true, Ordering::SeqCst);
     }
 
     /// Whether it takes deliveries and never answers for them.
@@ -602,6 +609,12 @@ impl World {
     /// A client that did not say `hello` yet. It is one of the guests.
     pub async fn stranger(&self, name: &str) -> Client {
         Client::connect(self.addr(), name).await
+    }
+
+    /// Waits until the service failed on its own.
+    pub async fn until_failed(&mut self) {
+        let central = self.central.as_mut().expect("it runs");
+        soon(central.failed()).await;
     }
 
     pub async fn report(&self, report: Report) -> Result<(), central::engine::Refused> {

@@ -368,6 +368,7 @@ async fn the_owners_project_is_used_and_the_thread_goes_back_to_full_access() {
     );
     let sent = others[2].0;
     assert!(set.first().is_some_and(|(at, _)| *at < sent), "{done:#?}");
+    assert!(set.len() <= 2, "it is set again and again: {done:#?}");
     assert!(
         set.iter()
             .all(|(at, _)| done[*at]["runtimeMode"] == "full-access")

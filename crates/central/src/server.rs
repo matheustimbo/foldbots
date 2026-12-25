@@ -126,6 +126,8 @@ pub struct Central {
     around: JoinSet<()>,
     core: std::thread::JoinHandle<()>,
     core_ended: oneshot::Receiver<()>,
+    /// What tells the engine of the bots and hands it their deliveries ended.
+    carrying_ended: oneshot::Receiver<()>,
 }
 
 /// Starts the service over an open store that holds a space, with the engine `engine` makes from
@@ -236,7 +238,9 @@ pub(crate) async fn serve_on<E: Engine>(
     }
     let (stop, stopped) = watch::channel(false);
     let (carried, mut stops) = (shared.clone(), stopped.clone());
+    let (carries, carrying_ended) = oneshot::channel();
     let carrying = tokio::spawn(async move {
+        let _carries: oneshot::Sender<()> = carries;
         loop {
             tokio::select! {
                 Some((news, waits)) = heard.recv() => {
@@ -308,6 +312,7 @@ pub(crate) async fn serve_on<E: Engine>(
         around,
         core,
         core_ended,
+        carrying_ended,
     })
 }
 
@@ -336,9 +341,13 @@ impl Central {
         self.shared.queue.size()
     }
 
-    /// Resolves when the core's thread ended on its own, which only a bug makes it do.
+    /// Resolves when the core's thread ended on its own, or what hands things to the engine did. Only a bug
+    /// makes them do so, here or in the engine, and no bot gets anything after it.
     pub async fn failed(&mut self) {
-        (&mut self.core_ended).await.ok();
+        tokio::select! {
+            _ = &mut self.core_ended => {}
+            _ = &mut self.carrying_ended => {}
+        }
     }
 
     /// Closes every connection, and then the store. The core finishes the job it is at and the

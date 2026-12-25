@@ -978,8 +978,9 @@ impl Core {
         Ok(out)
     }
 
-    /// The engine hears first, and this waits for it: a client that reads that a bot is paused or asks first
-    /// can then rely on it that the engine sends the bot nothing any more as it was.
+    /// The engine hears first, and this waits for it. Once a client reads that a bot is paused or asks first,
+    /// the engine sends nothing new to the bot as it was. What was on its way by then can still arrive so: the
+    /// engine puts that right, or stops it when it sees it.
     fn tell(&self, done: Done) {
         let mut heard = None;
         for news in done.news {
