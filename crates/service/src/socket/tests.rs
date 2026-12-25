@@ -154,7 +154,11 @@ async fn a_list_without_the_look_for_links_is_told() {
     ] {
         let links = Links::of(&home, crate::folders::Looks::default());
         if !late {
-            links.found(Instant::now(), Err("the disk is broken".into()));
+            links.found(
+                Instant::now(),
+                Duration::ZERO,
+                Err("the disk is broken".into()),
+            );
         }
         let plan = Plan {
             home: home.clone(),

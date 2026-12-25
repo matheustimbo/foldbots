@@ -64,8 +64,8 @@ const say = async (page, text) => {
 };
 const answer = (page, words) => until(`the answer "${words}"`, async () => (await messages(page)).find(({ text, cut }) => cut === null && text.includes(words))?.text);
 /** Waits until the bot is done, and says what the page called its state since the last time this was asked. */
-const rests = async (page) => {
-  await page.locator(".conversation-header .situation").getByText("Terminou", { exact: true }).waitFor();
+const rests = async (page, word = /^Terminou$/) => {
+  await page.locator(".conversation-header .situation").getByText(word).waitFor();
   const seen = await page.evaluate(() => window.states.splice(0));
   tell(`     its states: ${seen.join(", ")}`);
   return seen;
@@ -175,6 +175,13 @@ try {
   await answer(page, "REHEARSAL-6");
   await rests(page);
   tell("5    restart-server in a long answer: the cut message says why, and the whole one came after");
+
+  // The address that other devices call. No Tailscale is there: this looks at the words alone.
+  const outside = "https://machine.example-tailnet.ts.net:8443";
+  await command("address", outside);
+  const both = await command("link");
+  assert.ok(both.includes(`${outside}/pair#${both.trim().split("#").at(-1)}\n`), "the two links are not one");
+  tell("     address: the page's service has it, and one link comes at both addresses");
 
   const idle = Date.now();
   assert.ok(session().length > 0, "the bot has no session to begin with");
@@ -312,10 +319,14 @@ try {
   await page.goto(conversation);
   await open(page, "Lia");
   await answer(page, "REHEARSAL-6");
+  // The model holds what the bot goes on with until the page shows the bot at work: only then does the service follow it.
+  await page.locator(".conversation-header .situation").getByText(/^(Pensando|Trabalhando)$/).waitFor();
+  writeFileSync(join(lab, "go-on"), "");
   await answer(page, "REHEARSAL-9");
   const story = await until("the cut story", async () => (await messages(page)).find(({ text, cut }) => cut !== null && text.includes("of 5000")));
   assert.equal(story.cut, "Parou antes de terminar esta mensagem. O serviço parou e começou de novo.");
-  await rests(page);
+  // A turn that ended before the new service began to read is no news to it, and the bot is "Livre" then.
+  await rests(page, /^(Terminou|Livre)$/);
   tell("     the bot was cut in the middle of an answer, and went on with it by itself in the new version");
   await say(page, "Are you still there, after the update?");
   const remembers = await until("the answer after the update", async () => (await answers(page, "REHEARSAL-7"))[1]);
@@ -330,6 +341,8 @@ try {
   await answer(page, "REHEARSAL-7");
   await rests(page);
   tell("     the bot made in the app is there too, with its conversation, and answers");
+
+  assert.ok((await command("address")).includes(outside), "the update lost the address");
 
   const link2 = (await command("back", "--yes")).trim().split("\n").at(-1).replace(/^ready: /, "");
   for (const out of [page, phone]) {

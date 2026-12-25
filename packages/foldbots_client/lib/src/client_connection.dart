@@ -148,8 +148,8 @@ extension _Connecting on FoldClient {
       );
     }
     // Another copy of the app may have asked since this one started.
-    _newBot?.dropAsked(_withoutAskedBot);
-    _newChannel?.dropAsked((_) => null);
+    _newBot?.dropAsked();
+    _newChannel?.dropAsked();
   }
 
   /// Uses the link, once the owner named this device.
@@ -250,6 +250,7 @@ extension _Connecting on FoldClient {
     ]) {
       held.clear();
     }
+    _unclaimed.clear();
     _newBot?.drop();
     _newChannel?.drop();
     if (_state.removed.isNotEmpty) _removed?.write(null);
@@ -407,6 +408,9 @@ extension _Connecting on FoldClient {
         return;
       }
       _connectionTimer ??= _timer(() => _stable = true, stableMs);
+      for (final asked in _unclaimed) {
+        unawaited(_claim(asked, _state.pending[asked]!));
+      }
     }
     _pump();
   }
@@ -426,10 +430,41 @@ extension _Connecting on FoldClient {
       final asked = _askedAs[commandId] ?? seen;
       final isOfNow = command is CommandReadState || command is CommandPing;
       if (isOfNow || asked == null || asked == now) continue;
+      if (_unclaimed.contains(commandId)) continue; // see `_claim`
       state = refused(state, commandId, const Failed(Unheard.noAnswer));
       _forget(commandId);
     }
     return state;
+  }
+
+  /// A command that an app of before kept with no word of its service goes once the device has the one
+  /// that answers now beside it. One that is not to go ends after the state was read, which may have what
+  /// another copy of the app made with it.
+  Future<void> _claim(CommandId commandId, Command command) async {
+    final isCurrent = _currentOnly();
+    final kept = command is MakeBot ? _newBot : _newChannel;
+    bool isOver() => !isCurrent() || !_unclaimed.contains(commandId);
+    // What still waits to be written is not on the device, and another copy may be first.
+    await kept?.written;
+    final (text, now) = (_texts[commandId], _state.clientId);
+    if (isOver() || kept == null || text == null || now == null) return;
+    var claim = kept.claim(text, now);
+    if (claim == _Claim.wrote) {
+      await kept.written;
+      if (isOver()) return;
+      claim = kept.claim(text, now, again: true);
+    }
+    switch (claim) {
+      case _Claim.held:
+        _askedAs[commandId] = now;
+        _unclaimed.remove(commandId);
+        _pump();
+      case _Claim.lost:
+        _set(refused(_state, commandId, const Failed(Unheard.noAnswer)));
+        _forget(commandId);
+      case _Claim.wrote || _Claim.unread:
+        _timer(() => unawaited(_claim(commandId, command)), claimAgainMs);
+    }
   }
 
   /// The service would close the connection over a command it cannot read. One of version 5 that

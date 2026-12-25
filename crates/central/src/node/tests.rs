@@ -396,6 +396,7 @@ async fn what_each_refusal_of_a_step_comes_to() {
             Question::Keep(in_the_node()),
             Question::TakeBack(in_the_node()),
             Question::Stop(in_the_node()),
+            Question::Forget(in_the_node()),
         ]
         .into_iter()
         .enumerate()
@@ -403,12 +404,51 @@ async fn what_each_refusal_of_a_step_comes_to() {
             let asked = match which {
                 0 => world.node.keep(at()),
                 1 => world.node.take_back(at()),
-                _ => world.node.stop(at()),
+                2 => world.node.stop(at()),
+                _ => world.node.forget(at()),
             };
             let (came, heard) = tokio::join!(asked, played.answers(says.clone()));
             assert_eq!(came, comes_to, "{says:?}");
             assert_eq!(heard, question);
         }
+    }
+}
+
+/// Rules 3 and 7 at a change of what the bot may publish.
+#[tokio::test]
+async fn what_each_answer_to_a_change_comes_to() {
+    let (world, mut played) = World::near().await;
+    let placed = Answer::Placed(Placed {
+        folder: "FoldBots/convites".into(),
+        existed: false,
+        git: false,
+    });
+    for (says, comes_to) in [
+        (placed, Ok(Ok(()))),
+        (
+            no(No::LoginMayNotPublish),
+            Ok(Err(NotChanged::LoginMayNotPublish)),
+        ),
+        (no(No::TooLong), Err(Away)),
+        (no(No::Unfinished), Err(Away)),
+        (no(No::NotStarted), Err(Away)),
+        (no(No::NoApp), Err(Away)),
+        (no(No::NoSuchBot), Ok(Err(NotChanged::Cannot))),
+        (
+            no(No::InState { state: Word::Held }),
+            Ok(Err(NotChanged::Cannot)),
+        ),
+        (Answer::Done, Err(Away)),
+    ] {
+        let asked = world.node.change(at(), Publishes::AsksAlways);
+        let (came, heard) = tokio::join!(asked, played.answers(says.clone()));
+        assert_eq!(came, comes_to, "{says:?}");
+        let question = Question::Change {
+            at: in_the_node(),
+            folder: None,
+            publishes: Some(node_protocol::Publishes::AsksAlways),
+        };
+        assert_eq!(heard, question);
     }
 }
 
@@ -430,6 +470,7 @@ async fn a_generation_that_does_not_fit_is_refused_and_not_cut() {
         assert_eq!(world.node.keep(at()).await, Ok(Err(Cannot)));
         assert_eq!(world.node.take_back(at()).await, Ok(Err(Cannot)));
         assert_eq!(world.node.stop(at()).await, Ok(Err(Cannot)));
+        assert_eq!(world.node.forget(at()).await, Ok(Err(Cannot)));
     }
     played.heard_nothing();
     assert_eq!(world.told(), ["b generation"]);

@@ -40,6 +40,7 @@ usage: scripts/first-bot.sh COMMAND
   start            start everything, and print a link that lets one device in
   link             print another link
   restart-server   restart the service the page talks to, and nothing else
+  address          show the address that other devices call. address https://... sets it, address none drops it
   update           get a newer version, prepare it while everything runs, and change to it
   back             go back to the version from before the last update
   status           what runs, and the last lines of each log
@@ -78,7 +79,10 @@ command="${1:-}"
 typed=("$@")
 # The two commands of one version's script for another's: see first-bot-update.sh.
 asked=
-case "$command" in version-make | version-start) asked="${1:-}"; set -- ;; esac
+case "$command" in
+  version-make | version-start) asked="${1:-}"; set -- ;;
+  address) [ "$#" -le 1 ] || { usage >&2; exit 2; }; asked="${1:-}"; set -- ;;
+esac
 project="${FOLDBOTS_TEST_PROJECT-}"
 name="${FOLDBOTS_TEST_NAME-}"
 name_given="${FOLDBOTS_TEST_NAME+yes}"
@@ -86,6 +90,8 @@ model="${FOLDBOTS_TEST_MODEL-}"
 login="${FOLDBOTS_TEST_LOGIN-}"
 program="${FOLDBOTS_TEST_CLAUDE-}"
 yes=
+# The address that other devices call. Only `address` changes it, and each new version gets it.
+called_at=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --yes) yes=yes; shift; continue ;;
@@ -339,6 +345,8 @@ hand_over() {
   now="$(current)" || exit 1
   script="$(script_of "$now")"
   [ "$script" != "$self" ] || return 0
+  [ "$command" != address ] || grep -q '^outside_address()' "$script" ||
+    fail "The version that runs is from before \`address\`. Nothing was done. Get a newer one first: $ME update"
   # The other script may be from before anybody asked, and only this one is in the folder where the owner types.
   case "$command" in start | update | back) note_typed || true ;; esac
   exec 9>&-
@@ -1092,6 +1100,17 @@ never_list() {
   say "[$list]"
 }
 
+# The folders of the owner's agents where the node does not search for where the home's hidden files lead: they
+# may hold millions of files, and no program reads its settings there. They are named, and nothing in them is
+# read.
+not_searched_list() {
+  local at list=''
+  for at in "$home/.t3/artifacts" "$home/.t3/worktrees"; do
+    [ ! -d "$at" ] || list+="${list:+, }$(json "$at")"
+  done
+  say "[$list]"
+}
+
 # Adds to `never` each folder on standard input that is in the owner's home, and says which were not there. It
 # takes none away, since another terminal may not know of one, and the owner can write more.
 keep_out() {
@@ -1183,6 +1202,7 @@ app_part() {
   "app": {
     "home": $(json "$folder/app"),
     "never": $(never_list),
+    "not_searched": $(not_searched_list),
     "models": { "strongest": "claude-opus-5-6", "fastest": "claude-sonnet-5-6" },
     "bot": {
       "provider": "claude-code",
@@ -1228,6 +1248,68 @@ say_app() {
   open="$(find "$home" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -perm /022 -printf '%f\n' 2>/dev/null | sort | shown | head -n 10 | paste -sd, | sed 's/,/, /g')"
   [ -z "$open" ] ||
     say "It does not show these folders of $home, since others on this computer can change them: $open. To close one: chmod go-w FOLDER"
+}
+
+# --- The address that other devices call --------------------------------------------------------------
+
+# Whether $1 is one that the page's service takes: crates/central/src/origin.rs has the rule.
+is_address() {
+  [[ "$1" =~ ^https://([a-z0-9_-]+\.)+([a-z0-9_-]+)(:([1-9][0-9]{0,4}))?$ ]] || return 1
+  local last="${BASH_REMATCH[2]}" port="${BASH_REMATCH[4]}"
+  [ "${#1}" -le 267 ] && [[ "$last" = *[!0-9]* ]] && [ "${port:-1}" -le 65535 ] && [ "$port" != 443 ]
+}
+
+# The address in file $1, a central.json. The owner may have written the line, so it can be anywhere in it.
+ADDRESS='"address"[[:space:]]*:[[:space:]]*"([^"]*)"'
+address_in() {
+  local text
+  text="$(<"$1")" || return 1
+  [[ ! "$text" =~ $ADDRESS ]] || say "${BASH_REMATCH[1]}"
+}
+
+# The address in force: what the version in use has, also when the owner put it there by hand. Where there is no
+# such version, the answer that was kept. A service that has another word there does not run.
+outside_address() {
+  local at
+  if [ -n "$here" ] && [ -f "$here/central.json" ]; then at="$(address_in "$here/central.json")"; else at="$(remembered outside_address)"; fi
+  ! is_address "$at" || say "$at"
+}
+
+# Gives file $1, a central.json, the address $2, or none. The rest stays, with what the owner wrote there.
+put_address() {
+  local file="$1" text had
+  had="$(address_in "$file")" || return 1
+  [ "$had" != "$2" ] || return 0
+  text="$(<"$file")"
+  if [[ "$text" =~ ,[[:space:]]*$ADDRESS || "$text" =~ ${ADDRESS}[[:space:]]*,[[:space:]]* ]]; then text="${text/"${BASH_REMATCH[0]}"/}"; fi
+  [ -z "$2" ] || text="{"$'\n'"  \"address\": \"$2\",${text#*\{}"
+  printf '%s\n' "$text" >"$file.new" && sync -- "$file.new" && mv -fT -- "$file.new" "$file"
+}
+
+keep_address() { { grep -av '^outside_address=' "$marker" && say "outside_address=$1"; } | write "$marker"; }
+
+address() {
+  local at="$asked"
+  need_set_up
+  if [ -z "$at" ]; then
+    at="$(outside_address)"
+    if [ -n "$at" ]; then
+      say "Other devices call this test at $at. For a link: $ME link. To drop the address: $ME address none"
+    else
+      say "This test has no address for other devices. To set one: $ME address https://machine.example-tailnet.ts.net:8443"
+    fi
+    return
+  fi
+  [ "$at" != none ] || at=
+  [ -z "$at" ] || is_address "$at" ||
+    fail "This is not an address that other devices can call. Nothing was changed. Write https:// and the computer's whole name in small letters, with :port only when it is not 443, and nothing after, as in https://machine.example-tailnet.ts.net:8443"
+  { keep_address "$at" && put_address "$here/central.json" "$at"; } || fail "The address could not be written. Is the disk full?"
+  if [ -n "$at" ]; then say "Other devices call this test at $at, in every later version too."; else say "This test has no address for other devices any more."; fi
+  if ! piece_pid server >/dev/null; then
+    say "The page's service does not run now. This counts from its next start on."
+    return
+  fi
+  restart_server
 }
 
 # Writes standard input to $1, whole or not at all.
@@ -1303,6 +1385,7 @@ END
   }
 }
 END
+  put_address "$here/central.json" "$called_at"
 }
 
 # Makes version $1, which comes after version $2, out of this script's own repository and by the answers in
@@ -1380,6 +1463,7 @@ model=$model
 login=$login
 page_port=$page_port
 engine_port=$engine_port
+outside_address=$called_at
 END
 }
 
@@ -1410,6 +1494,7 @@ setup() {
     elif ! lost_its_file "$before"; then
       before=
     fi
+    called_at="$(outside_address)"
     project="${project:-$(remembered project)}"
     [ -n "$name_given" ] || name="$(remembered name)" name_given=yes
     model="${model:-$(remembered model)}"
@@ -1552,11 +1637,85 @@ start_engine() {
   # It says there which providers it found by itself. It must find none.
   within 60 test -s "$seen/claudeAgent.json" -a -s "$seen/codex.json" ||
     did_not_start engine "It did not say which programs it found, so this script cannot tell that it runs none of yours."
-  ! grep -qE '"installed": *true' "$seen/claudeAgent.json" "$seen/codex.json" || {
+  found_none "$seen" || {
     # So that the updater does not start it again by itself.
     { mkdir -p "$updates" && : >"$updates/outside"; } || true
-    did_not_start engine "It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it."
+    { say "$found_words" | write "$folder/logs/found.log"; } 2>/dev/null || true
+    did_not_start engine "$found_words"
   }
+}
+
+# Whether T3 Code says of both providers, in folder $1, that they are not installed. Anything else is a no, and
+# then $found_words is why. Its files (0.1.17) are JSON with a line for each field, two spaces in.
+found_words=
+found_none() {
+  local driver file all='' kind='' why
+  for driver in claudeAgent codex; do
+    file="$1/$driver.json"
+    all+=$'\n'"    $driver: $(told_of "$file")"
+    ! says_not_installed "$file" || continue
+    if had_no_answer "$file"; then
+      kind="${kind:-unanswered}"
+    elif grep -qE '"installed": *true' "$file" 2>/dev/null; then
+      kind=found
+    else
+      [ "$kind" = found ] || kind=unclear
+    fi
+  done
+  case "$kind" in
+    '') return 0 ;;
+    found) why="It found a Claude Code or a Codex outside the bot's walls, and it must find none. It has already run it, to ask what it is: this check tells you, and does not prevent it. The bot did not start. Do not use this test before you know how it found it." ;;
+    unanswered) why="It looked for a Claude Code and a Codex outside the bot's walls, where it must find none, and did not get an answer in time. It says the same when there is one that hangs and when there is none and the computer is very busy, so this script cannot tell that it ran none of yours. The bot did not start." ;;
+    unclear) why="It did not say clearly that it found no Claude Code and no Codex outside the bot's walls, so this script cannot tell that it runs none of yours. The bot did not start." ;;
+  esac
+  found_words="$why"$'\n'"What it said of each, which is also in $folder/logs/found.log:$all"
+  return 1
+}
+
+says_not_installed() {
+  [ "$(head -n 1 "$1" 2>/dev/null)" = "{" ] && [ "$(tail -n 1 "$1" 2>/dev/null)" = "}" ] &&
+    [[ "$(grep -aE '^ {0,2}"installed"' "$1")" =~ ^'  "installed": false',?$ ]] &&
+    ! grep -qaE '"installed": *true|status has not been checked' "$1"
+}
+
+# It writes `"installed": true` also when the time it gives a program to answer, 20 seconds, is over: in the
+# program of 0.1.17, checkClaudeProviderStatus (line 575190) and checkCodexProviderStatus (line 583642).
+had_no_answer() {
+  [ "$(field "$1" installed)$(field "$1" version)" = truenull ] &&
+    [[ "$(field "$1" message)" =~ ^\"('Claude Agent CLI is installed but failed to run. Timed out while running command.'|'Timed out while checking Codex app-server provider status.')\"$ ]]
+}
+
+# Field $2 of file $1, as it is there.
+field() { LC_ALL=C sed -nE "s/^  \"$2\": (.*[^,]),?\$/\1/p" "$1" 2>/dev/null | head -n 1; }
+
+# What may be shown of file $1. The rest of it can name an account, and so can a message, which may quote a
+# program: of one, only what T3 Code itself always says is left.
+told_of() {
+  local message known installed status version at
+  [ -r "$1" ] || { printf '(its file cannot be read)'; return 0; }
+  installed="$(only "$(field "$1" installed)" 'true|false')"
+  status="$(only "$(field "$1" status)" 'ready|warning|error|disabled')"
+  version="$(only "$(field "$1" version)" 'null|[0-9]+(\.[0-9]+){1,3}')"
+  at="$(only "$(field "$1" checkedAt)" '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,15}Z')"
+  message="$(field "$1" message)"
+  message="${message#\"}"
+  message="${message%\"}"
+  known="$(LC_ALL=C grep -aoE "^($SENTENCES)" <<<"$message" || true)"
+  if [ -z "$message" ]; then
+    known="(none)"
+  elif [ "$known" != "$message" ]; then
+    known="${known:+$known }(the rest is cut, since it could name an account)"
+  fi
+  printf 'installed=%s status=%s version=%s checkedAt=%s message=%s' "$installed" "$status" "$version" "$at" "$known"
+}
+# shellcheck disable=SC2016 # The backticks are its own.
+SENTENCES='Claude Agent CLI \(`claude`\) was not found on PATH\.|Failed to execute Claude Agent CLI health check\.|Claude Agent CLI is installed but failed to run\.( Timed out while running command\.)?|Claude Agent CLI failed while checking account status\.|Could not verify Claude authentication status from initialization result\.|Timed out after [0-9.]+s while checking Claude account status\.|Claude Code is not signed in\.|(Claude|Codex) provider status has not been checked in this session yet\.|Timed out while checking Codex app-server provider status\.|Codex app-server provider probe failed:( Codex App Server process exited( with code [0-9]+)?)?|Could not start Codex CLI \(`codex`\)\.( Check Settings → Providers → Codex → Binary path on the server\. Installing ChatGPT or Codex desktop may not add codex to PATH\.)?|Codex CLI is not signed in\.'
+
+# Value $1 without its quotes, if all of it is $2.
+only() {
+  local value="${1#\"}"
+  value="${value%\"}"
+  if [ -z "$value" ]; then printf '(none)'; elif [[ "$value" =~ ^($2)$ ]]; then printf %s "$value"; else printf '(cut)'; fi
 }
 
 engine_answers_or_ended() {
@@ -1582,17 +1741,18 @@ start_server() {
   began server '^listening on '
 }
 
-# Makes a new link, in $link. The command that made it must go on for the link to hold, and says more
-# later: something reads that and drops it, since it can quote the link.
-link=
+# Makes a new link, in $link, and in $link_outside the same one at the address that other devices call, if the
+# service has one. The command that made it must go on for the link to hold, and says more later: something
+# reads that and drops it, since it can quote the link.
+link='' link_outside=''
 make_link() {
-  local words="$folder/pids/link.words" line=
+  local words="$folder/pids/link.words" line='' second=''
   rm -f -- "$words"
   mkfifo "$words"
   (apart HOME="$here/central" "$here/bin/foldbots-server" pair --config "$here/central.json") </dev/null >"$words" 2>"$folder/logs/link.log" &
   exec 3<"$words"
   rm -f -- "$words"
-  IFS= read -r -t 30 line <&3 || true
+  IFS= read -r -t 30 line <&3 && IFS= read -r -t 30 second <&3 || true
   (apart cat) <&3 >/dev/null 2>&1 &
   exec 3<&-
   line="${line##* }"
@@ -1601,10 +1761,19 @@ make_link() {
     last_lines link 5 >&2
     return 1
   }
-  link="$line"
+  link="$line" link_outside=
+  second="${second##* }"
+  if [[ "$second" = */pair#"${link#*#}" ]] && is_address "${second%%/pair#*}"; then link_outside="$second"; fi
 }
 
 print_link() {
+  if [ -n "$link_outside" ]; then
+    say "The two links below are one: together they let in one device, once, in the next 5 minutes. For another: $ME link"
+    say "On another device, with Tailscale on there: $link_outside"
+    say "On this computer, the last line."
+    say "ready: $link"
+    return
+  fi
   say "The link below lets in one device, once, in the next 5 minutes. For another: $ME link"
   say "On another device, first run there: ssh -L $page_port:127.0.0.1:$page_port $(id -un)@THIS-COMPUTER"
   say "ready: $link"
@@ -1778,6 +1947,7 @@ source "$(dirname -- "$self")/first-bot-updater.sh"
 
 case "$command" in
   link | status) hand_over ;;
+  address) if [ -n "$asked" ]; then in_turn; else hand_over; fi ;;
   start | stop | restart-server | update | back | clean) in_turn ;;
 esac
 case "$command" in
@@ -1785,6 +1955,7 @@ case "$command" in
   start) start ;;
   link) need_server && make_link && print_link ;;
   restart-server) restart_server ;;
+  address) address ;;
   update) update ;;
   back) back ;;
   status) status ;;

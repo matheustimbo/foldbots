@@ -8,7 +8,7 @@ Plan for 20 minutes. The first `setup` is the longest wait: it downloads the too
 
 - One bot, on your own Claude Code login, working in a folder made for the test. No API key. You can [make more in the app](#make-another-bot-in-the-app).
 - A separate T3 Code, 0.1.17, on port 4773 and with a home of its own. Your own T3 Code is not used or changed.
-- A page on port 5180 that only this computer can open. Another device reaches it through SSH.
+- A page on port 5180 that only this computer can open. Another device reaches it through SSH, or [through Tailscale](#from-your-other-devices-through-tailscale).
 
 ## What to know before you start
 
@@ -192,6 +192,37 @@ The page loses its connection and comes back by itself. The half story stays, wi
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
 
+### From your other devices, through Tailscale
+
+With this, a phone opens the page with no SSH line, wherever it is. Read [steps 5 to 7 of the installation](install.md#5-look-at-the-computers-name-and-change-it-now-if-it-is-private) first: they say what it costs, how to see what this computer shows already, and what never to do. In short, the computer's name becomes public, and every device on your Tailscale network can open the page, though none gets further without a link of yours.
+
+1. Point Tailscale at the page of this test. `8443` is the door that the other devices use, so take one that `tailscale serve status` does not show, and `5180` is the page's port:
+
+   ```sh
+   sudo tailscale serve --bg --https=8443 5180
+   ```
+
+2. Tell the test the address that this printed, with the port and without the `/` at the end:
+
+   ```sh
+   scripts/first-bot.sh address https://machine.example-tailnet.ts.net:8443
+   ```
+
+If it answers only with the list of commands, run `git pull` in this folder first. If it says that the version that runs is from before `address`, run `update`.
+
+This restarts the page's service and nothing else, so a bot that is at work goes on. From then on `start`, `link` and `back` print two links: one for another device, with Tailscale on there, and in the last line the one for this computer. They are one link at two addresses, so the first device that uses either of them uses up both.
+
+The address stays through `update`, the button in the app, `back` and `setup`. An address that you wrote in `central.json` yourself stays too. `scripts/first-bot.sh address` shows it.
+
+**After a `back` to a version from before `address`,** `start`, `link` and `back` print only this computer's link, and the script refuses `address` and `address none`. The address itself still works for a device that is in. The next `update` brings all of it back.
+
+To end it, type both. The script never runs `tailscale`, so the first one is yours:
+
+```sh
+sudo tailscale serve --https=8443 off
+scripts/first-bot.sh address none
+```
+
 ### Have the bot ask you first
 
 Open `~/foldbots-test/v/1/central.json` and add this line right below `"engine": {`. The `1` is the number of the version that runs: `scripts/first-bot.sh status` says it in its first line. When that line says that your test is from before there were versions, the file is `~/foldbots-test/central.json`.
@@ -232,9 +263,18 @@ cat ~/FoldBots/textos/hello.txt
 - Nothing is started again, and the other bot goes on meanwhile.
 - A bot made in the app has your Claude login's token too, and all that [the start of this page](#what-to-know-before-you-start) says of a bot is true of it. Under `Como trabalha` you choose its model, and whether it acts directly or asks first. That choice stays after an `update`.
 - **In a folder of yours it works on the files themselves, not on a copy.** What it changes or deletes does not come back by itself. Have a copy.
-- You cannot pause or remove just one of them yet. `stop` stops them all. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
+- `stop` stops all the bots. `clean` deletes them and their conversations, and leaves `~/FoldBots` and your own folders as they are.
 
 If the plus button offers no bot, `scripts/first-bot.sh status` says why, below the version.
+
+### Change, pause or remove it
+
+Open the conversation of the bot you made and press the pencil at its top, `Editar Nuno`.
+
+- **Its name, what it does, its face and `Como trabalha`**: change them and press `Salvar`. What has a lock waits until the bot is done or paused.
+- **`Pausar`** stops it at once, in the middle of a task too. What it already did stays in the folder, and what you write meanwhile waits. **`Retomar`** brings it back, and it answers what waited. If you wrote its folder in the list below meanwhile, and typed `stop` and `start`, it does not come back.
+- **`Remover`** takes it out of the app for good, with its memory. It asks you to confirm with a second press. The conversation stays, to be read only. **The folder stays with every file in it**, and from then on it is a folder like any other of yours: another bot can be put in it. To keep bots out of it, write it in the list below.
+- The first bot, which `setup` made, has no pencil. It can be paused, from the menu of its line in the list of conversations, and not changed or removed here.
 
 ### What the app shows, and what a stolen phone means
 
@@ -246,6 +286,8 @@ The app shows the folders of your home by name, and never a file. It does not sh
 - links, other disks, and folders that others on this computer can change.
 
 A folder at the top of your home can be opened and not chosen. The list of the folders with programs is in `~/foldbots-test/never`. Write one more path there, one in a line, to keep bots out of that folder too: `~/Private`, or the whole path. Then type `stop` and `start`: from there on it counts, and a bot that works in such a folder already does not start again. `back` and an update keep the list. `scripts/first-bot.sh status` says which lines name no folder that is there, and which shell did not say where it looks for programs. `start` adds the folders that your terminal looks in, and names them.
+
+To know what your hidden files are links to, the node service searches your hidden folders. It does not search `~/.t3/artifacts` and `~/.t3/worktrees`, where agents may keep millions of files: a link into one of them closes it, and what a link inside them leads to is not known. `setup` and `update` write this in `node.json`, as `not_searched`.
 
 This finds the folders of programs, and not a file that your shell reads from another folder, such as with `source ~/dotfiles/aliases`. Write such a folder in the list yourself.
 
@@ -277,7 +319,7 @@ It says which of the three parts run, and the updater beside them, and shows the
 
 | What you see | Likely cause, and what to do |
 |---|---|
-| The browser finds nothing at the address | On another device, the SSH line is closed: run it again. On the computer, look at `status`. |
+| The browser finds nothing at the address | On another device, the SSH line is closed: run it again. With Tailscale, see that it is on, on both. On the computer, look at `status`. |
 | `Este link não vale mais.` | Make another with `link`. |
 | `Outro aparelho já entrou com este link.` | Make another with `link`. If it was not you who used it, look in `Ajustes`, `Aparelhos` on a device that is in, and remove the one you do not know. |
 | `Este aparelho já estava dentro.` | This browser did not need the link. Press `Abrir o FoldBots`. |
@@ -356,7 +398,7 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 The other commands act on the version that runs, whatever is in this folder.
 
-**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, it does not try again: `status` says so, and the next start is yours.
+**The updater.** `start` also runs a small program that waits until the app asks for a newer version, and then does what `update` does, one update at a time. It never looks for a version by itself, and it takes only what is on the branch above and comes after yours. When a part of the test ends and you did not type `stop`, it starts everything again, at most once in five minutes. If nothing starts, it tries again after longer and longer, ten minutes at most. When T3 Code found a Claude Code or a Codex outside the bot's walls, or did not say clearly that it found none, it does not try again: `status` says so, `logs/found.log` in the test's folder says why, and the next start is yours.
 
 ## 11. Go back
 

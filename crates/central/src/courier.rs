@@ -54,8 +54,9 @@ impl Reports {
     }
 
     /// The bots the engine hears of now, each with every channel it is in. A bot that is not here gets no
-    /// delivery, and nothing it reports is taken. None leaves for as long as the service runs. One that the
-    /// owner makes meanwhile joins them, and [`Engine::runs`] tells the engine of it.
+    /// delivery, and nothing it reports is taken. One that the owner makes meanwhile joins them, and
+    /// [`Engine::runs`] tells the engine of it. One that the owner removes leaves them, and
+    /// [`Engine::leaves`] tells it.
     ///
     /// Nothing tells the engine of a bot that left the configuration, here or in
     /// [`Setup`](crate::Setup). What the engine still runs for one is for it to find and to stop, and a
@@ -159,6 +160,10 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
                 }
             }
             Ok(None) => {
+                if shared.served(&bot).is_none() {
+                    // The owner removed it.
+                    return;
+                }
                 served.waiting.notified().await;
                 continue;
             }

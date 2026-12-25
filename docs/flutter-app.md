@@ -11,10 +11,14 @@ To port a screen, read this page and the React screen.
 | Command | What it does |
 |---|---|
 | `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium |
-| `mise run app-web` | The release web build and its size budget |
+| `mise run app-web` | The release web build, its compressed files and its size budget |
+| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
+| `tool/mac_trial.sh` | On a Mac: builds the app from this checkout and puts it at `~/Applications/FoldBots.app`, to try it. With `--beside`, next to the one there |
+| `tool/iphone_trial.sh` | On a Mac: builds the app and puts it on the owner's paired iPhone. Needs their Apple team |
+| `tool/mac_trial_check.sh` | On a Mac: the cases of the two above, with stand-ins for Flutter, the signing and the iPhone |
 | `tool/keyring.sh` | Linux only: the safe place against a real keyring of its own, open and locked, and against none. With a command, runs it there |
 | `dart run tool/shots.dart <build> <folder> '#/' ...` | Pictures of a web build at four widths in three themes |
 
@@ -53,6 +57,18 @@ One device may be paired with one service and then with another. What the client
 the credential in the client's store, and what `service_native.dart` gives it to keep on the device. In a browser the
 address of the page keeps them apart.
 
+A device that was in and gets no answer has a button for another link. The page that it opens is over the app, which goes on
+trying behind it, and to open or leave it changes nothing. When a link leads to another address:
+
+- The address and the login of before stay until the space of the new service came and its login is in the safe place. Until
+  then the way back is on the page, and leads to the service of before. Then the old login is erased, in one place of
+  the code, which asks for both. The old service lists the old device until the owner removes it there.
+- `foldbots.moving` in `kept.json` names both services from before the link is used. An app that was killed goes on from it:
+  with the new service if its login was kept, as the link is spent, with the way back still there; and with the old one if
+  not.
+- What the owner filled in for a bot or a channel comes along. What was asked and had no answer comes as not done, and is
+  sent to nobody: no service says that it is the same one as before.
+
 ### The safe place
 
 Outside the web, the device's key and its token are one text for each service, in the safe place of the system
@@ -85,6 +101,28 @@ Each file says which attributes it sets and why. The rules that they share:
 `test/platform/safe_contract.dart` holds every place to the same cases. `flutter run -t test/demo/safe_check.dart` runs them
 on a device. An iOS simulator has a Keychain only for a build that is signed to run there, which `flutter build ios
 --simulator` does with no team. With `--no-codesign` the app says that it has no safe place.
+
+### Trying it on a Mac and an iPhone
+
+To try the Mac app with a real service, `git pull` and run `apps/app/tool/mac_trial.sh`. It makes a profile build. The app
+that is there stays until the new one is built, and one that is running is not replaced: quit it first. `--beside` leaves
+that one alone and puts the new one at `FoldBots new.app`, which the next plain run takes away. `tool/iphone_trial.sh` puts
+a release build on the iPhone that is paired with the Mac.
+
+Your Apple team signs both when `~/.config/foldbots/apple-team` has its id, in one line, with mode 600. The id never goes in
+the project, and the scripts never guess one, say it, or install what another team signed. With no such file the Mac app is
+signed ad hoc, and there is no iPhone app.
+
+One run goes at a time. After one that was killed the next says which lock to take away, and then puts back an app that was
+being replaced. What a build or the iPhone says may name your certificate and your devices, so it goes to
+`~/Library/Logs/FoldBots/`, which only you read, and the scripts say only that it failed.
+
+The login keychain gives an item to the program that made it, and tells programs apart by their signature. One that a
+development certificate signed is known by its identifier, its team and the name on the certificate, so the next version
+reads the same login. An ad hoc build is known by its hash, so each one with a change is another program, and so is the first with a team. The app has the
+system ask nothing: a login that a build may not read shows as "Não deu para abrir", and trying again does not help. Quit
+the app, delete the item `dev.foldbots.app.trial` in Keychain Access, and use a new link. The scripts never read or change
+what the keychain keeps for the app; `codesign` uses the key of the certificate, for which macOS may ask.
 
 ### Not ported yet
 
@@ -144,6 +182,14 @@ RouterScope.of(context).up();
 What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
 close it before they leave the page.
 
+On iOS a page also goes back under the finger (`shell/swipe_back.dart`), from its edge or from inside it. The shell does
+it for every page whose header has a `BackArrow`, as `PageFrame` does, and the drag ends in what a press on that arrow does:
+a page writes nothing for it. An arrow that does not leave brings the page back to its place. While a finger drags, the page
+below is built, and the owner only looks at it (`ui/peek.dart`): it takes no focus, sends nothing to the service and says
+nothing aloud. What a page does because the owner came to it goes through `onceHere`, which waits until it is the page.
+`swipe_back_test.dart` goes through every page there is and looks. No other system has the drag, and the web build leaves it
+out.
+
 `routes/allowed.dart` says where the app can be with what this service has: an address that asks for what is not there
 shows the page above it. The shell applies it, so a page is built only when it can be there.
 
@@ -191,6 +237,7 @@ The test must show that:
 |---|---|
 | `Press` | Every button. It has the focus ring, the keyboard, the ground under the pointer and the semantics: of a button, or of a tab with `kind` |
 | `IconButtonOf` | A button that is only a picture |
+| `BackArrow` | The way back in a header that is not `PageFrame`'s. On iOS a drag of the page finds it |
 | `PageFrame` | A page over the list, or beside it. With `top` it has two columns where there is room, and `PageFrame.hasTwoColumns` says so to what is in it |
 | `ConnectionBanner` | That the service is away. `Spine` and `PageFrame` have it already. `ConnectionBanner.bare` is the same with no sheet, as under the name of a conversation |
 | `NoticeSheet` | Anything else the app says above a list or a page |
@@ -275,9 +322,19 @@ are read and built again.
   not need: Flutter's text field alone is 67 KB. `Deferred` shows a part, and asks for it again while there is no
   connection. Once the list is on screen the shell fetches what one press from it shows (`besideTheList`).
 - Flutter 3.50.1 can put a hash in the names of the files (`--web-content-hash`), but refuses to do so with
-  deferred parts. So no name has a hash today, and a server must have every file asked for again.
-- The page needs `'wasm-unsafe-eval'` in the `script-src` of its policy, and `connect-src 'self'` for the files
-  that the engine fetches. `crates/central` does not send those yet.
+  deferred parts. So no name has a hash today, and the service has every file asked for again: a file that did
+  not change costs an answer with no body.
+- **A page that is open when a newer version comes runs no part of it.** The build knows the SHA-256 of each part,
+  the service's `ETag` has the one of what it sends, and `web/flutter_bootstrap.js` refuses a part where they
+  differ. `Deferred` then says that there is no connection, until the page is loaded again. A tag of another form
+  is a proxy's own, and the part is taken. The JavaScript fallback has no such check.
+- `tool/compress.mjs` writes the brotli and gzip forms of each file beside it, which `mise run app-web` runs after the
+  build. A build without them works, and sends 3 times the bytes.
+- `crates/central` reads what the page needs from the build and puts it in the policy: `'wasm-unsafe-eval'`, the
+  manifest, and a nonce for the styles that Flutter makes. It writes the nonce in the `foldbots-nonce` element of
+  `web/index.html`. The policy forbids a `base` element, so the page has none, and works only at the root.
+- Flutter's engine disables a text field whose `Semantics` does not say `enabled: true`, once a screen reader is
+  on. `test/ui/fields_test.dart` holds that ours say it.
 
 ### Letters the fonts do not have
 

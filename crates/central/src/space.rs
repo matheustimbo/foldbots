@@ -4,19 +4,19 @@
 //! caused. The caller commits it, and only then lets an event or a reply out.
 
 use crate::clock::{Moment, Now};
-use crate::engine::AppBot;
+use crate::core::News;
 use crate::errands::Errand;
 use crate::links::Links;
 use crate::making;
 use crate::notices;
 use crate::origin::Address;
+use crate::removed::{self, Faces};
 use crate::roll::{Credentials, Roll};
 use crate::spaces;
 use crate::store::{Store, StoreError};
 use crate::updates::{self, Watch};
 use client_contract::bounds::{
     BOTS_MAX, CHANNEL_BOTS_MAX, CHANNELS_MAX, ENDED_REQUESTS_MAX, PAGE_MAX, PREVIEW_MAX,
-    REMOVED_BOTS_MAX,
 };
 use client_contract::*;
 use hmac::{Hmac, KeyInit, Mac};
@@ -85,8 +85,8 @@ pub(crate) struct Tx<'a> {
     pub credentials: Option<Credentials>,
     /// What to ask the computer once this is on the disk.
     pub errands: Vec<Errand>,
-    /// The bots of the app that the engine is to hear of.
-    pub joined: Vec<AppBot>,
+    /// What the engine is to hear of the bots.
+    pub news: Vec<News>,
     /// What is known of the updater, when this unit of work changed it: see [`Tx::watch`].
     watch: Option<Watch>,
 }
@@ -100,7 +100,7 @@ pub(crate) struct Done {
     pub links: Option<Links>,
     pub credentials: Option<Credentials>,
     pub errands: Vec<Errand>,
-    pub joined: Vec<AppBot>,
+    pub news: Vec<News>,
     pub watch: Option<Watch>,
 }
 
@@ -137,7 +137,7 @@ impl<'a> Tx<'a> {
             links: None,
             credentials: None,
             errands: Vec::new(),
-            joined: Vec::new(),
+            news: Vec::new(),
             watch: None,
         })
     }
@@ -151,7 +151,7 @@ impl<'a> Tx<'a> {
             links: self.links,
             credentials: self.credentials,
             errands: self.errands,
-            joined: self.joined,
+            news: self.news,
             watch: self.watch,
         })
     }
@@ -238,6 +238,17 @@ impl<'a> Tx<'a> {
             .query_row("SELECT seq FROM space", [], |r| r.get(0))
     }
 
+    /// Whether the channel is one of the space, where the owner writes.
+    pub fn is_open(&self, channel: &ChannelId) -> Sql<bool> {
+        self.sql.query_row(
+            "SELECT EXISTS (SELECT 1 FROM live_channels WHERE channel_id = ?1)",
+            [&channel.0],
+            |r| r.get(0),
+        )
+    }
+
+    /// Whether there is something to read there: in a channel of the space, or in the conversation of a bot
+    /// that was removed.
     pub fn has_channel(&self, channel: &ChannelId) -> Sql<bool> {
         self.sql.query_row(
             "SELECT EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1)",
@@ -345,6 +356,11 @@ impl<'a> Tx<'a> {
         .map(drop)
     }
 
+    /// The newest message that is not being written.
+    pub fn newest(&self, channel: &ChannelId) -> Sql<Option<MessagePreview>> {
+        Ok(self.newest_whole(channel)?.map(|(_, preview)| preview))
+    }
+
     fn newest_whole(&self, channel: &ChannelId) -> Sql<Option<(i64, MessagePreview)>> {
         self.sql
             .query_row(
@@ -398,11 +414,12 @@ impl<'a> Tx<'a> {
         })
     }
 
+    /// A bot of the space. One that was removed is none.
     pub fn bot(&self, bot: &BotId) -> Sql<Option<Bot>> {
         let held = self
             .sql
             .query_row(
-                "SELECT * FROM bots WHERE bot_id = ?1 AND removed_at IS NULL",
+                "SELECT * FROM live_bots WHERE bot_id = ?1",
                 [&bot.0],
                 read_bot,
             )
@@ -411,7 +428,6 @@ impl<'a> Tx<'a> {
             return Ok(None);
         };
         Ok(Some(Bot {
-            paused: Some(false),
             made_in_file: Some(!making::is_app_bot(self, bot)?),
             folder_notice: notices::shown(self, bot)?,
             ..held
@@ -421,7 +437,7 @@ impl<'a> Tx<'a> {
     /// Every bot of the owner that was not removed, in the order they came.
     pub fn bot_ids(&self) -> Sql<Vec<BotId>> {
         self.sql
-            .prepare("SELECT bot_id FROM bots WHERE removed_at IS NULL ORDER BY ord")?
+            .prepare("SELECT bot_id FROM live_bots ORDER BY ord")?
             .query_map([], |r| Ok(BotId(r.get(0)?)))?
             .collect()
     }
@@ -456,10 +472,7 @@ impl<'a> Tx<'a> {
             .collect::<Sql<Vec<_>>>()?;
         let ids: Vec<ChannelId> = self
             .sql
-            .prepare(&format!(
-                "SELECT channel_id FROM channels WHERE channel_id NOT IN ({}) ORDER BY ord",
-                spaces::OF_REMOVED_BOTS
-            ))?
+            .prepare("SELECT channel_id FROM live_channels ORDER BY ord")?
             .query_map([], |r| Ok(ChannelId(r.get(0)?)))?
             .collect::<Sql<_>>()?;
         let channels = ids
@@ -471,25 +484,28 @@ impl<'a> Tx<'a> {
             .prepare("SELECT summary FROM requests WHERE resolution IS NULL ORDER BY ord")?
             .query_map([], |r| parse(&r.get::<_, String>(0)?))?
             .collect::<Sql<_>>()?;
-        let (removed, older) = self.removed_bots()?;
         let computer = if self.facts.near {
             ComputerState::Reachable
         } else {
             ComputerState::Unreachable
         };
+        // One that was removed counts too.
+        let had_bots = self
+            .sql
+            .query_row("SELECT EXISTS (SELECT 1 FROM bots)", [], |r| r.get(0))?;
         let mut abilities = self.facts.abilities.clone();
         // A service with no computer to ask has nothing to say of one.
         let computer = (!abilities.is_empty()).then_some(computer);
         if self.watch().is_some_and(|updater| updater.there) {
             abilities.push(Ability::Updates);
         }
-        Ok(StateRead {
+        let state = StateRead {
             position: Uint64(position),
             space: SpaceProfile {
                 name: first.name.clone(),
             },
             owner: self.facts.owner.clone(),
-            had_bots: Some(!bots.is_empty() || !removed.is_empty()),
+            had_bots: Some(had_bots),
             bots: fits(List::new(bots))?,
             channels: fits(List::new(channels))?,
             requests: fits(List::new(requests))?,
@@ -499,45 +515,15 @@ impl<'a> Tx<'a> {
             devices: None,
             open_link_id: None,
             spaces: Some(fits(List::new(spaces))?),
-            removed_bots: Some(fits(List::new(removed))?),
-            older_removed_bots: Some(older),
-            // No command removes a bot yet, so none has a notice left from before those.
-            removed_bot_notices: Some(List::default()),
-            older_removed_bot_notices: Some(false),
+            removed_bots: None,
+            older_removed_bots: None,
+            removed_bot_notices: None,
+            older_removed_bot_notices: None,
             computer,
             abilities: Some(fits(List::new(abilities))?),
             update: updates::update(self)?.map(Box::new),
-        })
-    }
-
-    /// The bots removed last, the one removed first first, and whether others were before.
-    fn removed_bots(&self) -> Sql<(Vec<RemovedBot>, bool)> {
-        let mut removed = self
-            .sql
-            .prepare(
-                "SELECT bots.*, channel_id FROM bots JOIN channel_bots USING (bot_id)
-                 WHERE removed_at IS NOT NULL ORDER BY removed_seq DESC LIMIT ?1",
-            )?
-            .query_map([REMOVED_BOTS_MAX as i64 + 1], |r| {
-                let (bot, space_id) = (read_bot(r)?, SpaceId(r.get("space_id")?));
-                let channel_id = ChannelId(r.get("channel_id")?);
-                Ok(RemovedBot {
-                    last_message: self.newest_whole(&channel_id)?.map(|(_, preview)| preview),
-                    folder_notice: notices::shown(self, &bot.bot_id)?,
-                    bot_id: bot.bot_id,
-                    name: bot.name,
-                    job: bot.job,
-                    look: bot.look,
-                    space_id,
-                    channel_id,
-                    removed_at: Timestamp(r.get("removed_at")?),
-                })
-            })?
-            .collect::<Sql<Vec<_>>>()?;
-        let older = removed.len() > REMOVED_BOTS_MAX;
-        removed.truncate(REMOVED_BOTS_MAX);
-        removed.reverse();
-        Ok((removed, older))
+        };
+        removed::in_state(self, state)
     }
 
     /// The bots of a channel, in the order they came to it.
@@ -585,15 +571,27 @@ impl<'a> Tx<'a> {
                 |r| self.message(r),
             )?
             .collect::<Sql<Vec<_>>>()?;
-        let has_older = messages.len() > most;
-        messages.truncate(most);
+        let mut faces = Faces::default();
+        let mut fit = 0;
+        for message in messages.iter().take(most) {
+            let author = match &message.author {
+                Author::Bot(bot) => Some(&bot.bot_id),
+                _ => None,
+            };
+            if !faces.take(self, author)? {
+                break;
+            }
+            fit += 1;
+        }
+        let has_older = messages.len() > fit;
+        messages.truncate(fit);
         messages.reverse();
         Ok(MessagesRead {
             position: Uint64(self.position()?.unsigned_abs()),
             channel_id: channel.clone(),
             messages: fits(List::new(messages))?,
             has_older,
-            removed_bots: None,
+            removed_bots: faces.list()?,
         })
     }
 
@@ -624,15 +622,23 @@ impl<'a> Tx<'a> {
                 },
             )?
             .collect::<Sql<Vec<_>>>()?;
-        let has_older = requests.len() > most;
-        requests.truncate(most);
+        let mut faces = Faces::default();
+        let mut fit = 0;
+        for ended in requests.iter().take(most) {
+            if !faces.take(self, Some(&ended.request.bot_id))? {
+                break;
+            }
+            fit += 1;
+        }
+        let has_older = requests.len() > fit;
+        requests.truncate(fit);
         requests.reverse();
         Ok(EndedRequestsRead {
             position: Uint64(self.position()?.unsigned_abs()),
             channel_id: channel.clone(),
             requests: fits(List::new(requests))?,
             has_older,
-            removed_bots: None,
+            removed_bots: faces.list()?,
         })
     }
 
@@ -769,6 +775,7 @@ const MAC: usize = 32;
 
 /// What the row of a bot says. [`Tx::bot`] adds the rest.
 fn read_bot(r: &Row<'_>) -> Sql<Bot> {
+    let paused = r.get("paused")?;
     Ok(Bot {
         bot_id: BotId(r.get("bot_id")?),
         name: fits(Text::new(r.get::<_, String>("name")?))?,
@@ -779,9 +786,14 @@ fn read_bot(r: &Row<'_>) -> Sql<Bot> {
             .transpose()?,
         look: parse(&r.get::<_, String>("look")?)?,
         pinned: r.get("pinned")?,
-        activity: parse(&r.get::<_, String>("activity")?)?,
+        // Whatever its engine still says of one the owner paused.
+        activity: if paused {
+            BotActivity::Paused
+        } else {
+            parse(&r.get::<_, String>("activity")?)?
+        },
         space_id: Some(SpaceId(r.get("space_id")?)),
-        paused: None,
+        paused: Some(paused),
         made_in_file: None,
         trouble: None,
         folder_notice: None,
