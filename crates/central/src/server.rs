@@ -226,7 +226,7 @@ pub(crate) async fn serve_on<E: Engine>(
     let reports = Reports::new(shared.clone());
     let engine = Arc::new(engine(reports.clone()));
     // Of those the core found in the store as it started, before anything is delivered to them.
-    while let Ok(news) = heard.try_recv() {
+    while let Ok((news, _)) = heard.try_recv() {
         tell(&*engine, news);
     }
     let mut around = JoinSet::new();
@@ -239,8 +239,11 @@ pub(crate) async fn serve_on<E: Engine>(
     let carrying = tokio::spawn(async move {
         loop {
             tokio::select! {
-                Some(news) = heard.recv() => {
+                Some((news, waits)) = heard.recv() => {
                     let joined = tell(&*engine, news);
+                    if let Some(waits) = waits {
+                        waits.send(()).ok();
+                    }
                     if let Some(bot) = joined {
                         carrying.spawn(carry(carried.clone(), engine.clone(), bot));
                     }

@@ -78,6 +78,7 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    slow: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
     heard: Mutex<Vec<Word>>,
     changed: Notify,
@@ -100,6 +101,9 @@ impl Engine for Hand {
     }
 
     fn runs(&self, bot: AppBot) {
+        if self.0.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
         told.push((bot, tries));
@@ -169,6 +173,11 @@ impl Hand {
 
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Whether it takes a while to hear of a bot of the app.
+    pub fn slow(&self, slow: bool) {
+        self.0.slow.store(slow, Ordering::SeqCst);
     }
 
     /// Whether it takes deliveries and never answers for them.

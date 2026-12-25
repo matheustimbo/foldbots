@@ -51,7 +51,8 @@ pub trait Engine: Send + Sync + 'static {
     /// soon as it is in the space, always before the first delivery to it, and of one that the owner edited,
     /// paused or resumed. The configuration the engine reads by itself does not name these. The last word on
     /// a bot holds, and the same word twice changes nothing. It must not wait: the deliveries to every bot
-    /// wait for it.
+    /// wait for it, and so does the whole service, which answers the owner only once the engine heard. From
+    /// then on the engine begins nothing for the bot as it was.
     ///
     /// An engine that does not know such bots leaves this as it is. They then get nothing from it.
     fn runs(&self, _bot: AppBot) {}
