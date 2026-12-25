@@ -65,6 +65,8 @@ pub struct State {
     pub shows_late: bool,
     hold: Option<Hold>,
     pub holds: bool,
+    /// The command that was held before it took effect.
+    held: Option<Value>,
     at: u64,
 }
 
@@ -219,6 +221,14 @@ impl T3 {
             applied,
             after,
         });
+    }
+
+    /// What was held before it took effect takes effect now.
+    pub fn does_held(&self) {
+        let mut state = self.state();
+        let held = state.held.take().expect("a command is held");
+        let done = self.shared.command(&mut state, &held);
+        done.expect("taken");
     }
 
     /// Answers what was held and took effect, late.
@@ -547,6 +557,7 @@ impl Shared {
                 });
                 if hold.as_ref().is_some_and(|hold| !hold.applied) {
                     state.holds = true;
+                    state.held = Some(payload.clone());
                     return None;
                 }
                 if state.garbled.as_deref() == Some(kind) {

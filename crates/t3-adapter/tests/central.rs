@@ -354,21 +354,23 @@ async fn the_owners_project_is_used_and_the_thread_goes_back_to_full_access() {
     lab.t3.set("runtimeMode", json!("approval-required"));
     owner.write("lia", "two").await;
     lab.t3.until_asked(2).await;
-    let kinds: Vec<Value> = lab
-        .t3
-        .state()
-        .done
+    let done = lab.t3.state().done.clone();
+    // Who follows the thread and who sends to it both put it right, so that can be done twice.
+    let (set, others): (Vec<_>, Vec<_>) = done
         .iter()
-        .map(|c| c["type"].clone())
-        .collect();
+        .map(|c| c["type"].as_str().unwrap_or_default())
+        .enumerate()
+        .partition(|(_, kind)| *kind == "thread.runtime-mode.set");
+    let kinds: Vec<_> = others.iter().map(|(_, kind)| *kind).collect();
     assert_eq!(
         kinds,
-        [
-            "thread.create",
-            "message.dispatch",
-            "thread.runtime-mode.set",
-            "message.dispatch"
-        ]
+        ["thread.create", "message.dispatch", "message.dispatch"]
+    );
+    let sent = others[2].0;
+    assert!(set.first().is_some_and(|(at, _)| *at < sent), "{done:#?}");
+    assert!(
+        set.iter()
+            .all(|(at, _)| done[*at]["runtimeMode"] == "full-access")
     );
     clean(server.stop().await);
 }
