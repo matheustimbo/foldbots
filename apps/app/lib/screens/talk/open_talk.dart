@@ -12,6 +12,7 @@ import 'facts.dart';
 import 'lock.dart';
 import 'log.dart';
 import 'memory.dart';
+import 'talk_motion.dart';
 
 /// How long the owner is told why a press did nothing.
 const _tells = Duration(milliseconds: 2500);
@@ -35,7 +36,14 @@ final class Held extends Sent {
 
 /// One conversation while it is on screen: what its header, its log, its letters and its field share.
 final class OpenTalk {
-  OpenTalk({required this.shown, required this.channelId, required this.memory, required this.toaster}) {
+  OpenTalk({
+    required this.shown,
+    required this.channelId,
+    required this.memory,
+    required this.toaster,
+    required this.motion,
+  }) {
+    motion.isSame = _isSame;
     final requests = requestsIn(state, channelId);
     // What is there when the conversation opens is open. What comes later is closed until the owner opens it.
     opened = ValueNotifier({for (final request in requests) request.requestId});
@@ -69,6 +77,16 @@ final class OpenTalk {
   final ChannelId channelId;
   final TalkMemory memory;
   final Toaster toaster;
+
+  /// Kept by who shows the conversation.
+  final TalkMotion motion;
+
+  /// A message that the service took has another id than it had on its way.
+  bool _isSame(Object id, Object sent) =>
+      id == sent ||
+      id is MessageId &&
+          id == shownHistory(state, channelId)?.messages.lastOrNull?.messageId &&
+          !outgoingTexts(state, channelId).any((text) => text.id == sent);
   Cancel? _release;
 
   ClientState get state => shown.state;
@@ -112,11 +130,15 @@ final class OpenTalk {
   BotRequestId? lastOpened;
 
   final _letters = <BotRequestId, GlobalKey>{};
+  final _pictures = <BotRequestId, GlobalKey>{};
   final _nodes = <BotRequestId, FocusNode>{};
   final _buttons = <BotRequestId, FocusNode>{};
 
   /// On a letter that waits, open or closed.
   GlobalKey letterKey(BotRequestId id) => _letters[id] ??= GlobalKey();
+
+  /// On what the owner sees of an open letter, for its picture.
+  GlobalKey pictureKey(BotRequestId id) => _pictures[id] ??= GlobalKey();
   FocusNode letterFocus(BotRequestId id) => _nodes[id] ??= FocusNode(debugLabel: 'a letter', skipTraversal: true);
   FocusNode closedFocus(BotRequestId id) => _buttons[id] ??= FocusNode(debugLabel: 'a closed letter');
 
@@ -177,7 +199,12 @@ final class OpenTalk {
       return const Held('');
     }
     log.toEnd();
-    final parts = client.postMessage(channelId, text).length;
+    var parts = 0;
+    motion.sends(() {
+      final ids = client.postMessage(channelId, text);
+      parts = ids.length;
+      return ids.lastOrNull;
+    });
     if (bot != null && isWithoutFolder(bot) && parts > 0) toaster.say(t.noFolder.waits);
     return Went(parts);
   }

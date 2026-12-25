@@ -8,6 +8,7 @@ import '../../store/channels.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/moved.dart';
 import '../../ui/selectable.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
@@ -71,7 +72,12 @@ class _TalkLogViewState extends State<TalkLogView> {
           covered: () => _talk.log.covered,
           focusNode: _talk.logFocus,
           label: t.conversation.messages(kind.name),
-          child: LogRoomOf(child: _slivers(kind)),
+          child: Moved(
+            listens: _talk.motion.ofLines,
+            away: _talk.motion.ofLog,
+            veil: context.talk.background,
+            child: LogRoomOf(child: _slivers(kind)),
+          ),
         ),
       );
     },
@@ -90,7 +96,10 @@ class _TalkLogViewState extends State<TalkLogView> {
           SliverToBoxAdapter(
             child: _Column(
               bottom: 14,
-              child: _Tail(talk: _talk, inChannel: kind.inChannel),
+              child: KeyedSubtree(
+                key: _talk.motion.foot,
+                child: _Tail(talk: _talk, inChannel: kind.inChannel),
+              ),
             ),
           ),
           Select(
@@ -457,14 +466,15 @@ class _Tail extends StatelessWidget {
         if (tail.isStopped) const StoppedLetter(),
         if (tail.bot case final bot? when talk.isSilent.value) Silent(bot),
         for (final request in tail.requests)
-          talk.opened.value.contains(request.requestId)
-              ? Letter(key: ValueKey(request.requestId), talk: talk, request: request, inChannel: inChannel)
-              : ClosedLetter(
-                  key: ValueKey('closed ${request.requestId.value}'),
-                  talk: talk,
-                  request: request,
-                  inChannel: inChannel,
-                ),
+          Moved(
+            key: ValueKey(request.requestId),
+            listens: talk.motion.opens,
+            away: talk.motion.ofAsk,
+            veil: context.talk.background,
+            child: talk.opened.value.contains(request.requestId)
+                ? Letter(talk: talk, request: request, inChannel: inChannel)
+                : ClosedLetter(talk: talk, request: request, inChannel: inChannel),
+          ),
       ]),
     ),
   );

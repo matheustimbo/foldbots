@@ -9,6 +9,7 @@ import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/avatar.dart';
 import '../../ui/folded.dart';
+import '../../ui/haptics.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/said.dart';
@@ -199,6 +200,7 @@ class _LetterState extends State<_Letter> {
     super.didUpdateWidget(old);
     // Answering removes the buttons. When that leaves the focus nowhere, it goes to the letter, which now says where the
     // answer stands.
+    if (!widget.isAnswered && old.isAnswered) widget.talk.motion.unfolds(widget.request.requestId);
     if (widget.isAnswered && !old.isAnswered) {
       _afterFrame(() {
         if (focusIsLost()) _focus.requestFocus();
@@ -228,19 +230,22 @@ class _LetterState extends State<_Letter> {
         key: talk.letterKey(requestId),
         log: talk.log,
         requestId: requestId,
-        child: _Sheet(
-          label: '${_fromText(bot, stopped: stopped, named: inChannel)}. ${questionOf(request)}',
-          isStopped: stopped,
-          child: _Ask(
-            talk: talk,
-            request: request,
-            bot: bot,
-            answer: answer,
-            head: _Head(
-              pic: stopped ? Pic.stop : Pic.letter,
-              says: _from(bot, stopped: stopped, named: inChannel),
-              time: request.openedAt,
-              isStopped: stopped,
+        child: RepaintBoundary(
+          key: talk.pictureKey(requestId),
+          child: _Sheet(
+            label: '${_fromText(bot, stopped: stopped, named: inChannel)}. ${questionOf(request)}',
+            isStopped: stopped,
+            child: _Ask(
+              talk: talk,
+              request: request,
+              bot: bot,
+              answer: answer,
+              head: _Head(
+                pic: stopped ? Pic.stop : Pic.letter,
+                says: _from(bot, stopped: stopped, named: inChannel),
+                time: request.openedAt,
+                isStopped: stopped,
+              ),
             ),
           ),
         ),
@@ -254,7 +259,7 @@ class _LetterState extends State<_Letter> {
         spacing: Sizes.talkGap,
         children: [
           Focus(focusNode: _focus, child: sheet),
-          if (words != null && isAnswered) OwnBalloon(words),
+          if (words != null && isAnswered) OwnBalloon(words, id: requestId),
           // One the service refused stays only when it left the conversation's field: a letter keeps its own.
           if (words != null && !isAnswered && only && _isTyped(reply)) OwnBalloon(words, isFailed: true),
         ],
@@ -569,7 +574,8 @@ class _AskState extends State<_Ask> {
       return false;
     }
     final question = _question;
-    if (!client.answer(_id, choice, pressedAt: _talk.lock.pressedAt)) {
+    final pressedAt = _talk.lock.pressedAt;
+    if (!_talk.motion.folds(_id, _talk.pictureKey(_id), () => client.answer(_id, choice, pressedAt: pressedAt))) {
       _talk.tell(t.refused.notTaken);
       return false;
     }
@@ -579,6 +585,7 @@ class _AskState extends State<_Ask> {
       words: reply == null ? null : replyText(reply),
       at: Timestamp(deviceNow().toUtc().toIso8601String()),
     );
+    tapBack(context);
     return true;
   }
 

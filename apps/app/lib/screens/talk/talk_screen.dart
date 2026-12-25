@@ -34,6 +34,7 @@ import 'open_talk.dart' hide Held;
 import 'talk_frame.dart';
 import 'talk_header.dart';
 import 'talk_log.dart';
+import 'talk_motion.dart';
 
 /// A conversation: `Conversation.tsx`. Its messages as one scroll, the letters that wait at the end, and the field. A
 /// bot's own conversation shows it at the top only, and wears its colours. A channel shows who says each line.
@@ -47,6 +48,7 @@ class TalkScreen extends StatefulWidget {
 
 class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final OpenTalk _talk;
+  late final _motion = TalkMotion(this);
   final _actions = FocusNode(debugLabel: 'the actions of a conversation');
   final _composer = GlobalKey<ComposerState>();
   bool _isOpen = false;
@@ -67,6 +69,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
       channelId: widget.channelId,
       memory: PageMemory.of(context).one(TalkMemory.new),
       toaster: Toaster.of(context),
+      motion: _motion,
     );
     final memory = _talk.memory;
     if (memory.profile == widget.channelId &&
@@ -78,6 +81,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     memory.profile = null;
     // Opening a conversation moves the focus to its title, so that who uses the keyboard or a screen reader lands in it.
     // Who comes back from the page that edits its bot lands where they left.
+    if (!_isProfileOpen) _motion.enter();
     onceHere(() {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
@@ -94,6 +98,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     _arrives.dispose();
     _isHidden.dispose();
     _talk.dispose();
+    _motion.dispose();
     _actions.dispose();
     super.dispose();
   }
@@ -172,7 +177,10 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
   }
 
   @override
-  void didChangeAccessibilityFeatures() => whenReduced(_profileIsThere);
+  void didChangeAccessibilityFeatures() => whenReduced(() {
+    _profileIsThere();
+    _motion.stop();
+  });
 
   @override
   Widget build(BuildContext context) => Select(
@@ -193,38 +201,44 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
 
   Widget _withProfile(BuildContext context, Widget talk) {
     final isOpen = _isProfileOpen;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Behind(
-          isBehind: isOpen,
-          isHidden: _isHidden,
-          child: ExcludeFocus(
-            excluding: isOpen,
-            child: ExcludeSemantics(
-              excluding: isOpen,
-              child: IgnorePointer(ignoring: isOpen, child: talk),
-            ),
-          ),
-        ),
-        if (isOpen || _shows.value > 0)
-          IgnorePointer(
-            ignoring: !isOpen,
+    return TalkMotionScope(
+      motion: _motion,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Behind(
+            isBehind: isOpen,
+            isHidden: _isHidden,
             child: ExcludeFocus(
-              excluding: !isOpen,
+              excluding: isOpen,
               child: ExcludeSemantics(
-                excluding: !isOpen,
-                child: FadeTransition(
-                  opacity: _shows,
-                  child: _closesProfile(
-                    isOpen: isOpen,
-                    child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
-                  ),
+                excluding: isOpen,
+                child: IgnorePointer(
+                  ignoring: isOpen,
+                  child: Stack(fit: StackFit.expand, children: [talk, ReceiptLayer(_motion)]),
                 ),
               ),
             ),
           ),
-      ],
+          if (isOpen || _shows.value > 0)
+            IgnorePointer(
+              ignoring: !isOpen,
+              child: ExcludeFocus(
+                excluding: !isOpen,
+                child: ExcludeSemantics(
+                  excluding: !isOpen,
+                  child: FadeTransition(
+                    opacity: _shows,
+                    child: _closesProfile(
+                      isOpen: isOpen,
+                      child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 

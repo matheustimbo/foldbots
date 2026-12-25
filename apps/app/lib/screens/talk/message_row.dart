@@ -10,6 +10,7 @@ import '../../ui/avatar.dart';
 import '../../ui/bot_text.dart';
 import '../../ui/card.dart';
 import '../../ui/confirm.dart';
+import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
@@ -17,14 +18,18 @@ import '../../words/time.dart';
 import '../../words/words.dart';
 import 'boxes.dart';
 import 'facts.dart';
+import 'talk_motion.dart';
 
 /// The letters of a conversation, a little larger where it has more room.
 TextStyle talkText(BuildContext context) => context.shellWidth.placesAside ? TextStyles.talkWide : TextStyles.talk;
 
 /// A text of the owner's, in their own balloon.
 class OwnBalloon extends StatelessWidget {
-  const OwnBalloon(this.text, {this.isFailed = false, this.under = const [], super.key});
+  const OwnBalloon(this.text, {this.id, this.isFailed = false, this.under = const [], super.key});
   final String text;
+
+  /// Of its message, or of the request it answers, for as long as it may move. Null: it never does.
+  final Object? id;
   final bool isFailed;
 
   /// What the app says of it, and the ways out.
@@ -50,22 +55,25 @@ class OwnBalloon extends StatelessWidget {
           PartOfWidth(
             part: 0.86,
             max: Sizes.ownMax,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: talk.own,
-                borderRadius: _radius,
-                boxShadow: [
-                  if (isFailed) ...[
-                    BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
-                    BoxShadow(color: talk.background, spreadRadius: 2),
+            child: _moves(
+              context,
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  color: talk.own,
+                  borderRadius: _radius,
+                  boxShadow: [
+                    if (isFailed) ...[
+                      BoxShadow(color: context.fold.color.stoppedTalk, spreadRadius: 4),
+                      BoxShadow(color: talk.background, spreadRadius: 2),
+                    ],
                   ],
-                ],
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                child: Semantics(
-                  container: true,
-                  child: Said(text, style: talkText(context).copyWith(color: talk.ownText)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  child: Semantics(
+                    container: true,
+                    child: Said(text, style: talkText(context).copyWith(color: talk.ownText)),
+                  ),
                 ),
               ),
             ),
@@ -75,6 +83,11 @@ class OwnBalloon extends StatelessWidget {
       ),
     );
   }
+
+  Widget _moves(BuildContext context, Widget balloon) => switch ((TalkMotion.maybeOf(context), id)) {
+    (final motion?, final id?) => Drawing(listens: motion.ofBalloons, as: motion.ofBalloon(id), child: balloon),
+    _ => balloon,
+  };
 }
 
 /// A text of the owner's on its way, or that did not go.
@@ -92,6 +105,7 @@ class OutgoingMessage extends StatelessWidget {
     final note = TextStyles.note.copyWith(color: context.fold.color.text);
     return OwnBalloon(
       text,
+      id: id,
       isFailed: status is Failed,
       under: switch (status) {
         Sending() => [
@@ -187,6 +201,7 @@ class MessageView extends StatelessWidget {
     if (writer is OwnerWrote) {
       return OwnBalloon(
         message.text,
+        id: message.messageId,
         under: [if (attached != null) Text(attached, style: TextStyles.note.copyWith(color: talk.dates))],
       );
     }

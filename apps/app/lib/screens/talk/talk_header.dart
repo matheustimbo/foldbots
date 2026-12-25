@@ -14,6 +14,7 @@ import '../../ui/channel_faces.dart';
 import '../../ui/glass.dart';
 import '../../ui/icon.dart';
 import '../../ui/menu.dart';
+import '../../ui/moved.dart';
 import '../../ui/notice.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/press.dart';
@@ -114,26 +115,30 @@ class TalkHeader extends StatelessWidget {
                   ),
           ),
         ),
-        Glass(
-          radius: const BorderRadius.all(Radius.circular(Sizes.tagRadius)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 4,
-              children: [
-                Flexible(
-                  child: bot == null
-                      ? Said(name, style: TextStyles.tag.copyWith(color: color.text), lines: 1)
-                      : Said.bot(
-                          bot,
-                          style: TextStyles.tag.copyWith(color: color.text),
-                          beside: TextStyles.aside.copyWith(color: context.talk.support),
-                          lines: 1,
-                        ),
-                ),
-                if (profile != null) PicIcon(Pic.chevronRight, size: 12, color: context.talk.support),
-              ],
+        Drawing(
+          listens: talk.motion.opens,
+          as: talk.motion.ofTag,
+          child: Glass(
+            radius: const BorderRadius.all(Radius.circular(Sizes.tagRadius)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                spacing: 4,
+                children: [
+                  Flexible(
+                    child: bot == null
+                        ? Said(name, style: TextStyles.tag.copyWith(color: color.text), lines: 1)
+                        : Said.bot(
+                            bot,
+                            style: TextStyles.tag.copyWith(color: color.text),
+                            beside: TextStyles.aside.copyWith(color: context.talk.support),
+                            lines: 1,
+                          ),
+                  ),
+                  if (profile != null) PicIcon(Pic.chevronRight, size: 12, color: context.talk.support),
+                ],
+              ),
             ),
           ),
         ),

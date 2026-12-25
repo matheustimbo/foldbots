@@ -11,8 +11,10 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/glass.dart';
+import '../../ui/haptics.dart';
 import '../../ui/icon.dart';
 import '../../ui/keyboard.dart';
+import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
 import '../../ui/shared_width.dart';
@@ -21,6 +23,7 @@ import 'draft.dart';
 import 'facts.dart';
 import 'lock.dart';
 import 'open_talk.dart';
+import 'talk_motion.dart';
 import 'words_field.dart';
 
 /// The owner stops typing, for the bot's faces, after this long with no keystroke.
@@ -131,6 +134,7 @@ class ComposerState extends State<Composer> {
       _tried = null;
     });
     _talk.log.makeRoom();
+    _talk.motion.types();
     _talk.draft.write(next);
     next.isEmpty ? _stopTyping() : _typed();
   }
@@ -145,11 +149,13 @@ class ComposerState extends State<Composer> {
       case Held(:final why):
         setState(() => _note = why);
       case Went(:final parts):
+        tapBack(context);
         setState(() {
           _note = parts > 1 ? t.conversation.split(parts) : '';
           _tried = null;
         });
         _memory = emptyComposer;
+        _talk.motion.types();
         draft.sent();
         _stopTyping();
     }
@@ -225,12 +231,17 @@ class ComposerState extends State<Composer> {
           listenable: _talk.field,
           builder: (context, child) {
             final focused = _talk.field.hasFocus;
-            return Glass(
-              radius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
-              strength: Glass.field,
-              edge: focused ? talk.strong : null,
-              halo: focused ? talk.strong.withValues(alpha: 0.12) : null,
-              child: child!,
+            return Drawing(
+              key: _talk.motion.field,
+              listens: _talk.motion.ofFields,
+              as: _talk.motion.ofField,
+              child: Glass(
+                radius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
+                strength: Glass.field,
+                edge: focused ? talk.strong : null,
+                halo: focused ? talk.strong.withValues(alpha: 0.12) : null,
+                child: child!,
+              ),
             );
           },
           child: Padding(
@@ -284,7 +295,7 @@ class ComposerState extends State<Composer> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                _SendButton(isOff: blank, onPress: _submit),
+                _SendButton(isOff: blank, motion: _talk.motion, onPress: _submit),
               ],
             ),
           ),
@@ -304,8 +315,9 @@ class ComposerState extends State<Composer> {
 }
 
 class _SendButton extends StatelessWidget {
-  const _SendButton({required this.isOff, required this.onPress});
+  const _SendButton({required this.isOff, required this.motion, required this.onPress});
   final bool isOff;
+  final TalkMotion motion;
   final VoidCallback onPress;
 
   @override
@@ -315,11 +327,15 @@ class _SendButton extends StatelessWidget {
       dimension: Sizes.touch,
       child: Center(
         child: DecoratedBox(
-          decoration: BoxDecoration(shape: BoxShape.circle, color: isOff ? talk.answer : talk.send),
+          decoration: BoxDecoration(shape: BoxShape.circle, color: talk.send),
           child: SizedBox.square(
             dimension: Sizes.send,
             child: Center(
-              child: PicIcon(Pic.arrowUp, size: 21, stroke: 2.1, color: isOff ? talk.answerText : talk.sendText),
+              child: Drawing(
+                listens: motion.goes,
+                as: motion.ofArrow,
+                child: PicIcon(Pic.arrowUp, size: 21, stroke: 2.1, color: talk.sendText),
+              ),
             ),
           ),
         ),

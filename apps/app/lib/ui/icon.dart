@@ -91,6 +91,21 @@ class PicIcon extends StatelessWidget {
   );
 }
 
+/// Draws [pic] in [size], from the origin of [canvas], which it leaves in the measure of the icon.
+void paintPic(Canvas canvas, Size size, Pic pic, {required Color color, double stroke = 2}) {
+  canvas.scale(size.width / 24);
+  final paint = Paint()
+    ..color = color
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  canvas.drawPath(svgPath(pic.path), paint);
+  if (pic.filled case final filled?) {
+    canvas.drawPath(svgPath(filled), Paint()..color = color);
+  }
+}
+
 class _PicPainter extends CustomPainter {
   const _PicPainter(this.pic, this.stroke, this.color);
   final Pic pic;
@@ -98,19 +113,7 @@ class _PicPainter extends CustomPainter {
   final Color color;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    canvas.scale(size.width / 24);
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    canvas.drawPath(svgPath(pic.path), paint);
-    if (pic.filled case final filled?) {
-      canvas.drawPath(svgPath(filled), Paint()..color = color);
-    }
-  }
+  void paint(Canvas canvas, Size size) => paintPic(canvas, size, pic, color: color, stroke: stroke);
 
   @override
   bool shouldRepaint(_PicPainter old) => old.pic != pic || old.stroke != stroke || old.color != color;
