@@ -1,14 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../theme/theme.dart';
 import '../../ui/icon.dart';
+import '../../ui/moved.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/part_name.dart';
+import '../../ui/pill.dart';
 import '../../ui/press.dart';
+import '../../ui/rows.dart';
 import '../../words/words.dart';
 import 'preview.dart';
 import 'theme_name.dart';
+import 'wave.dart';
 
 const _darks = [ThemeChoice.dark, ThemeChoice.blue];
 const _themes = [ThemeChoice.dark, ThemeChoice.blue, ThemeChoice.light];
@@ -20,42 +27,46 @@ class LookScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final width = context.shellWidth;
     final themes = context.themes;
-    return PageFrame(
-      title: t.settings.look,
-      back: t.devices.back,
-      onBack: width.beside ? null : RouterScope.of(context).up,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ListenableBuilder(
-            listenable: themes,
-            builder: (context, _) => Radios<ThemeChoice>(
-              label: t.theme.label,
-              value: themes.choice,
-              onPick: themes.choose,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _Follow(themes),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      spacing: width.placesAside ? 14 : 10,
-                      children: [for (final theme in _themes) Expanded(child: _ThemeCard(theme))],
-                    ),
+    final hint = TextStyles.hint.copyWith(color: context.talk.support);
+    return ThemeWave(
+      child: PageFrame(
+        title: t.settings.look,
+        back: t.devices.back,
+        onBack: context.shellWidth.beside ? null : RouterScope.of(context).up,
+        child: ListenableBuilder(
+          listenable: themes,
+          builder: (context, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _Follow(themes),
+              const SizedBox(height: 19),
+              // The group of the cards says it.
+              ExcludeSemantics(child: PartName(t.theme.label)),
+              const SizedBox(height: 18),
+              Radios<ThemeChoice>(
+                label: t.theme.label,
+                value: themes.choice,
+                onPick: themes.choose,
+                child: LayoutBuilder(
+                  builder: (context, room) => Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: context.shellWidth.beside
+                        ? 18
+                        : room.maxWidth < 340
+                        ? 8
+                        : 10,
+                    children: [for (final theme in _themes) Expanded(child: _ThemeCard(theme))],
                   ),
-                ],
+                ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 18, 4, 0),
+                child: Text(t.theme.onlyHere, style: hint),
+              ),
+            ],
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(22, 12, 22, 0),
-            child: Text(t.theme.onlyHere, style: TextStyles.hint.copyWith(color: context.talk.support)),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -68,118 +79,51 @@ class _Follow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = context.fold.color;
-    final talk = context.talk;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: color.sheet, borderRadius: const BorderRadius.all(Radius.circular(14))),
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              RadioPress(
-                value: ThemeChoice.device,
-                radius: const BorderRadius.all(Radius.circular(12)),
-                builder: (context, {required chosen}) => Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 10, 10, 11),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox.square(
-                        dimension: 22,
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            border: chosen
-                                ? Border.all(color: talk.strong, width: 6.5)
-                                : Border.all(color: color.line, width: 2),
+    final follows = themes.choice == ThemeChoice.device;
+    final hint = TextStyles.hint.copyWith(color: context.talk.support);
+    return WashBox(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SwitchPress(
+            on: follows,
+            // Off, it stays in the theme that is on the screen.
+            onToggle: (on) => themes.choose(
+              on ? ThemeChoice.device : ThemeChoice.values.firstWhere((each) => each.fixed == themes.now),
+            ),
+            child: RowWords(name: t.theme.follow, says: Text(t.theme.followSays)),
+          ),
+          if (follows)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(SheetRow.side, 0, SheetRow.side, 13),
+              child: Radios<ThemeChoice>(
+                label: t.theme.night,
+                value: themes.darkChoice,
+                onPick: themes.chooseDark,
+                child: Wrap(
+                  spacing: 12,
+                  runSpacing: 7,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ExcludeSemantics(child: Text(t.theme.night, style: hint)),
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: [
+                        for (final dark in _darks)
+                          RadioPress(
+                            value: dark,
+                            radius: PillFace.radius,
+                            builder: (context, {required chosen}) => PillFace(dark.word, taken: chosen, sides: 12),
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 13),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(t.theme.follow, style: TextStyles.strong),
-                            Text(t.theme.followSays, style: TextStyles.hint.copyWith(color: talk.support)),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              if (themes.choice == ThemeChoice.device)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(45, 4, 10, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      ExcludeSemantics(
-                        child: Text(t.theme.night, style: TextStyles.hint.copyWith(color: talk.support)),
-                      ),
-                      const SizedBox(height: 7),
-                      _NightDarks(themes),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NightDarks extends StatelessWidget {
-  const _NightDarks(this.themes);
-  final ThemeStore themes;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    final talk = context.talk;
-    return Radios<ThemeChoice>(
-      label: t.theme.night,
-      value: themes.darkChoice,
-      onPick: themes.chooseDark,
-      child: DecoratedBox(
-        decoration: BoxDecoration(color: talk.background, borderRadius: const BorderRadius.all(Radius.circular(14))),
-        child: Padding(
-          padding: const EdgeInsets.all(3),
-          child: Row(
-            spacing: 3,
-            children: [
-              for (final dark in _darks)
-                Expanded(
-                  child: RadioPress(
-                    value: dark,
-                    radius: const BorderRadius.all(Radius.circular(11)),
-                    builder: (context, {required chosen}) => DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: chosen ? talk.answer : null,
-                        borderRadius: const BorderRadius.all(Radius.circular(11)),
-                        border: chosen ? Border.all(color: color.line, width: 1.5) : null,
-                      ),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: Sizes.touch),
-                        child: Center(
-                          heightFactor: 1,
-                          child: Text(
-                            dark.word,
-                            style: TextStyles.choice.copyWith(color: chosen ? talk.answerText : talk.support),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
+            ),
+        ],
       ),
     );
   }
@@ -193,55 +137,92 @@ class _ThemeCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    final talk = context.talk;
-    const name = TextStyles.strong;
+    final fixed = theme.fixed!;
+    const name = TextStyles.choice;
     return RadioPress(
       value: theme,
-      radius: const BorderRadius.all(Radius.circular(14)),
-      builder: (context, {required chosen}) => Stack(
+      radius: ThemePreview.radius,
+      builder: (context, {required chosen}) => Column(
         children: [
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: color.sheet,
-              borderRadius: const BorderRadius.all(Radius.circular(14)),
-              border: chosen ? Border.all(color: color.text, width: 2) : null,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 8, 10),
-              child: Column(
-                children: [
-                  ThemePreview(theme.fixed!, line: talk.border),
-                  const SizedBox(height: 8),
-                  // Not cut, however large its letters are.
-                  SizedBox(
-                    height: MediaQuery.textScalerOf(context).scale(name.fontSize!) * name.height!,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(theme.word, style: name, maxLines: 1),
+          Stack(
+            children: [
+              ThemePreview(
+                fixed,
+                bot: (still) => _Bounce(chosen: chosen, child: still),
+              ),
+              if (chosen) Positioned(top: 7, right: 7, child: PicIcon(Pic.check, size: 16, color: fixed.color.text)),
+              // Around it, over nothing else of the page.
+              if (chosen)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: const BorderRadius.all(Radius.circular(22)),
+                        border: Border.all(color: color.brand, width: 2, strokeAlign: 3),
+                      ),
                     ),
                   ),
-                ],
-              ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          // Not cut, however large its letters are.
+          SizedBox(
+            height: MediaQuery.textScalerOf(context).scale(name.fontSize!) * name.height!,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(theme.word, style: name.copyWith(color: color.text), maxLines: 1),
             ),
           ),
-          if (chosen)
-            Positioned(
-              top: 11,
-              right: 11,
-              child: SizedBox.square(
-                dimension: 26,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: talk.strong,
-                    border: Border.all(color: color.sheet, width: 2),
-                  ),
-                  child: Center(child: PicIcon(Pic.check, size: 14, stroke: 3, color: talk.strongText)),
-                ),
-              ),
-            ),
         ],
       ),
     );
   }
+}
+
+/// The bot of a theme hops once as the owner takes it.
+class _Bounce extends StatefulWidget {
+  const _Bounce({required this.chosen, required this.child});
+  final bool chosen;
+  final Widget child;
+
+  @override
+  State<_Bounce> createState() => _BounceState();
+}
+
+class _BounceState extends State<_Bounce> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final _hop = AnimationController(vsync: this, duration: Motion.bounce, value: 1);
+  static final _size = TweenSequence<double>([
+    TweenSequenceItem(tween: Tween(begin: 0.88, end: 1.08), weight: 1),
+    TweenSequenceItem(tween: Tween(begin: 1.08, end: 1), weight: 1),
+  ]);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didUpdateWidget(_Bounce old) {
+    super.didUpdateWidget(old);
+    if (widget.chosen && !old.chosen && !Motion.isReduced(context)) unawaited(_hop.forward(from: 0));
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(() => _hop.value = 1);
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _hop.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Moved(
+    listens: _hop,
+    away: (_) => (by: Offset.zero, scale: _size.transform(_hop.value), turn: 0, veil: 0),
+    child: widget.child,
+  );
 }

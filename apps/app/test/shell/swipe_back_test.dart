@@ -382,13 +382,13 @@ void main() {
       tester,
     ) async {
       final client = FakeClient(oficina());
-      await showApp(tester, client: client, at: editIris.hash);
+      await showApp(tester, client: client, at: editIris.hash, size: const Size(390, 560));
       ScrollPosition scroll() => tester
           .state<ScrollableState>(
             find.descendant(of: find.byType(EditBotScreen), matching: find.byType(Scrollable)).first,
           )
           .position;
-      await tester.dragFrom(const Offset(8, 600), const Offset(0, -150));
+      await tester.dragFrom(const Offset(8, 400), const Offset(0, -150));
       await tester.pumpAndSettle();
       final was = scroll().pixels;
       expect(was, greaterThan(50));
@@ -435,13 +435,13 @@ void main() {
     }, variant: iOS);
 
     testWidgets('opened anew begins at its start', (tester) async {
-      await showApp(tester, client: FakeClient(oficina()), at: editIris.hash);
+      await showApp(tester, client: FakeClient(oficina()), at: editIris.hash, size: const Size(390, 560));
       ScrollPosition scroll() => tester
           .state<ScrollableState>(
             find.descendant(of: find.byType(EditBotScreen), matching: find.byType(Scrollable)).first,
           )
           .position;
-      await tester.dragFrom(const Offset(8, 600), const Offset(0, -150));
+      await tester.dragFrom(const Offset(8, 400), const Offset(0, -150));
       await tester.pumpAndSettle();
       expect(scroll().pixels, greaterThan(50));
       tester.router.up();

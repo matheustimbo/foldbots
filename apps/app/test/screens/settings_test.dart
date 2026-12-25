@@ -107,10 +107,10 @@ void main() {
   }
 
   group('the settings', () {
-    testWidgets('start 12 under the top, as the list does in the React app', (tester) async {
+    testWidgets('start under the floating header', (tester) async {
       await open(tester, at: '#/ajustes');
       final top = tester.getRect(find.byType(SheetRows)).top - tester.getRect(find.byType(SingleChildScrollView)).top;
-      expect(top, 12);
+      expect(top, 88);
     });
 
     testWidgets('say how many devices may open the app, and lead to them', (tester) async {
@@ -172,11 +172,11 @@ void main() {
       expect(row('Atualização'), findsNothing);
     });
 
-    testWidgets('have the plus once, at the foot or in the bar', (tester) async {
+    testWidgets('have a back button to the list instead of a plus', (tester) async {
       for (final size in [phone, halves, side, three]) {
         await tester.pumpWidget(const SizedBox());
         await open(tester, at: '#/ajustes', size: size);
-        expect(find.bySemanticsLabel(t.create.open), findsOneWidget, reason: '$size');
+        expect(find.bySemanticsLabel(t.conversation.back), findsOneWidget, reason: '$size');
       }
     });
 
@@ -238,9 +238,12 @@ void main() {
       });
     }
 
+    Finder followSwitch() => find.ancestor(of: find.text('Seguir o aparelho'), matching: find.byType(SwitchPress));
+
     testWidgets('follows the device with the page open, in the dark that the owner chose', (tester) async {
       await open(tester);
-      expect(chosen(tester), ['Seguir o aparelho\nFica claro ou escuro junto com ele.', 'Escuro']);
+      expect(tester.widget<SwitchPress>(followSwitch()).on, isTrue);
+      expect(chosen(tester), ['Escuro']);
       await choose(tester, 'Azul', night: true);
       expect(theme(), FoldTheme.blue);
       await turns(tester, Brightness.light);
@@ -257,7 +260,10 @@ void main() {
       expect(find.bySemanticsLabel(_night), findsWidgets);
       await choose(tester, 'Azul');
       expect(find.text(_night), findsNothing);
-      await choose(tester, 'Seguir o aparelho');
+      expect(tester.widget<SwitchPress>(followSwitch()).on, isFalse);
+      await tester.tap(followSwitch());
+      await settle(tester);
+      expect(tester.widget<SwitchPress>(followSwitch()).on, isTrue);
       expect(chosen(tester).last, 'Azul');
       expect(theme(), FoldTheme.blue);
     });
@@ -298,12 +304,12 @@ void main() {
 
     testWidgets('is chosen with the arrows, and Tab stops once in each group', (tester) async {
       await open(tester);
-      // From the title, past the way back.
-      for (var i = 0; i < 4 && !focusIsIn(radio('Seguir o aparelho')); i++) {
+      // From the title, past the way back, to the follow switch.
+      for (var i = 0; i < 4 && !focusIsIn(followSwitch()); i++) {
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pump();
       }
-      expect(focusIsIn(radio('Seguir o aparelho')), isTrue);
+      expect(focusIsIn(followSwitch()), isTrue);
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
       await tester.pump();
       expect(focusIsIn(radio('Escuro', night: true)), isTrue);
@@ -328,7 +334,27 @@ void main() {
         for (final node in _read(tester))
           if (node.role == SemanticsRole.radioGroup) node.label,
       ];
-      expect(groups, ['Tema', _night]);
+      expect(groups, [_night, 'Tema']);
+    });
+
+    testWidgets('interrupts the theme wave cleanly on a second theme, Back, and reduced motion', (tester) async {
+      await open(tester);
+      // Start radial wave toward Claro, interrupt mid-wave with Azul.
+      await tester.tap(radio('Claro'));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(radio('Azul'));
+      await tester.pump(const Duration(milliseconds: 150));
+      await settle(tester);
+      expect((theme(), chosen(tester).single), (FoldTheme.blue, 'Azul'));
+      expect(tester.takeException(), isNull);
+
+      // Start radial wave toward Claro and interrupt with Back.
+      await tester.tap(radio('Claro'));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.bySemanticsLabel('Voltar aos ajustes'));
+      await settle(tester);
+      expect(theme(), FoldTheme.light);
+      expect(tester.takeException(), isNull);
     });
   });
 }

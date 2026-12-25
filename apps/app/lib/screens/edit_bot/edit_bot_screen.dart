@@ -12,11 +12,13 @@ import '../../theme/theme.dart';
 import '../../ui/aloud.dart';
 import '../../ui/asking.dart';
 import '../../ui/card.dart';
+import '../../ui/carry.dart';
 import '../../ui/fold.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/part_name.dart';
 import '../../ui/peek.dart';
 import '../../ui/rows.dart';
 import '../../ui/toast.dart';
@@ -95,7 +97,6 @@ class _EditingState extends State<_Editing> {
   /// The question about another folder, which the button that saves asks.
   final _saves = Asking.standing();
   final _drops = Asking.standing();
-  int _drawn = 0;
 
   /// What the owner tried to save the bot without.
   Set<BotField> _tried = const {};
@@ -278,10 +279,9 @@ class _EditingState extends State<_Editing> {
     _follow(failed?.field);
     final words = t.editBot;
     final working = isAtWork(bot);
-    final side = context.shellWidth.placesAside;
     final router = RouterScope.of(context);
     void go(EditPart part) => router.go(widget.route.at(part), beside: context.shellWidth.beside);
-    final buttons = _buttons(shows, changes, failed, side: side);
+    final buttons = _buttons(shows, changes, failed);
     final notices = [
       if (failed != null && failed.field == null) NotMade(children: [Trouble(failed.says), Hint(failed.what)]),
       if (status is Unsure)
@@ -296,52 +296,40 @@ class _EditingState extends State<_Editing> {
       onBack: router.up,
       focused: _from == null,
       ground: _ground,
-      aside: side ? buttons : null,
-      foot: side ? null : buttons,
+      look: edited.look,
+      foot: buttons,
       first: notices.isEmpty ? null : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: notices),
-      bot: (context, stage, {required two}) => BotOnTop(
+      bot: BotOnTop(
         look: edited.look,
-        stage: stage,
-        drawn: _drawn,
+        carries: (id: bot.botId.value, place: FacePlace.form),
         state: busy
             ? FoldieState.thinking
             : bot.paused ?? false
             ? FoldieState.paused
             : FoldieState.idle,
         typing: _typing,
-        space: two ? const EdgeInsets.only(top: 26) : const EdgeInsets.fromLTRB(16, 2, 16, 14),
-        name: BotCalled(name: edited.name, job: edited.job, holdsName: true, holdsJob: edits),
         under: edits
             ? FaceButtons(
                 face: _face,
                 isOff: busy,
                 onFace: () => go(EditPart.face),
-                onDraw: () {
-                  _change(null, (edited, random) => BotChanges(look: drawnLook(edited.look, random)));
-                  setState(() => _drawn++);
-                },
+                onDraw: () => _change(null, (edited, random) => BotChanges(look: drawnLook(edited.look, random))),
               )
             : null,
       ),
-      fields: (context, {required two}) => Column(
+      fields: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (edits) _texts(edited, shows.wrong, busy: busy, two: two),
-          if (edits || moves)
-            _Part(words.works, first: !edits, child: _works(shows, edited, changes, failed, () => go(EditPart.folder))),
-          if (shows.pauses || shows.removes)
-            _Part(
-              words.thisBot,
-              first: !edits && !moves,
-              child: _thisBot(shows, working: working),
-            ),
+          if (edits) _texts(edited, shows.wrong, busy: busy),
+          if (edits || moves) _works(shows, edited, changes, failed, () => go(EditPart.folder)),
+          if (shows.pauses || shows.removes) ...[PartName(words.thisBot), _thisBot(shows, working: working)],
         ],
       ),
     );
   }
 
   /// Null while nothing changed.
-  Widget? _buttons(_Shows shows, BotChanges changes, Stopped? failed, {required bool side}) {
+  Widget? _buttons(_Shows shows, BotChanges changes, Stopped? failed) {
     final _Shows(:bot, :saving, :question) = shows;
     final words = t.editBot;
     final busy = isInAir(saving?.status);
@@ -380,18 +368,17 @@ class _EditingState extends State<_Editing> {
               ? MainLook.asks
               : MainLook.strong,
           before: busy ? Dots(color: context.talk.answerText) : null,
-          inHeader: side,
         ),
       ),
     );
     final drop = busy
         ? null
         : asks
-        ? QuietButton(t.devices.cancel, inHeader: side, onPress: _saves.cancel)
+        ? QuietButton(t.devices.cancel, onPress: _saves.cancel)
         : AskPress(
             asking: _drops,
             onConfirm: () => _drop(asksToDrop ? typed : null),
-            child: QuietFace(asksToDrop ? words.confirmDiscard : words.discard, inHeader: side),
+            child: QuietFace(asksToDrop ? words.confirmDiscard : words.discard),
           );
     final aloud = Aloud(
       asks || asksToDrop
@@ -400,24 +387,14 @@ class _EditingState extends State<_Editing> {
           ? t.confirm.withdrawn
           : null,
     );
-    return side
-        ? Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (drop != null) Flexible(child: drop),
-              const SizedBox(width: 12),
-              Flexible(child: save),
-              aloud,
-            ],
-          )
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              save,
-              if (drop != null) Padding(padding: const EdgeInsets.only(top: 6), child: drop),
-              aloud,
-            ],
-          );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        save,
+        if (drop != null) Padding(padding: const EdgeInsets.only(top: 6), child: drop),
+        aloud,
+      ],
+    );
   }
 
   /// The bot, and all that the changes are, so that a question is of these and no others.
@@ -434,13 +411,12 @@ class _EditingState extends State<_Editing> {
     changes.publishes,
   ].join('\n');
 
-  Widget _texts(Edited edited, Map<BotField, String> wrong, {required bool busy, required bool two}) => Padding(
-    padding: EdgeInsets.fromLTRB(16, two ? 0 : 15, 16, 0),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 15,
+  Widget _texts(Edited edited, Map<BotField, String> wrong, {required bool busy}) => Padding(
+    padding: const EdgeInsets.only(top: 10, bottom: 17),
+    child: Entries(
       children: [
         LineField(
+          isEntry: true,
           label: t.newBot.name.label,
           value: edited.name,
           max: nameMax,
@@ -455,6 +431,7 @@ class _EditingState extends State<_Editing> {
           onEnter: _job.requestFocus,
         ),
         LineField(
+          isEntry: true,
           label: t.newBot.job.label,
           value: edited.job,
           max: jobMax,
@@ -495,7 +472,6 @@ class _EditingState extends State<_Editing> {
     final open = _open.value;
     final folder = edited.folder;
     return SheetRows(
-      under: 0,
       children: [
         Fold(
           key: _rows[EditFold.folder],
@@ -567,7 +543,7 @@ class _EditingState extends State<_Editing> {
           Hint(words.noWayBack, first: words.willForget(name)),
           const SizedBox(height: 7),
           Hint(words.stays),
-          if (refused == null) Touches(folder, ground: context.fold.color.sheet),
+          if (refused == null) Padding(padding: const EdgeInsets.only(top: 10), child: Touches(folder)),
           FoldActions(
             children: [
               FoldButton(words.another, onPress: onFolder),
@@ -606,7 +582,6 @@ class _EditingState extends State<_Editing> {
       onPress: () => _client.setPaused(bot.botId, paused: !paused),
     );
     return SheetRows(
-      under: 0,
       children: [
         if (shows.pauses) pause,
         if (shows.removes)
@@ -622,29 +597,4 @@ class _EditingState extends State<_Editing> {
       ],
     );
   }
-}
-
-/// A part of the page under its name.
-class _Part extends StatelessWidget {
-  const _Part(this.name, {required this.child, required this.first});
-  final String name;
-  final Widget child;
-
-  /// Nothing is over it but the bot.
-  final bool first;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: EdgeInsets.only(top: first ? 8 : 22),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 9),
-          child: Semantics(header: true, child: Text(name, style: TextStyles.group)),
-        ),
-        child,
-      ],
-    ),
-  );
 }

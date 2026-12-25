@@ -10,6 +10,7 @@ import '../../shell/layout.dart';
 import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
+import '../../ui/carry.dart';
 import '../../ui/fold.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
@@ -54,7 +55,6 @@ class _QuickBotState extends State<QuickBot> {
   final _folder = FocusNode(debugLabel: 'folder');
   final _face = FocusNode(debugLabel: 'change the face');
   final _typing = Typing();
-  int _drawn = 0;
 
   /// What the owner tried to make the bot without.
   Set<BotField> _tried = const {};
@@ -172,7 +172,6 @@ class _QuickBotState extends State<QuickBot> {
   Widget _page(BuildContext context, _Shows shows) {
     final (:draft, :isSending, :stopped, wrong: _, fresh: _, existing: _, can: _) = shows;
     final words = t.newBot;
-    final side = context.shellWidth.placesAside;
     final empty = emptyFields(draft);
     final missing = empty.isEmpty
         ? null
@@ -192,7 +191,7 @@ class _QuickBotState extends State<QuickBot> {
         : Text(
             missing,
             style: TextStyles.hint.copyWith(color: context.talk.support),
-            textAlign: side ? TextAlign.end : TextAlign.center,
+            textAlign: TextAlign.center,
           );
     final button = MainButton(
       isSending
@@ -202,7 +201,6 @@ class _QuickBotState extends State<QuickBot> {
           : words.make,
       busy: isSending,
       faint: missing != null,
-      inHeader: side,
       onPress: _make,
     );
     final router = RouterScope.of(context);
@@ -213,48 +211,28 @@ class _QuickBotState extends State<QuickBot> {
       back: words.back,
       onBack: widget.onBack,
       focused: _first == null,
-      aside: side
-          ? Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 12,
-              children: [
-                if (hint != null) Flexible(child: hint),
-                Flexible(flex: 2, child: button),
-              ],
-            )
-          : null,
-      foot: side ? null : Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [?hint, button]),
+      look: draft.look,
+      foot: Column(mainAxisSize: MainAxisSize.min, spacing: 8, children: [?hint, button]),
       first: stopped != null && stopped.field == null
           ? NotMade(children: [Trouble(stopped.says), Hint(stopped.what)])
           : null,
-      bot: (context, stage, {required two}) => BotOnTop(
+      bot: BotOnTop(
         look: draft.look,
-        stage: stage,
-        drawn: _drawn,
+        carries: (id: newBotFace, place: FacePlace.form),
         state: isSending ? FoldieState.thinking : FoldieState.idle,
         typing: _typing,
-        space: two ? const EdgeInsets.only(top: 26) : const EdgeInsets.fromLTRB(16, 2, 16, 14),
-        name: BotCalled(name: draft.name, job: draft.job, holdsName: true, holdsJob: true),
         under: FaceButtons(
           face: _face,
           isOff: isSending,
           onFace: () => router.go(FixedRoute.botFace, beside: beside),
-          onDraw: () {
-            _change(null, (draft, random) => draft.copyWith(look: drawnLook(draft.look, random)));
-            setState(() => _drawn++);
-          },
+          onDraw: () => _change(null, (draft, random) => draft.copyWith(look: drawnLook(draft.look, random))),
         ),
       ),
-      fields: (context, {required two}) => _fields(
-        context,
-        shows,
-        two: two,
-        onFolder: () => router.go(FixedRoute.botFolder, beside: beside),
-      ),
+      fields: _fields(context, shows, onFolder: () => router.go(FixedRoute.botFolder, beside: beside)),
     );
   }
 
-  Widget _fields(BuildContext context, _Shows shows, {required bool two, required VoidCallback onFolder}) {
+  Widget _fields(BuildContext context, _Shows shows, {required VoidCallback onFolder}) {
     final (:draft, :isSending, stopped: _, :wrong, :fresh, :existing, :can) = shows;
     final words = t.newBot;
     final freshNow = isGiven(draft.job) ? fresh : null;
@@ -262,81 +240,75 @@ class _QuickBotState extends State<QuickBot> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const SizedBox(height: 10),
+        Entries(
+          children: [
+            LineField(
+              isEntry: true,
+              label: words.name.label,
+              placeholder: words.name.example,
+              value: draft.name,
+              max: nameMax,
+              near: nameNear,
+              wrong: wrong[BotField.name],
+              fixed: isSending,
+              focusNode: _name,
+              onChanged: (value) {
+                _typing.typed();
+                _change(BotField.name, (draft, _) => draft.copyWith(name: value));
+              },
+              onEnter: _job.requestFocus,
+            ),
+            LineField(
+              isEntry: true,
+              label: words.job.label,
+              placeholder: words.job.example,
+              value: draft.job,
+              max: jobMax,
+              near: jobNear,
+              wrong: wrong[BotField.job],
+              fixed: isSending,
+              action: TextInputAction.done,
+              focusNode: _job,
+              onChanged: (value) {
+                _typing.typed();
+                _change(BotField.job, (draft, _) => draft.copyWith(job: value));
+              },
+              onEnter: _make,
+            ),
+          ],
+        ),
         Padding(
-          padding: EdgeInsets.fromLTRB(16, two ? 0 : 15, 16, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          padding: const EdgeInsets.only(top: 17),
+          child: SheetRows(
             children: [
-              LineField(
-                label: words.name.label,
-                value: draft.name,
-                max: nameMax,
-                near: nameNear,
-                wrong: wrong[BotField.name],
-                fixed: isSending,
-                focusNode: _name,
-                onChanged: (value) {
-                  _typing.typed();
-                  _change(BotField.name, (draft, _) => draft.copyWith(name: value));
-                },
-                onEnter: _job.requestFocus,
-              ),
-              const SizedBox(height: 15),
-              LineField(
-                label: words.job.label,
-                value: draft.job,
-                max: jobMax,
-                near: jobNear,
-                wrong: wrong[BotField.job],
-                fixed: isSending,
-                action: TextInputAction.done,
-                focusNode: _job,
-                onChanged: (value) {
-                  _typing.typed();
-                  _change(BotField.job, (draft, _) => draft.copyWith(job: value));
-                },
-                onEnter: _make,
-              ),
-              const SizedBox(height: 15),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: ExcludeSemantics(
-                  excluding: existing,
-                  child: Text(words.folder.label, style: TextStyles.hintStrong),
-                ),
-              ),
-              FolderButton(
+              FolderRow(
                 focusNode: _folder,
                 label: '${words.folder.label} ${pickedAloud(folder, fresh: freshNow)}',
                 wrong: wrong[BotField.folder],
                 onChoose: existing ? () => isSending ? null : onFolder() : null,
-                child: pickedFolder(existing ? folder : const FreshPick(), fresh: freshNow),
-              ),
-              if (wrong[BotField.folder] == null) Touches(folder),
-              if (folder is! FreshPick)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: SmallButtons(
-                    children: [
-                      SmallButton(
-                        words.folder.useFresh,
-                        onPress: () {
-                          _change(BotField.folder, (draft, _) => draft.copyWith(folder: (const FreshPick(),)));
-                          _folder.requestFocus();
-                        },
+                says: pickedFolder(existing ? folder : const FreshPick(), fresh: freshNow),
+                under: folder is FreshPick
+                    ? null
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (wrong[BotField.folder] == null) Touches(folder),
+                          Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: SmallButton(
+                              words.folder.useFresh,
+                              onPress: () {
+                                _change(BotField.folder, (draft, _) => draft.copyWith(folder: (const FreshPick(),)));
+                                _folder.requestFocus();
+                              },
+                            ),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 22),
-          child: SheetRows(
-            children: [
+              ),
               Fold(
-                icon: Pic.acts,
+                icon: Pic.sliders,
                 name: t.work.title,
                 says: Text(workInShort(draft.work)),
                 open: _works,

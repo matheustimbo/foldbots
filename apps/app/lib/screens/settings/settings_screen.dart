@@ -97,7 +97,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       title: Semantics(header: true, child: Text(t.settings.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
       child: Builder(
         builder: (context) => SingleChildScrollView(
-          padding: MediaQuery.paddingOf(context) + const EdgeInsets.only(top: 12),
+          padding: MediaQuery.paddingOf(context) + const EdgeInsets.fromLTRB(15, 12, 15, 0),
           child: Select(
             (state) => (devices: state.devices?.length, update: canUpdate(state) ? state.update : null),
             builder: (context, told, _) => SheetRows(
@@ -106,7 +106,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   PlateRow(
                     key: const ValueKey(FixedRoute.devices),
                     icon: Pic.phone,
-                    picColor: context.fold.color.text,
                     name: t.settings.devices,
                     says: Text(t.settings.canOpen(devices)),
                     selected: here == FixedRoute.devices,
@@ -118,7 +117,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     final (:says, :isFresh) = _situation(update, now);
                     return PlateRow(
                       icon: Pic.update,
-                      picColor: context.fold.color.text,
                       name: t.update.title,
                       says: Text(says),
                       aside: isFresh ? t.update.row.fresh : null,
@@ -130,7 +128,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 PlateRow(
                   key: const ValueKey(FixedRoute.look),
                   icon: Pic.theme,
-                  picColor: context.fold.color.text,
                   name: t.settings.look,
                   says: ListenableBuilder(
                     listenable: context.themes,

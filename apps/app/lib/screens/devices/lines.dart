@@ -5,7 +5,7 @@ import 'facts.dart';
 
 /// How far right each level goes, and where the line of the first one is.
 const levelStep = 26.0;
-const _line = 29.0;
+const _line = 24.75;
 
 /// The lines from each device to those it let in. A row draws them over its own ground, and what opens under it draws
 /// what goes on down behind itself ([under]).
@@ -31,8 +31,8 @@ class _LinesPainter extends CustomPainter {
 
   static const _width = 1.5;
   static const _turnHeight = 30.0;
-  static const _turnWidth = 8.0;
-  static const _downFrom = 47.0;
+  static const _turnWidth = 11.0;
+  static const _downFrom = 45.5;
 
   @override
   void paint(Canvas canvas, Size size) {

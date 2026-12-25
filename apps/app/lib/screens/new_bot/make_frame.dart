@@ -1,23 +1,24 @@
 import 'package:flutter/widgets.dart';
+import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../theme/theme.dart';
+import '../../ui/avatar.dart';
 import '../../ui/page_frame.dart';
 
-/// The room that the bot has over the fields, or beside them.
-typedef Stage = ({double width, double height, double face});
+/// Stands for the bot that is being made, whose face goes from page to page.
+const newBotFace = 'the bot being made';
 
-/// A page about one bot: the bot over its fields, or beside them where there is room.
+/// A page about one bot, in its colour: the bot over its fields.
 class MakeFrame extends StatelessWidget {
   const MakeFrame({
     required this.title,
     required this.back,
     required this.onBack,
+    required this.look,
     required this.bot,
     required this.fields,
-    this.stage = usual,
-    this.stays = false,
     this.first,
     this.under,
-    this.aside,
     this.foot,
     this.scroll,
     this.ground,
@@ -25,30 +26,16 @@ class MakeFrame extends StatelessWidget {
     super.key,
   });
 
-  static const Stage usual = (width: 112, height: 112, face: 104);
-  static const Stage _beside = (width: 176, height: 176, face: 168);
-  static const Stage _low = (width: 76, height: 76, face: 72);
-
   final String title;
   final String back;
   final VoidCallback onBack;
-  final Widget Function(BuildContext context, Stage stage, {required bool two}) bot;
+  final Look look;
+  final Widget bot;
+  final Widget fields;
 
-  /// `two`: they are beside the bot, and there is room for more in a line.
-  final Widget Function(BuildContext context, {required bool two}) fields;
-
-  /// In one column.
-  final Stage stage;
-
-  /// In one column the bot is always in sight, as its face is chosen.
-  final bool stays;
-
-  /// Over both columns: what stopped the owner.
+  /// Over the bot: what stopped the owner.
   final Widget? first;
   final String? under;
-
-  /// At the end of the header.
-  final Widget? aside;
   final Widget? foot;
   final ScrollController? scroll;
 
@@ -57,37 +44,19 @@ class MakeFrame extends StatelessWidget {
   final bool focused;
 
   @override
-  Widget build(BuildContext context) => PageFrame(
-    title: title,
-    under: under,
-    back: back,
-    onBack: onBack,
-    aside: aside,
-    foot: foot,
-    scroll: scroll,
-    scrollFocus: ground,
-    focused: focused,
-    notice: first == null
-        ? null
-        : Center(
-            child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 680), child: first),
-          ),
-    topStays: stays,
-    top: Builder(
-      builder: (context) {
-        final two = PageFrame.hasTwoColumns(context);
-        final low = stays && MediaQuery.heightOf(context) <= 700;
-        return bot(
-          context,
-          two
-              ? _beside
-              : low
-              ? _low
-              : stage,
-          two: two,
-        );
-      },
+  Widget build(BuildContext context) => TalkGround(
+    paint: paintOf(look),
+    child: PageFrame(
+      title: title,
+      under: under,
+      back: back,
+      onBack: onBack,
+      foot: foot,
+      scroll: scroll,
+      scrollFocus: ground,
+      focused: focused,
+      notice: first,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [bot, fields]),
     ),
-    child: Builder(builder: (context) => fields(context, two: PageFrame.hasTwoColumns(context))),
   );
 }

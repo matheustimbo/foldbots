@@ -231,6 +231,7 @@ void main() {
     testWidgets('changes the face on its own page', (tester) async {
       final (served, _) = await open(tester);
       await tester.does(button('Mudar o rosto'));
+      await tester.does(button('Jeito'));
       await tester.does(button(RegExp('^Calmo')));
       await tester.does(button('Pronto'));
       expect(isFocused(tester, button('Mudar o rosto')), isTrue);

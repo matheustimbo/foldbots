@@ -488,11 +488,12 @@ export const ptBR = {
       more: "Olhos e temperamento",
       change: "Mudar o rosto",
     },
-    name: { asks: "Que nome o bot vai ter?", hint: "É assim que você vai chamar por ele nas conversas.", ideas: ["Nuno", "Mel", "Zeca", "Lina"], other: "Outro nome", label: "Nome" },
+    name: { asks: "Que nome o bot vai ter?", hint: "É assim que você vai chamar por ele nas conversas.", ideas: ["Nuno", "Mel", "Zeca", "Lina"], other: "Outro nome", example: "Ex.: Lina", label: "Nome" },
     job: {
       asks: (name: string | null) => `O que ${name ?? "este bot"} vai fazer?`,
       hint: "Escolha uma ideia, ou escreva a sua em uma ou duas palavras.",
       other: "Outra coisa",
+      example: "Ex.: Integrações",
       label: "Função",
       /** `does` goes to the service as what the bot is for, in the words the owner saw. `requests` are the first ones to make. */
       ideas: [
@@ -584,6 +585,8 @@ export const ptBR = {
     title: "Rosto",
     done: "Pronto",
     parts: "Partes do rosto",
+    /** The parts, as their tabs say them. */
+    tabs: ["Forma", "Cor", "Olhos", "Boca", "Detalhe", "Jeito"],
     tempers: { calm: "Mexe pouco", shy: "Desvia o olhar", lively: "Pula mais", curious: "Olha o que você escreve" },
     /** "Menta, curioso". */
     both: (paint: string, temper: string) => `${paint}, ${temper.toLowerCase()}`,
@@ -641,6 +644,7 @@ export const ptBR = {
     write: "Escreva o caminho ou escolha abaixo",
     example: "Projetos/cartazes",
     home: "Sua pasta pessoal",
+    above: "Subir",
     up: (to: string | null) => `Subir para ${to ?? "sua pasta pessoal"}`,
     /** While the list is on its way. */
     reading: "As pastas ficam no computador do FoldBots.",

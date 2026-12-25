@@ -62,23 +62,20 @@ class _Full extends StatelessWidget {
       title: t.newBot.title,
       back: t.newBot.back,
       onBack: onBack,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-        child: PaperCard(
-          icon: Pic.stop,
-          head: words.head,
-          says: says,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(removes ? '$what $remove' : what, style: TextStyles.body),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(top: 16),
-              child: MainButton(go, onPress: onBack),
-            ),
-          ],
-        ),
+      child: PaperCard(
+        icon: Pic.stop,
+        head: words.head,
+        says: says,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(removes ? '$what $remove' : what, style: TextStyles.body),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: MainButton(go, onPress: onBack),
+          ),
+        ],
       ),
     );
   }

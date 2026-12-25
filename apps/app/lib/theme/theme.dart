@@ -126,6 +126,10 @@ extension ThemeOfContext on BuildContext {
 
   /// The colours of the conversation this is in: those of a bot under a [TalkGround], and of a page elsewhere.
   TalkColors get talk => fold.talk(dependOnInheritedWidgetOfExactType<TalkGround>()?.paint ?? BotPaint.channel);
+
+  /// What a page about a bot marks in its colour: an icon, the field with the focus. On a light ground none of those
+  /// can be read, and it is the app's own.
+  Color get tint => fold == FoldTheme.light ? fold.color.brand : talk.action;
 }
 
 /// What is under it has the colours of a conversation in [paint].

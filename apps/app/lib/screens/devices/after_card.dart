@@ -7,7 +7,7 @@ import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
-import '../../ui/plate.dart';
+import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../ui/shared_width.dart';
 import '../../ui/still.dart';
@@ -121,7 +121,7 @@ class _Left extends StatelessWidget {
                   of: 0,
                   child: Align(
                     alignment: Alignment.topCenter,
-                    child: Padding(padding: const EdgeInsets.only(top: 4), child: Plate(picOf(device.name))),
+                    child: Padding(padding: const EdgeInsets.only(top: 1), child: RowPic(picOf(device.name))),
                   ),
                 ),
                 Share(
@@ -161,7 +161,7 @@ class _Left extends StatelessWidget {
             ),
             if (why != null)
               Padding(
-                padding: const EdgeInsets.only(top: 6, left: 47),
+                padding: const EdgeInsets.only(top: 6, left: 32),
                 child: Trouble(t.devices.nothingRemoved(whyNot(why))),
               ),
           ],

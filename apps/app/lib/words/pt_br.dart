@@ -1039,6 +1039,7 @@ class NewBotNameWords {
   String get hint => 'É assim que você vai chamar por ele nas conversas.';
   List<String> get ideas => const ['Nuno', 'Mel', 'Zeca', 'Lina'];
   String get other => 'Outro nome';
+  String get example => 'Ex.: Lina';
   String get label => 'Nome';
 }
 
@@ -1047,6 +1048,7 @@ class NewBotJobWords {
   String asks(String? name) => 'O que ${name ?? 'este bot'} vai fazer?';
   String get hint => 'Escolha uma ideia, ou escreva a sua em uma ou duas palavras.';
   String get other => 'Outra coisa';
+  String get example => 'Ex.: Integrações';
   String get label => 'Função';
 
   /// `does` goes to the service as what the bot is for, in the words the owner saw. `requests` are the
@@ -1242,6 +1244,9 @@ class FaceWords {
   String get title => 'Rosto';
   String get done => 'Pronto';
   String get parts => 'Partes do rosto';
+
+  /// The parts, as their tabs say them.
+  List<String> get tabs => const ['Forma', 'Cor', 'Olhos', 'Boca', 'Detalhe', 'Jeito'];
   String tempers(TemperamentKnown of) => switch (of) {
     .calm => 'Mexe pouco',
     .shy => 'Desvia o olhar',
@@ -1329,6 +1334,7 @@ class FoldersWords {
   String get write => 'Escreva o caminho ou escolha abaixo';
   String get example => 'Projetos/cartazes';
   String get home => 'Sua pasta pessoal';
+  String get above => 'Subir';
   String up(String? to) => 'Subir para ${to ?? 'sua pasta pessoal'}';
 
   /// While the list is on its way.

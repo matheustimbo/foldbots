@@ -124,6 +124,12 @@ class Fades extends StatelessWidget {
       _alphas = const [1, 0.97, 0],
       _up = false;
 
+  /// The foot of a form, under its button.
+  const Fades.formFoot({required this.color, super.key})
+    : _stops = const [0, 0.5, 1],
+      _alphas = const [1, 1, 0],
+      _up = true;
+
   final Color color;
   final List<double> _stops;
   final List<double> _alphas;

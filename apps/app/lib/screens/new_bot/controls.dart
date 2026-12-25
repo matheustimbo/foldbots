@@ -4,11 +4,13 @@ import '../../theme/theme.dart';
 import '../../ui/asking.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
+import '../../ui/pill.dart';
 import '../../ui/press.dart';
+import '../../ui/rows.dart';
 
 /// What the pages about one bot are made of. They are of this group of screens until another one needs them.
 
-const _radius = BorderRadius.all(Radius.circular(12));
+const _radius = PillFace.radius;
 
 /// Of what acts inside a row that opened.
 const foldRadius = _radius;
@@ -21,7 +23,7 @@ class SmallButton extends StatelessWidget {
     this.pic,
     this.off = false,
     this.selected,
-    this.sides = 16,
+    this.sides = 15,
     this.least = Sizes.touch,
     this.focusNode,
     super.key,
@@ -40,19 +42,14 @@ class SmallButton extends StatelessWidget {
   final FocusNode? focusNode;
 
   @override
-  Widget build(BuildContext context) {
-    final talk = context.talk;
-    final taken = selected ?? false;
-    return Press(
-      onPress: () => off ? null : onPress(),
-      dim: off,
-      selected: selected,
-      focusNode: focusNode,
-      color: taken ? talk.strong : context.fold.color.plate,
-      radius: _radius,
-      child: _Face(says: says, ink: taken ? talk.strongText : talk.answerText, pic: pic, sides: sides, least: least),
-    );
-  }
+  Widget build(BuildContext context) => Press(
+    onPress: () => off ? null : onPress(),
+    dim: off,
+    selected: selected,
+    focusNode: focusNode,
+    radius: _radius,
+    child: PillFace(says, taken: selected ?? false, pic: pic, sides: sides, least: least),
+  );
 }
 
 /// What a row that opened offers, one under the other.
@@ -111,19 +108,15 @@ class _Face extends StatelessWidget {
     required this.says,
     required this.ink,
     this.ring,
-    this.pic,
     this.busy = false,
     this.least = Sizes.touch,
-    this.sides = 14,
     this.wide = false,
   });
   final String says;
   final Color ink;
   final Color? ring;
-  final Pic? pic;
   final bool busy;
   final double least;
-  final double sides;
   final bool wide;
 
   @override
@@ -135,14 +128,13 @@ class _Face extends StatelessWidget {
     child: ConstrainedBox(
       constraints: BoxConstraints(minHeight: least, minWidth: wide ? double.infinity : 0),
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: sides, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
-          spacing: 9,
+          spacing: 7,
           children: [
             if (busy) Dots(color: ink),
-            if (pic case final pic?) PicIcon(pic, size: 18, color: ink),
             Flexible(
               child: Text(
                 says,
@@ -212,19 +204,6 @@ class _AskOrBusyState extends State<AskOrBusy> {
   }
 }
 
-/// Small print on a ground of its own.
-class SoftBox extends StatelessWidget {
-  const SoftBox({required this.child, this.color, super.key});
-  final Widget child;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(color: color ?? context.fold.color.hover, borderRadius: _radius),
-    child: Padding(padding: const EdgeInsets.fromLTRB(14, 12, 14, 14), child: child),
-  );
-}
-
 /// What stopped the owner, over all the fields.
 class NotMade extends StatelessWidget {
   const NotMade({required this.children, super.key});
@@ -232,14 +211,10 @@ class NotMade extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-    child: DecoratedBox(
-      decoration: BoxDecoration(
-        color: context.fold.color.sheet,
-        borderRadius: const BorderRadius.all(Radius.circular(14)),
-      ),
+    padding: const EdgeInsets.only(bottom: 10),
+    child: WashBox(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: SheetRow.side, vertical: 12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 4, children: children),
       ),
     ),
