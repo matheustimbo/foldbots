@@ -220,19 +220,48 @@ void main() {
       final still = await anotherCopy(['hold', file.path]);
       addTearDown(still.kill);
       expect(await still.stdout.transform(utf8.decoder).first, contains('ready'));
-      final waited = Stopwatch()..start();
-      final device = NativeDevice(file)..keep('foldbots.theme', 'blue');
+      // How long the app holds the thread that draws, and when the last try began after which it waited more. Both are
+      // its own doing: a slow computer draws fewer frames, and that says nothing of the app.
+      final (held, waited) = (Stopwatch(), Stopwatch());
+      var (tryBegan, lastWait) = (Duration.zero, Duration.zero);
+      T holds<T>(T Function() does) {
+        held.start();
+        try {
+          return does();
+        } finally {
+          held.stop();
+        }
+      }
+
+      final timed = Zone.current.fork(
+        specification: ZoneSpecification(
+          createTimer: (_, parent, zone, duration, does) {
+            lastWait = tryBegan;
+            return parent.createTimer(zone, duration, () {
+              tryBegan = waited.elapsed;
+              holds(does);
+            });
+          },
+        ),
+      );
+      final all = Stopwatch()..start();
+      final device = timed.run(() => holds(() => NativeDevice(file)..keep('foldbots.theme', 'blue')));
+      waited.start(); // After the app's own clock: what is over here is over there.
       var isWritten = false;
       unawaited(device.written.then((_) => isWritten = true));
       var frames = 0;
       while (!isWritten) {
         await tester.pumpWidget(SizedBox(width: frames.toDouble()));
         frames++;
-        if (frames == 10) device.keep('foldbots.theme', 'light');
+        if (frames == 1) {
+          expect(isWritten, isFalse, reason: 'the other copy still stands there');
+          timed.run(() => holds(() => device.keep('foldbots.theme', 'light')));
+        }
         await Future<void>.delayed(const Duration(milliseconds: 16));
       }
-      expect(frames, greaterThan(60));
-      expect(waited.elapsed, lessThan(KeptFile.patience * 1.9), reason: 'the other copy still stands there');
+      expect(held.elapsed, lessThan(all.elapsed ~/ 2), reason: 'the frames have the rest');
+      expect(waited.elapsed, greaterThan(KeptFile.patience * 0.9), reason: 'it does wait for the other copy');
+      expect(lastWait, lessThanOrEqualTo(KeptFile.patience), reason: 'and no longer, also for what is kept meanwhile');
       expect(NativeDevice(file).read('foldbots.theme'), 'light', reason: 'what was kept last');
     });
   });
