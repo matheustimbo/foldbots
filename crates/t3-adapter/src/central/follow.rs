@@ -234,6 +234,10 @@ async fn read(
         thread.guard(registered, teller).await?;
         said_registered(place, registered);
         thread.pass_on(registered, teller).await?;
+        // Once it was told, and with each look too: what is sent once more may have had its turn long ago, and
+        // nothing comes for it.
+        let story = &thread.story;
+        place.awaited().retain(|sent| !story.has_ended(sent));
     }
 }
 
@@ -293,6 +297,7 @@ impl<'a> Thread<'a> {
             let ended = Trouble::Unreachable("the thread's stream ended");
             let sight = item.ok_or(ended)?.map_err(broken)?;
             self.story.sees(&sight);
+            self.story.awaits(&self.place.awaited());
             if let Some(about) = sight.thread {
                 self.about = Some(about);
             }

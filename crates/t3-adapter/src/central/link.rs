@@ -29,7 +29,7 @@ use crate::command::{
     ThreadCreate,
 };
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
-use crate::ids::{CommandId, ProjectId, ProviderInstanceId, RunId, ThreadId};
+use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, ThreadSummary};
 use crate::requests::{refused_before, taken_elsewhere};
 use crate::rpc::{
@@ -217,6 +217,8 @@ pub(super) struct Place {
     pub away: Said,
     /// What was told of one turn, one request or one thread, which a reconnection says again.
     told: StdMutex<HashSet<String>>,
+    /// The messages this program sent it whose turn was not seen to end.
+    awaited: StdMutex<HashSet<MessageId>>,
     /// Which of its threads the bot is in, from 1.
     nth: AtomicU32,
     /// The next attempt of a command whose ids T3 Code refused so far.
@@ -255,6 +257,7 @@ impl Place {
             following: Said::default(),
             away: Said::default(),
             told: StdMutex::default(),
+            awaited: StdMutex::default(),
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
             // One may be there from before this program started.
@@ -379,6 +382,11 @@ impl Place {
 
     fn told(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The messages this program sent whose turn it did not see end.
+    pub fn awaited(&self) -> std::sync::MutexGuard<'_, HashSet<MessageId>> {
+        self.awaited.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn say_deleted(&self, thread: &ThreadId) {
@@ -549,9 +557,12 @@ impl Link {
         let client = self.ready(place).await?;
         let thread = self.current(&client, place).await?;
         self.make_fit(&client, place, thread).await?;
+        let message_id = ids::message(message);
+        // Before it goes: its turn may end before the thread is followed, and is news all the same.
+        place.awaited().insert(message_id.clone());
         let command = Command::MessageDispatch(MessageDispatch {
             thread_id: place.thread(),
-            message_id: ids::message(message),
+            message_id,
             text: words(text),
             attachments: Vec::new(),
             created_by: Actor::User,

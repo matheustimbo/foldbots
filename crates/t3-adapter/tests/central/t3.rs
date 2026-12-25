@@ -65,6 +65,8 @@ pub struct State {
     /// The turns that began while a session of another thread was open on the same instance. The real
     /// launcher refuses a bot a second session.
     pub clashes: Vec<String>,
+    /// Whoever follows a thread is shown it only once a turn there is over.
+    pub shows_late: bool,
     hold: Option<Hold>,
     pub holds: bool,
     at: u64,
@@ -873,10 +875,39 @@ impl Shared {
     }
 }
 
+/// Shows the threads of `late` to who follows them from here on, but for those to be shown later.
+async fn show(
+    shared: &Shared,
+    ws: &mut Socket,
+    late: &mut Vec<(String, String)>,
+    follows: &mut Vec<(String, String, u64)>,
+) {
+    for (id, thread) in std::mem::take(late) {
+        let shown = {
+            let state = shared.state();
+            let held = &state.threads[&thread];
+            let snapshot = json!({ "kind": "snapshot", "projection": {
+                "thread": held.about, "runs": held.runs, "messages": held.messages,
+                "runtimeRequests": held.requests, "turnItems": held.items
+            }});
+            let shows = !state.shows_late || held.runs.iter().any(ended);
+            shows.then_some((snapshot, state.at))
+        };
+        let Some((snapshot, at)) = shown else {
+            late.push((id, thread));
+            continue;
+        };
+        send(ws, chunk(&id, json!([snapshot]))).await;
+        follows.push((id, thread, at));
+    }
+}
+
 async fn speak(shared: Arc<Shared>, mut ws: Socket) {
     let mut news = shared.news.subscribe();
     // The request that follows each thread, and the last event it knows.
     let mut follows: Vec<(String, String, u64)> = Vec::new();
+    // The requests that follow a thread that is not shown yet.
+    let mut late: Vec<(String, String)> = Vec::new();
     let mut held = Vec::new();
     loop {
         tokio::select! {
@@ -888,17 +919,8 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                 let id = frame["id"].as_str().expect("an id").to_owned();
                 if frame["tag"] == "orchestration.subscribeThread" {
                     let thread = frame["payload"]["threadId"].as_str().expect("a thread");
-                    let (snapshot, at) = {
-                        let state = shared.state();
-                        let held = &state.threads[thread];
-                        let snapshot = json!({ "kind": "snapshot", "projection": {
-                            "thread": held.about, "runs": held.runs, "messages": held.messages,
-                            "runtimeRequests": held.requests, "turnItems": held.items
-                        }});
-                        (snapshot, state.at)
-                    };
-                    follows.push((id.clone(), thread.to_owned(), at));
-                    send(&mut ws, chunk(&id, json!([snapshot]))).await;
+                    late.push((id, thread.to_owned()));
+                    show(&shared, &mut ws, &mut late, &mut follows).await;
                     continue;
                 }
                 let frame = match shared.call(&frame) {
@@ -924,6 +946,7 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                         send(&mut ws, chunk(id, json!([news.item]))).await;
                     }
                 }
+                show(&shared, &mut ws, &mut late, &mut follows).await;
             }
         }
     }
