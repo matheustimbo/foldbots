@@ -318,9 +318,6 @@ impl<'a> Thread<'a> {
                 }
             }
             self.story.read();
-            let mut awaited = self.place.awaited();
-            awaited.retain(|sent| !self.story.has_ended(sent));
-            drop(awaited);
             next = stream.next().now_or_never();
         }
         Ok(())
@@ -329,6 +326,10 @@ impl<'a> Thread<'a> {
     /// Sees that nothing works for this bot but the bot, and that it waits for nothing that cannot
     /// come.
     async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
+        // With each look too: what is sent once more may have had its turn long ago, and nothing comes for it.
+        self.place
+            .awaited()
+            .retain(|sent| !self.story.has_ended(sent));
         self.hush().await?;
         self.end_foreign_turns(teller).await?;
         self.end_unasked_turn().await?;
