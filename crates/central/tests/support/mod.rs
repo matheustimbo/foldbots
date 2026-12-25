@@ -78,6 +78,8 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    /// The one channel it takes something for, while it is at work there.
+    at_work: Mutex<Option<ChannelId>>,
     told: Mutex<Vec<(AppBot, usize)>>,
     heard: Mutex<Vec<Word>>,
     changed: Notify,
@@ -113,6 +115,11 @@ impl Engine for Hand {
             .push(delivery.id);
         self.0.changed.notify_waiters();
         if self.0.down.load(Ordering::SeqCst) {
+            return Err(EngineError);
+        }
+        let at_work = self.0.at_work.lock();
+        let at_work = at_work.unwrap_or_else(|e| panic!("{e}")).clone();
+        if at_work.is_some() && at_work.as_ref() != delivery.channel() {
             return Err(EngineError);
         }
         if self.0.hangs.load(Ordering::SeqCst) {
@@ -169,6 +176,11 @@ impl Hand {
 
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// It takes only what is for this channel, or everything again.
+    pub fn busy_but_for(&self, channel: Option<ChannelId>) {
+        *self.0.at_work.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
     }
 
     /// Whether it takes deliveries and never answers for them.
@@ -677,7 +689,9 @@ pub fn push_request(name: &str) -> Asked {
 /// The answer in a delivery, with the key of its request.
 pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     match &delivery.body {
-        Body::Answer { request, answer } => (request.as_str().to_owned(), answer.clone()),
+        Body::Answer {
+            request, answer, ..
+        } => (request.as_str().to_owned(), answer.clone()),
         other => panic!("not an answer: {other:?}"),
     }
 }

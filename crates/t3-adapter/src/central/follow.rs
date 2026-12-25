@@ -1,4 +1,4 @@
-//! Follows one bot's thread for as long as the program runs: what the bot writes, does and asks goes
+//! Follows one thread of a bot, of which it has one for each of its channels, for as long as the program runs: what the bot writes, does and asks goes
 //! to its owner, and what the owner answers to a request goes back.
 //!
 //! **The wall.** The bot's confinement is that of its own instance. T3 Code lets any client with a
@@ -706,6 +706,9 @@ impl<'a> Thread<'a> {
         let halted = self.place.halted.load(Ordering::SeqCst);
         let waits = !registered || archived || halted || paused;
         let at_work = self.story.is_at_work();
+        if at_work {
+            self.place.is_stirred();
+        }
         let activity = if self.story.is_blind() || waits && !at_work {
             BotActivity::Paused
         } else {

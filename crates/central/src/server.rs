@@ -140,8 +140,8 @@ pub async fn serve<E: Engine>(
 }
 
 /// The parts of contract version 5 that work with this computer. The service does its part of these alone,
-/// and each takes the first. Spaces are the service's own, and come with the bots that the owner can put in
-/// them.
+/// and each takes the first. Channels and spaces are the service's own, and come with the bots that the owner
+/// can put in them.
 fn abilities(computer: &dyn Computer) -> Vec<Ability> {
     let can = computer.abilities();
     if !can.contains(&Ability::MakeBots) {
@@ -156,7 +156,7 @@ fn abilities(computer: &dyn Computer) -> Vec<Ability> {
         Ability::AsksFirst,
     ];
     let works = does.into_iter().filter(|ability| can.contains(ability));
-    works.chain([Ability::Spaces]).collect()
+    works.chain([Ability::Channels, Ability::Spaces]).collect()
 }
 
 /// Tells the engine, and gives the bot when it is a new one, whose deliveries begin after this.
@@ -170,6 +170,8 @@ fn tell<E: Engine>(engine: &E, news: News) -> Option<BotId> {
         News::Runs(bot) => engine.runs(bot),
         News::Pauses(bot, paused) => engine.pauses(bot, paused),
         News::Leaves(bot) => engine.leaves(bot),
+        // The core keeps this one.
+        News::Moves(..) => {}
     }
     None
 }

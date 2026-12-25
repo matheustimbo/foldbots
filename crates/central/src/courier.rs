@@ -1,7 +1,7 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Denial, Engine, Key, Refused, Report, Written};
+use crate::engine::{Body, Denial, Engine, Key, Refused, Report, Written};
 use client_contract::bounds::ID_MAX;
 use client_contract::{BotId, ChannelId};
 use std::sync::{Arc, PoisonError};
@@ -65,8 +65,12 @@ impl Reports {
         let served = &self.shared.served;
         let served = served.read().unwrap_or_else(PoisonError::into_inner);
         let each = served.iter();
-        each.map(|(bot, served)| (bot.clone(), served.channels.clone()))
-            .collect()
+        each.map(|(bot, served)| {
+            let channels = served.channels.lock();
+            let channels = channels.unwrap_or_else(PoisonError::into_inner);
+            (bot.clone(), channels.clone())
+        })
+        .collect()
     }
 
     /// Where the message a bot writes under `key` stands. It changes nothing and does not count in
@@ -89,16 +93,20 @@ impl Reports {
         answered.await.map_err(|_| Refused::Unavailable)
     }
 
-    /// The bot's requests that are open: neither the owner nor the engine ended them. An engine that
-    /// starts, or lost sight of a bot, compares them with what the bot still waits for, and reports the
+    /// The bot's requests that are open in this channel: neither the owner nor the engine ended them. An engine
+    /// that starts, or lost sight of a bot, compares them with what the bot still waits for, and reports the
     /// others as [`Report::RequestEnded`]: nothing else closes them. The same holds for this as for
     /// [`message`](Self::message): it changes nothing, and races with a report that has no answer yet.
-    pub async fn open_requests(&self, bot: &BotId) -> Result<Vec<Key>, Refused> {
+    pub async fn open_requests(
+        &self,
+        bot: &BotId,
+        channel: &ChannelId,
+    ) -> Result<Vec<Key>, Refused> {
         let gate = self.shared.served(bot).ok_or(Refused::Unknown)?;
         let room = gate.room.clone().acquire_owned().await;
         let place = room.map_err(|_| Refused::Unavailable)?;
         let (answer, answered) = oneshot::channel();
-        let job = Job::OpenRequests(bot.clone(), place, answer);
+        let job = Job::OpenRequests(bot.clone(), channel.clone(), place, answer);
         let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
         queued.map_err(|_| Refused::Unavailable)?;
         answered.await.map_err(|_| Refused::Unavailable)
@@ -130,6 +138,30 @@ impl Reports {
     }
 }
 
+/// What the engine gave back, and what waits behind it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Held {
+    /// Nothing more goes to these for now. What goes to another does not wait: the bot may be at work there
+    /// until it has just that.
+    pub channels: Vec<ChannelId>,
+    /// The word that the bot was resumed. Only answers pass it, for the same reason.
+    pub resumed: bool,
+}
+
+impl Held {
+    /// Counts a delivery the engine did not take. `false` when everything waits behind it.
+    fn back(&mut self, body: &Body) -> bool {
+        match body {
+            Body::Message { channel, .. } | Body::Answer { channel, .. } => {
+                self.channels.push(channel.clone());
+            }
+            Body::Resumed if !self.resumed => self.resumed = true,
+            Body::Resumed | Body::Left { .. } => return false,
+        }
+        true
+    }
+}
+
 /// Hands one bot's deliveries over, one at a time and in the order [`Engine::deliver`] says, for as
 /// long as the service runs.
 pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: BotId) {
@@ -137,13 +169,15 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
         return;
     };
     let mut wait = shared.timing.retry;
+    // What the engine did not take since the last wait. What can still go does not wait for it.
+    let mut held = Held::default();
     loop {
         let (answer, next) = oneshot::channel();
         if shared
             .queue
             .push(
                 Lane::Bot(bot.clone()),
-                Job::NextDelivery(bot.clone(), answer),
+                Job::NextDelivery(bot.clone(), held.clone(), answer),
             )
             .is_err()
         {
@@ -152,13 +186,18 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
         match next.await {
             Ok(Some(delivery)) => {
                 let id = delivery.id;
+                let body = delivery.body.clone();
                 let handed = engine.deliver(delivery);
                 let handed = tokio::time::timeout(shared.timing.delivery, handed).await;
                 if matches!(handed, Ok(Ok(()))) && forget(&shared, &bot, id).await {
                     wait = shared.timing.retry;
                     continue;
                 }
+                if matches!(handed, Ok(Err(_))) && held.back(&body) {
+                    continue;
+                }
             }
+            Ok(None) if held != Held::default() => {}
             Ok(None) => {
                 if shared.served(&bot).is_none() {
                     // The owner removed it.
@@ -170,6 +209,7 @@ pub(crate) async fn carry<E: Engine>(shared: Arc<Shared>, engine: Arc<E>, bot: B
             // The store could not be read. There may be a delivery, and no one will say so.
             Err(_) => {}
         }
+        held = Held::default();
         // What comes meanwhile does not wait for what failed before: an answer goes before a message.
         tokio::select! {
             () = tokio::time::sleep(wait) => {
@@ -282,7 +322,7 @@ pub(crate) mod tests {
             // The store fails, and nothing wakes the courier.
             assert!(matches!(job(&shared).await, Job::NextDelivery(..)));
         }
-        let Job::NextDelivery(_, answer) = job(&shared).await else {
+        let Job::NextDelivery(_, _, answer) = job(&shared).await else {
             panic!("not a delivery");
         };
         let delivery = Delivery {
@@ -292,6 +332,7 @@ pub(crate) mod tests {
                 channel: ChannelId("c".into()),
                 message: MessageId("m".into()),
                 text: "hi".into(),
+                shared: None,
             },
         };
         answer.send(Some(delivery)).ok();
