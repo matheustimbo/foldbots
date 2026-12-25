@@ -597,6 +597,13 @@ impl Shared {
             Some(_) => return Ok(answer),
             None => {}
         }
+        if !["project.create", "thread.create"].contains(&&*kind)
+            && !state.threads.contains_key(&thread)
+        {
+            let why = format!("No orchestration projection exists for thread {thread}.");
+            state.receipts.insert(id, (thread, Err(why.clone())));
+            return Err(why);
+        }
         let refusals = state.refuse.get_mut(&kind);
         if let Some(why) = refusals.and_then(|why| (!why.is_empty()).then(|| why.remove(0))) {
             state.refused.push(command.clone());
@@ -700,6 +707,13 @@ impl Shared {
                     "providerInstanceId": instance
                 });
                 self.tell(state, &thread, "run.updated", run);
+                // What a stop held goes on behind it. The contract suite pins that in
+                // `a_message_after_a_stop_goes_before_what_the_stop_held`.
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
                 let mut message = json!({
                     "id": command["messageId"], "threadId": thread, "runId": format!("run-{n}"),
                     "role": "user", "text": command["text"], "createdBy": "user",

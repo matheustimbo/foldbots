@@ -12,6 +12,8 @@
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for any other reason | T3 Code's id of the turn |
 //! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
+//! | The stop of a thread for a turn in a mode in which the bot does not ask, and what lets it go on after | T3 Code's id of the turn |
+//! | A message that goes again since its turn never began, and the command that sends it | T3 Code's id of the message |
 //! | The stop of a thread whose bot is paused or was removed | the thread, and the moment: once more does no harm |
 //! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
 //!
@@ -62,6 +64,11 @@ pub(super) fn message(id: &OwnerMessage) -> MessageId {
     MessageId::new(format!("foldbots-{}", short(&["message", &id.0])))
 }
 
+/// The message that goes in place of this one, whose turn was stopped before it began.
+pub(super) fn again(id: &MessageId) -> MessageId {
+    MessageId::new(format!("foldbots-{}", short(&["again", id.as_str()])))
+}
+
 /// A request of the bot, for the central service and in the ids of what is told to T3 Code about it.
 /// The thread is in it: T3 Code looks a request up by both, and takes a command's id for one thread.
 pub(super) fn request(thread: &ThreadId, id: &RuntimeRequestId) -> Key {
@@ -84,6 +91,8 @@ pub(super) enum Does {
     Stop,
     Hush,
     GoOn,
+    Cut,
+    Again,
 }
 
 /// The command that does this for the thing `of`, which is one of the ids above or T3 Code's own.

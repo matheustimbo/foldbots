@@ -29,7 +29,7 @@ use crate::command::{
 };
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
-use crate::model::{Actor, CreationSource, ListedProject, ThreadSummary};
+use crate::model::{Actor, CreationSource, ListedProject, Message, ThreadSummary};
 use crate::requests::{refused_before, taken_elsewhere};
 use crate::rpc::{CreateProject, DispatchCommand, GetSettings, GetThreadSummary, Rpc};
 use crate::secret::SessionToken;
@@ -55,6 +55,9 @@ const ROUNDS: u32 = 8;
 /// How long the node service may take to register a bot again that was resumed, before the terminal says that
 /// it is not.
 const COMES_BACK: Duration = Duration::from_secs(30);
+
+/// A thread there never is. A command for it changes nothing.
+const NO_THREAD: &str = "foldbots-no-thread";
 
 /// What stands in the way of a bot, in words for its owner. None of them holds a word T3 Code said:
 /// its reasons can quote what the owner wrote, now or before.
@@ -192,6 +195,9 @@ pub(super) struct Place {
     /// The bot's thread may have come to be.
     pub nudge: Notify,
     pub view: watch::Sender<View>,
+    /// A turn was stopped for its mode, and what comes of its message is not settled. What the owner writes
+    /// meanwhile goes after it.
+    pub unsettled: watch::Sender<bool>,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
     /// What stands in the way of a delivery, and of following the thread.
@@ -230,6 +236,7 @@ impl Place {
             paused: watch::Sender::new((false, None)),
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
+            unsettled: watch::Sender::new(false),
             halted: AtomicBool::new(false),
             delivering: Said::default(),
             following: Said::default(),
@@ -503,17 +510,7 @@ impl Link {
         let message_id = ids::message(message);
         // Before it goes: its turn may end before the thread is followed, and is news all the same.
         place.awaited().insert(message_id.clone());
-        let command = Command::MessageDispatch(MessageDispatch {
-            thread_id: place.thread(),
-            message_id,
-            text: words(text),
-            attachments: Vec::new(),
-            created_by: Actor::User,
-            creation_source: CreationSource::Web,
-            dispatch_mode: DispatchMode::StartImmediately,
-            fresh_context: None,
-            model_selection: Some(place.selection.clone()),
-        });
+        let command = message_of(place, &place.thread(), message_id, words(text));
         let id = ids::command(Does::Send, &message.0);
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
@@ -558,10 +555,15 @@ impl Link {
         let mut view = place.view.subscribe();
         let seen = tokio::time::timeout(CALL, view.wait_for(|view| *view != View::NotYet));
         match seen.await.map(|view| view.map(|view| *view)) {
-            Ok(Ok(View::Clear)) => Ok(client),
-            Ok(Ok(_)) => Err(Trouble::Unseen),
-            _ => Err(Trouble::Unreachable("its thread was not read yet")),
+            Ok(Ok(View::Clear)) => {}
+            Ok(Ok(_)) => return Err(Trouble::Unseen),
+            _ => return Err(Trouble::Unreachable("its thread was not read yet")),
         }
+        // For the order alone, so not for ever.
+        let mut unsettled = place.unsettled.subscribe();
+        let settled = unsettled.wait_for(|unsettled| !unsettled);
+        tokio::time::timeout(CALL, settled).await.ok();
+        Ok(client)
     }
 
     /// Sees that what begins in the thread runs as the owner has the bot run. It is the last look before
@@ -634,6 +636,89 @@ impl Link {
         };
         self.dispatch(client, place, id, command, "to stop its thread")
             .await
+    }
+
+    /// Stops the thread for a turn in a mode in which the bot does not ask, and has T3 Code hold what waits
+    /// behind it: to end the turn alone would let the next begin in the same mode. `false` when T3 Code
+    /// refuses.
+    pub async fn cut(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        run: &RunId,
+    ) -> Result<bool, Trouble> {
+        let id = ids::command(Does::Cut, run.as_str());
+        let command = Command::ThreadStop {
+            thread_id: thread.clone(),
+        };
+        let what = "to stop its thread";
+        taken(self.dispatch(client, place, id, command, what).await)
+    }
+
+    /// Whether T3 Code took a [`cut`](Self::cut) for this turn, also from this program before it started
+    /// anew. T3 Code says so of an id that is used for another thread, and here that is one there never is.
+    pub async fn was_cut(&self, client: &T3Client, run: &RunId) -> Result<bool, Trouble> {
+        let first = ids::command(Does::Cut, run.as_str());
+        for n in 1..=ATTEMPTS {
+            let asked = client.call(DispatchCommand {
+                command_id: ids::attempt(&first, n),
+                command: Command::ThreadStop {
+                    thread_id: ThreadId::new(NO_THREAD),
+                },
+            });
+            let cause = match asked.await {
+                Ok(_) => return Ok(false),
+                Err(T3Error::Rejected { cause, .. }) => cause,
+                Err(error) => return Err(Trouble::of("whether it stopped a turn", &error)),
+            };
+            if says(&cause, taken_elsewhere) {
+                return Ok(true);
+            }
+            // One that was refused as a cut can have been taken under the next id. One that was refused as
+            // this question was not taken then either.
+            let of_this = |error: &Value| {
+                let detail = error["detail"].as_str().unwrap_or_default();
+                !refused_before(error) || detail.contains(NO_THREAD)
+            };
+            if says(&cause, of_this) {
+                return Ok(false);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Sends once more a message whose turn was stopped before the provider got anything of it. T3 Code lets
+    /// what it holds go on behind it.
+    pub async fn send_again(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        message: &Message,
+    ) -> Result<(), Trouble> {
+        let message_id = ids::again(&message.id);
+        place.awaited().insert(message_id.clone());
+        let command = message_of(place, thread, message_id, message.text.clone());
+        let id = ids::command(Does::Again, message.id.as_str());
+        let what = "a message once more";
+        self.dispatch(client, place, id, command, what).await
+    }
+
+    /// Lets go on what the [`cut`](Self::cut) for this turn holds.
+    pub async fn let_go(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        run: &RunId,
+    ) -> Result<(), Trouble> {
+        let id = ids::command(Does::GoOn, run.as_str());
+        let command = Command::QueueResume {
+            thread_id: thread.clone(),
+        };
+        let what = "to let its thread go on";
+        self.dispatch(client, place, id, command, what).await
     }
 
     /// Takes a turn back that waits to begin. `false` when T3 Code refuses, as for one that began.
@@ -895,6 +980,21 @@ impl Link {
         // The next call goes on from here.
         Err(Trouble::Refused(what))
     }
+}
+
+/// The owner's message to the bot, on its own instance.
+fn message_of(place: &Place, thread: &ThreadId, message_id: MessageId, text: String) -> Command {
+    Command::MessageDispatch(MessageDispatch {
+        thread_id: thread.clone(),
+        message_id,
+        text,
+        attachments: Vec::new(),
+        created_by: Actor::User,
+        creation_source: CreationSource::Web,
+        dispatch_mode: DispatchMode::StartImmediately,
+        fresh_context: None,
+        model_selection: Some(place.selection.clone()),
+    })
 }
 
 /// What the owner wrote, as words. T3 Code reads some messages as commands of its own, by how they

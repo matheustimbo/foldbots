@@ -1408,6 +1408,68 @@ async fn an_interrupt_ends_what_a_turn_left_in_the_background() {
     .await;
 }
 
+/// What a stop held goes on behind the next message, in its order and with no `queue.resume`. The id of a
+/// command says whether T3 Code took it, when it is used for a thread that is not there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_message_after_a_stop_goes_before_what_the_stop_held() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.start_node().await;
+        let (_, _, steps) = in_two("never");
+        write(&talk.bot.state("long.play"), &(steps.join("\n") + "\n"), 0o600);
+        let thread = talk.other_thread().await;
+        talk.other_says(&thread, "lab-play:long", talk.on_own()).await;
+        talk.until_run(&thread, 0, "running").await;
+        for words in ["two", "three"] {
+            talk.other_says(&thread, words, talk.on_own()).await;
+        }
+        let client = talk.lab.operator().await;
+        let stop = |thread: &str, id: &str| {
+            json!({ "type": "thread.stop", "threadId": thread, "commandId": id })
+        };
+        let refused = async |id: &str| {
+            let asked = client.call(RawCommand(stop("no-such-thread", id))).await;
+            why(asked.expect_err("no such thread"))
+        };
+        for _ in 0..2 {
+            let why = refused("never-sent").await;
+            println!("an id T3 Code did not take: {why}");
+            assert!(!why.contains("was already handled for thread"), "{why}");
+        }
+        let sent = RawCommand(stop(thread.as_str(), "the-stop"));
+        client.call(sent).await.expect("stopped");
+        talk.until_run(&thread, 0, "interrupted").await;
+        for _ in 0..2 {
+            let why = refused("the-stop").await;
+            assert!(why.contains("was already handled for thread"), "{why}");
+        }
+        let mode = json!({
+            "type": "thread.runtime-mode.set", "threadId": thread,
+            "runtimeMode": "approval-required"
+        });
+        talk.other(mode).await.expect("nothing runs");
+        let raw = talk.raw_thread(&thread).await;
+        for held in [1, 2] {
+            assert_eq!(raw["runs"][held]["status"], "queued");
+            assert_eq!(raw["runs"][held]["queueHeld"], true);
+        }
+        talk.other_says(&thread, "again", talk.on_own()).await;
+        for run in [1, 2, 3] {
+            talk.until_run(&thread, run, "completed").await;
+        }
+        let raw = talk.raw_thread(&thread).await;
+        // T3 Code lists them in the order they began, and the new one is the fourth it made.
+        let runs = raw["runs"].as_array().expect("runs");
+        let began: Vec<_> = runs.iter().map(|r| r["startedAt"].as_str()).collect();
+        assert!(began.is_sorted() && began[0].is_some(), "{raw:#}");
+        let made = |at: usize| runs[at]["id"].as_str().expect("an id").to_owned();
+        assert!(made(1).ends_with(":4") && made(2).ends_with(":2"), "{raw:#}");
+        talk.lab.finish().await;
+    })
+    .await;
+}
+
 /// A command's id is of the thread it was first used in, also after that thread was deleted.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]

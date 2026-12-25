@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use client_contract::BotActivity;
 
+use super::ids;
 use super::sight::{Kind, Record, Sight, Told, Unread};
 use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId};
-use crate::model::{Message, Role};
+use crate::model::{Actor, Message, Role};
 use crate::turn::{FailureClass, Run, RunStatus, TurnChange};
 
 /// How a message of the bot stands.
@@ -118,6 +119,10 @@ pub(super) struct Story {
     begun: bool,
     /// The messages this program sent whose turn it did not see end.
     awaited: HashSet<MessageId>,
+    /// What the users of T3 Code wrote whose turn's provider did not begin, as far as this program knows.
+    asked: HashMap<MessageId, Message>,
+    /// The turns this program stopped for the mode they were in.
+    cut: HashSet<RunId>,
 }
 
 impl Story {
@@ -139,6 +144,8 @@ impl Story {
             gone: false,
             begun: false,
             awaited: HashSet::new(),
+            asked: HashMap::new(),
+            cut: HashSet::new(),
         }
     }
 
@@ -185,10 +192,17 @@ impl Story {
                 }
             }
             TurnChange::Message(message) if message.follows_the_thread() => {
+                self.asked.remove(&message.id);
                 self.follow.insert(message.id);
             }
             TurnChange::Message(message) => {
                 self.follow.remove(&message.id);
+                let began = |turn: &Turn| {
+                    turn.run.message_id == message.id && turn.run.started_at.is_some()
+                };
+                if !self.turns.iter().any(began) {
+                    self.asked.insert(message.id.clone(), message);
+                }
             }
             TurnChange::Tool(_) | TurnChange::Request(_) => {}
         }
@@ -353,8 +367,82 @@ impl Story {
         self.told(run).is_some_and(|told| !told.ended())
     }
 
+    /// The turn under way, or else the last that ended. T3 Code moves what waits behind what comes later, so
+    /// the order in which it told them does not say.
+    pub fn latest(&self) -> Option<&Run> {
+        let open = |run: &&Run| !run.status.ended() && run.status != RunStatus::Queued;
+        let mut turns = self.turns.iter().map(|turn| &turn.run);
+        turns.rfind(open).or_else(|| self.last_ended(None))
+    }
+
+    /// The turn that ended before this one did.
+    pub fn before(&self, run: &RunId) -> Option<&Run> {
+        let run = &self.turns[*self.at.get(run)?].run;
+        self.last_ended(Some(run.completed_at.as_deref()?))
+    }
+
+    /// The last turn that ended, or that did before `then`. One taken back from the queue never was a turn.
+    fn last_ended(&self, then: Option<&str>) -> Option<&Run> {
+        let turns = self.turns.iter().map(|turn| &turn.run);
+        let ended = turns.filter(|run| {
+            let at = run.completed_at.as_deref().unwrap_or_default();
+            let taken_back = run.status == RunStatus::Cancelled && run.started_at.is_none();
+            run.status.ended() && !taken_back && then.is_none_or(|then| at < then)
+        });
+        ended.max_by(|a, b| a.completed_at.cmp(&b.completed_at))
+    }
+
+    /// The bot's turns that were stopped before its provider got anything, whoever stopped them, but for those
+    /// whose message went again.
+    pub fn unbegun(&self) -> Vec<RunId> {
+        let unbegun = self.own_turns().map(|turn| &turn.run).filter(|run| {
+            matches!(run.status, RunStatus::Interrupted | RunStatus::Failed)
+                && run.started_at.is_none()
+                && !self.went_again(run)
+        });
+        unbegun.map(|run| run.id.clone()).collect()
+    }
+
+    /// Whether the message of this turn went once more. T3 Code lets go on behind it what it held.
+    pub fn went_again(&self, run: &Run) -> bool {
+        let again = ids::again(&run.message_id);
+        self.turns.iter().any(|turn| turn.run.message_id == again)
+    }
+
+    /// What the owner asked in this turn, if it can go again as it was.
+    pub fn asked(&self, run: &RunId) -> Option<&Message> {
+        let run = &self.turns[*self.at.get(run)?].run;
+        let message = self.asked.get(&run.message_id)?;
+        let whole = message.created_by == Actor::User && message.attachments.is_empty();
+        (whole && run.continues.is_none()).then_some(message)
+    }
+
+    /// Whether T3 Code holds a turn of the bot back.
+    pub fn is_held(&self) -> bool {
+        let held = |turn: &Turn| turn.run.held && turn.run.status == RunStatus::Queued;
+        self.own_turns().any(held)
+    }
+
+    /// This program stopped the turn for its mode, and the owner is to know: the task was cut.
+    pub fn is_cut(&mut self, run: &RunId) {
+        if !self.cut.insert(run.clone()) {
+            return;
+        }
+        if self.last_ended(None).is_some_and(|last| last.id == *run) {
+            self.rests = BotActivity::Error;
+        }
+    }
+
+    /// T3 Code holds what waits because this program had it do so. That is no news.
+    pub fn holds_for_us(&mut self) {
+        self.notes.retain(|note| !matches!(note, Note::Held));
+    }
+
     fn turn(&mut self, run: Run) {
         let ended = run.status.ended();
+        if run.started_at.is_some() {
+            self.asked.remove(&run.message_id);
+        }
         let news = match self.at.get(&run.id) {
             Some(&at) => {
                 let was = std::mem::replace(&mut self.turns[at].run, run.clone());
@@ -372,7 +460,12 @@ impl Story {
         };
         if ended && news && self.is_own(&run) {
             let news = self.begun || self.awaited.contains(&run.message_id);
-            self.rests = rest_after(&run.status, news);
+            let cut = self.cut.contains(&run.id) && run.status != RunStatus::Completed;
+            self.rests = if cut {
+                BotActivity::Error
+            } else {
+                rest_after(&run.status, news)
+            };
         }
     }
 

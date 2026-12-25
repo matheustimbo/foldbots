@@ -24,6 +24,11 @@
 //! message of the owner. A turn found running in a mode in which that bot does not ask is ended and
 //! told, as one on another instance is.
 //!
+//! It is ended with a stop of the thread, so that nothing begins behind it in that mode. Then the mode is set,
+//! and what the owner wrote goes on: first the message of that turn, once more, when the bot's provider got
+//! nothing of it, and then what waited. When the provider may have got it, it never goes again, and the app says
+//! that the task was cut. All of this is read from T3 Code, so a start of this program goes on with it.
+//!
 //! **A pause.** While the owner has the bot paused nothing works in its thread: this program stops the thread
 //! once when it hears of the pause, also when no turn is under way, since a command can run in the background,
 //! and again as soon as anything begins there. T3 Code holds what the owner wrote and no turn began, until this
@@ -33,7 +38,7 @@
 //! After a start of this program, a turn that ended before is told again unless the app has something
 //! the bot said in a later one: nothing keeps what the terminal said.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -218,6 +223,8 @@ async fn read(
         desk: Desk::default(),
         full: None,
         ended: HashMap::new(),
+        cuts: HashMap::new(),
+        let_go: HashSet::new(),
         put_back_at: None,
         hushed: None,
     };
@@ -269,10 +276,25 @@ struct Thread<'a> {
     /// The turns this program had T3 Code end, by how each stood: whether T3 Code took that, and
     /// when.
     ended: HashMap<(RunId, Option<String>), (bool, Instant)>,
+    /// Whether this program stopped each of these turns for its mode, also before it started anew.
+    cuts: HashMap<RunId, bool>,
+    /// The stopped turns behind which T3 Code let go on what it held.
+    let_go: HashSet<RunId>,
     /// When the thread may be put back on the bot's instance again, and how long to wait then.
     put_back_at: Option<(Instant, Duration)>,
     /// The last stop of this thread for a pause of the bot.
     hushed: Option<Hushed>,
+}
+
+/// What is still to be done after a turn was stopped for its mode.
+enum Way {
+    Settled,
+    /// T3 Code did not say yet how the turn ended.
+    Waits,
+    /// The message of this turn goes once more.
+    Again(RunId),
+    /// What waits behind this turn goes on.
+    LetGo(RunId),
 }
 
 struct Hushed {
@@ -339,6 +361,15 @@ impl<'a> Thread<'a> {
             // Nothing was read yet.
             return Ok(());
         }
+        // To ask T3 Code takes a while, in which the owner can resume the bot: what ended for the pause would
+        // then be told as news. Nothing goes on before that anyway.
+        let way = if blind || self.place.is_paused() {
+            Way::Waits
+        } else {
+            self.way().await?
+        };
+        let unsettled = !matches!(way, Way::Settled);
+        self.place.unsettled.send_replace(unsettled);
         let view = if blind { View::Blind } else { View::Clear };
         self.place.view.send_replace(view);
         if blind {
@@ -348,8 +379,108 @@ impl<'a> Thread<'a> {
         }
         if registered && !self.story.is_at_work() {
             self.put_back().await?;
+            self.settle(way).await?;
         }
         Ok(())
+    }
+
+    /// What is to be done next after a turn that was stopped for its mode.
+    async fn way(&mut self) -> Result<Way, Trouble> {
+        for run in self.story.unbegun() {
+            if !self.was_cut(&run).await? {
+                continue;
+            }
+            if self.story.asked(&run).is_some() {
+                return Ok(Way::Again(run));
+            }
+            self.story.is_cut(&run);
+        }
+        let Some(latest) = self.story.latest() else {
+            return Ok(Way::Settled);
+        };
+        let run = latest.id.clone();
+        let completed = latest.status == RunStatus::Completed;
+        if !latest.status.ended() {
+            let waits = self.cuts.get(&run) == Some(&true);
+            return Ok(if waits { Way::Waits } else { Way::Settled });
+        }
+        let let_go = self.let_go.contains(&run) || self.story.went_again(latest);
+        let holds = self.story.is_held() && !let_go;
+        if completed && !holds || !self.was_cut(&run).await? {
+            return Ok(Way::Settled);
+        }
+        if !completed {
+            self.story.is_cut(&run);
+        }
+        Ok(if holds { Way::LetGo(run) } else { Way::Settled })
+    }
+
+    /// Whether this program stopped the turn for its mode. The stop for a turn that was over by then ended the
+    /// one after it.
+    async fn was_cut(&mut self, run: &RunId) -> Result<bool, Trouble> {
+        if let Some(known) = self.cuts.get(run) {
+            return Ok(*known);
+        }
+        let before = self.story.before(run);
+        let before = before.filter(|before| before.status == RunStatus::Completed);
+        let before = before.map(|before| before.id.clone());
+        let mut cut = self.link.was_cut(self.client, run).await?;
+        if let Some(before) = before.filter(|_| !cut) {
+            cut = self.link.was_cut(self.client, &before).await?;
+        }
+        self.cuts.insert(run.clone(), cut);
+        Ok(cut)
+    }
+
+    /// Goes one step on that way, once the thread is as the owner has the bot.
+    async fn settle(&mut self, way: Way) -> Result<(), Trouble> {
+        let (link, client, place) = (self.link, self.client, self.place);
+        let fits = |about: &ThreadSummary| {
+            place.owns(Some(&about.model_selection.instance_id))
+                && place.in_its_mode(about)
+                && about.archived_at.is_none()
+                && about.deleted_at.is_none()
+        };
+        if place.is_paused() || !self.about.as_ref().is_some_and(fits) {
+            return Ok(());
+        }
+        let done = match &way {
+            Way::Settled | Way::Waits => return Ok(()),
+            Way::Again(run) => {
+                let Some(message) = self.story.asked(run) else {
+                    return Ok(());
+                };
+                link.send_again(client, place, self.id, message).await
+            }
+            Way::LetGo(run) => link.let_go(client, place, self.id, run).await,
+        };
+        match (done, way) {
+            (Ok(()), Way::LetGo(run)) => {
+                self.let_go.insert(run);
+            }
+            (Ok(()), _) => {}
+            // It is tried again at the next look.
+            (Err(trouble @ Trouble::Refused(_)), _) => trouble.tell(&place.delivering, place),
+            (Err(trouble), _) => return Err(trouble),
+        }
+        Ok(())
+    }
+
+    /// Stops a turn for its mode, and has T3 Code hold what waits. `false` as for [`end`](Self::end).
+    async fn cut(&mut self, run: &RunId) -> Result<bool, Trouble> {
+        let status = self.story.status(run);
+        let stands = (run.clone(), status.map(|s| s.as_str().to_owned()));
+        match self.ended.get(&stands) {
+            Some((true, _)) => return Ok(true),
+            Some((false, at)) if at.elapsed() < LOOK / 2 => return Ok(false),
+            _ => {}
+        }
+        let cut = self.link.cut(self.client, self.place, self.id, run).await?;
+        self.ended.insert(stands, (cut, Instant::now()));
+        if cut {
+            self.cuts.insert(run.clone(), true);
+        }
+        Ok(cut)
     }
 
     /// While the bot is paused: stops its thread once for each pause, and whenever something works there.
@@ -394,7 +525,7 @@ impl<'a> Thread<'a> {
         let Some(run) = run.filter(|run| self.story.is_the_bots(run)) else {
             return Ok(());
         };
-        if self.end(&run).await? {
+        if self.cut(&run).await? {
             let line = "a turn ran in its thread in a mode in which it acts without asking you, \
                         though your file has it ask first. This program stopped it. Before that the \
                         bot may have acted without asking, inside its confinement. In T3 Code, leave \
@@ -697,6 +828,10 @@ impl<'a> Thread<'a> {
         if paused {
             self.story.is_stopped();
         }
+        let unsettled = *self.place.unsettled.borrow();
+        if unsettled {
+            self.story.holds_for_us();
+        }
         for note in self.story.notes() {
             self.place.say(&words(&note));
         }
@@ -713,6 +848,9 @@ impl<'a> Thread<'a> {
         let at_work = self.story.is_at_work();
         let activity = if self.story.is_blind() || waits && !at_work {
             BotActivity::Paused
+        } else if unsettled && !at_work {
+            // What the owner wrote goes on in a moment.
+            BotActivity::Thinking
         } else {
             let waits = self.desk.activity(at_work);
             waits.unwrap_or_else(|| self.story.activity())
