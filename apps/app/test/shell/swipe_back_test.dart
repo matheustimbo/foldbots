@@ -3,11 +3,17 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/bot_face/bot_face_screen.dart';
 import 'package:app/screens/edit_bot/edit_bot_screen.dart';
 import 'package:app/screens/home/home_screen.dart';
+import 'package:app/screens/home/talk_row.dart';
 import 'package:app/screens/look/look_screen.dart';
 import 'package:app/screens/new_bot/guided_bot.dart';
+import 'package:app/screens/panel/panel_screen.dart';
 import 'package:app/screens/settings/settings_screen.dart';
+import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/talk_screen.dart';
+import 'package:app/shell/menus.dart';
+import 'package:app/shell/places.dart';
 import 'package:app/shell/swipe_back.dart';
+import 'package:app/ui/moved.dart';
 import 'package:app/ui/page_frame.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/scroll_box.dart';
@@ -721,5 +727,53 @@ void main() {
     swipe.dispose();
     field.dispose();
     text.dispose();
+  }, variant: iOS);
+
+  testWidgets('the list below is not veiled when dragging back after opening by its row', (tester) async {
+    await showApp(tester, client: bento(), moves: true);
+    await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Bento')));
+    await settles(tester);
+    final finger = await pull(tester, edge, const Offset(150, 0));
+    expect(find.byType(HomeScreen), findsOneWidget);
+    for (final element in find.byType(TalkRow).evaluate()) {
+      final moved = find.descendant(of: find.byWidget(element.widget), matching: find.byType(Moved)).first;
+      expect(moved, isNot(paints..rect()));
+    }
+    await letGo(tester, finger);
+    await settles(tester);
+  }, variant: iOS);
+
+  testWidgets('a drag from the edge closes an open profile and leaves menus alone', (tester) async {
+    await showApp(tester, client: bento(), at: '#/c/c1', moves: true);
+    await settles(tester);
+    final who = find.descendant(of: find.byType(TalkHeader), matching: find.bySemanticsLabel('Sobre Bento'));
+    await tester.tap(who.hitTestable().first);
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsOneWidget);
+
+    // Drag short of 28% keeps the profile open.
+    final short = await pull(tester, edge, Offset(phone.width * 0.28 - 10, 0));
+    expect(left(tester, PanelScreen), greaterThan(0));
+    expect(find.byType(TalkScreen), findsOneWidget);
+    await letGo(tester, short);
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsOneWidget);
+    expect(left(tester, PanelScreen), 0);
+
+    // Drag past 28% closes the profile and stays in the conversation.
+    await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.28 + 10, 0)));
+    await settles(tester);
+    expect(find.byType(PanelScreen), findsNothing);
+    expect(tester.router.value, const TalkRoute(talkId));
+
+    // Menus stay untouched by a drag from the edge.
+    await tester.tap(find.bySemanticsLabel(t.conversation.back));
+    await settles(tester);
+    await tester.tap(find.byType(ActionsButton));
+    await settles(tester);
+    expect(find.byType(ActionsMenu), findsOneWidget);
+    await letGo(tester, await pull(tester, edge, Offset(phone.width * 0.5, 0)));
+    await settles(tester);
+    expect(find.byType(ActionsMenu), findsOneWidget);
   }, variant: iOS);
 }

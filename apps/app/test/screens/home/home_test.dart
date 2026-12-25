@@ -228,6 +228,21 @@ void main() {
       expect(history.hash, TalkRoute(talkWith('Caju')).hash);
       expect(FocusManager.instance.primaryFocus?.debugLabel, 'the name of the space');
     });
+
+    testWidgets('a button clears the search by touch, with a full touch target', (tester) async {
+      await showApp(tester, client: FakeClient(ordinary()));
+      final clear = find.bySemanticsLabel(t.home.closeSearch);
+      expect(clear, findsNothing);
+      await look(tester, 'nino');
+      expect(rows(tester), ['Nino']);
+      expect(clear, findsOneWidget);
+      expect(tester.getSize(clear).shortestSide, greaterThanOrEqualTo(44));
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(find.text('nino'), findsNothing);
+      expect(rows(tester), hasLength(8));
+      expect(clear, findsNothing);
+    });
   });
 
   group('the keyboard', () {

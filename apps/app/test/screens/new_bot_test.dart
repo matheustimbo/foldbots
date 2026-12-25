@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:foldbots_client/foldbots_client.dart';
+import 'package:foldies_flutter/foldies_flutter.dart' show Foldie;
 
 import '../app_kit.dart';
 import 'bots_kit.dart';
@@ -121,6 +122,16 @@ void main() {
       await tester.does(button('Pronto'));
       expect(isFocused(tester, button('Olhos e temperamento')), isTrue);
       await tester.hushed();
+    });
+
+    testWidgets('keeps the bot face in sight while the look step scrolls on a low screen', (tester) async {
+      await open(tester, state: nobody(), size: const Size(390, 600));
+      final preview = find.byType(Foldie).first;
+      final top = tester.getTopLeft(preview).dy;
+      expect(top, greaterThan(0));
+      await tester.ensureVisible(button('Continuar'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(preview).dy, moreOrLessEquals(top, epsilon: 1));
     });
 
     testWidgets('waits, filled in, for the owner to come back', (tester) async {

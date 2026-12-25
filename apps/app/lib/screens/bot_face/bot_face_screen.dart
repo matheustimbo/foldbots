@@ -93,6 +93,7 @@ class _BotFaceScreenState extends State<BotFaceScreen> {
       back: t.newBot.back,
       onBack: back,
       look: look,
+      stays: true,
       foot: MainButton(t.face.done, onPress: () => _commit(base, back)),
       bot: BotOnTop(
         look: look,

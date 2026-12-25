@@ -2,12 +2,17 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
+import '../routes/router.dart';
 import '../shell/empty_side.dart' deferred as empty_side;
+import '../shell/layout.dart';
 import '../shell/menus.dart' deferred as menus;
 import '../shell/notices.dart' deferred as notices;
-import '../shell/places.dart' show Makes;
+import '../shell/places.dart';
+import '../shell/spine.dart';
 import '../store/select.dart';
 import '../theme/theme.dart';
+import '../ui/icon.dart';
+import '../ui/round_button.dart';
 import '../words/words.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
@@ -93,7 +98,20 @@ Widget? pageOf(AppRoute route) => switch (route) {
 };
 
 /// Where the list was.
-Widget settingsPage() => Deferred(_settings, () => settings.SettingsScreen(), meanwhile: const SizedBox.expand());
+Widget settingsPage({@visibleForTesting Part? part}) => Deferred(
+  part ?? _settings,
+  () => settings.SettingsScreen(),
+  meanwhile: const SizedBox.expand(),
+  frame: (context, child) => Spine(
+    start: RoundButton(
+      Pic.back,
+      label: t.conversation.back,
+      onPress: () => RouterScope.of(context).toBots(beside: context.shellWidth.beside),
+    ),
+    title: Semantics(header: true, child: Text(t.settings.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+    child: child,
+  ),
+);
 
 /// Beside the conversation, on the widest windows.
 Widget panelOf(ChannelId channelId) =>

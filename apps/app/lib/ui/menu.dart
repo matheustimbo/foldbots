@@ -48,6 +48,9 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
 
   /// One that closed, on its way out: only a picture.
   _Menu? _gone;
+  double _veilFrom = 1;
+  double _drawerFrom = 1;
+  (double, double, double) _popoverFrom = (1, 1, 1);
   Rect _opener = Rect.zero;
 
   @override
@@ -104,6 +107,9 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
     setState(() {
       _gone = null;
       _menu = menu;
+      _veilFrom = 1;
+      _drawerFrom = 1;
+      _popoverFrom = (1, 1, 1);
       _measure();
     });
     _way.duration = Motion.of(context, menu.isDrawer ? Motion.drawer : _comes);
@@ -137,12 +143,22 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
   void _goes() {
     final menu = _menu!;
     final time = Motion.of(context, menu.isDrawer ? Motion.drawerOut : Motion.menuOut);
+    final at = _way.value;
+    final drawerFrom = menu.isDrawer ? Motion.drawerCurve.transform(at) : 1.0;
+    final popoverFrom = menu.isDrawer ? (1.0, 1.0, 1.0) : _FromOpener.openStep(at);
+    final shown = menu.isDrawer ? drawerFrom : popoverFrom.$3;
+    final scaled = time == Duration.zero || shown <= 0
+        ? Duration.zero
+        : Duration(milliseconds: max(1, (time.inMilliseconds * shown).round()));
     setState(() {
       _menu = null;
-      _gone = time == Duration.zero ? null : menu;
+      _veilFrom = const Interval(0, 0.6).transform(at);
+      _drawerFrom = drawerFrom;
+      _popoverFrom = popoverFrom;
+      _gone = scaled == Duration.zero ? null : menu;
     });
     if (_gone == null) return;
-    _way.duration = time;
+    _way.duration = scaled;
     unawaited(
       _way.forward(from: 0).then((_) {
         if (mounted && _gone == menu) _dropGone();
@@ -221,15 +237,22 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, Singl
             excludeFromSemantics: true,
             onTap: close,
             child: FadeTransition(
-              opacity: _way.drive(leaves ? Tween(begin: 1, end: 0) : CurveTween(curve: const Interval(0, 0.6))),
+              opacity: _way.drive(leaves ? Tween(begin: _veilFrom, end: 0) : CurveTween(curve: const Interval(0, 0.6))),
               child: ColoredBox(color: context.fold.color.veil),
             ),
           ),
         ),
         Flow(
           delegate: menu.isDrawer
-              ? _FromSide(_way, leaves: leaves)
-              : _FromOpener(_way, _opener, at: menu.at, leaves: leaves, safe: MediaQuery.paddingOf(context)),
+              ? _FromSide(_way, leaves: leaves, from: _drawerFrom)
+              : _FromOpener(
+                  _way,
+                  _opener,
+                  at: menu.at,
+                  leaves: leaves,
+                  from: _popoverFrom,
+                  safe: MediaQuery.paddingOf(context),
+                ),
           children: [sheet],
         ),
       ],
@@ -274,9 +297,10 @@ class _MenuScope extends InheritedWidget {
 
 /// The drawer, as tall as the page and most of its width.
 class _FromSide extends FlowDelegate {
-  _FromSide(this.way, {required this.leaves}) : super(repaint: way);
+  _FromSide(this.way, {required this.leaves, required this.from}) : super(repaint: way);
   final Animation<double> way;
   final bool leaves;
+  final double from;
 
   @override
   BoxConstraints getConstraintsForChild(int i, BoxConstraints page) =>
@@ -284,22 +308,23 @@ class _FromSide extends FlowDelegate {
 
   @override
   void paintChildren(FlowPaintingContext context) {
-    final there = leaves ? 1 - Curves.easeIn.transform(way.value) : Motion.drawerCurve.transform(way.value);
+    final there = leaves ? from * (1 - Curves.easeIn.transform(way.value)) : Motion.drawerCurve.transform(way.value);
     context.paintChild(0, transform: Matrix4.translationValues((there - 1) * context.getChildSize(0)!.width, 0, 0));
   }
 
   @override
-  bool shouldRepaint(_FromSide old) => old.way != way || old.leaves != leaves;
+  bool shouldRepaint(_FromSide old) => old.way != way || old.leaves != leaves || old.from != from;
 }
 
 /// A menu, which grows out of the button that opened it, and goes back to it.
 class _FromOpener extends FlowDelegate {
-  _FromOpener(this.way, this.opener, {required this.at, required this.leaves, required this.safe})
+  _FromOpener(this.way, this.opener, {required this.at, required this.leaves, required this.from, required this.safe})
     : super(repaint: way);
   final Animation<double> way;
   final Rect opener;
   final Offset at;
   final bool leaves;
+  final (double, double, double) from;
   final EdgeInsets safe;
 
   @override
@@ -323,16 +348,27 @@ class _FromOpener extends FlowDelegate {
     final size = context.getChildSize(0)!;
     final place = _place(context.size, size);
     final (x, y, lower, alpha) = _step();
-    final from = Offset(
+    final origin = Offset(
       (opener.center.dx - place.dx).clamp(15, max(15, size.width - 15)),
       (opener.center.dy - place.dy).clamp(0, size.height),
     );
     context.paintChild(
       0,
       opacity: alpha,
-      transform: Matrix4.translationValues(place.dx + from.dx, place.dy + from.dy + lower, 0)
+      transform: Matrix4.translationValues(place.dx + origin.dx, place.dy + origin.dy + lower, 0)
         ..scaleByDouble(x, y, 1, 1)
-        ..translateByDouble(-from.dx, -from.dy, 0, 1),
+        ..translateByDouble(-origin.dx, -origin.dy, 0, 1),
+    );
+  }
+
+  static (double, double, double) openStep(double value) {
+    if (value == 1) return (1, 1, 1);
+    final time = value * MenuLayerState._comes.inMilliseconds / Motion.menu.inMilliseconds;
+    final at = Motion.menuCurve.transform(min(1, time));
+    return (
+      along(at, const [(0, 0.72), (0.72, 1.012), (1, 1)]),
+      along(at, const [(0, 0.56), (0.72, 1.017), (1, 1)]),
+      along(at, const [(0, 0), (0.72, 1), (1, 1)]),
     );
   }
 
@@ -340,17 +376,11 @@ class _FromOpener extends FlowDelegate {
   (double, double, double, double) _step() {
     if (leaves) {
       final at = Curves.easeIn.transform(way.value);
-      return (1 - 0.16 * at, 1 - 0.2 * at, 6 * at, 1 - at);
+      final (x, y, alpha) = from;
+      return (x * (1 - 0.16 * at), y * (1 - 0.2 * at), 6 * at, alpha * (1 - at));
     }
-    if (way.value == 1) return (1, 1, 0, 1);
-    final time = way.value * MenuLayerState._comes.inMilliseconds / Motion.menu.inMilliseconds;
-    final at = Motion.menuCurve.transform(min(1, time));
-    return (
-      along(at, const [(0, 0.72), (0.72, 1.012), (1, 1)]),
-      along(at, const [(0, 0.56), (0.72, 1.017), (1, 1)]),
-      0,
-      along(at, const [(0, 0), (0.72, 1), (1, 1)]),
-    );
+    final (x, y, alpha) = openStep(way.value);
+    return (x, y, 0, alpha);
   }
 
   @override
@@ -358,5 +388,10 @@ class _FromOpener extends FlowDelegate {
 
   @override
   bool shouldRepaint(_FromOpener old) =>
-      old.way != way || old.opener != opener || old.at != at || old.leaves != leaves || old.safe != safe;
+      old.way != way ||
+      old.opener != opener ||
+      old.at != at ||
+      old.leaves != leaves ||
+      old.from != from ||
+      old.safe != safe;
 }

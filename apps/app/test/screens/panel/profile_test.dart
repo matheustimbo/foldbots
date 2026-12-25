@@ -203,4 +203,26 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.getSize(close()).shortestSide, greaterThanOrEqualTo(Sizes.touch));
   });
+
+  testWidgets(
+    'opening appearance from the profile goes back to the conversation, and from a direct address to settings',
+    (tester) async {
+      expect(t.profile.close, 'Fechar perfil');
+      await openTalk(tester, bento());
+      await openProfile(tester);
+      await tester.tap(inProfile(find.text(t.settings.look)));
+      await tester.pumpAndSettle();
+      expect(route(tester), FixedRoute.look);
+      await tester.tap(find.bySemanticsLabel(t.newBot.back));
+      await tester.pumpAndSettle();
+      expect(route(tester), const TalkRoute(ChannelId('c1')));
+
+      await tester.pumpWidget(const SizedBox());
+      await showApp(tester, client: bento(), at: FixedRoute.look.hash);
+      await tester.pumpAndSettle();
+      await tester.tap(find.bySemanticsLabel(t.devices.back));
+      await tester.pumpAndSettle();
+      expect(route(tester), FixedRoute.settings);
+    },
+  );
 }

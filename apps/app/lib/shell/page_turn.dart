@@ -75,19 +75,22 @@ final class PageTurn extends ChangeNotifier {
 
   double get _slid => Motion.pageCurve.transform(_way.value);
 
-  /// Around each page. Only the one that moves is painted elsewhere.
-  Widget around(AppRoute route, {required bool isMain, required Widget child}) => ClipRRect(
-    clipper: _Opens(_way, () => isMain ? _outOf : null),
-    child: Moved(
-      listens: _way,
-      away: (place) {
-        if (!_isOn) return inPlace;
-        final wide = place.size.width;
-        if (route == _leaving) return (by: Offset(wide * _slid, 0), scale: 1, turn: 0, veil: 0);
-        if (!isMain || _leaving != null || _outOf != null) return inPlace;
-        return (by: Offset(wide * (1 - _slid), 0), scale: 1, turn: 0, veil: 0);
-      },
-      child: child,
+  /// Around each page. Only the one that moves is painted elsewhere. One that is still coming in takes no tap yet.
+  Widget around(AppRoute route, {required bool isMain, required Widget child}) => AbsorbPointer(
+    absorbing: isMain && _isOn && _leaving == null,
+    child: ClipRRect(
+      clipper: _Opens(_way, () => isMain ? _outOf : null),
+      child: Moved(
+        listens: _way,
+        away: (place) {
+          if (!_isOn) return inPlace;
+          final wide = place.size.width;
+          if (route == _leaving) return (by: Offset(wide * _slid, 0), scale: 1, turn: 0, veil: 0);
+          if (!isMain || _leaving != null || _outOf != null) return inPlace;
+          return (by: Offset(wide * (1 - _slid), 0), scale: 1, turn: 0, veil: 0);
+        },
+        child: child,
+      ),
     ),
   );
 

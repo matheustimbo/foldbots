@@ -1010,7 +1010,7 @@ export const ptBR = {
     channels: "Nos canais",
   },
   /** Who the owner talks to, on a page of its own. */
-  profile: { close: "Fechar o perfil", folder: "Pasta", state: "Estado", favorite: "Favorito", yes: "Sim", no: "Não" },
+  profile: { close: "Fechar perfil", folder: "Pasta", state: "Estado", favorite: "Favorito", yes: "Sim", no: "Não" },
   /** The page that edits a bot. A `name` arrives isolated. */
   editBot: {
     title: (bot: string) => `Editar ${bot}`,

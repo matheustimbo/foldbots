@@ -89,8 +89,12 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
   }
 
   /// The send key of a phone's keyboard comes as an action of the field, and Enter of any other as a key. In a browser
-  /// the field has to be one of many lines: another would drop those of what is pasted.
+  /// the field stays multiline so pasted line breaks are kept, while its action still labels the phone's key as send.
   static bool get _hasSendKey => _isPhone && !kIsWeb;
+
+  /// On mobile web, `TextInputAction.send` sets `enterkeyhint="send"` while `_key` handles Enter; keeping an empty
+  /// completion handler stops `EditableText` from dropping focus without sending twice.
+  static void _keepFocus() {}
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
     final isEnter = event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter;
@@ -131,13 +135,17 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
       minLines: widget.minLines,
       maxLines: null,
       keyboardType: sends ? TextInputType.text : TextInputType.multiline,
-      textInputAction: sends ? TextInputAction.send : TextInputAction.newline,
+      textInputAction: widget.onSubmit != null && _isPhone ? TextInputAction.send : TextInputAction.newline,
       textCapitalization: TextCapitalization.sentences,
       rendererIgnoresPointer: true,
       inputFormatters: [if (widget.max case final max?) _AtMost(max)],
       onChanged: widget.onChanged,
       // It goes, and the owner goes on writing.
-      onEditingComplete: sends ? widget.onSubmit : null,
+      onEditingComplete: sends
+          ? widget.onSubmit
+          : widget.onSubmit != null && _isPhone
+          ? _keepFocus
+          : null,
       contextMenuBuilder: fieldMenu,
       selectionControls: _isPhone ? SelectionHandles(focus) : emptyTextSelectionControls,
       showSelectionHandles: _isPhone && _handles,

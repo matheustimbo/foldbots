@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 
+import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../theme/theme.dart';
@@ -28,12 +29,18 @@ class LookScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final themes = context.themes;
+    final router = RouterScope.of(context);
+    final back = switch (router.above) {
+      FixedRoute.home => t.conversation.back,
+      FixedRoute.settings => t.devices.back,
+      _ => t.newBot.back,
+    };
     final hint = TextStyles.hint.copyWith(color: context.talk.support);
     return ThemeWave(
       child: PageFrame(
         title: t.settings.look,
-        back: t.devices.back,
-        onBack: context.shellWidth.beside ? null : RouterScope.of(context).up,
+        back: back,
+        onBack: context.shellWidth.beside ? null : router.up,
         child: ListenableBuilder(
           listenable: themes,
           builder: (context, _) => Column(

@@ -1,4 +1,5 @@
 import 'package:app/routes/route.dart';
+import 'package:app/screens/home/favorites.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/home/search_field.dart';
 import 'package:app/screens/home/talk_row.dart';
@@ -9,6 +10,7 @@ import 'package:app/shell/empty_side.dart';
 import 'package:app/shell/menus.dart';
 import 'package:app/shell/places.dart';
 import 'package:app/ui/carry.dart';
+import 'package:app/ui/moved.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -268,6 +270,94 @@ void main() {
       expect(find.byType(TalkScreen), findsNothing);
       expect((carries(tester), at(tester, HomeScreen)), (false, Offset.zero & phone));
     });
+
+    testWidgets('does not leave rows veiled after opening by row or favorite when widened or channel goes', (
+      tester,
+    ) async {
+      void expectNoRowVeil() {
+        for (final element in find.byType(TalkRow).evaluate()) {
+          final moved = find.descendant(of: find.byWidget(element.widget), matching: find.byType(Moved)).first;
+          expect(moved, isNot(paints..rect()));
+        }
+      }
+
+      // Open by row, wait for completion, then widen window.
+      await showApp(tester, client: client(), moves: true);
+      await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Pipa')));
+      await tester.pump();
+      await after(tester, 500);
+      resize(tester, side);
+      await tester.pump();
+      expectNoRowVeil();
+
+      // Open by favorite, wait for completion, then widen window.
+      await tester.pumpWidget(const SizedBox());
+      final pinned = FakeClient(space([bot('Bento'), bot('Pipa', job: 'Site', pinned: true), bot('Coral')]));
+      await showApp(tester, client: pinned, moves: true);
+      await tester.tap(find.descendant(of: find.byType(Favorites), matching: find.bySemanticsLabel('Site, Pipa')));
+      await tester.pump();
+      await after(tester, 500);
+      resize(tester, side);
+      await tester.pump();
+      expectNoRowVeil();
+
+      // Open by row, wait for completion, then the open channel ceases to exist.
+      await tester.pumpWidget(const SizedBox());
+      final shrinking = client();
+      await showApp(tester, client: shrinking, moves: true);
+      await tester.tap(find.descendant(of: find.byType(TalkRow), matching: find.text('Pipa')));
+      await tester.pump();
+      await after(tester, 500);
+      shrinking.change((state) => state.copyWith(channels: [talk('Bento'), talk('Coral')]));
+      await tester.pump();
+      await tester.pump();
+      expectNoRowVeil();
+    });
+
+    testWidgets('a double tap does not act on a page that is still coming in', (tester) async {
+      final device = TestDevice();
+      await showApp(tester, client: client(), at: FixedRoute.settings.hash, device: device, moves: true);
+      await tester.pumpAndSettle();
+      final row = find.bySemanticsLabel(RegExp('^Aparência\n'));
+      final spot = tester.getCenter(row);
+      await tester.tapAt(spot);
+      await tester.pump();
+      await after(tester, 80);
+      // Second quick tap at the same spot while LookScreen is still sliding in.
+      await tester.tapAt(spot);
+      await tester.pump();
+      await after(tester, 500);
+      expect(tester.router.value, FixedRoute.look);
+      expect(device.kept['foldbots.theme'], isNull);
+    });
+
+    testWidgets('closing a drawer while it opens does not jump to fully open first', (tester) async {
+      await showApp(tester, client: client(), moves: true);
+      await tester.tap(find.bySemanticsLabel(t.places.label));
+      await tester.pump();
+      await after(tester, 64);
+      final openingRight = tester.getTopRight(find.byType(Places)).dx;
+      expect(openingRight, inExclusiveRange(10.0, 390 * 0.83 - 10));
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 16));
+      final closingRight = tester.getTopRight(find.byType(Places)).dx;
+      expect(closingRight, lessThanOrEqualTo(openingRight + 1));
+      await after(tester, 400);
+      expect(find.byType(Places), findsNothing);
+    });
+  });
+
+  testWidgets('opening appearance from the actions menu goes back to the list, not settings', (tester) async {
+    await showApp(tester, client: client());
+    await tester.tap(find.byType(ActionsButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(t.settings.look));
+    await tester.pumpAndSettle();
+    expect(tester.router.value, FixedRoute.look);
+    await tester.tap(find.bySemanticsLabel(t.conversation.back));
+    await tester.pumpAndSettle();
+    expect(tester.router.value, FixedRoute.home);
   });
 
   testWidgets('every route opens, at every width and with the largest text, with nothing cut', (tester) async {

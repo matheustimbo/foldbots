@@ -202,7 +202,7 @@ RouterScope.of(context).up();
 What opens over a page, such as a menu, goes inside `Closes(onClose: ...)`. Escape and the device's back then
 close it before they leave the page.
 
-On iOS a page also goes back under the finger (`shell/swipe_back.dart`), from its edge or from inside it. The shell does
+On iOS a page also goes back under the finger (`shell/swipe_back.dart`), starting within 62 px of its left edge. The shell does
 it for every page whose header has a `BackArrow`, as `PageFrame` does, and the drag ends in what a press on that arrow does:
 a page writes nothing for it. An arrow that does not leave brings the page back to its place. While a finger drags, the page
 below is built, and the owner only looks at it (`ui/peek.dart`): it takes no focus, sends nothing to the service and says

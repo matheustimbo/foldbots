@@ -87,6 +87,15 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
   @override
   void didChangeAccessibilityFeatures() => whenReduced(_finishTurn);
 
+  Size? _window;
+
+  @override
+  void didChangeMetrics() {
+    final size = View.of(context).physicalSize;
+    if (_window != null && size != _window && _turn.isOn) _finishTurn();
+    _window = size;
+  }
+
   /// What was on its way is there at once.
   void _finishTurn() {
     if (!_turn.isOn) return;
@@ -116,12 +125,19 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     if (beside || wasDragged || Motion.isReduced(context)) {
       if (!beside) return;
     } else {
-      final isBack = to == from.parent || to == FixedRoute.home;
+      final isBack = to == from.parent || to == FixedRoute.home || (from == FixedRoute.look && to is TalkRoute);
       if (pageOf(to) != null && !isBack) {
         final shell = context.findRenderObject()! as RenderBox;
         final row = pressed?.from.shift(-shell.localToGlobal(Offset.zero));
         if (pressed != null) list!.moves.part(pressed.from);
-        _turn.comes(over: pageOf(from) == null ? null : from, outOf: row, then: () => _covered.value = true);
+        _turn.comes(
+          over: pageOf(from) == null ? null : from,
+          outOf: row,
+          then: () {
+            _covered.value = true;
+            _list.currentState?.moves.stop();
+          },
+        );
       } else if (pageOf(from) != null) {
         _turn.goes(from, then: () => _covered.value = pageOf(to) != null);
       }
@@ -309,6 +325,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     final aloud = !inSettings && (width.beside || page == null || route is TalkRoute);
     if (route != _shown) {
       _shown = route;
+      // A channel that vanished while opening leaves no turn or veil behind.
+      if (page == null && _turn.isOn && _turn.leaving == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _finishTurn();
+        });
+      }
       // Nothing turns to it, as when the app opens here: it hides the list from the next frame on.
       if (page != null && !_turn.isOn) {
         WidgetsBinding.instance.addPostFrameCallback((_) {

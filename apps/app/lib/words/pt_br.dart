@@ -1759,7 +1759,7 @@ class BotWords {
 
 class ProfileWords {
   const ProfileWords();
-  String get close => 'Fechar o perfil';
+  String get close => 'Fechar perfil';
   String get folder => 'Pasta';
   String get state => 'Estado';
   String get favorite => 'Favorito';

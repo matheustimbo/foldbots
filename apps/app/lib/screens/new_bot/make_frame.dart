@@ -17,6 +17,7 @@ class MakeFrame extends StatelessWidget {
     required this.look,
     required this.bot,
     required this.fields,
+    this.stays = false,
     this.first,
     this.under,
     this.foot,
@@ -32,6 +33,9 @@ class MakeFrame extends StatelessWidget {
   final Look look;
   final Widget bot;
   final Widget fields;
+
+  /// The bot stays in sight while its parts scroll.
+  final bool stays;
 
   /// Over the bot: what stopped the owner.
   final Widget? first;
@@ -51,12 +55,13 @@ class MakeFrame extends StatelessWidget {
       under: under,
       back: back,
       onBack: onBack,
+      stay: stays ? bot : null,
       foot: foot,
       scroll: scroll,
       scrollFocus: ground,
       focused: focused,
       notice: first,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [bot, fields]),
+      child: stays ? fields : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [bot, fields]),
     ),
   );
 }

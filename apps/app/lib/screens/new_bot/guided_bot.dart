@@ -206,6 +206,7 @@ class _GuidedBotState extends State<GuidedBot> {
       focused: false,
       scroll: _scroll,
       look: draft.look,
+      stays: draft.at == MakeStep.look,
       bot: BotOnTop(
         look: draft.look,
         carries: (id: newBotFace, place: FacePlace.form),

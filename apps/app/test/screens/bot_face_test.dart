@@ -142,6 +142,17 @@ void main() {
     });
   }
 
+  testWidgets('stays in sight while its parts scroll, with a 60 px preview on low screens', (tester) async {
+    await open(tester, size: const Size(390, 480));
+    final preview = find.descendant(of: find.byKey(const ValueKey('the face of a bot')), matching: find.byType(Foldie));
+    expect(tester.getSize(preview).height, 60);
+    final top = tester.getTopLeft(preview).dy;
+    await tester.does(button('Cor'));
+    await tester.ensureVisible(button(ptBR.paints.last));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(preview).dy, moreOrLessEquals(top, epsilon: 1));
+  });
+
   testWidgets('of a bot that is there commits on Pronto, cancels on back, and a paused one looks it', (tester) async {
     final (served, history) = await open(
       tester,

@@ -25,6 +25,7 @@ class PageFrame extends StatefulWidget {
     required this.onBack,
     required this.child,
     this.face,
+    this.stay,
     this.under,
     this.foot,
     this.notice,
@@ -38,6 +39,9 @@ class PageFrame extends StatefulWidget {
 
   /// Before the title: the bot that the page is about.
   final Widget? face;
+
+  /// Stays in sight over what scrolls, when there is room for both.
+  final Widget? stay;
 
   /// Under the title, while something goes on.
   final String? under;
@@ -175,6 +179,7 @@ class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMix
                           : 23),
                   foot: covered.foot,
                   width: room.maxWidth,
+                  pinsStay: room.maxHeight > _lowest,
                 ),
               ),
               foot: foot == null || gives ? null : _foot(context, foot, beside: beside, low: low),
@@ -260,6 +265,7 @@ class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMix
     required double top,
     required double foot,
     required double width,
+    required bool pinsStay,
   }) {
     final side = beside
         ? Sizes.formSideWide
@@ -267,13 +273,52 @@ class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMix
         ? _narrowSide
         : Sizes.formSide;
     final safe = MediaQuery.paddingOf(context).bottom;
+    final bottom = foot == 0 ? 40 + safe : max(Sizes.formFoot + safe, foot + 10);
+    final coveredFoot = foot == 0 ? safe + 8 : foot;
+    Widget column(Widget child) => Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Sizes.form),
+        child: Drawing(listens: _comes, as: (_) => _coming(21, 0), child: child),
+      ),
+    );
+    final page = KeyedSubtree(key: const ValueKey('what the page has'), child: widget.child);
+    if (widget.stay case final stay? when pinsStay) {
+      return FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(requestFocusCallback: ClearOf.focus),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(side, top, side, 0),
+              child: column(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [if (!beside) const ConnectionBanner(), ?widget.notice, stay],
+                ),
+              ),
+            ),
+            Expanded(
+              child: CoveredScrollView(
+                controller: widget.scroll,
+                coveredTop: 0,
+                coveredFoot: coveredFoot,
+                padding: EdgeInsets.fromLTRB(side, 0, side, bottom),
+                child: column(_focusable(page)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Beside the list, the list says it.
         if (!beside) const ConnectionBanner(),
         ?widget.notice,
-        KeyedSubtree(key: const ValueKey('what the page has'), child: widget.child),
+        ?widget.stay,
+        page,
       ],
     );
     return FocusTraversalGroup(
@@ -281,15 +326,9 @@ class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMix
       child: CoveredScrollView(
         controller: widget.scroll,
         coveredTop: head,
-        coveredFoot: foot == 0 ? safe + 8 : foot,
-        padding: EdgeInsets.fromLTRB(side, top, side, foot == 0 ? 40 + safe : max(Sizes.formFoot + safe, foot + 10)),
-        child: Center(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: Sizes.form),
-            child: Drawing(listens: _comes, as: (_) => _coming(21, 0), child: _focusable(content)),
-          ),
-        ),
+        coveredFoot: coveredFoot,
+        padding: EdgeInsets.fromLTRB(side, top, side, bottom),
+        child: column(_focusable(content)),
       ),
     );
   }

@@ -8,6 +8,7 @@ import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../shell/notices.dart';
+import '../../shell/swipe_back.dart';
 import '../../store/channels.dart';
 import '../../store/memory.dart';
 import '../../store/select.dart';
@@ -58,6 +59,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     super.didChangeDependencies();
     // Now it stands beside the conversation.
     if (context.shellWidth == ShellWidth.three && _isProfileOpen) {
+      _swipe?.reset();
       _isProfileOpen = _talk.isBehind = false;
       _profileIsThere();
     }
@@ -94,6 +96,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _swipe?.dispose();
     _shows.dispose();
     _arrives.dispose();
     _isHidden.dispose();
@@ -129,6 +132,16 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
   // The profile, where there is no room for it beside the conversation. It is open or not at once, and only comes and goes
   // to the eye.
 
+  static const _profileTag = Object();
+  late final SwipeBack? _swipe = SwipeBack.isHere
+      ? SwipeBack(
+          this,
+          mayBegin: _maySwipeProfile,
+          onBegin: _beginProfileSwipe,
+          onBack: _finishProfileSwipe,
+          onStays: _stayProfileSwipe,
+        )
+      : null;
   late final _shows = AnimationController(vsync: this, duration: Motion.profile)..addStatusListener(_showed);
   late final _arrives = AnimationController(vsync: this, duration: _arrival);
   final _isHidden = ValueNotifier(false);
@@ -137,6 +150,28 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
   /// Until the last of its groups is there.
   static final _arrival = Motion.rise + const Duration(milliseconds: 240);
 
+  bool _maySwipeProfile() =>
+      mounted &&
+      _isProfileOpen &&
+      _shows.isCompleted &&
+      context.shellWidth != ShellWidth.three &&
+      RouterScope.of(context).isTopOpen(_profileTag);
+
+  bool _beginProfileSwipe() {
+    if (!_isProfileOpen) return false;
+    _isHidden.value = false;
+    return true;
+  }
+
+  bool _finishProfileSwipe() {
+    _closeProfile(dragged: true);
+    return true;
+  }
+
+  void _stayProfileSwipe() {
+    if (_isProfileOpen && _shows.isCompleted) _isHidden.value = true;
+  }
+
   void _showed(AnimationStatus status) {
     _isHidden.value = status.isCompleted;
     if (status.isDismissed && mounted) setState(() {});
@@ -144,6 +179,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
 
   void _openProfile() {
     if (_isProfileOpen) return;
+    _swipe?.reset();
     _carryTo(FacePlace.profile, Motion.carryProfile);
     setState(() => _isProfileOpen = _talk.isBehind = true);
     if (Motion.isReduced(context)) return _profileIsThere();
@@ -156,12 +192,13 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     _shows.value = _isProfileOpen ? 1 : 0;
   }
 
-  void _closeProfile() {
+  void _closeProfile({bool dragged = false}) {
     if (!_isProfileOpen) return;
-    _carryTo(FacePlace.head, Motion.carryProfileBack);
+    _swipe?.reset();
+    if (!dragged) _carryTo(FacePlace.head, Motion.carryProfileBack);
     setState(() => _isProfileOpen = _talk.isBehind = false);
     _isHidden.value = false;
-    Motion.isReduced(context) ? _profileIsThere() : unawaited(_shows.reverse());
+    dragged || Motion.isReduced(context) ? _profileIsThere() : unawaited(_shows.reverse());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _talk.title.requestFocus();
     });
@@ -201,44 +238,49 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
 
   Widget _withProfile(BuildContext context, Widget talk) {
     final isOpen = _isProfileOpen;
-    return TalkMotionScope(
-      motion: _motion,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Behind(
-            isBehind: isOpen,
-            isHidden: _isHidden,
-            child: ExcludeFocus(
-              excluding: isOpen,
-              child: ExcludeSemantics(
-                excluding: isOpen,
-                child: IgnorePointer(
-                  ignoring: isOpen,
-                  child: Stack(fit: StackFit.expand, children: [talk, ReceiptLayer(_motion)]),
-                ),
-              ),
-            ),
+    final swipe = _swipe;
+    final under = Behind(
+      isBehind: isOpen,
+      isHidden: _isHidden,
+      child: ExcludeFocus(
+        excluding: isOpen,
+        child: ExcludeSemantics(
+          excluding: isOpen,
+          child: IgnorePointer(
+            ignoring: isOpen,
+            child: Stack(fit: StackFit.expand, children: [talk, ReceiptLayer(_motion)]),
           ),
-          if (isOpen || _shows.value > 0)
-            IgnorePointer(
-              ignoring: !isOpen,
-              child: ExcludeFocus(
+        ),
+      ),
+    );
+    final over = isOpen || _shows.value > 0
+        ? IgnorePointer(
+            ignoring: !isOpen,
+            child: ExcludeFocus(
+              excluding: !isOpen,
+              child: ExcludeSemantics(
                 excluding: !isOpen,
-                child: ExcludeSemantics(
-                  excluding: !isOpen,
-                  child: FadeTransition(
-                    opacity: _shows,
-                    child: _closesProfile(
-                      isOpen: isOpen,
-                      child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
-                    ),
+                child: FadeTransition(
+                  opacity: _shows,
+                  child: _closesProfile(
+                    isOpen: isOpen,
+                    child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
                   ),
                 ),
               ),
             ),
-        ],
-      ),
+          )
+        : null;
+    final stack = Stack(
+      fit: StackFit.expand,
+      children: [
+        swipe == null ? under : swipe.layer(isBelow: true, child: under),
+        if (over != null) swipe == null ? over : swipe.layer(isBelow: false, child: over),
+      ],
+    );
+    return TalkMotionScope(
+      motion: _motion,
+      child: swipe == null ? stack : swipe.around(reduced: Motion.isReduced(context), child: stack),
     );
   }
 
@@ -247,7 +289,7 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     fit: StackFit.expand,
     children: [
       child,
-      if (isOpen) Closes(onClose: _closeProfile, child: const SizedBox.shrink()),
+      if (isOpen) Closes(onClose: _closeProfile, tag: _profileTag, child: const SizedBox.shrink()),
     ],
   );
 

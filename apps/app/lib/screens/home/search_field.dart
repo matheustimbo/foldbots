@@ -5,7 +5,9 @@ import '../../theme/theme.dart';
 import '../../ui/glass.dart';
 import '../../ui/icon.dart';
 import '../../ui/keyboard.dart';
+import '../../ui/press.dart';
 import '../../ui/selectable.dart';
+import '../../words/words.dart';
 
 /// The field of the search, of glass at the foot of the list. It says that it has the focus with its edge.
 class SearchField extends StatefulWidget {
@@ -63,6 +65,11 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
     }
   }
 
+  void _clear() {
+    _text.clear();
+    widget.focusNode.requestFocus();
+  }
+
   @override
   void dispose() {
     widget.query.removeListener(_sync);
@@ -96,6 +103,18 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
         ),
         builder: (context, field) => SearchGround(
           isOn: widget.focusNode.hasFocus,
+          end: _text.text.isEmpty
+              ? null
+              : Press(
+                  onPress: _clear,
+                  label: t.home.closeSearch,
+                  radius: const BorderRadius.all(Radius.circular(Sizes.touch / 2)),
+                  child: SizedBox(
+                    width: Sizes.touch,
+                    height: Sizes.touch,
+                    child: Center(child: PicIcon(Pic.close, size: 17, stroke: 1.9, color: color.hint)),
+                  ),
+                ),
           child: Stack(
             alignment: AlignmentDirectional.centerStart,
             children: [
@@ -111,9 +130,10 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
 
 /// The glass of the search. Every part of it leads to the field.
 class SearchGround extends StatelessWidget {
-  const SearchGround({required this.isOn, required this.child, super.key});
+  const SearchGround({required this.isOn, required this.child, this.end, super.key});
   final bool isOn;
   final Widget child;
+  final Widget? end;
 
   @override
   Widget build(BuildContext context) {
@@ -127,7 +147,7 @@ class SearchGround extends StatelessWidget {
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 46),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13),
+            padding: EdgeInsets.fromLTRB(13, 0, end == null ? 13 : 2, 0),
             child: Row(
               spacing: 8,
               children: [
@@ -138,6 +158,7 @@ class SearchGround extends StatelessWidget {
                     child: Align(alignment: AlignmentDirectional.centerStart, heightFactor: 1, child: child),
                   ),
                 ),
+                ?end,
               ],
             ),
           ),
