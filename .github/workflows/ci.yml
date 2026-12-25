@@ -72,20 +72,32 @@ jobs:
       # only where root owns it and every folder above it, closed to others. The runner's
       # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
       # in /usr/local/bin ahead of it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/foldbots/fusermount3
+          key: fusermount3-v1-ubuntu-24.04-${{ runner.arch }}-3.18.3-bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
       - name: Install fusermount3 from libfuse 3.18.3
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
           LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
         run: |
+          cache_bin="$HOME/.cache/foldbots/fusermount3"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
-          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
-          tar -xzf libfuse.tar.gz
-          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
-          ninja -C libfuse-build util/fusermount3
-          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/bin/fusermount3
+          packages=(bubblewrap)
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            packages+=(meson ninja-build)
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            cd "$RUNNER_TEMP" || exit
+            curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
+            echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+            tar -xzf libfuse.tar.gz
+            meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+            ninja -C libfuse-build util/fusermount3
+            rm -rf -- "$cache_bin" && install -D -m 755 libfuse-build/util/fusermount3 "$cache_bin"
+          fi
+          sudo install -o root -g root -m 4755 "$cache_bin" /usr/bin/fusermount3
           sudo modprobe fuse
           test ! -e /usr/local/bin/fusermount3
           fusermount3 -V
@@ -315,20 +327,28 @@ jobs:
       # Ubuntu 24.04 ships fusermount3 3.14, whose auto_unmount leaves a user's mount behind when
       # the daemon is killed. The filter needs 3.15 or later, so the job builds the helper alone
       # from a pinned libfuse release and installs it set-user-ID ahead of the system one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/foldbots/fusermount3
+          key: fusermount3-v1-ubuntu-24.04-${{ runner.arch }}-3.18.3-bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
       - name: Install fusermount3 from libfuse 3.18.3
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
           LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends meson ninja-build
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
-          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
-          tar -xzf libfuse.tar.gz
-          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
-          ninja -C libfuse-build util/fusermount3
-          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/local/bin/fusermount3
+          cache_bin="$HOME/.cache/foldbots/fusermount3"
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends meson ninja-build
+            cd "$RUNNER_TEMP" || exit
+            curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
+            echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+            tar -xzf libfuse.tar.gz
+            meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+            ninja -C libfuse-build util/fusermount3
+            rm -rf -- "$cache_bin" && install -D -m 755 libfuse-build/util/fusermount3 "$cache_bin"
+          fi
+          sudo install -o root -g root -m 4755 "$cache_bin" /usr/local/bin/fusermount3
           sudo modprobe fuse
           fusermount3 -V
       # The start tests bind-mount folders in a user namespace, which Ubuntu's AppArmor refuses
@@ -374,21 +394,33 @@ jobs:
       # only where root owns it and every folder above it, closed to others. The runner's
       # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
       # in /usr/local/bin ahead of it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/foldbots/fusermount3
+          key: fusermount3-v1-ubuntu-24.04-${{ runner.arch }}-3.18.3-bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
       - name: Install fusermount3 from libfuse 3.18.3
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
           LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
         run: |
+          cache_bin="$HOME/.cache/foldbots/fusermount3"
           sudo apt-get update
           # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
-          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
-          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
-          tar -xzf libfuse.tar.gz
-          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
-          ninja -C libfuse-build util/fusermount3
-          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/bin/fusermount3
+          packages=(bubblewrap keyutils)
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            packages+=(meson ninja-build)
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            cd "$RUNNER_TEMP" || exit
+            curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
+            echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+            tar -xzf libfuse.tar.gz
+            meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+            ninja -C libfuse-build util/fusermount3
+            rm -rf -- "$cache_bin" && install -D -m 755 libfuse-build/util/fusermount3 "$cache_bin"
+          fi
+          sudo install -o root -g root -m 4755 "$cache_bin" /usr/bin/fusermount3
           sudo modprobe fuse
           test ! -e /usr/local/bin/fusermount3
           fusermount3 -V
@@ -424,23 +456,36 @@ jobs:
       # only where root owns it and every folder above it, closed to others. The runner's
       # /usr/local/bin is not, so the helper replaces the system's in /usr/bin, and none may be
       # in /usr/local/bin ahead of it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment == 'github-hosted'
+        with:
+          path: ~/.cache/foldbots/fusermount3
+          key: fusermount3-v1-ubuntu-24.04-${{ runner.arch }}-3.18.3-bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
       - name: Install fusermount3 from libfuse 3.18.3
         if: runner.environment == 'github-hosted'
         env:
           LIBFUSE_URL: https://github.com/libfuse/libfuse/releases/download/fuse-3.18.3/fuse-3.18.3.tar.gz
           LIBFUSE_SHA256: bcd19582c5e30f7fe45dd86a5540e998590aa01903afc7ebcbeea6c8ac5421ee
         run: |
+          cache_bin="$HOME/.cache/foldbots/fusermount3"
           sudo apt-get update
           # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
           # python3: the jail's probe lab runs its kernel probes with /usr/bin/python3.
-          sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils python3
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
-          echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
-          tar -xzf libfuse.tar.gz
-          meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
-          ninja -C libfuse-build util/fusermount3
-          sudo install -o root -g root -m 4755 libfuse-build/util/fusermount3 /usr/bin/fusermount3
+          packages=(bubblewrap keyutils python3)
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            packages+=(meson ninja-build)
+          fi
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+          if [ ! -f "$cache_bin" ] || [ -L "$cache_bin" ] || [ ! -x "$cache_bin" ]; then
+            cd "$RUNNER_TEMP" || exit
+            curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
+            echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
+            tar -xzf libfuse.tar.gz
+            meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
+            ninja -C libfuse-build util/fusermount3
+            rm -rf -- "$cache_bin" && install -D -m 755 libfuse-build/util/fusermount3 "$cache_bin"
+          fi
+          sudo install -o root -g root -m 4755 "$cache_bin" /usr/bin/fusermount3
           sudo modprobe fuse
           test ! -e /usr/local/bin/fusermount3
           fusermount3 -V
