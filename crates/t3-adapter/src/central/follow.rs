@@ -234,6 +234,10 @@ async fn read(
         thread.guard(registered, teller).await?;
         said_registered(place, registered);
         thread.pass_on(registered, teller).await?;
+        // Once it was told, and with each look too: what is sent once more may have had its turn long ago, and
+        // nothing comes for it.
+        let story = &thread.story;
+        place.awaited().retain(|sent| !story.has_ended(sent));
     }
 }
 
@@ -326,10 +330,6 @@ impl<'a> Thread<'a> {
     /// Sees that nothing works for this bot but the bot, and that it waits for nothing that cannot
     /// come.
     async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
-        // With each look too: what is sent once more may have had its turn long ago, and nothing comes for it.
-        self.place
-            .awaited()
-            .retain(|sent| !self.story.has_ended(sent));
         self.hush().await?;
         self.end_foreign_turns(teller).await?;
         self.end_unasked_turn().await?;

@@ -80,7 +80,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -165,7 +165,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential zlib1g-dev
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz"
           echo "${GIT_SHA256}  git.tar.xz" | sha256sum -c -
           mkdir git-src
           tar -xJf git.tar.xz -C git-src --strip-components=1
@@ -309,7 +309,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends meson ninja-build
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -369,7 +369,7 @@ jobs:
           # keyutils: the jail's probe lab, which this suite reuses, runs in its own keyring.
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -421,7 +421,7 @@ jobs:
           # python3: the jail's probe lab runs its kernel probes with /usr/bin/python3.
           sudo apt-get install -y --no-install-recommends meson ninja-build bubblewrap keyutils python3
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o libfuse.tar.gz "$LIBFUSE_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o libfuse.tar.gz "$LIBFUSE_URL"
           echo "${LIBFUSE_SHA256}  libfuse.tar.gz" | sha256sum -c -
           tar -xzf libfuse.tar.gz
           meson setup libfuse-build fuse-3.18.3 -Dexamples=false -Dtests=false -Dinitscriptdir= -Dudevrulesdir=/nonexistent
@@ -495,7 +495,7 @@ jobs:
       - name: Install the pinned Flutter
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o flutter.tar.xz "$FLUTTER_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o flutter.tar.xz "$FLUTTER_URL"
           echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
           tar -xJf flutter.tar.xz
           rm flutter.tar.xz
@@ -533,7 +533,7 @@ jobs:
       - name: Install the pinned Flutter
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 -o flutter.tar.xz "$FLUTTER_URL"
+          curl -fsSL --retry 6 --retry-all-errors --retry-max-time 180 --connect-timeout 20 --speed-limit 1024 --speed-time 60 -o flutter.tar.xz "$FLUTTER_URL"
           echo "${FLUTTER_SHA256}  flutter.tar.xz" | sha256sum -c -
           tar -xJf flutter.tar.xz
           rm flutter.tar.xz
