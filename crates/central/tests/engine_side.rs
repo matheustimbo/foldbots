@@ -1205,6 +1205,7 @@ async fn an_answer_goes_before_the_messages_that_wait() {
             Body::Message { text, .. } => text.as_str(),
             Body::Answer { request, .. } => request.as_str(),
             Body::Resumed => "resumed",
+            Body::Left { .. } => "left",
         })
         .collect();
     assert_eq!(bodies, ["r1", "r2", "1", "more", "more"]);
@@ -1280,7 +1281,7 @@ async fn an_answer_does_not_wait_for_what_failed_before() {
 async fn an_engine_can_ask_which_requests_are_open() {
     let mut world = World::new().await;
     let open = async |world: &World, bot| {
-        let open = world.reports().open_requests(&bot).await;
+        let open = world.reports().open_requests(&bot, &ch("ch_bento")).await;
         open.map(|keys| {
             keys.iter()
                 .map(|k| k.as_str().to_owned())

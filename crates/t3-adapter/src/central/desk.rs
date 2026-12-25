@@ -320,7 +320,11 @@ impl Desk {
 
     /// Finds the cards of what no longer waits. `false` when the service cannot say now.
     async fn compare(&mut self, at: &At<'_>, waiting: &[Waits<'_>]) -> bool {
-        let Ok(open) = at.reports.open_requests(&at.place.bot).await else {
+        let Ok(open) = at
+            .reports
+            .open_requests(&at.place.bot, &at.place.channel)
+            .await
+        else {
             return false;
         };
         let waiting: Vec<_> = waiting
@@ -517,9 +521,9 @@ impl Past {
     }
 }
 
-/// Closes every card of a bot whose thread is gone.
+/// Closes every card of a bot in a channel whose thread is gone.
 pub(super) async fn close_all(place: &Place, reports: &Reports) -> Result<(), Refused> {
-    for request in reports.open_requests(&place.bot).await? {
+    for request in reports.open_requests(&place.bot, &place.channel).await? {
         let how = Ended::Withdrawn;
         let ended = Report::RequestEnded { request, how };
         match reports.report(&place.bot, ended).await {

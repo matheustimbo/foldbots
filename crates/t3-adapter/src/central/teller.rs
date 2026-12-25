@@ -121,8 +121,9 @@ impl<'a> Teller<'a> {
         if self.activity.as_ref() == Some(&activity) {
             return;
         }
-        let report = Report::Activity(activity.clone());
-        if self.reports.report(&self.place.bot, report).await.is_ok() {
+        let Place { bot, channel, .. } = self.place;
+        let doing = &self.place.doing;
+        if doing.is(self.reports, bot, channel, activity.clone()).await {
             self.activity = Some(activity);
         }
     }

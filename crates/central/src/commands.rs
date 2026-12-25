@@ -1,6 +1,7 @@
 //! What each command does, and the memory of the commands a client sent.
 
 use crate::changing::{self, Goes};
+use crate::channels;
 use crate::core::News;
 use crate::devices::{self, NoLink, Removal};
 use crate::engine::{self, Body, Key};
@@ -9,7 +10,7 @@ use crate::making;
 use crate::notices;
 use crate::removed;
 use crate::roll::Authorised;
-use crate::space::{Tx, digest, fits, json, named, new_id, parse, word};
+use crate::space::{Tx, digest, fits, json, named, new_id, parse, signed, word};
 use crate::spaces;
 use crate::updates::{self, Heeded};
 use client_contract::*;
@@ -214,12 +215,17 @@ pub(crate) fn answer(
             | Command::PauseBot(_)
             | Command::ResumeBot(_)
             | Command::MakeDeviceLink
+            | Command::MakeChannel(_)
+            | Command::EditChannel(_)
             | Command::MakeSpace(_)
             | Command::RenameSpace(_)
             | Command::StartUpdate(_)
     );
-    let applied =
-        reply == accepted(false) || matches!(reply, Reply::DeviceLinkMade(_) | Reply::SpaceMade(_));
+    let made = matches!(
+        reply,
+        Reply::DeviceLinkMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_)
+    );
+    let applied = made || reply == accepted(false);
     done(if remembered || !twice || !applied {
         reply
     } else {
@@ -297,7 +303,7 @@ fn outcome(reply: &Reply) -> Sql<String> {
 /// Keeps an answer that its outcome does not say all of: what was made, or what was in the way.
 fn keep_whole(tx: &Tx<'_>, client: &ClientId, command: &CommandId, reply: &Reply) -> Sql<()> {
     let says_more = match reply {
-        Reply::BotMade(_) | Reply::SpaceMade(_) => true,
+        Reply::BotMade(_) | Reply::ChannelMade(_) | Reply::SpaceMade(_) => true,
         Reply::CommandRejected(r) => r.folder_problem.is_some() || r.bot_id.is_some(),
         _ => false,
     };
@@ -356,6 +362,7 @@ fn apply(
     command: &Command,
 ) -> Sql<Reply> {
     let client = &device.client;
+    let offers_channels = tx.facts.abilities.contains(&Ability::Channels);
     let offers_spaces = tx.facts.abilities.contains(&Ability::Spaces);
     match command {
         Command::Hello(hello) => Ok(if hello.contract_version < OLDEST_VERSION {
@@ -432,6 +439,9 @@ fn apply(
         Command::PauseBot(pause) => changing::pause(tx, &pause.bot_id, true),
         Command::ResumeBot(resume) => changing::pause(tx, &resume.bot_id, false),
         Command::RemoveBot(remove) => changing::remove(tx, remove),
+        Command::MakeChannel(make) if offers_channels => channels::make(tx, make),
+        Command::EditChannel(edit) if offers_channels => channels::edit(tx, edit),
+        Command::RemoveChannel(remove) if offers_channels => channels::remove(tx, remove),
         Command::MakeSpace(make) if offers_spaces => spaces::make(tx, make),
         Command::RenameSpace(rename) if offers_spaces => spaces::rename(tx, rename),
         Command::RemoveSpace(remove) if offers_spaces => spaces::remove(tx, remove),
@@ -515,6 +525,10 @@ fn post_message(
         return Ok(rejected(CommandRejection::SpaceFull));
     }
     let mut bots = tx.bots_of(&post.channel_id)?;
+    if bots.is_empty() {
+        // Every bot of the channel was removed: there is nobody to write to.
+        return Ok(rejected(CommandRejection::NotFound));
+    }
     if let Some(to) = post.to.as_deref().filter(|to| !to.is_empty()) {
         let twice = (1..).zip(to).any(|(next, bot)| to[next..].contains(bot));
         if twice || to.iter().any(|bot| !bots.contains(bot)) {
@@ -567,16 +581,23 @@ fn post_message(
     )?;
     let ord = tx.sql.last_insert_rowid();
     for bot in &bots {
+        let shared = channels::hears(tx, bot, &post.channel_id)?;
         tx.deliver(
             bot,
             &Body::Message {
                 channel: message.channel_id.clone(),
                 message: message.message_id.clone(),
                 text: message.text.as_str().to_owned(),
+                shared,
             },
         )?;
     }
-    tx.emit(Event::MessageCreated(MessageCreated { message }))?;
+    let seq = signed(tx.emit(Event::MessageCreated(MessageCreated { message }))?);
+    let whole = "UPDATE messages SET ended_seq = ?2 WHERE ord = ?1";
+    tx.sql.execute(whole, [ord, seq])?;
+    for bot in &bots {
+        channels::heard(tx, bot, &post.channel_id, seq)?;
+    }
     tx.preview_changed(&post.channel_id, ord)?;
     tx.tell_full(limits.stored_bytes)?;
     Ok(accepted(false))
@@ -764,6 +785,7 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
     tx.deliver(
         &request.bot_id,
         &Body::Answer {
+            channel: request.channel_id.clone(),
             request: key,
             answer,
         },

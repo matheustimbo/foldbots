@@ -34,9 +34,12 @@ pub trait Engine: Send + Sync + 'static {
     /// Hands one delivery to a bot's conversation. `Ok` means the engine has it for good: the
     /// service forgets it and hands over the bot's next one.
     ///
-    /// Each bot gets its deliveries one at a time: the word that it was resumed, then the answers in the
-    /// order the owner gave them, and then the messages in the order the owner wrote them. An answer passes the
-    /// messages before it, since one of those can wait for the very work that waits for the answer. The service
+    /// Each bot gets its deliveries one at a time: the word that it left a channel, the word that it was
+    /// resumed, then the answers in the order the owner gave them, and then the messages in the order the owner
+    /// wrote them. An answer passes the messages before it, since one of those can wait for the very work that
+    /// waits for the answer. **That order holds within one channel.** What the engine does not take now for one
+    /// channel does not hold back what goes to another, and an answer passes the word that the bot was resumed
+    /// when the engine gave that back: the bot may be at work until it has just that answer. The service
     /// hands a delivery over again after an error, after its own deadline, and after a restart
     /// that came before it recorded the `Ok`: an engine recognizes a repeat by
     /// [`Delivery::id`], which is never used for another delivery, and has the effect once.
@@ -45,6 +48,13 @@ pub trait Engine: Send + Sync + 'static {
     /// pause, the engine gives the words of a [`Reply`](Answer::Reply) or of a
     /// [`DenyWithNote`](Answer::DenyWithNote) to the bot as a message. And when a bot's turn is cut because the
     /// computer stopped the bot, what waited behind that turn waits until [`Body::Resumed`].
+    ///
+    /// **A bot has a conversation in each of its channels.** What it is told, asks and says in one is not put in
+    /// another. That is no wall: the bot is one, with one folder and one home, and what its own tools find
+    /// there of another conversation it can read. An engine that runs one of them at a time gives a message for
+    /// another back as an error for as long as the first is at work: it is handed over again when the bot is
+    /// reported at rest, and at the latest after a while. A bot comes to a channel with the first message there,
+    /// and leaves it with [`Body::Left`].
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
@@ -75,7 +85,8 @@ pub trait Engine: Send + Sync + 'static {
 pub struct AppBot {
     pub bot: BotId,
     pub name: String,
-    /// Every channel it is in.
+    /// Every channel it is in, when this was said. Nothing says so again when that alone changes: see
+    /// [`Engine::deliver`].
     pub channels: Vec<ChannelId>,
     /// From the owner's home on.
     pub folder: FolderPath,
@@ -104,6 +115,16 @@ pub struct Delivery {
     pub body: Body,
 }
 
+impl Delivery {
+    /// The conversation it is for. One that names none is for the bot as a whole, and comes before the others.
+    pub fn channel(&self) -> Option<&ChannelId> {
+        match &self.body {
+            Body::Message { channel, .. } | Body::Answer { channel, .. } => Some(channel),
+            Body::Left { .. } | Body::Resumed => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Body {
     /// The owner posted a message in a channel the bot is in.
@@ -111,13 +132,48 @@ pub enum Body {
         channel: ChannelId,
         message: MessageId,
         text: String,
+        /// What goes with it in a channel the owner made. `None` in the bot's own conversation, where nobody
+        /// else is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shared: Option<Shared>,
     },
-    /// The owner answered a request the bot opened under this key.
-    Answer { request: Key, answer: Answer },
+    /// The owner answered a request the bot opened under this key, in this channel.
+    Answer {
+        channel: ChannelId,
+        request: Key,
+        answer: Answer,
+    },
+    /// The bot is no longer in this channel, or the channel is no more. What it does there stops now, and what
+    /// the engine holds for it there is dropped. The engine takes this only once that is so. The bot can come to
+    /// the channel again: what it then hears comes after this.
+    Left { channel: ChannelId },
     /// The bot may work again: the owner resumed it, or it was stopped for a removal that came to nothing. The
     /// messages the engine held back meanwhile go on now, before those that are handed over after this. To a bot
     /// that nothing was held back of it changes nothing.
     Resumed,
+}
+
+/// What a bot learns of a channel with a message there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shared {
+    /// The channel's name.
+    pub name: String,
+    /// What was said there that the bot did not hear, since its last message there or since it came, in the
+    /// order of the channel.
+    pub others: Vec<Said>,
+    /// There was more, before the first of `others` and at the start of it, than one message brings.
+    pub cut: bool,
+}
+
+/// Something said in a channel to others than this bot.
+///
+/// **It is not the owner's word to this bot.** Another bot wrote it, or the owner to other bots. A bot can have
+/// read something hostile and pass it on, so the engine hands this over marked as what it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Said {
+    /// The name of the bot that wrote it, or `None` for the owner.
+    pub by: Option<String>,
+    pub text: String,
 }
 
 /// What the owner answered, one of the answers the request offered.

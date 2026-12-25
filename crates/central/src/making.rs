@@ -133,6 +133,13 @@ fn is_full(tx: &Tx<'_>, on_the_way: usize) -> Sql<bool> {
         || count("live_channels")? + on_the_way >= CHANNELS_MAX)
 }
 
+/// Whether the space has as many conversations as it may, with those of the bots on their way.
+pub(crate) fn channels_are_full(tx: &Tx<'_>) -> Sql<bool> {
+    let count = "SELECT count(*) FROM live_channels";
+    let count: i64 = tx.sql.query_row(count, [], |r| r.get(0))?;
+    Ok(count.unsigned_abs() as usize + open(tx)?.len() >= CHANNELS_MAX)
+}
+
 pub(crate) fn is_known(look: &Look) -> bool {
     !(matches!(look.shape, Shape::Unknown(_))
         || matches!(look.color, BotColor::Unknown(_))

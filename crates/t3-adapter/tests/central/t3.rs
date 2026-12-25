@@ -4,7 +4,8 @@
 //! turns, holds messages, moves a thread and knows a command again is pinned there by
 //! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`,
 //! `what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed` and
-//! `a_command_id_is_of_the_thread_it_was_used_in`.
+//! `a_command_id_is_of_the_thread_it_was_used_in`. What a session of the provider is to a thread is pinned by
+//! `a_bot_in_two_channels_is_at_work_in_one_at_a_time`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -61,6 +62,9 @@ pub struct State {
     pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
     pub shows_deleted: bool,
+    /// The turns that began while a session of another thread was open on the same instance. The real
+    /// launcher refuses a bot a second session.
+    pub clashes: Vec<String>,
     /// Whoever follows a thread is shown it only once a turn there is over.
     pub shows_late: bool,
     hold: Option<Hold>,
@@ -89,6 +93,9 @@ pub struct Thread {
     pub requests: Vec<Value>,
     pub items: Vec<Value>,
     deleted: bool,
+    /// The provider has a session open for it, the `n`th.
+    session: Option<u32>,
+    sessions: u32,
     /// The selection each queued turn moves the thread to when it begins.
     moves: HashMap<String, Value>,
 }
@@ -476,6 +483,7 @@ impl Shared {
             _ => panic!("no such event: {kind}"),
         };
         let mut moves = None;
+        let mut opens = false;
         if kind == "run.updated" {
             let known = records.iter().find(|r| r["id"] == record["id"]);
             for field in ["startedAt", "completedAt"] {
@@ -485,6 +493,11 @@ impl Shared {
             }
             if at_the_provider(&record) && record["startedAt"].is_null() {
                 record["startedAt"] = now.clone();
+            }
+            if began(&record) && !ended(&record) && held.session.is_none() {
+                held.sessions += 1;
+                held.session = Some(held.sessions);
+                opens = true;
             }
             if began(&record) && record["status"] != "cancelled" {
                 moves = held.moves.remove(record["id"].as_str().unwrap_or_default());
@@ -500,6 +513,14 @@ impl Shared {
         match records.iter_mut().find(|r| r["id"] == record["id"]) {
             Some(known) => *known = record.clone(),
             None => records.push(record.clone()),
+        }
+        if opens {
+            let on = |thread: &Thread| thread.about["modelSelection"]["instanceId"].clone();
+            let own = on(&state.threads[thread]);
+            let others = state.threads.iter().filter(|(id, _)| *id != thread);
+            let clash = others.filter(|(_, other)| other.session.is_some() && on(other) == own);
+            let clash: Vec<_> = clash.map(|(id, _)| format!("{thread} and {id}")).collect();
+            state.clashes.extend(clash);
         }
         self.publish(state, thread, kind, record);
         if let Some(selection) = moves {
@@ -534,7 +555,14 @@ impl Shared {
                 let thread = payload["threadId"].as_str().expect("a thread");
                 Some(match state.threads.get(thread) {
                     Some(thread) if !thread.deleted || state.shows_deleted => {
-                        Ok(json!({ "thread": thread.about }))
+                        let sessions = thread
+                            .session
+                            .iter()
+                            .map(|n| json!({ "id": format!("session-{n}"), "status": "ready" }));
+                        Ok(json!({
+                            "thread": thread.about, "runs": thread.runs,
+                            "providerSessions": sessions.collect::<Vec<_>>()
+                        }))
                     }
                     held => {
                         let why = json!({ "name": "ProjectionStoreThreadNotFoundError" });
@@ -725,6 +753,13 @@ impl Shared {
                     self.tell(state, &thread, "run.updated", run);
                 }
                 self.begin_next(state, &thread);
+            }
+            "provider-session.detach" => {
+                let held = state.threads.get_mut(&thread).expect("a thread");
+                let own = held.session.map(|n| format!("session-{n}"));
+                assert_eq!(own, Some(text("providerSessionId")), "no such session");
+                held.session = None;
+                self.end_turn(state, &thread, None);
             }
             "run.interrupt" => {
                 self.end_turn(state, &thread, Some(&command["runId"]));

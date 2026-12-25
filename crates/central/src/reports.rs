@@ -110,12 +110,13 @@ pub(crate) fn written(sql: &Connection, bot: &BotId, key: &Key) -> Sql<Written> 
     })
 }
 
-/// The keys of the bot's requests that did not end, the oldest first.
-pub(crate) fn open_requests(sql: &Connection, bot: &BotId) -> Sql<Vec<Key>> {
+/// The keys of the bot's requests in this channel that did not end, the oldest first.
+pub(crate) fn open_requests(sql: &Connection, bot: &BotId, channel: &ChannelId) -> Sql<Vec<Key>> {
     let mut open = sql.prepare(
-        "SELECT key FROM requests WHERE bot_id = ?1 AND resolution IS NULL ORDER BY opened_seq",
+        "SELECT key FROM requests WHERE bot_id = ?1 AND channel_id = ?2 AND resolution IS NULL
+         ORDER BY opened_seq",
     )?;
-    let keys = open.query_map([&bot.0], |r| r.get::<_, String>(0))?;
+    let keys = open.query_map([&bot.0, &channel.0], |r| r.get::<_, String>(0))?;
     // Each was a key when the store took it.
     keys.filter_map(|key| key.map(|key| Key::parse(&key).ok()).transpose())
         .collect()
@@ -330,15 +331,16 @@ fn end_writing(
     Ok(Ok(()))
 }
 
-/// Fails every message the bot is writing: it stops now.
-pub(crate) fn stop_writing(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
+/// Fails every message the bot is writing, in one channel or in all: it stops now.
+pub(crate) fn stop_writing(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
     let open: Vec<String> = tx
         .sql
         .prepare(
-            "SELECT key FROM writings WHERE bot_id = ?1 AND touched IS NOT NULL
+            "SELECT key FROM writings JOIN messages ON ord = message_ord
+             WHERE writings.bot_id = ?1 AND (?2 IS NULL OR channel_id = ?2) AND touched IS NOT NULL
              ORDER BY message_ord",
         )?
-        .query_map([&bot.0], |r| r.get(0))?
+        .query_map(params![bot.0, only.map(|only| &only.0)], |r| r.get(0))?
         .collect::<Sql<_>>()?;
     for key in open {
         end_writing(tx, bot, &named(&key)?, Some(FailureReason::Stopped))?.ok();
@@ -382,6 +384,17 @@ pub(crate) fn set_activity(tx: &mut Tx<'_>, bot: &BotId, activity: &BotActivity)
             bot_id: bot.clone(),
             activity: activity.clone(),
         }))?;
+    }
+    // What waited for it to be done in one channel goes to it now, and not only at the next try.
+    let rests = matches!(
+        activity,
+        BotActivity::Idle | BotActivity::Done | BotActivity::Error
+    );
+    if changed > 0 && rests {
+        let waits = "SELECT EXISTS (SELECT 1 FROM deliveries WHERE bot_id = ?1)";
+        if tx.sql.query_row(waits, [&bot.0], |r| r.get(0))? {
+            tx.wake.insert(bot.clone());
+        }
     }
     Ok(())
 }

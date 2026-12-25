@@ -10,8 +10,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex as StdMutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use broker::EngineVersion;
@@ -20,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex, Notify, watch};
 use tokio::time::Instant;
 
+use super::doing::Doing;
 use super::ids::{self, Does};
 use super::say::{Said, clean, say};
 use crate::client::{environment, projects, session_scopes};
@@ -31,8 +32,11 @@ use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_fo
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
 use crate::model::{Actor, CreationSource, ListedProject, ThreadSummary};
 use crate::requests::{refused_before, taken_elsewhere};
-use crate::rpc::{CreateProject, DispatchCommand, GetSettings, GetThreadSummary, Rpc};
+use crate::rpc::{
+    CreateProject, DispatchCommand, GetSettings, GetThreadSummary, GetThreadWork, Rpc,
+};
 use crate::secret::SessionToken;
+use crate::turn::{ProviderSession, RunStands, RunStatus, ThreadWork};
 use crate::{Endpoint, T3Client, T3Error};
 
 /// What the session may do, and no more: with less the bots do not work, and with more the token
@@ -51,6 +55,11 @@ const AHEAD: u32 = 8;
 
 /// How many times the connector looks whether what it set on a thread is so.
 const ROUNDS: u32 = 8;
+
+/// How many times the connector looks whether a bot that left a channel stopped there, and how long it waits
+/// between. After that the central service has it look again.
+const STOPS: u32 = 10;
+const STOPPING: Duration = Duration::from_millis(200);
 
 /// How long the node service may take to register a bot again that was resumed, before the terminal says that
 /// it is not.
@@ -121,6 +130,9 @@ pub(super) enum Trouble {
     /// Never told: they know.
     #[error("its owner paused it")]
     Paused,
+    /// Never told: what is for the bot waits until this is over.
+    #[error("it is at work in another of its channels")]
+    AtWork,
     /// It took the same command before, for a thread the bot was in earlier.
     #[error("T3 Code took {0} before, in another thread")]
     Elsewhere(&'static str),
@@ -148,7 +160,7 @@ impl Trouble {
     /// bot away, and needs a moment to bring it back.
     pub fn tell(&self, said: &Said, place: &Place) {
         let known = match self {
-            Self::Deleted | Self::Paused => true,
+            Self::Deleted | Self::Paused | Self::AtWork => true,
             Self::NotRegistered => place.comes_back(),
             _ => false,
         };
@@ -173,13 +185,17 @@ pub(super) enum View {
     Blind,
 }
 
-/// One bot: where T3 Code runs it and where its owner reads it.
+/// One bot in one of its channels: where T3 Code runs it and where its owner reads it.
 #[derive(Debug)]
 pub(super) struct Place {
     pub bot: BotId,
     /// The bot's name, for the title of the next thread made for it.
     name: StdMutex<String>,
     pub channel: ChannelId,
+    /// The channel's name, once it is known that others are in it too. It goes into that title.
+    among: StdMutex<Option<String>>,
+    /// What the bot does in all of its channels.
+    pub doing: Arc<Doing>,
     pub folder: PathBuf,
     /// The bot's own instance, and the model it runs.
     pub selection: ModelSelection,
@@ -207,6 +223,10 @@ pub(super) struct Place {
     nth: AtomicU32,
     /// The next attempt of a command whose ids T3 Code refused so far.
     refused: StdMutex<HashMap<CommandId, u32>>,
+    /// How many times something began here that may have opened a session of the provider, and how many of
+    /// those had been when it was last seen that none was left.
+    stirs: AtomicU64,
+    rested: AtomicU64,
 }
 
 impl Place {
@@ -223,6 +243,8 @@ impl Place {
             bot,
             name: StdMutex::new(name),
             channel,
+            among: StdMutex::default(),
+            doing: Arc::default(),
             folder,
             selection,
             program,
@@ -238,7 +260,42 @@ impl Place {
             awaited: StdMutex::default(),
             nth: AtomicU32::new(1),
             refused: StdMutex::default(),
+            // One may be there from before this program started.
+            stirs: AtomicU64::new(1),
+            rested: AtomicU64::new(0),
         }
+    }
+
+    /// The same, of a bot that does other things elsewhere.
+    pub fn of(self, doing: Arc<Doing>) -> Self {
+        Self { doing, ..self }
+    }
+
+    /// Others are in the channel too, which has this name.
+    pub fn is_among(&self, channel: &str) {
+        let mut among = self.among.lock().unwrap_or_else(PoisonError::into_inner);
+        *among = Some(clean(channel));
+    }
+
+    /// The title of its next thread. A bot has one in each of its channels.
+    fn title(&self) -> String {
+        let among = self.among.lock().unwrap_or_else(PoisonError::into_inner);
+        match &*among {
+            Some(channel) => format!("{} · {channel}", self.name()),
+            None => self.name(),
+        }
+    }
+
+    /// Something works here, so the provider has a session open.
+    pub fn is_stirred(&self) {
+        if self.stirs.load(Ordering::SeqCst) == self.rested.load(Ordering::SeqCst) {
+            self.stir();
+        }
+    }
+
+    /// Something is about to begin here.
+    pub fn stir(&self) {
+        self.stirs.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn name(&self) -> String {
@@ -514,6 +571,7 @@ impl Link {
             fresh_context: None,
             model_selection: Some(place.selection.clone()),
         });
+        place.stir();
         let id = ids::command(Does::Send, &message.0);
         let sent = self.dispatch(&client, place, id, command, "the message");
         match sent.await {
@@ -543,6 +601,7 @@ impl Link {
         self.make_fit(&client, place, *thread).await?;
         let of = format!("{} {of}", thread_id.as_str());
         let id = ids::command(Does::GoOn, &of);
+        place.stir();
         let command = Command::QueueResume { thread_id };
         let what = "to let its thread go on";
         self.dispatch(&client, place, id, command, what).await
@@ -579,6 +638,97 @@ impl Link {
         self.put_right(client, place, thread).await
     }
 
+    /// Sees that the bot is at work in this one of its channels no longer, and has T3 Code end the session
+    /// that the provider keeps open for it. A bot is confined in one session at a time, so what goes to it in
+    /// another channel begins only after this. The thread goes on in another session with the next message.
+    ///
+    /// What T3 Code holds there stays held, and is no work.
+    pub async fn let_go(&self, place: &Place) -> Result<(), Trouble> {
+        let stirs = place.stirs.load(Ordering::SeqCst);
+        if place.rested.load(Ordering::SeqCst) == stirs {
+            return Ok(());
+        }
+        let client = self.client().await?;
+        self.find(&client, place).await?;
+        if let Some(now) = self.work(&client, &place.thread()).await? {
+            let works = |run: &RunStands| !run.status.ended() && !is_held(run);
+            if now.runs.iter().any(works) {
+                return Err(Trouble::AtWork);
+            }
+            self.detach(&client, place, &now.provider_sessions).await?;
+        }
+        place.rested.store(stirs, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether messages of the owner wait in the thread that no turn began for.
+    pub async fn waits(&self, place: &Place) -> Result<bool, Trouble> {
+        let client = self.client().await?;
+        self.find(&client, place).await?;
+        let now = self.work(&client, &place.thread()).await?;
+        let mut runs = now.iter().flat_map(|now| &now.runs);
+        Ok(runs.any(|run| run.status == RunStatus::Queued))
+    }
+
+    /// Ends all that the bot does in a channel it left, and takes back what waits for it there: nothing of
+    /// that begins when it comes again.
+    pub async fn leave(&self, place: &Place) -> Result<(), Trouble> {
+        let client = self.client().await?;
+        self.find(&client, place).await?;
+        let id = place.thread();
+        for look in 0..STOPS {
+            let Some(now) = self.work(&client, &id).await? else {
+                return Ok(());
+            };
+            let mut open = now.runs;
+            open.retain(|run| !run.status.ended());
+            if open.is_empty() {
+                return self.detach(&client, place, &now.provider_sessions).await;
+            }
+            if look == 0 {
+                // One that waits is held by this, so that none begins once another is taken back.
+                self.hush(&client, place, &id).await?;
+            } else {
+                for run in open.iter().filter(|run| is_held(run)) {
+                    self.take_back(&client, place, &id, &run.id).await?;
+                }
+            }
+            tokio::time::sleep(STOPPING).await;
+        }
+        Err(Trouble::AtWork)
+    }
+
+    /// How the turns of the thread stand, or `None` for one that is not there.
+    async fn work(&self, client: &T3Client, id: &ThreadId) -> Result<Option<ThreadWork>, Trouble> {
+        match client.call(GetThreadWork::new(id.clone())).await {
+            Ok(work) => Ok(Some(work)),
+            Err(T3Error::Rejected { cause, .. })
+                if thread_deleted(&cause) || thread_not_found(&cause) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(Trouble::of("to read how its thread stands", &error)),
+        }
+    }
+
+    async fn detach(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        sessions: &[ProviderSession],
+    ) -> Result<(), Trouble> {
+        for session in sessions.iter().filter(|session| !session.stopped()) {
+            let command = Command::ProviderSessionDetach {
+                thread_id: place.thread(),
+                provider_session_id: session.id.clone(),
+            };
+            let id = ids::command(Does::Detach, &once(session.id.as_str()));
+            let what = "to end the session of its other channel";
+            self.dispatch(client, place, id, command, what).await?;
+        }
+        Ok(())
+    }
+
     /// Stops all that the bot does in its thread, and has T3 Code hold what waits there.
     pub async fn hush(
         &self,
@@ -586,12 +736,10 @@ impl Link {
         place: &Place,
         id: &ThreadId,
     ) -> Result<(), Trouble> {
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-        let of = format!("{} {}", id.as_str(), now.unwrap_or_default().as_nanos());
         let command = Command::ThreadStop {
             thread_id: id.clone(),
         };
-        let id = ids::command(Does::Hush, &of);
+        let id = ids::command(Does::Hush, &once(id.as_str()));
         self.dispatch(client, place, id, command, "to stop its thread")
             .await
     }
@@ -686,7 +834,7 @@ impl Link {
         let command = Command::ThreadCreate(ThreadCreate {
             thread_id: thread.clone(),
             project_id: project,
-            title: place.name(),
+            title: place.title(),
             title_renamed: true,
             model_selection: place.selection.clone(),
             runtime_mode: place.mode,
@@ -908,6 +1056,17 @@ fn words(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+/// The thing now, and not at any other time: for a command that does no harm once more.
+fn once(of: &str) -> String {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    format!("{of} {}", now.unwrap_or_default().as_nanos())
+}
+
+/// Whether T3 Code holds the turn, which then begins only when someone says so.
+fn is_held(run: &RunStands) -> bool {
+    run.held && run.status == RunStatus::Queued
 }
 
 /// Whether T3 Code took the command, or refused it.
