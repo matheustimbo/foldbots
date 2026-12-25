@@ -497,3 +497,29 @@ async fn a_removed_bot_stops_in_the_channels_it_shares() {
     })
     .await;
 }
+
+/// It left a channel, and T3 Code did not answer the stop there. Then it is removed, and the word that it left
+/// goes with it: it is stopped there all the same.
+#[tokio::test]
+async fn a_bot_removed_as_it_leaves_a_channel_still_stops_there() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia", "teo"]).await;
+        with.says(&festa, "one", &[&pipa]).await;
+        with.t3().until_asked(1).await;
+        with.stands("Pipa · Festa", 1, "running");
+        with.owner.until_it(&pipa, BotActivity::Working).await;
+        with.t3().hold("thread.stop", false);
+        with.puts(&festa, &["lia", "teo"]).await;
+        with.t3().until(|state| state.holds).await;
+        with.asks(remove(&pipa)).await;
+        let over = |state: &t3::State| {
+            let mut threads = state.threads.values();
+            threads.any(|thread| thread.runs[0]["status"] == "interrupted")
+        };
+        with.t3().until(over).await;
+        with.ends().await;
+    })
+    .await;
+}

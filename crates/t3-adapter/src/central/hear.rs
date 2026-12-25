@@ -15,7 +15,7 @@ const BREAKS: [char; 10] = [
 ];
 
 /// The most that goes in of what the others said, in the UTF-16 units T3 Code counts. It takes 120,000 in a
-/// message, of which the owner's longest one is 32,768. One past that it would refuse at every try.
+/// message, of which the owner's longest one is 32,768. One past that never gets to the bot.
 const MOST: usize = 80_000;
 
 /// Joins what stands on its two sides, and is not seen. T3 Code itself puts it in what a stranger sent.
@@ -247,7 +247,7 @@ mod tests {
         assert!(words(&shared(&[], false), "read @notes.txt").ends_with("read @notes.txt"));
     }
 
-    /// T3 Code takes no message of more than 120,000 of these, and would refuse the same one for ever.
+    /// T3 Code gives a bot no message of more than 120,000 of these, however often it is sent.
     #[test]
     fn what_the_others_said_leaves_room_for_the_longest_message() {
         let units = |text: &str| text.encode_utf16().count();

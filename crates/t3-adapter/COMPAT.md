@@ -593,6 +593,18 @@ A refusal is for ever under its id, so each later try goes under the next of the
   a channel the bot left, so that none of them begins when the bot comes to that channel again.
 - T3 Code also starts Claude Code by itself, to ask what it can do. That is no session of a thread, and it does
   not wait for one that is open.
+- **The detach is answered before the process is gone** (read in the source). The session leaves the list with the
+  command, and T3 Code ends the process after that. Nothing it says tells when. A session that takes longer to
+  die than the launcher waits makes the next turn, in the other thread, end as `failed`.
+- **T3 Code opens links of its own wherever they stand in a message**, also on a line that begins with `>` (read
+  in the source, and seen). `[Assistant quote](t3-citation://v1/…)` becomes a number, and what it cites goes to the
+  end of the message, its `comment` as "a user-authored request". `[…](t3-context://v1/…)` becomes a reference
+  with a block at the end. Both patterns take their letters as they are, with no space, no angle brackets and no
+  reference link. `t3-thread:` links it finds in more forms, and in all of them by the scheme in one piece. So
+  the connector puts U+2060 in every `t3-…:` that is not the owner's own word to the bot, as T3 Code itself does
+  with `t3-context:` and `@` in what a webhook sent.
+- **A message has at most 120,000 UTF-16 units**, counted again as its turn starts, with its citations put in.
+  The turn of a longer one ends as `failed`, "Message is too long" (read in the source).
 
 ### What the owner is asked
 
