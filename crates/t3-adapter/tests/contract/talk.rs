@@ -1408,8 +1408,7 @@ async fn an_interrupt_ends_what_a_turn_left_in_the_background() {
     .await;
 }
 
-/// What a stop held goes on behind the next message, in its order and with no `queue.resume`. The id of a
-/// command says whether T3 Code took it, when it is used for a thread that is not there.
+/// What a stop held goes on behind the next message, in its order and with no `queue.resume`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_message_after_a_stop_goes_before_what_the_stop_held() {
@@ -1417,33 +1416,21 @@ async fn a_message_after_a_stop_goes_before_what_the_stop_held() {
         let mut talk = Talk::new(&bin).await;
         talk.start_node().await;
         let (_, _, steps) = in_two("never");
-        write(&talk.bot.state("long.play"), &(steps.join("\n") + "\n"), 0o600);
+        write(
+            &talk.bot.state("long.play"),
+            &(steps.join("\n") + "\n"),
+            0o600,
+        );
         let thread = talk.other_thread().await;
-        talk.other_says(&thread, "lab-play:long", talk.on_own()).await;
+        talk.other_says(&thread, "lab-play:long", talk.on_own())
+            .await;
         talk.until_run(&thread, 0, "running").await;
         for words in ["two", "three"] {
             talk.other_says(&thread, words, talk.on_own()).await;
         }
-        let client = talk.lab.operator().await;
-        let stop = |thread: &str, id: &str| {
-            json!({ "type": "thread.stop", "threadId": thread, "commandId": id })
-        };
-        let refused = async |id: &str| {
-            let asked = client.call(RawCommand(stop("no-such-thread", id))).await;
-            why(asked.expect_err("no such thread"))
-        };
-        for _ in 0..2 {
-            let why = refused("never-sent").await;
-            println!("an id T3 Code did not take: {why}");
-            assert!(!why.contains("was already handled for thread"), "{why}");
-        }
-        let sent = RawCommand(stop(thread.as_str(), "the-stop"));
-        client.call(sent).await.expect("stopped");
+        let stop = json!({ "type": "thread.stop", "threadId": thread });
+        talk.other(stop).await.expect("stopped");
         talk.until_run(&thread, 0, "interrupted").await;
-        for _ in 0..2 {
-            let why = refused("the-stop").await;
-            assert!(why.contains("was already handled for thread"), "{why}");
-        }
         let mode = json!({
             "type": "thread.runtime-mode.set", "threadId": thread,
             "runtimeMode": "approval-required"
@@ -1464,8 +1451,128 @@ async fn a_message_after_a_stop_goes_before_what_the_stop_held() {
         let began: Vec<_> = runs.iter().map(|r| r["startedAt"].as_str()).collect();
         assert!(began.is_sorted() && began[0].is_some(), "{raw:#}");
         let made = |at: usize| runs[at]["id"].as_str().expect("an id").to_owned();
-        assert!(made(1).ends_with(":4") && made(2).ends_with(":2"), "{raw:#}");
+        assert!(
+            made(1).ends_with(":4") && made(2).ends_with(":2"),
+            "{raw:#}"
+        );
         talk.lab.finish().await;
+    })
+    .await;
+}
+
+/// The reason of a stop stands at the turn that it ended, and at no other. The connector knows by it which turn
+/// it stopped for its mode, and that of somebody else says otherwise. With no turn under way it stands at the last
+/// one, unless somebody ended that. The T3 Code of `tests/central/t3.rs` does the same.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn the_reason_of_a_stop_stands_at_the_turn_it_ended() {
+    each_binary(|bin| async move {
+        let mut talk = Talk::new(&bin).await;
+        talk.start_node().await;
+        let (_, _, steps) = in_two("never");
+        write(
+            &talk.bot.state("long.play"),
+            &(steps.join("\n") + "\n"),
+            0o600,
+        );
+        let thread = talk.other_thread().await;
+        let stops = async |reason: Value| {
+            let mut stop = json!({ "type": "thread.stop", "threadId": thread });
+            if !reason.is_null() {
+                stop["reason"] = reason;
+            }
+            talk.other(stop).await.expect("taken");
+        };
+        // The reasons at the turns, in the order of the turns.
+        let reasons = async || {
+            let fields = json!({ "threadId": thread, "fields": ["runs", "turnItems"] });
+            let client = talk.lab.operator().await;
+            let raw = client.call(RawThread(fields)).await.expect("the thread");
+            let items = raw["turnItems"].as_array().expect("items");
+            let of = |run: &Value| {
+                let asked = |item: &&Value| {
+                    item["type"] == "run_interrupt_request" && item["runId"] == run["id"]
+                };
+                let mut found = items
+                    .iter()
+                    .filter(asked)
+                    .map(|item| item["message"].clone());
+                let first = found.next().unwrap_or(Value::Null);
+                assert_eq!(found.next(), None, "{raw:#}");
+                first
+            };
+            let runs = raw["runs"].as_array().expect("runs");
+            runs.iter().map(of).collect::<Vec<_>>()
+        };
+        // One that runs.
+        talk.other_says(&thread, "lab-play:long", talk.on_own())
+            .await;
+        talk.until_run(&thread, 0, "running").await;
+        stops(json!("first")).await;
+        talk.until_run(&thread, 0, "interrupted").await;
+        assert_eq!(reasons().await, ["first"]);
+        // One whose provider got nothing yet.
+        let mut early = talk.on_own();
+        early["dispatchMode"] = json!({ "type": "defer_start" });
+        talk.other_says(&thread, "two", early.clone()).await;
+        stops(json!("second")).await;
+        talk.until_run(&thread, 1, "interrupted").await;
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["runs"][1]["startedAt"], Value::Null);
+        assert_eq!(reasons().await, ["first", "second"]);
+        // One that somebody stopped, and a stop that comes late.
+        talk.other_says(&thread, "three", early).await;
+        stops(Value::Null).await;
+        talk.until_run(&thread, 2, "interrupted").await;
+        stops(json!("late")).await;
+        assert_eq!(reasons().await, ["first", "second", "Stopped by user"]);
+        // One that was over by itself.
+        talk.other_says(&thread, "four", talk.on_own()).await;
+        talk.until_run(&thread, 3, "completed").await;
+        stops(json!("fourth")).await;
+        assert_eq!(
+            reasons().await,
+            ["first", "second", "Stopped by user", "fourth"]
+        );
+        talk.lab.finish().await;
+    })
+    .await;
+}
+
+/// The bot asks first, and T3 Code has a turn of it in the other mode that is about to begin. The message is
+/// answered once, in the right mode.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_message_stopped_for_its_mode_is_answered_in_the_right_one() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner) = Talk::start(&bin).await;
+        let thread = talk.thread(&mut owner).await;
+        owner.write(BOT, "hello").await;
+        owner.until_reads_just(BOT, &[Said::whole("ok")]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        talk.clean(server.kill().await);
+        let mut early = talk.on_own();
+        early["dispatchMode"] = json!({ "type": "defer_start" });
+        talk.other_says(&thread, "two", early).await;
+        let file = talk.lab.dir().join("central/central.json");
+        let mut central: Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("read")).expect("JSON");
+        central["engine"]["asksFirst"] = json!([BOT]);
+        write(&file, &central.to_string(), 0o600);
+
+        let server = talk.server().await;
+        let mut owner = Owner::open(server.addr()).await;
+        let both = [Said::whole("ok"), Said::whole("ok")];
+        owner.until_reads_just(BOT, &both).await;
+        owner.until_it(BOT, BotActivity::Done).await;
+        assert_eq!(talk.stored("two").await, 2);
+        let raw = talk.raw_thread(&thread).await;
+        assert_eq!(raw["thread"]["runtimeMode"], "approval-required");
+        let runs = raw["runs"].as_array().expect("runs");
+        let stand: Vec<_> = runs.iter().map(|run| &run["status"]).collect();
+        assert_eq!(stand, ["completed", "interrupted", "completed"]);
+        assert_eq!(runs[1]["startedAt"], Value::Null);
+        talk.finish(server).await;
     })
     .await;
 }

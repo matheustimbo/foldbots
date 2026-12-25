@@ -719,6 +719,98 @@ async fn a_turn_that_somebody_else_stopped_does_not_go_again() {
     with.end().await;
 }
 
+/// T3 Code took the stop and is slow to say so. What the owner writes meanwhile goes behind the message that
+/// goes again.
+#[tokio::test]
+async fn a_new_message_waits_while_the_stop_is_not_answered() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "starting", false, Some((STOP, true)))
+        .await;
+    with.t3().until(|state| state.holds).await;
+    with.owner.write(&pipa, "three").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    with.t3().answers_held();
+    let all = with.t3().until_asked(4).await;
+    assert_eq!(all, ["one", "two", "two", "three"]);
+    with.end().await;
+}
+
+/// The turn is over by itself, or by somebody else, before the stop for it is there. The stop then ends the
+/// next one, which had not begun: that message goes again.
+#[tokio::test]
+async fn a_stop_that_comes_late_loses_nothing_of_the_next_turn() {
+    for by_somebody in [true, false] {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        with.two_lands_late(&pipa, "running", true, Some((STOP, false)))
+            .await;
+        with.t3().until(|state| state.holds).await;
+        if by_somebody {
+            let end = json!({ "type": "run.interrupt", "runId": "run-2" });
+            with.t3().other("theirs", end).expect("taken");
+        } else {
+            with.t3().run(2, "completed");
+            with.t3().run(3, "starting");
+        }
+        assert_eq!(with.status(3), "starting");
+        with.t3().does_held();
+        with.t3().answers_held();
+        with.until_steps(&[STOP, "approval-required", "three"])
+            .await;
+        assert_eq!(with.t3().done(SEND).len(), 4);
+        with.end().await;
+    }
+}
+
+/// The stop for a turn came once that was over, and ended none. What the owner stops later is theirs, and does
+/// not go again.
+#[tokio::test]
+async fn what_the_owner_stops_after_a_stop_that_came_late_does_not_go_again() {
+    for by_somebody in [true, false] {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        with.two_lands_late(&pipa, "running", false, Some((STOP, false)))
+            .await;
+        with.t3().until(|state| state.holds).await;
+        if by_somebody {
+            let end = json!({ "type": "run.interrupt", "runId": "run-2" });
+            with.t3().other("theirs", end).expect("taken");
+        } else {
+            with.t3().run(2, "completed");
+        }
+        with.t3().does_held();
+        with.t3().answers_held();
+        with.until_steps(&[STOP, "approval-required"]).await;
+        with.owner.write(&pipa, "later").await;
+        with.t3().until_asked(3).await;
+        with.t3().run(3, "starting");
+        with.t3()
+            .other("theirs too", json!({ "type": STOP }))
+            .expect("taken");
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(with.t3().done(SEND).len(), 3);
+            with.server.kill().await;
+            with.server = with.two.lab.server().await;
+        }
+        with.end().await;
+    }
+}
+
+/// T3 Code can take a stop and not reach the provider. The turn would go on in the wrong mode.
+#[tokio::test]
+async fn a_turn_that_goes_on_after_its_stop_is_stopped_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.t3().state().undo.insert(STOP.into(), 1);
+    with.two_lands_late(&pipa, "running", false, None).await;
+    with.until_steps(&["two", STOP, STOP, "approval-required"])
+        .await;
+    assert_eq!(with.status(2), "interrupted");
+    with.end().await;
+}
+
 /// The program is killed at each command of the way back, before the command took effect.
 #[tokio::test]
 async fn a_kill_before_a_step_of_the_way_back_loses_and_doubles_nothing() {

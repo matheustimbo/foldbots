@@ -259,7 +259,14 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
             .find(|m| m.text == prompt)
             .expect("the prompt is the thread's message");
         assert_sent!(first.role, Role::User, "the prompt's role");
-        dispatch(&client, Command::ThreadStop { thread_id: thread }).await;
+        dispatch(
+            &client,
+            Command::ThreadStop {
+                thread_id: thread,
+                reason: None,
+            },
+        )
+        .await;
 
         // A launch with no title gets the engine's.
         let untitled = engine
@@ -284,6 +291,7 @@ async fn a_launch_creates_the_thread_and_its_first_message() {
             &client,
             Command::ThreadStop {
                 thread_id: untitled,
+                reason: None,
             },
         )
         .await;

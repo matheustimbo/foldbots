@@ -56,8 +56,11 @@ const ROUNDS: u32 = 8;
 /// it is not.
 const COMES_BACK: Duration = Duration::from_secs(30);
 
-/// A thread there never is. A command for it changes nothing.
-const NO_THREAD: &str = "foldbots-no-thread";
+/// The reason T3 Code keeps at a turn that this program stopped for its mode. After a start of this program
+/// it is all that tells such a turn from one that somebody else stopped: with other words here, what an earlier
+/// version stopped goes unknown.
+pub(super) const CUT: &str =
+    "Stopped by Foldbots: the turn ran in a mode in which the bot does not ask first";
 
 /// What stands in the way of a bot, in words for its owner. None of them holds a word T3 Code said:
 /// its reasons can quote what the owner wrote, now or before.
@@ -588,10 +591,23 @@ impl Link {
         place: &Place,
         id: &ThreadId,
     ) -> Result<(), Trouble> {
+        self.stop_now(client, place, id, None).await
+    }
+
+    /// Each time under an id of its own: T3 Code does nothing for one it had, and it can take a stop without
+    /// ending the turn.
+    async fn stop_now(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        id: &ThreadId,
+        reason: Option<&'static str>,
+    ) -> Result<(), Trouble> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let of = format!("{} {}", id.as_str(), now.unwrap_or_default().as_nanos());
         let command = Command::ThreadStop {
             thread_id: id.clone(),
+            reason,
         };
         let id = ids::command(Does::Hush, &of);
         self.dispatch(client, place, id, command, "to stop its thread")
@@ -633,6 +649,7 @@ impl Link {
         let id = ids::command(Does::Stop, of);
         let command = Command::ThreadStop {
             thread_id: thread.clone(),
+            reason: None,
         };
         self.dispatch(client, place, id, command, "to stop its thread")
             .await
@@ -640,52 +657,14 @@ impl Link {
 
     /// Stops the thread for a turn in a mode in which the bot does not ask, and has T3 Code hold what waits
     /// behind it: to end the turn alone would let the next begin in the same mode. `false` when T3 Code
-    /// refuses.
+    /// refuses. [`CUT`] is then at the turn it ended, which can be the next one.
     pub async fn cut(
         &self,
         client: &T3Client,
         place: &Place,
         thread: &ThreadId,
-        run: &RunId,
     ) -> Result<bool, Trouble> {
-        let id = ids::command(Does::Cut, run.as_str());
-        let command = Command::ThreadStop {
-            thread_id: thread.clone(),
-        };
-        let what = "to stop its thread";
-        taken(self.dispatch(client, place, id, command, what).await)
-    }
-
-    /// Whether T3 Code took a [`cut`](Self::cut) for this turn, also from this program before it started
-    /// anew. T3 Code says so of an id that is used for another thread, and here that is one there never is.
-    pub async fn was_cut(&self, client: &T3Client, run: &RunId) -> Result<bool, Trouble> {
-        let first = ids::command(Does::Cut, run.as_str());
-        for n in 1..=ATTEMPTS {
-            let asked = client.call(DispatchCommand {
-                command_id: ids::attempt(&first, n),
-                command: Command::ThreadStop {
-                    thread_id: ThreadId::new(NO_THREAD),
-                },
-            });
-            let cause = match asked.await {
-                Ok(_) => return Ok(false),
-                Err(T3Error::Rejected { cause, .. }) => cause,
-                Err(error) => return Err(Trouble::of("whether it stopped a turn", &error)),
-            };
-            if says(&cause, taken_elsewhere) {
-                return Ok(true);
-            }
-            // One that was refused as a cut can have been taken under the next id. One that was refused as
-            // this question was not taken then either.
-            let of_this = |error: &Value| {
-                let detail = error["detail"].as_str().unwrap_or_default();
-                !refused_before(error) || detail.contains(NO_THREAD)
-            };
-            if says(&cause, of_this) {
-                return Ok(false);
-            }
-        }
-        Ok(false)
+        taken(self.stop_now(client, place, thread, Some(CUT)).await)
     }
 
     /// Sends once more a message whose turn was stopped before the provider got anything of it. T3 Code lets

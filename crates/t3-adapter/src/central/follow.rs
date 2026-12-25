@@ -27,7 +27,8 @@
 //! It is ended with a stop of the thread, so that nothing begins behind it in that mode. Then the mode is set,
 //! and what the owner wrote goes on: first the message of that turn, once more, when the bot's provider got
 //! nothing of it, and then what waited. When the provider may have got it, it never goes again, and the app says
-//! that the task was cut. All of this is read from T3 Code, so a start of this program goes on with it.
+//! that the task was cut. T3 Code keeps the reason of the stop at the turn that it ended, so all of this is
+//! read from there, and a start of this program goes on with it.
 //!
 //! **A pause.** While the owner has the bot paused nothing works in its thread: this program stops the thread
 //! once when it hears of the pause, also when no turn is under way, since a command can run in the background,
@@ -223,7 +224,6 @@ async fn read(
         desk: Desk::default(),
         full: None,
         ended: HashMap::new(),
-        cuts: HashMap::new(),
         let_go: HashSet::new(),
         put_back_at: None,
         hushed: None,
@@ -276,8 +276,6 @@ struct Thread<'a> {
     /// The turns this program had T3 Code end, by how each stood: whether T3 Code took that, and
     /// when.
     ended: HashMap<(RunId, Option<String>), (bool, Instant)>,
-    /// Whether this program stopped each of these turns for its mode, also before it started anew.
-    cuts: HashMap<RunId, bool>,
     /// The stopped turns behind which T3 Code let go on what it held.
     let_go: HashSet<RunId>,
     /// When the thread may be put back on the bot's instance again, and how long to wait then.
@@ -361,13 +359,7 @@ impl<'a> Thread<'a> {
             // Nothing was read yet.
             return Ok(());
         }
-        // To ask T3 Code takes a while, in which the owner can resume the bot: what ended for the pause would
-        // then be told as news. Nothing goes on before that anyway.
-        let way = if blind || self.place.is_paused() {
-            Way::Waits
-        } else {
-            self.way().await?
-        };
+        let way = if blind { Way::Waits } else { self.way() };
         let unsettled = !matches!(way, Way::Settled);
         self.place.unsettled.send_replace(unsettled);
         let view = if blind { View::Blind } else { View::Clear };
@@ -385,51 +377,35 @@ impl<'a> Thread<'a> {
     }
 
     /// What is to be done next after a turn that was stopped for its mode.
-    async fn way(&mut self) -> Result<Way, Trouble> {
+    fn way(&mut self) -> Way {
         for run in self.story.unbegun() {
-            if !self.was_cut(&run).await? {
-                continue;
-            }
             if self.story.asked(&run).is_some() {
-                return Ok(Way::Again(run));
+                return Way::Again(run);
             }
             self.story.is_cut(&run);
         }
+        let unasked = self.unasked().is_some();
         let Some(latest) = self.story.latest() else {
-            return Ok(Way::Settled);
+            return Way::Settled;
         };
-        let run = latest.id.clone();
-        let completed = latest.status == RunStatus::Completed;
+        let stopped = self.story.was_stopped(&latest.id);
         if !latest.status.ended() {
-            let waits = self.cuts.get(&run) == Some(&true);
-            return Ok(if waits { Way::Waits } else { Way::Settled });
+            let waits = stopped || unasked;
+            return if waits { Way::Waits } else { Way::Settled };
         }
+        if !stopped {
+            return Way::Settled;
+        }
+        let run = latest.id.clone();
         let let_go = self.let_go.contains(&run) || self.story.went_again(latest);
-        let holds = self.story.is_held() && !let_go;
-        if completed && !holds || !self.was_cut(&run).await? {
-            return Ok(Way::Settled);
-        }
-        if !completed {
+        if latest.status != RunStatus::Completed {
             self.story.is_cut(&run);
         }
-        Ok(if holds { Way::LetGo(run) } else { Way::Settled })
-    }
-
-    /// Whether this program stopped the turn for its mode. The stop for a turn that was over by then ended the
-    /// one after it.
-    async fn was_cut(&mut self, run: &RunId) -> Result<bool, Trouble> {
-        if let Some(known) = self.cuts.get(run) {
-            return Ok(*known);
+        if self.story.is_held() && !let_go {
+            Way::LetGo(run)
+        } else {
+            Way::Settled
         }
-        let before = self.story.before(run);
-        let before = before.filter(|before| before.status == RunStatus::Completed);
-        let before = before.map(|before| before.id.clone());
-        let mut cut = self.link.was_cut(self.client, run).await?;
-        if let Some(before) = before.filter(|_| !cut) {
-            cut = self.link.was_cut(self.client, &before).await?;
-        }
-        self.cuts.insert(run.clone(), cut);
-        Ok(cut)
     }
 
     /// Goes one step on that way, once the thread is as the owner has the bot.
@@ -466,20 +442,21 @@ impl<'a> Thread<'a> {
         Ok(())
     }
 
-    /// Stops a turn for its mode, and has T3 Code hold what waits. `false` as for [`end`](Self::end).
+    /// Stops a turn for its mode, and has T3 Code hold what waits. `false` when T3 Code refuses. While the turn
+    /// goes on it is stopped again at each look: T3 Code also takes a stop with which it did not reach the
+    /// provider.
     async fn cut(&mut self, run: &RunId) -> Result<bool, Trouble> {
         let status = self.story.status(run);
         let stands = (run.clone(), status.map(|s| s.as_str().to_owned()));
-        match self.ended.get(&stands) {
-            Some((true, _)) => return Ok(true),
-            Some((false, at)) if at.elapsed() < LOOK / 2 => return Ok(false),
-            _ => {}
+        if let Some((taken, at)) = self.ended.get(&stands)
+            && at.elapsed() < LOOK / 2
+        {
+            return Ok(*taken);
         }
-        let cut = self.link.cut(self.client, self.place, self.id, run).await?;
+        // What the owner writes from now on goes after what the stop leaves.
+        self.place.unsettled.send_replace(true);
+        let cut = self.link.cut(self.client, self.place, self.id).await?;
         self.ended.insert(stands, (cut, Instant::now()));
-        if cut {
-            self.cuts.insert(run.clone(), true);
-        }
         Ok(cut)
     }
 
@@ -513,16 +490,20 @@ impl<'a> Thread<'a> {
         Ok(())
     }
 
-    /// Stops the bot's turn that began in a mode in which it does not ask, when the owner has it
-    /// ask first. T3 Code does not let the mode be changed while a turn runs, so the thread's
-    /// is that of the turn.
-    async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
-        let about = self.about.as_ref();
-        if !self.place.asks_first() || about.is_none_or(|about| self.place.in_its_mode(about)) {
-            return Ok(());
+    /// The bot's turn under way that began in a mode in which it does not ask, when the owner has it ask first.
+    /// T3 Code does not let the mode be changed while a turn runs, so the thread's is that of the turn.
+    fn unasked(&self) -> Option<RunId> {
+        let about = self.about.as_ref()?;
+        if !self.place.asks_first() || self.place.in_its_mode(about) {
+            return None;
         }
         let run = self.story.under_way();
-        let Some(run) = run.filter(|run| self.story.is_the_bots(run)) else {
+        run.filter(|run| self.story.is_the_bots(run))
+    }
+
+    /// Stops that turn.
+    async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
+        let Some(run) = self.unasked() else {
             return Ok(());
         };
         if self.cut(&run).await? {

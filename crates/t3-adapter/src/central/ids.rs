@@ -12,9 +12,9 @@
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for any other reason | T3 Code's id of the turn |
 //! | The stop of a thread, for a turn without an id | the thread, and when it last changed |
-//! | The stop of a thread for a turn in a mode in which the bot does not ask, and what lets it go on after | T3 Code's id of the turn |
+//! | What lets a thread go on after a turn that was stopped for its mode | T3 Code's id of the turn |
 //! | A message that goes again since its turn never began, and the command that sends it | T3 Code's id of the message |
-//! | The stop of a thread whose bot is paused or was removed | the thread, and the moment: once more does no harm |
+//! | The stop of a thread whose bot is paused or was removed, or for a turn in a mode in which the bot does not ask | the thread, and the moment: once more does no harm |
 //! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
@@ -91,7 +91,6 @@ pub(super) enum Does {
     Stop,
     Hush,
     GoOn,
-    Cut,
     Again,
 }
 

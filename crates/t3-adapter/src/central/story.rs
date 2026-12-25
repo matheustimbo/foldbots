@@ -121,7 +121,9 @@ pub(super) struct Story {
     awaited: HashSet<MessageId>,
     /// What the users of T3 Code wrote whose turn's provider did not begin, as far as this program knows.
     asked: HashMap<MessageId, Message>,
-    /// The turns this program stopped for the mode they were in.
+    /// The turns this program had T3 Code stop for the mode they were in, as T3 Code tells.
+    stopped: HashSet<RunId>,
+    /// Those of them that were cut: the owner is to know.
     cut: HashSet<RunId>,
 }
 
@@ -145,6 +147,7 @@ impl Story {
             begun: false,
             awaited: HashSet::new(),
             asked: HashMap::new(),
+            stopped: HashSet::new(),
             cut: HashSet::new(),
         }
     }
@@ -372,32 +375,31 @@ impl Story {
     pub fn latest(&self) -> Option<&Run> {
         let open = |run: &&Run| !run.status.ended() && run.status != RunStatus::Queued;
         let mut turns = self.turns.iter().map(|turn| &turn.run);
-        turns.rfind(open).or_else(|| self.last_ended(None))
+        turns.rfind(open).or_else(|| self.last_ended())
     }
 
-    /// The turn that ended before this one did.
-    pub fn before(&self, run: &RunId) -> Option<&Run> {
-        let run = &self.turns[*self.at.get(run)?].run;
-        self.last_ended(Some(run.completed_at.as_deref()?))
-    }
-
-    /// The last turn that ended, or that did before `then`. One taken back from the queue never was a turn.
-    fn last_ended(&self, then: Option<&str>) -> Option<&Run> {
+    /// The last turn that ended. One taken back from the queue never was a turn.
+    fn last_ended(&self) -> Option<&Run> {
         let turns = self.turns.iter().map(|turn| &turn.run);
         let ended = turns.filter(|run| {
-            let at = run.completed_at.as_deref().unwrap_or_default();
             let taken_back = run.status == RunStatus::Cancelled && run.started_at.is_none();
-            run.status.ended() && !taken_back && then.is_none_or(|then| at < then)
+            run.status.ended() && !taken_back
         });
         ended.max_by(|a, b| a.completed_at.cmp(&b.completed_at))
     }
 
-    /// The bot's turns that were stopped before its provider got anything, whoever stopped them, but for those
-    /// whose message went again.
+    /// Whether this program had T3 Code stop the turn for its mode, also before it started anew.
+    pub fn was_stopped(&self, run: &RunId) -> bool {
+        self.stopped.contains(run)
+    }
+
+    /// The bot's turns that this program stopped before its provider got anything, but for those whose message
+    /// went again.
     pub fn unbegun(&self) -> Vec<RunId> {
         let unbegun = self.own_turns().map(|turn| &turn.run).filter(|run| {
             matches!(run.status, RunStatus::Interrupted | RunStatus::Failed)
                 && run.started_at.is_none()
+                && self.was_stopped(&run.id)
                 && !self.went_again(run)
         });
         unbegun.map(|run| run.id.clone()).collect()
@@ -428,7 +430,7 @@ impl Story {
         if !self.cut.insert(run.clone()) {
             return;
         }
-        if self.last_ended(None).is_some_and(|last| last.id == *run) {
+        if self.last_ended().is_some_and(|last| last.id == *run) {
             self.rests = BotActivity::Error;
         }
     }
@@ -535,6 +537,13 @@ impl Story {
     pub fn sees(&mut self, sight: &Sight) {
         if sight.snapshot {
             self.unread.clear();
+        }
+        for (run, ours) in &sight.stopped {
+            if *ours {
+                self.stopped.insert(run.clone());
+            } else {
+                self.stopped.remove(run);
+            }
         }
         if let Some(record) = &sight.read {
             self.unread.remove(record);
@@ -1048,6 +1057,73 @@ mod tests {
             }
             event(&mut story, "message.updated", asks);
             assert_eq!(story.strangers(Some(&other)), [], "{more}");
+        }
+    }
+
+    /// Only what the owner wrote goes again, and only whole.
+    #[test]
+    fn what_cannot_go_again_as_it_was_does_not() {
+        let file =
+            json!({ "type": "file", "id": "f", "name": "n", "mimeType": "m", "sizeBytes": 1 });
+        for (message, turn, goes) in [
+            (json!({}), json!({}), true),
+            (json!({ "attachments": [file] }), json!({}), false),
+            (json!({ "createdBy": "agent" }), json!({}), false),
+            (
+                json!({}),
+                json!({ "restartContinuationOfRunId": "r0" }),
+                false,
+            ),
+        ] {
+            let mut asks = said("asks-r", "r", "x", false);
+            asks["role"] = json!("user");
+            asks["createdBy"] = json!("user");
+            let mut ended = run("r", "interrupted");
+            ended["startedAt"] = Value::Null;
+            for (record, more) in [(&mut asks, &message), (&mut ended, &turn)] {
+                for (field, value) in more.as_object().expect("fields") {
+                    record[field] = value.clone();
+                }
+            }
+            let mut story = Story::new(own());
+            snapshot(&mut story, &[ended], &[asks], &[]);
+            let asked = story.asked(&RunId::new("r"));
+            assert_eq!(asked.is_some(), goes, "{message} {turn}");
+        }
+    }
+
+    /// A turn that is under way counts before one that ended later than it began.
+    #[test]
+    fn the_turn_under_way_is_the_latest() {
+        let mut story = Story::new(own());
+        let turns = [run("r1", "running"), run("r2", "completed")];
+        snapshot(&mut story, &turns, &[], &[]);
+        assert_eq!(story.latest().expect("one").id.as_str(), "r1");
+    }
+
+    /// Whose stop it was stands at the turn, in a snapshot and in what comes after.
+    #[test]
+    fn a_stop_is_ours_by_its_reason_alone() {
+        let item = |reason: &str| {
+            json!({
+                "id": "s", "threadId": "t", "runId": "r", "status": "completed",
+                "type": "run_interrupt_request", "message": reason
+            })
+        };
+        let turn = RunId::new("r");
+        for (reason, ours) in [(super::super::link::CUT, true), ("Stopped by user", false)] {
+            let mut story = Story::new(own());
+            sees(&mut story, event_of("turn-item.updated", item(reason)));
+            assert_eq!(story.was_stopped(&turn), ours);
+            let mut story = Story::new(own());
+            sees(
+                &mut story,
+                json!({ "kind": "snapshot", "projection": {
+                    "thread": Value::Null, "runs": [], "messages": [], "runtimeRequests": [],
+                    "turnItems": [item(reason)]
+                }}),
+            );
+            assert_eq!(story.was_stopped(&turn), ours);
         }
     }
 
