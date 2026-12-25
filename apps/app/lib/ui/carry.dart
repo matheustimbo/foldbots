@@ -72,10 +72,18 @@ class CarryLayerState extends State<CarryLayer> with SingleTickerProviderStateMi
   RenderBox get _box => context.findRenderObject()! as RenderBox;
 
   /// Where the face of [id] is, in the first of [places] that has it in sight.
-  Rect? rectOf(Object id, List<FacePlace> places) => switch (_seen(id, places)) {
-    null => null,
-    final point => _rectOf(point),
-  };
+  /// One on its way is where it is seen now.
+  Rect? rectOf(Object id, List<FacePlace> places) {
+    if (_to case final to? when to.widget.id == id && to.mounted) {
+      if (_rectOf(to) case final rect?) {
+        return MatrixUtils.transformRect(_placed.value, Offset.zero & rect.size);
+      }
+    }
+    return switch (_seen(id, places)) {
+      null => null,
+      final point => _rectOf(point),
+    };
+  }
 
   _CarryPointState? _seen(Object id, List<FacePlace> places) {
     final sight = (Offset.zero & _box.size).deflate(1);

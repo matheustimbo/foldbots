@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -30,6 +31,47 @@ class LogRoom extends InheritedWidget {
 abstract interface class Covered {
   double get coveredTop;
   double get coveredFoot;
+}
+
+/// A page with another over it. It keeps its places, and nothing in it is seen: see `SeenWhole`.
+class Behind extends SingleChildRenderObjectWidget {
+  const Behind({required this.isBehind, required this.isHidden, required super.child, super.key});
+  final bool isBehind;
+
+  /// The one over it is all there, and hides it.
+  final ValueListenable<bool> isHidden;
+
+  @override
+  RenderBehind createRenderObject(BuildContext context) => RenderBehind(isHidden)..isBehind = isBehind;
+
+  @override
+  void updateRenderObject(BuildContext context, RenderBehind renderObject) => renderObject.isBehind = isBehind;
+}
+
+class RenderBehind extends RenderProxyBox {
+  RenderBehind(this._isHidden);
+  final ValueListenable<bool> _isHidden;
+  bool isBehind = false;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _isHidden.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _isHidden.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  bool paintsChild(RenderBox child) => !_isHidden.value;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!_isHidden.value) super.paint(context, offset);
+  }
 }
 
 /// At each side of the column of a conversation.

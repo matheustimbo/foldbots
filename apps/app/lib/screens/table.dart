@@ -89,6 +89,10 @@ Widget settingsPage() => Deferred(_settings, () => settings.SettingsScreen(), me
 Widget panelOf(ChannelId channelId) =>
     Deferred(_panel, () => panel.PanelScreen(channelId), meanwhile: const SizedBox.expand());
 
+/// Over the conversation, where there is no room beside it. [arrives]: how much of it has come.
+Widget profileOf(ChannelId channelId, {required VoidCallback onClose, required Animation<double> arrives}) =>
+    Deferred(_panel, () => panel.PanelScreen(channelId, over: (onClose: onClose, arrives: arrives)));
+
 /// Before there is a bot: the letter that leads to the first one. On a phone it is in the list, and with [beside] on the
 /// empty side.
 Widget noBotYet({bool beside = false}) =>

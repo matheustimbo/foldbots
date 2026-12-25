@@ -69,6 +69,14 @@ void main() {
     expect((layer.carries, seen(tester)), (false, 1));
   });
 
+  testWidgets('one that turns back on its way starts from where it is seen', (tester) async {
+    await go(tester);
+    await tester.pump(const Duration(milliseconds: 16));
+    await tester.pump(const Duration(milliseconds: 80));
+    final seen = layer.rectOf('nilo', const [FacePlace.head])!;
+    expect(seen.center.dy, inExclusiveRange(60, 610), reason: 'neither at its start nor at its end');
+  });
+
   testWidgets('stops when the page it goes to is gone, or the window changes', (tester) async {
     await go(tester);
     await tester.pump(const Duration(milliseconds: 100));

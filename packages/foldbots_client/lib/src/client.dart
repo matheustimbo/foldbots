@@ -315,6 +315,7 @@ class FoldClient {
   final _shownRequests = <BotRequestId, int>{};
   final _shownFolders = <FolderPath, int>{};
   final _shownNotices = <BotId, int>{};
+  final _shownSettings = <BotId, int>{};
   final _shownUpdate = <Symbol, int>{};
 
   /// The page of updates opened, and wants a look for a newer version.
@@ -457,6 +458,9 @@ class FoldClient {
 
   /// Keeps every notice of a bot read, those that wait too, while they are on screen. Returns the release.
   Cancel showNotices(BotId botId) => _hold(_shownNotices, botId);
+
+  /// Keeps how a bot works read, and where, while it is on screen. Returns the release.
+  Cancel showSettings(BotId botId) => _hold(_shownSettings, botId);
 
   /// The page of updates is on screen. As it opens, the computer looks for a newer version. Returns
   /// the release.

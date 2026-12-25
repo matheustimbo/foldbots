@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -12,6 +14,7 @@ import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
+import '../../ui/carry.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
@@ -21,6 +24,8 @@ import '../../ui/toast.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import '../edit_bot/bot_stands.dart';
+import '../table.dart';
+import 'boxes.dart';
 import 'composer.dart';
 import 'facts.dart';
 import 'log.dart';
@@ -40,7 +45,7 @@ class TalkScreen extends StatefulWidget {
   State<TalkScreen> createState() => _TalkScreenState();
 }
 
-class _TalkScreenState extends State<TalkScreen> {
+class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final OpenTalk _talk;
   final _actions = FocusNode(debugLabel: 'the actions of a conversation');
   final _composer = GlobalKey<ComposerState>();
@@ -49,27 +54,45 @@ class _TalkScreenState extends State<TalkScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Now it stands beside the conversation.
+    if (context.shellWidth == ShellWidth.three && _isProfileOpen) {
+      _isProfileOpen = _talk.isBehind = false;
+      _profileIsThere();
+    }
     if (_isOpen) return;
     _isOpen = true;
+    WidgetsBinding.instance.addObserver(this);
     _talk = OpenTalk(
       shown: ClientScope.of(context),
       channelId: widget.channelId,
       memory: PageMemory.of(context).one(TalkMemory.new),
       toaster: Toaster.of(context),
     );
+    final memory = _talk.memory;
+    if (memory.profile == widget.channelId &&
+        RouterScope.of(context).last is EditBotRoute &&
+        context.shellWidth != ShellWidth.three) {
+      _isProfileOpen = _talk.isBehind = true;
+      _profileIsThere();
+    }
+    memory.profile = null;
     // Opening a conversation moves the focus to its title, so that who uses the keyboard or a screen reader lands in it.
     // Who comes back from the page that edits its bot lands where they left.
     onceHere(() {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
+        if (mounted && !_isProfileOpen) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
       });
     });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _shows.dispose();
+    _arrives.dispose();
+    _isHidden.dispose();
     _talk.dispose();
     _actions.dispose();
     super.dispose();
@@ -98,7 +121,58 @@ class _TalkScreenState extends State<TalkScreen> {
     return KeyEventResult.handled;
   }
 
-  void _openProfile() {}
+  // The profile, where there is no room for it beside the conversation. It is open or not at once, and only comes and goes
+  // to the eye.
+
+  late final _shows = AnimationController(vsync: this, duration: Motion.profile)..addStatusListener(_showed);
+  late final _arrives = AnimationController(vsync: this, duration: _arrival);
+  final _isHidden = ValueNotifier(false);
+  bool _isProfileOpen = false;
+
+  /// Until the last of its groups is there.
+  static final _arrival = Motion.rise + const Duration(milliseconds: 240);
+
+  void _showed(AnimationStatus status) {
+    _isHidden.value = status.isCompleted;
+    if (status.isDismissed && mounted) setState(() {});
+  }
+
+  void _openProfile() {
+    if (_isProfileOpen) return;
+    _carryTo(FacePlace.profile, Motion.carryProfile);
+    setState(() => _isProfileOpen = _talk.isBehind = true);
+    if (Motion.isReduced(context)) return _profileIsThere();
+    unawaited(_shows.forward());
+    unawaited(_arrives.forward(from: 0));
+  }
+
+  void _profileIsThere() {
+    _arrives.value = 1;
+    _shows.value = _isProfileOpen ? 1 : 0;
+  }
+
+  void _closeProfile() {
+    if (!_isProfileOpen) return;
+    _carryTo(FacePlace.head, Motion.carryProfileBack);
+    setState(() => _isProfileOpen = _talk.isBehind = false);
+    _isHidden.value = false;
+    Motion.isReduced(context) ? _profileIsThere() : unawaited(_shows.reverse());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _talk.title.requestFocus();
+    });
+  }
+
+  void _carryTo(FacePlace place, Duration time) {
+    final bot = botOf(_talk.state, widget.channelId);
+    final layer = CarryLayer.maybeOf(context);
+    if (bot == null || layer == null) return;
+    final id = bot.botId.value;
+    final from = layer.rectOf(id, [place == FacePlace.head ? FacePlace.profile : FacePlace.head]);
+    layer.carry(id, from: from, places: [place], time: time);
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(_profileIsThere);
 
   @override
   Widget build(BuildContext context) => Select(
@@ -113,8 +187,54 @@ class _TalkScreenState extends State<TalkScreen> {
         ? const SizedBox.shrink()
         : TalkGround(
             paint: open.paint,
-            child: Builder(builder: (context) => _look(context, open.name)),
+            child: Builder(builder: (context) => _withProfile(context, _look(context, open.name))),
           ),
+  );
+
+  Widget _withProfile(BuildContext context, Widget talk) {
+    final isOpen = _isProfileOpen;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Behind(
+          isBehind: isOpen,
+          isHidden: _isHidden,
+          child: ExcludeFocus(
+            excluding: isOpen,
+            child: ExcludeSemantics(
+              excluding: isOpen,
+              child: IgnorePointer(ignoring: isOpen, child: talk),
+            ),
+          ),
+        ),
+        if (isOpen || _shows.value > 0)
+          IgnorePointer(
+            ignoring: !isOpen,
+            child: ExcludeFocus(
+              excluding: !isOpen,
+              child: ExcludeSemantics(
+                excluding: !isOpen,
+                child: FadeTransition(
+                  opacity: _shows,
+                  child: _closesProfile(
+                    isOpen: isOpen,
+                    child: profileOf(widget.channelId, onClose: _closeProfile, arrives: _arrives),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// On its way out, it is closed already.
+  Widget _closesProfile({required bool isOpen, required Widget child}) => Stack(
+    fit: StackFit.expand,
+    children: [
+      child,
+      if (isOpen) Closes(onClose: _closeProfile, child: const SizedBox.shrink()),
+    ],
   );
 
   Widget _look(BuildContext context, String name) {

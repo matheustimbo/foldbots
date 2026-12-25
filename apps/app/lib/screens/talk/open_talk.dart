@@ -53,6 +53,18 @@ final class OpenTalk {
     _heard();
   }
 
+  /// The profile is over it: nothing in it is seen, and what waits in it locks its answers again as the owner is back.
+  bool get isBehind => _isBehind;
+  bool _isBehind = false;
+  set isBehind(bool isBehind) {
+    if (isBehind == _isBehind) return;
+    _isBehind = isBehind;
+    _look();
+    if (isBehind) return;
+    _told = null;
+    _heard();
+  }
+
   final Shown shown;
   final ChannelId channelId;
   final TalkMemory memory;
@@ -65,7 +77,7 @@ final class OpenTalk {
   late final log = TalkLog(
     onOlder: _older,
     onSeen: (id) {
-      if (_release != null) client.markRead(channelId, id);
+      if (_release != null && !_isBehind) client.markRead(channelId, id);
     },
   );
   late final lock = LetterLock(onRefused: () => tell(t.refused.steadying));
@@ -115,6 +127,7 @@ final class OpenTalk {
   }
 
   void _look() {
+    if (_isBehind) return lock.look(const {});
     final around = box.currentContext?.findRenderObject();
     if (around is! RenderBox || !around.attached) return;
     final by = log.scrolledByOwner;

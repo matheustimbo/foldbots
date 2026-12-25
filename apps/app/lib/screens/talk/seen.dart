@@ -63,6 +63,7 @@ final class SeenWhole extends ChangeNotifier {
     var top = 0.0;
     var bottom = (view.physicalSize.height - view.viewInsets.bottom) / view.devicePixelRatio;
     for (RenderObject? around = box; around != null; around = around.parent) {
+      if (around is RenderBehind && around.isBehind) return false;
       if (around is! RenderAbstractViewport || around is! RenderBox) continue;
       final at = _heightOf(around as RenderBox);
       final (over, under) = around is Covered

@@ -28,6 +28,9 @@ abstract final class Motion {
 
   static const Duration profile = Duration(milliseconds: 175);
 
+  /// A part of a page that comes from a little under its place, once the page is there.
+  static const Duration rise = Duration(milliseconds: 270);
+
   /// A menu that opens from its button, and goes back to it.
   static const Duration menu = Duration(milliseconds: 280);
   static const Cubic menuCurve = Cubic(0.21, 0.66, 0.22, 1);

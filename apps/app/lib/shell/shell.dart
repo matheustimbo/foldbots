@@ -139,8 +139,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     if (pressed != null) _origin = pressed.place;
     _carry.currentState?.carry(
       id,
-      from: _carry.currentState?.rectOf(id, left == null ? origin : [left.place]),
-      places: there == null ? origin : [there.place],
+      from: _carry.currentState?.rectOf(id, left == null ? origin : left.places),
+      places: there == null ? origin : there.places,
       time: left == null
           ? Motion.carry
           : there == null
@@ -152,18 +152,18 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
   /// Where in the list the conversation was opened from.
   FacePlace? _origin;
 
-  /// The face that the page of [route] is about, and where on it that stands.
-  ({Object id, FacePlace place})? _faceOf(AppRoute route) => switch (route) {
+  /// The face that the page of [route] is about, and where on it that may stand.
+  ({Object id, List<FacePlace> places})? _faceOf(AppRoute route) => switch (route) {
     TalkRoute(:final channelId) => switch (talkIn(ClientScope.of(context).state, channelId)) {
       null => null,
       final channel => switch (directBot(ClientScope.of(context).state, channel)) {
         null => null,
-        final bot => (id: bot.botId.value, place: FacePlace.head),
+        final bot => (id: bot.botId.value, places: const [FacePlace.profile, FacePlace.head]),
       },
     },
     EditBotRoute(:final part, :final botId) => (
       id: botId.value,
-      place: part == EditPart.all ? FacePlace.form : FacePlace.part,
+      places: [part == EditPart.all ? FacePlace.form : FacePlace.part],
     ),
     _ => null,
   };

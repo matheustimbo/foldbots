@@ -116,6 +116,30 @@ void main() {
     expect(seen.isWhole, isTrue);
   });
 
+  testWidgets('nor what has another page over it', (tester) async {
+    final seen = SeenWhole();
+    addTearDown(seen.dispose);
+    final isHidden = ValueNotifier(false);
+    addTearDown(isHidden.dispose);
+    Future<void> put({required bool isBehind}) => showWidget(
+      tester,
+      Behind(
+        isBehind: isBehind,
+        isHidden: isHidden,
+        child: SizedBox(key: seen.region, height: 100, width: 200),
+      ),
+    );
+    await put(isBehind: true);
+    seen.watch('a read');
+    await put(isBehind: true);
+    tester.binding.scheduleFrame();
+    await tester.pump();
+    expect(seen.isWhole, isFalse);
+    await put(isBehind: false);
+    await tester.pump();
+    expect(seen.isWhole, isTrue);
+  });
+
   testWidgets('nor what floats over the conversation', (tester) async {
     final log = TalkLog(onOlder: () {}, onSeen: (_) {});
     addTearDown(log.dispose);

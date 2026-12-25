@@ -50,8 +50,11 @@ void main() {
         'Aprovar nesta sessão', 'Negar', 'Negar com um recado', 'Cancelar a tarefa', //
       ]),
     );
-    // It explains. It does not answer: the only thing to press is the channel the bot is in.
-    expect(inPanel(find.byType(Press)), findsOneWidget);
+    // It explains. It does not answer: what there is to press edits the bot, and opens the channel it is in.
+    expect(
+      [for (final press in inPanel(find.byType(Press)).evaluate()) texts(tester, find.byWidget(press.widget)).join()],
+      ['Editar Bento', contains('Equipe')],
+    );
   });
 
   testWidgets('of a question, says what the options and the refusals do', (tester) async {

@@ -136,6 +136,9 @@ class Words {
   String get unknownRefusal => 'O serviço recusou por um motivo que esta versão não conhece.';
   BotWords get bot => const BotWords();
 
+  /// Who the owner talks to, on a page of its own.
+  ProfileWords get profile => const ProfileWords();
+
   /// The page that edits a bot. A `name` arrives isolated.
   EditBotWords get editBot => const EditBotWords();
 
@@ -1746,6 +1749,16 @@ class BotWords {
   String get request => 'Este pedido';
   String get answers => 'O que cada resposta faz';
   String get channels => 'Nos canais';
+}
+
+class ProfileWords {
+  const ProfileWords();
+  String get close => 'Fechar o perfil';
+  String get folder => 'Pasta';
+  String get state => 'Estado';
+  String get favorite => 'Favorito';
+  String get yes => 'Sim';
+  String get no => 'Não';
 }
 
 class EditBotWords {
