@@ -43,7 +43,13 @@ final class OpenTalk {
     lock.clock = shown.client.clock;
     log.laidOut.addListener(_look);
     shown.addListener(_heard);
-    _release = shown.client.show(channelId);
+    _heard();
+  }
+
+  /// The owner is in it, and does not only look at it below another page: what is new counts as read from now on.
+  void come() {
+    _release = client.show(channelId);
+    _told = null;
     _heard();
   }
 
@@ -51,12 +57,17 @@ final class OpenTalk {
   final ChannelId channelId;
   final TalkMemory memory;
   final Toaster toaster;
-  late final Cancel _release;
+  Cancel? _release;
 
   ClientState get state => shown.state;
   FoldClient get client => shown.client;
 
-  late final log = TalkLog(onOlder: _older, onSeen: (id) => client.markRead(channelId, id));
+  late final log = TalkLog(
+    onOlder: _older,
+    onSeen: (id) {
+      if (_release != null) client.markRead(channelId, id);
+    },
+  );
   late final lock = LetterLock(onRefused: () => tell(t.refused.steadying));
   late final draft = TalkDraft(
     memory.drafts,
@@ -143,6 +154,10 @@ final class OpenTalk {
   }
 
   Sent post(String text) {
+    if (isChanging(state)) {
+      toaster.say(t.update.cannotSend);
+      return const Held('');
+    }
     final bot = botOf(state, channelId);
     if (heldBack(state, bot, channelId)?.isFull ?? false) {
       toaster.say(t.held.notSent);
@@ -244,7 +259,7 @@ final class OpenTalk {
   /// The text that a bot with too many waiting did not take goes back to the field: there is nothing to do about it here.
   void _takeBack(ClientState state) {
     final bot = botOf(state, channelId);
-    if (bot == null || removedIn(state, channelId) != null) return;
+    if (_release == null || bot == null || removedIn(state, channelId) != null) return;
     final back = outgoingTexts(
       state,
       channelId,
@@ -276,7 +291,7 @@ final class OpenTalk {
 
   void dispose() {
     _gone = true;
-    _release();
+    _release?.call();
     shown.removeListener(_heard);
     _telling?.cancel();
     _silence?.cancel();

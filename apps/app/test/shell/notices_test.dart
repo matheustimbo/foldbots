@@ -1,3 +1,4 @@
+import 'package:app/routes/route.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/shell/notices.dart';
 import 'package:app/store/memory.dart';
@@ -210,10 +211,33 @@ void main() {
       final made = DateTime.parse(sampleAt.value).toLocal();
       final said = tester
           .widgetList<Text>(find.descendant(of: find.byType(NoticesStrip), matching: find.byType(Text)))
-          .map((text) => text.data)
-          .last!;
+          .map((text) => text.data!)
+          .singleWhere((text) => text.startsWith('O FoldBots'));
       expect(said, matches(RegExp('^O FoldBots voltou para a de ${made.day}\u00A0de\u00A0[a-zç]+')));
       expect(said, isNot(contains(':')));
+    });
+
+    testWidgets('leaves once the owner read why, and holds back no other notice', (tester) async {
+      final state = ended(UpdateResultKnown.failed);
+      await show(tester, state.copyWith(bots: [inFolder('Bento')], devices: (const [],)));
+      final behind = find.text(t.folderNotice.works(isolate('Bento'), isolate('fotos')));
+      expect(behind, findsNothing, reason: 'one is told at a time');
+      expect(find.textContaining(t.newcomer.oneOf(2)), findsOneWidget);
+      await press(tester, t.update.notice.why);
+      expect(tester.router.value, FixedRoute.update);
+      expect(find.text(t.update.failed.says), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel(t.devices.back));
+      await tester.pumpAndSettle();
+      tester.router.up();
+      await tester.pumpAndSettle();
+      expect(find.text(t.update.notice.failed.says), findsNothing);
+      expect(behind, findsOneWidget);
+    });
+
+    testWidgets('has its answer under its words on a phone, and not beside them', (tester) async {
+      await show(tester, ended(UpdateResultKnown.failed));
+      final says = tester.getRect(find.text(t.update.notice.failed.hint));
+      expect(tester.getRect(find.text(t.update.notice.why)).top, greaterThan(says.bottom));
     });
 
     testWidgets('with the hour too when the newer version is of the same day', (tester) async {

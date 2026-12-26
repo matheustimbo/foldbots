@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # The cleanup function runs from the EXIT trap, which shellcheck does not follow.
-# The web build of the Flutter app and the central service together: builds both, then runs
+# The web build of the Flutter app and the central service together: runs
 # packages/foldbots_client/central/web_app_test.dart in a headless Chrome or Chromium. The stores, the
 # browser's profiles and every process live under one fresh directory. When the script ends, by success,
 # failure, Ctrl-C or SIGTERM, it stops every process that names that directory and removes it. A run that
@@ -13,16 +13,30 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root"
-command -v node >/dev/null || {
-  echo "this needs node. Run it with: mise run app-central" >&2
-  exit 1
-}
-apps/app/tool/web.sh
-cd apps/app
-# shellcheck source=apps/app/tool/flutter.sh
-source tool/flutter.sh
-cd "$root"
+if [[ ${FOLDBOTS_WEB_BUILD+x} ]]; then
+  if [[ ! -d "$FOLDBOTS_WEB_BUILD" || ! -f "$FOLDBOTS_WEB_BUILD/index.html" ]]; then
+    echo "FOLDBOTS_WEB_BUILD must name a directory containing index.html: $FOLDBOTS_WEB_BUILD" >&2
+    exit 1
+  fi
+  command -v dart >/dev/null || {
+    echo "FOLDBOTS_WEB_BUILD requires dart on PATH. Run: mise exec dart@3.14.0 -- scripts/app-central.sh" >&2
+    exit 1
+  }
+  web_build="$(cd "$FOLDBOTS_WEB_BUILD" && pwd -P)"
+  cd "$root"
+else
+  cd "$root"
+  command -v node >/dev/null || {
+    echo "this needs node. Run it with: mise run app-central" >&2
+    exit 1
+  }
+  apps/app/tool/web.sh
+  cd apps/app
+  # shellcheck source=apps/app/tool/flutter.sh
+  source tool/flutter.sh
+  cd "$root"
+  web_build="${root}/apps/app/build/web"
+fi
 
 cargo build -q -p central --bin foldbots-central
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
@@ -57,7 +71,7 @@ cd packages/foldbots_client
 dart pub get
 # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
 TMPDIR="$LAB" FOLDBOTS_LAB="$LAB" FOLDBOTS_CENTRAL_BIN="${target}/debug/foldbots-central" \
-  FOLDBOTS_WEB_BUILD="${root}/apps/app/build/web" dart test central/web_app_test.dart "$@" &
+  FOLDBOTS_WEB_BUILD="$web_build" dart test central/web_app_test.dart "$@" &
 tests=$!
 status=0
 wait "$tests" || status=$?
