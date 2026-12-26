@@ -114,6 +114,23 @@ impl Lab {
         self.raise(Some(ran), record(id, "command"), asked);
     }
 
+    /// The same in one thread of several, by this turn.
+    pub fn raise_command_in(&self, thread: &str, run: &str, id: &str, line: &str) {
+        let of = json!({ "threadId": thread, "runId": run });
+        let ran = tool(id, "command_execution", json!({ "input": line }));
+        let asked = approval(id, "command", line);
+        for (kind, record) in [
+            ("turn-item.updated", over(ran, of.clone())),
+            (
+                "runtime-request.updated",
+                over(record(id, "command"), json!({ "threadId": thread })),
+            ),
+            ("turn-item.updated", over(asked, of)),
+        ] {
+            self.t3.tell_in(thread, kind, record);
+        }
+    }
+
     pub fn raise_question(&self, id: &str) {
         self.raise(None, record(id, "user_input"), asks(id, json!([color()])));
     }

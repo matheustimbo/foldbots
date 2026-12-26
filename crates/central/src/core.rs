@@ -8,9 +8,11 @@
 
 use crate::bots::Bots;
 use crate::changing;
+use crate::channels;
 use crate::clock::millis;
 use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
+use crate::courier::Held;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Written};
 use crate::errands::Errand;
@@ -23,7 +25,7 @@ use crate::removed;
 use crate::reports;
 use crate::roll::{Authorised, Roll};
 use crate::server::Seat;
-use crate::space::{Done, Facts, Tx, fits, is_full, parse};
+use crate::space::{Done, Facts, OF_CHANNEL, Tx, fits, is_full, json, parse};
 use crate::store::{Store, StoreError};
 use crate::updater::Updater;
 use crate::updates::{self, Watch};
@@ -33,7 +35,7 @@ use client_contract::{
     EntryRefusal, Event, FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope,
     ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -117,9 +119,14 @@ pub(crate) enum Job {
     Written(BotId, Key, OwnedSemaphorePermit, oneshot::Sender<Written>),
     /// The bot's open requests, with the question's place among its reports. No answer when the store
     /// cannot be read.
-    OpenRequests(BotId, OwnedSemaphorePermit, oneshot::Sender<Vec<Key>>),
-    /// The bot's next delivery. No answer when the store cannot be read.
-    NextDelivery(BotId, oneshot::Sender<Option<Delivery>>),
+    OpenRequests(
+        BotId,
+        ChannelId,
+        OwnedSemaphorePermit,
+        oneshot::Sender<Vec<Key>>,
+    ),
+    /// The bot's next delivery that does not wait behind what is held. No answer when the store cannot be read.
+    NextDelivery(BotId, Held, oneshot::Sender<Option<Delivery>>),
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
     Tick,
@@ -160,6 +167,8 @@ pub(crate) enum News {
     Pauses(BotId, bool),
     /// One was removed. Its deliveries are over.
     Leaves(AppBot),
+    /// It is in these channels now.
+    Moves(BotId, Vec<ChannelId>),
 }
 
 /// What the tasks around the core share with it.
@@ -175,8 +184,7 @@ pub(crate) struct Shared {
     pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
-    /// The bots the engine hears of. One the owner makes joins them, and one the owner removes leaves. The
-    /// channels of each stay the same while the store is open.
+    /// The bots the engine hears of. One the owner makes joins them, and one the owner removes leaves.
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
     /// Something is under way at the updater, which is to be heard again soon.
     pub updating: AtomicBool,
@@ -196,7 +204,7 @@ impl Shared {
 
 /// A bot the engine hears of.
 pub(crate) struct Served {
-    pub channels: Vec<ChannelId>,
+    pub channels: Mutex<Vec<ChannelId>>,
     /// Told when it has a new delivery.
     pub waiting: Notify,
     /// The places of its reports in flight. A bot past them waits, and no other does. It keeps no order:
@@ -210,7 +218,7 @@ pub(crate) struct Served {
 impl Served {
     pub fn new(channels: Vec<ChannelId>, limits: &Limits) -> Arc<Self> {
         Arc::new(Self {
-            channels,
+            channels: Mutex::new(channels),
             waiting: Notify::new(),
             room: Arc::new(Semaphore::new(limits.reports_in_flight)),
             rate: Mutex::new(Bucket::new(limits.reports_per_second)),
@@ -465,13 +473,13 @@ impl Core {
                     Err(e) => log(&e),
                 }
             }
-            Job::OpenRequests(bot, _place, answer) => {
-                match reports::open_requests(&self.store.sql, &bot) {
+            Job::OpenRequests(bot, channel, _place, answer) => {
+                match reports::open_requests(&self.store.sql, &bot, &channel) {
                     Ok(open) => drop(answer.send(open)),
                     Err(e) => log(&e),
                 }
             }
-            Job::NextDelivery(bot, answer) => match next_delivery(&self.store, &bot) {
+            Job::NextDelivery(bot, held, answer) => match next_delivery(&self.store, &bot, &held) {
                 Ok(next) => drop(answer.send(next)),
                 Err(e) => log(&e),
             },
@@ -789,11 +797,13 @@ impl Core {
             Some(_) => updates::is_due(&self.store.sql, age, limits),
             None => Ok(false),
         };
+        let channel = channels::is_due(&self.store.sql);
         // Nothing to do costs no write.
         if !here
             && !link
             && matches!(device, Ok(false))
             && matches!(notice, Ok(false))
+            && matches!(channel, Ok(false))
             && matches!(due, Ok(false))
             && matches!(full, Ok(full) if full == self.full)
         {
@@ -805,6 +815,7 @@ impl Core {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
             devices::tick(tx, &connected, limits)?;
+            channels::sweep(tx)?;
             if tx.facts.updater.is_some() {
                 updates::tick(tx, limits)?;
             }
@@ -997,6 +1008,17 @@ impl Core {
                         served.waiting.notify_one();
                     }
                 }
+                News::Moves(bot, channels) => {
+                    if let Some(served) = all.get(bot) {
+                        let mut now = served
+                            .channels
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        now.clone_from(channels);
+                    }
+                    // The engine hears of it with what is delivered.
+                    continue;
+                }
                 News::Runs(_) | News::Pauses(..) => {}
             }
             let (hears, last) = oneshot::channel();
@@ -1064,16 +1086,20 @@ fn unit<T>(
 /// while it is paused. See [`Engine::deliver`].
 ///
 /// [`Engine::deliver`]: crate::engine::Engine::deliver
-fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
+fn next_delivery(store: &Store, bot: &BotId, held: &Held) -> rusqlite::Result<Option<Delivery>> {
+    let channels: Vec<&str> = held.channels.iter().map(|c| c.0.as_str()).collect();
     store
         .sql
         .query_row(
             &format!(
                 "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
-                 WHERE bot_id = ?1 AND NOT paused ORDER BY {}, id LIMIT 1",
+                 WHERE bot_id = ?1 AND NOT paused
+                   AND coalesce({OF_CHANNEL}, '') NOT IN (SELECT value FROM json_each(?2))
+                   AND (NOT ?3 OR json_type(body, '$.Answer') IS NOT NULL)
+                 ORDER BY {}, id LIMIT 1",
                 changing::ORDER
             ),
-            [&bot.0],
+            params![bot.0, json(&channels)?, held.resumed],
             |r| {
                 let body: Body = parse(&r.get::<_, String>(1)?)?;
                 Ok(Delivery {

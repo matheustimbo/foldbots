@@ -58,6 +58,10 @@ id!(
     RunId
 );
 id!(
+    /// Names a process of the provider that T3 Code keeps open for a thread.
+    ProviderSessionId
+);
+id!(
     /// Names a request a thread waits on, such as an approval or a question.
     RuntimeRequestId
 );

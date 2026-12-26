@@ -19,7 +19,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId, ThreadId};
+use crate::ids::{
+    MessageId, ProviderInstanceId, ProviderSessionId, RunId, RuntimeRequestId, ThreadId,
+};
 use crate::model::{Message, open_enum};
 use crate::requests::{
     EndedRequest, FreeText, PendingRequest, RequestChange, RequestStreamItem, RequestWatch,
@@ -83,6 +85,38 @@ pub struct Run {
     pub started_at: Option<String>,
     #[serde(default)]
     pub completed_at: Option<String>,
+}
+
+/// What of a thread is under way, and what its provider keeps open for it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadWork {
+    pub runs: Vec<RunStands>,
+    pub provider_sessions: Vec<ProviderSession>,
+}
+
+/// How a [`Run`] stands, and no more of it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RunStands {
+    pub id: RunId,
+    pub status: RunStatus,
+    /// As [`Run::held`].
+    #[serde(default, rename = "queueHeld")]
+    pub held: bool,
+}
+
+/// A process of the provider that waits for the next message of a thread.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ProviderSession {
+    pub id: ProviderSessionId,
+    pub status: String,
+}
+
+impl ProviderSession {
+    /// Whether nothing of it is left.
+    pub fn stopped(&self) -> bool {
+        self.status == "stopped"
+    }
 }
 
 open_enum!(

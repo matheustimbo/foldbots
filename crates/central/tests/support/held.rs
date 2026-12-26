@@ -242,8 +242,7 @@ impl Held {
             Reply::CommandRejected(r) => {
                 format!("rejected {}", wire(&r.reason).as_str().expect("a word"))
             }
-            Reply::SpaceMade(_) | Reply::Unknown(_) => "answered".into(),
-            other => panic!("not a reply this service gives: {other:?}"),
+            Reply::ChannelMade(_) | Reply::SpaceMade(_) | Reply::Unknown(_) => "answered".into(),
         };
         self.commands.insert(id.to_owned(), outcome);
     }
@@ -511,6 +510,9 @@ impl Held {
                         page: held.and_then(|c| c.page),
                     },
                 );
+            }
+            Event::ChannelRemoved(ChannelRemoved { channel_id }) => {
+                self.channels.remove(&channel_id.0);
             }
             Event::BotRemoved(BotRemoved { bot }) => {
                 self.bots.remove(&bot.bot_id.0);

@@ -6,7 +6,7 @@
 //! | Thread | the channel and the bot, and a number once the ones before it were deleted |
 //! | Project, when the bot's folder has none | the thread |
 //! | The commands that make both | the thread |
-//! | Message, and the command that sends it | the message's id |
+//! | Message, and the command that sends it | the message's id, and the bot in a channel that others are in too |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
 //! | The owner's answer to a request, and this program's refusal of one | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
@@ -15,6 +15,7 @@
 //! | What lets a thread go on after a turn that was stopped for its mode | T3 Code's id of the turn |
 //! | A message that goes again since its turn never began, and the command that sends it | T3 Code's id of the message |
 //! | The stop of a thread whose bot is paused or was removed, or for a turn in a mode in which the bot does not ask | the thread, and the moment: once more does no harm |
+//! | The stop of a thread whose bot left the channel, and the end of a session | the thread or the session, and the moment, as above |
 //! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
@@ -60,6 +61,11 @@ pub(super) fn project(thread: &ThreadId, n: u32) -> ProjectId {
     ProjectId::new(format!("foldbots-{id}"))
 }
 
+/// One message of the owner's goes to several bots, to each as another.
+pub(super) fn to_one(id: &OwnerMessage, bot: &BotId) -> OwnerMessage {
+    OwnerMessage(short(&["to", &id.0, &bot.0]))
+}
+
 pub(super) fn message(id: &OwnerMessage) -> MessageId {
     MessageId::new(format!("foldbots-{}", short(&["message", &id.0])))
 }
@@ -92,6 +98,7 @@ pub(super) enum Does {
     Hush,
     GoOn,
     Again,
+    Detach,
 }
 
 /// The command that does this for the thing `of`, which is one of the ids above or T3 Code's own.
@@ -158,6 +165,8 @@ mod tests {
             Does::Stop,
             Does::Hush,
             Does::GoOn,
+            Does::Again,
+            Does::Detach,
         ]
         .map(|does| command(does, of));
         let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
@@ -175,6 +184,9 @@ mod tests {
         );
         let sent = message(&OwnerMessage("m".into()));
         assert_eq!(sent.as_str(), "foldbots-9e63eb3ab355805eba0377e90ccd0b9f");
+        let to = |bot: &str| to_one(&OwnerMessage("m".into()), &BotId(bot.into()));
+        assert_eq!(to("b").0, "d4bc02c32826424192a70399b7d9e925");
+        assert_ne!(to("b"), to("b2"));
         let send = command(Does::Send, "m");
         assert_eq!(send.as_str(), "foldbots-72c7d7b8760c206405bda389e56bcb7a");
         let key = text(&MessageId::new("a"), 0);

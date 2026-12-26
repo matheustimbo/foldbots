@@ -30,8 +30,17 @@
 //! told to go another way. So a bot that asks first cannot use the tools that edit a file, and
 //! changes one with a command, which the owner reads whole.
 //!
-//! - **One thread for each bot**, made when the owner first writes to it, in the project of the
-//!   bot's folder. Only the bot's confined instance answers there: see `link.rs`.
+//! - **One thread for each bot in each of its channels**, made when the owner first writes to it there, in the
+//!   project of the bot's folder. Only the bot's confined instance answers there: see `link.rs`. So what is
+//!   said in one channel is not put in the thread of another. That is no wall between them: the bot has one
+//!   folder and one home, where Claude Code keeps what was said in every thread, and its tools can read both.
+//! - **A bot is at work in one of its threads at a time.** It is confined in one session at once, and Claude
+//!   Code has one for each thread. What goes to one channel is given back to the central service while the bot
+//!   is at work in another, and once it is not, T3 Code ends that session first: see `Link::let_go`.
+//! - **In a channel with others** the bot reads with the owner's message what the others said there since its
+//!   last turn, marked as theirs: see `hear.rs`. Nothing is written in the thread of one bot for another.
+//! - **A bot that leaves a channel** stops there, and T3 Code keeps that thread. It goes on in it when it comes
+//!   to the channel again.
 //! - **T3 Code begins turns by itself** too, and other clients can write in the thread. One on an
 //!   instance that is not the bot's is ended and told, whatever began it: see `follow.rs`.
 //! - **Every id is made** from one the store keeps: see `ids.rs`.
@@ -50,7 +59,9 @@
 mod answer;
 mod ask;
 mod desk;
+mod doing;
 mod follow;
+mod hear;
 mod ids;
 mod link;
 mod refuse;
@@ -65,11 +76,12 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use central::engine::{AppBot, Body, Delivery, Engine, EngineError};
+use central::engine::{Answer, AppBot, Body, Delivery, Engine, EngineError, Key};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
 use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
 use futures_util::FutureExt;
+use futures_util::future::{BoxFuture, Shared, join_all};
 use serde::Deserialize;
 use service::config::{Config, Models, OwnerKind};
 use tokio::sync::{mpsc, oneshot};
@@ -81,6 +93,7 @@ use crate::engine::instance_for;
 use crate::node;
 use crate::secret::SessionToken;
 use desk::Came;
+use doing::Doing;
 use follow::Order;
 use link::{Link, Place, Trouble};
 use say::say;
@@ -149,6 +162,7 @@ impl AppHome {
     }
 }
 
+#[derive(Clone)]
 struct Planned {
     name: String,
     folder: PathBuf,
@@ -249,36 +263,11 @@ impl Plan {
         // One the file does not name is of the app, and the service tells of it by itself.
         for (bot, channels) in connector.reports.bots() {
             if let Some(planned) = self.bots.remove(&bot) {
-                let place = planned.and_then(|planned| place(&bot, &channels, planned));
-                connector.puts(bot, None, place);
+                connector.puts(bot, None, planned, &channels, false);
             }
         }
         connector
     }
-}
-
-/// Where the bot goes on, or `None` for one with no channel of its own. The words of two channels
-/// in one thread would tell the bot in each what was said in the other.
-fn place(bot: &BotId, channels: &[ChannelId], planned: Planned) -> Option<Place> {
-    let [channel] = channels else {
-        say(&format!(
-            "bot {}: it is in {} channels, and this program takes a bot with one alone. It gets \
-             nothing, and what you write to it waits. No program takes a bot out of a channel yet: \
-             declare another bot in the files of both services, and write to that one",
-            bot.0,
-            channels.len()
-        ));
-        return None;
-    };
-    Some(Place::new(
-        bot.clone(),
-        planned.name,
-        channel.clone(),
-        planned.folder,
-        planned.selection,
-        planned.program,
-        planned.mode,
-    ))
 }
 
 /// Says that a bot this program does not run is paused.
@@ -297,28 +286,129 @@ pub struct Connector {
     bots: Mutex<HashMap<BotId, Bot>>,
 }
 
+/// Something that goes on until this is dropped.
+struct Task(JoinHandle<()>);
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Task {
+    fn new(what: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(tokio::spawn(what))
+    }
+
+    /// Ends it, and waits until nothing of it runs any more.
+    async fn ended(mut self) {
+        self.0.abort();
+        (&mut self.0).await.ok();
+    }
+}
+
+/// The end of all that went on for a bot before.
+type Ended = Shared<BoxFuture<'static, ()>>;
+
 /// A bot of the space, and what goes on for it, which ends when this is dropped.
 struct Bot {
     /// What the service said of it last, when it is of the app.
     told: Option<AppBot>,
-    /// Where its deliveries go. One that is paused has none.
-    at: Option<(Arc<Place>, mpsc::UnboundedSender<Order>)>,
-    task: JoinHandle<()>,
+    /// `None` for one that this program does not run.
+    runs: Option<Runs>,
+    /// What goes on for one that is not run: it is said to be paused, or stopped for good.
+    other: Option<Task>,
 }
 
-impl Drop for Bot {
-    fn drop(&mut self) {
-        self.task.abort();
+/// How a bot runs, and where.
+struct Runs {
+    planned: Planned,
+    paused: bool,
+    doing: Arc<Doing>,
+    /// Where it goes on. A channel that it came to since gets its room with the first delivery there.
+    rooms: HashMap<ChannelId, Room>,
+    /// Where it is being stopped, since it left.
+    leaving: HashMap<ChannelId, Arc<Place>>,
+    /// Nothing begins in a room before this: two that follow one thread would each answer for the bot.
+    before: Ended,
+}
+
+/// One channel of a bot, with what follows its thread.
+struct Room {
+    place: Arc<Place>,
+    orders: mpsc::UnboundedSender<Order>,
+    task: Task,
+}
+
+/// Where a delivery goes, and the other places of its bot.
+struct At {
+    place: Arc<Place>,
+    orders: mpsc::UnboundedSender<Order>,
+    others: Vec<Arc<Place>>,
+}
+
+impl Runs {
+    fn place(&self, bot: &BotId, channel: &ChannelId) -> Arc<Place> {
+        let planned = self.planned.clone();
+        let place = Place::new(
+            bot.clone(),
+            planned.name,
+            channel.clone(),
+            planned.folder,
+            planned.selection,
+            planned.program,
+            planned.mode,
+        )
+        .of(self.doing.clone());
+        place.pause(self.paused);
+        Arc::new(place)
+    }
+
+    fn pause(&mut self, paused: bool) {
+        self.paused = paused;
+        self.rooms
+            .values()
+            .for_each(|room| room.place.pause(paused));
+    }
+
+    fn rename(&mut self, name: &str) {
+        self.planned.name = name.to_owned();
+        let rooms = self.rooms.values();
+        rooms.for_each(|room| room.place.rename(name.to_owned()));
+    }
+}
+
+impl Bot {
+    /// Ends all that goes on for it. From here on nothing goes to it as it was, also what is on its way.
+    fn end(mut self) -> Ended {
+        let mut tasks = Vec::from_iter(self.other.take());
+        if let Some(mut runs) = self.runs.take() {
+            runs.pause(true);
+            tasks.extend(runs.rooms.into_values().map(|room| room.task));
+            tasks.iter().for_each(|task| task.0.abort());
+            let before = runs.before;
+            return async move {
+                before.await;
+                join_all(tasks.into_iter().map(Task::ended)).await;
+            }
+            .boxed()
+            .shared();
+        }
+        async move {
+            join_all(tasks.into_iter().map(Task::ended)).await;
+        }
+        .boxed()
+        .shared()
     }
 }
 
 impl Engine for Connector {
     async fn deliver(&self, delivery: Delivery) -> Result<(), EngineError> {
-        let at = self.all().get(&delivery.bot).and_then(|bot| bot.at.clone());
-        let (place, orders) = at.ok_or(EngineError)?;
-        let taken = AssertUnwindSafe(self.take(&place, &orders, delivery)).catch_unwind();
+        let bot = delivery.bot.clone();
+        let taken = AssertUnwindSafe(self.take(delivery)).catch_unwind();
         taken.await.unwrap_or_else(|_| {
-            place.say("this program made a mistake with what you wrote, which waits");
+            let line = "this program made a mistake with what you wrote, which waits";
+            say(&format!("bot {}: {line}", bot.0));
             Err(EngineError)
         })
     }
@@ -327,67 +417,89 @@ impl Engine for Connector {
         if let Some(bot) = self.all().get_mut(&app.bot)
             && bot.told.as_ref().is_some_and(|told| goes_on(told, &app))
         {
-            if let Some((place, _)) = &bot.at {
-                place.rename(app.name.clone());
-                place.pause(app.paused);
+            if let Some(runs) = &mut bot.runs {
+                runs.rename(&app.name);
+                runs.pause(app.paused);
             }
             bot.told = Some(app);
             return;
         }
-        let place = match &self.app {
-            Some(home) => {
-                let place = place(&app.bot, &app.channels, home.planned(&app));
-                place.inspect(|place| place.pause(app.paused))
-            }
-            None => {
-                say(&format!(
-                    "bot {}: it was made from the app, and the node service's file has no `app` section \
-                     any more. It gets nothing, and what you write to it waits",
-                    app.bot.0
-                ));
-                None
-            }
-        };
-        self.puts(app.bot.clone(), Some(app), place);
+        let planned = self.app.as_ref().map(|home| home.planned(&app));
+        if planned.is_none() {
+            say(&format!(
+                "bot {}: it was made from the app, and the node service's file has no `app` section \
+                 any more. It gets nothing, and what you write to it waits",
+                app.bot.0
+            ));
+        }
+        let (bot, channels, paused) = (app.bot.clone(), app.channels.clone(), app.paused);
+        self.puts(bot, Some(app), planned, &channels, paused);
     }
 
     fn pauses(&self, bot: BotId, paused: bool) {
-        if let Some((place, _)) = self.all().get(&bot).and_then(|bot| bot.at.as_ref()) {
-            place.pause(paused);
+        if let Some(runs) = self.all().get_mut(&bot).and_then(|bot| bot.runs.as_mut()) {
+            runs.pause(paused);
         }
     }
 
     fn leaves(&self, app: AppBot) {
         let mut all = self.all();
         let before = all.remove(&app.bot);
-        // From here on nothing goes to it, also what is on its way.
-        let at = before.as_ref().and_then(|bot| bot.at.as_ref());
-        if let Some((place, _)) = at {
-            place.pause(true);
+        let mut channels = app.channels.clone();
+        if let Some(runs) = before.as_ref().and_then(|bot| bot.runs.as_ref()) {
+            // Also where it was with others. The service took it out of those.
+            let more = runs.rooms.keys().chain(runs.leaving.keys());
+            channels.extend(more.cloned());
         }
-        let home = self.app.as_ref();
-        let place = home.and_then(|home| place(&app.bot, &app.channels, home.planned(&app)));
-        let Some(place) = place else { return };
+        channels.sort_by(|a, b| a.0.cmp(&b.0));
+        channels.dedup();
+        let before = before.map_or_else(nothing, Bot::end);
+        let Some(home) = &self.app else { return };
+        let runs = runs(home.planned(&app), before.clone());
         let link = self.link.clone();
-        let task = tokio::spawn(async move {
-            if let Some(mut before) = before {
-                before.task.abort();
-                (&mut before.task).await.ok();
-            }
-            follow::leave(link, Arc::new(place)).await;
+        let places: Vec<_> = channels.iter().map(|c| runs.place(&app.bot, c)).collect();
+        let task = Task::new(async move {
+            before.await;
+            join_all(places.into_iter().map(|p| follow::leave(link.clone(), p))).await;
         });
-        let (told, at) = (Some(app.clone()), None);
-        all.insert(app.bot, Bot { told, at, task });
+        let bot = Bot {
+            told: Some(app.clone()),
+            runs: None,
+            other: Some(task),
+        };
+        all.insert(app.bot, bot);
+    }
+}
+
+fn nothing() -> Ended {
+    std::future::ready(()).boxed().shared()
+}
+
+fn runs(planned: Planned, before: Ended) -> Runs {
+    Runs {
+        planned,
+        paused: false,
+        doing: Arc::default(),
+        rooms: HashMap::new(),
+        leaving: HashMap::new(),
+        before,
     }
 }
 
 /// Whether what the service says of a bot now leaves it where it goes on: its name and whether it is paused
-/// change there.
+/// change there. That it came to a channel shows with the first message there, and that it left is told as
+/// [`Body::Left`].
 fn goes_on(before: &AppBot, now: &AppBot) -> bool {
-    let AppBot { name, paused, .. } = now.clone();
+    let AppBot {
+        name,
+        paused,
+        channels,
+        ..
+    } = now.clone();
     let before = AppBot {
         name,
         paused,
+        channels,
         ..before.clone()
     };
     before == *now
@@ -398,74 +510,198 @@ impl Connector {
         self.bots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Has the bot go on at `place`, or be paused without one. What went on for it before ends first: two
-    /// that follow one thread would each answer for it.
-    fn puts(&self, bot: BotId, told: Option<AppBot>, place: Option<Place>) {
+    /// Has the bot go on in these channels, or be paused when there is nothing to run it by.
+    fn puts(
+        &self,
+        bot: BotId,
+        told: Option<AppBot>,
+        planned: Option<Planned>,
+        channels: &[ChannelId],
+        paused: bool,
+    ) {
         let mut all = self.all();
-        let before = all.remove(&bot).inspect(|before| {
-            before.task.abort();
-            // What is on its way to it as it was goes to it as it is.
-            if let Some((place, _)) = &before.at {
-                place.pause(true);
+        let before = all.remove(&bot).map_or_else(nothing, Bot::end);
+        let runs = planned.map(|planned| {
+            let mut runs = runs(planned, before.clone());
+            runs.pause(paused);
+            for channel in channels {
+                self.room(&bot, &mut runs, channel);
             }
+            runs
         });
-        let (link, reports, id) = (self.link.clone(), self.reports.clone(), bot.clone());
-        let place = place.map(Arc::new);
-        let (order, orders) = mpsc::unbounded_channel();
-        let follows = place.clone();
-        let task = tokio::spawn(async move {
-            if let Some(mut before) = before {
-                (&mut before.task).await.ok();
-            }
-            match follows {
-                Some(place) => follow::follow(link, place, reports, orders).await,
-                None => pause(id, reports).await,
-            }
+        let other = runs.is_none().then(|| {
+            let (reports, id) = (self.reports.clone(), bot.clone());
+            Task::new(async move {
+                before.await;
+                pause(id, reports).await;
+            })
         });
-        let at = place.map(|place| (place, order));
-        all.insert(bot, Bot { told, at, task });
+        all.insert(bot, Bot { told, runs, other });
     }
 
-    async fn take(
-        &self,
-        place: &Place,
-        orders: &mpsc::UnboundedSender<Order>,
-        Delivery { id, body, .. }: Delivery,
-    ) -> Result<(), EngineError> {
-        if place.is_paused() {
+    /// The bot's room in this channel, which is made when there is none.
+    fn room<'a>(&self, bot: &BotId, runs: &'a mut Runs, channel: &ChannelId) -> &'a Room {
+        if !runs.rooms.contains_key(channel) {
+            let place = runs.place(bot, channel);
+            let (orders, taken) = mpsc::unbounded_channel();
+            let (link, reports) = (self.link.clone(), self.reports.clone());
+            let (follows, before) = (place.clone(), runs.before.clone());
+            let task = Task::new(async move {
+                before.await;
+                follow::follow(link, follows, reports, taken).await;
+            });
+            let room = Room {
+                place,
+                orders,
+                task,
+            };
+            runs.rooms.insert(channel.clone(), room);
+        }
+        &runs.rooms[channel]
+    }
+
+    /// Where something for the bot in this channel goes. Nowhere when the bot is paused.
+    fn at(&self, bot: &BotId, channel: &ChannelId) -> Result<At, EngineError> {
+        let mut all = self.all();
+        let runs = all.get_mut(bot).and_then(|bot| bot.runs.as_mut());
+        let runs = runs.filter(|runs| !runs.paused).ok_or(EngineError)?;
+        let room = self.room(bot, runs, channel);
+        let (place, orders) = (room.place.clone(), room.orders.clone());
+        let others = runs.rooms.iter().filter(|(at, _)| *at != channel);
+        Ok(At {
+            place,
+            orders,
+            others: others.map(|(_, room)| room.place.clone()).collect(),
+        })
+    }
+
+    async fn take(&self, Delivery { id, bot, body }: Delivery) -> Result<(), EngineError> {
+        match body {
+            Body::Message {
+                channel,
+                message,
+                text,
+                shared,
+            } => {
+                let at = self.at(&bot, &channel)?;
+                let Some(shared) = shared else {
+                    return self.send(&at, &message, &text).await;
+                };
+                at.place.is_among(&shared.name);
+                let text = hear::words(&shared, &text);
+                self.send(&at, &ids::to_one(&message, &bot), &text).await
+            }
+            Body::Answer {
+                channel,
+                request,
+                answer,
+            } => {
+                let at = self.at(&bot, &channel)?;
+                self.answer(&at, request, answer).await
+            }
+            Body::Left { channel } => self.left(&bot, &channel).await,
+            Body::Resumed => self.resumed(&bot, id).await,
+        }
+    }
+
+    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<(), EngineError> {
+        self.is_free(at).await?;
+        let sent = self.link.send(&at.place, message, text).await;
+        self.after(&at.place, sent).await
+    }
+
+    async fn answer(&self, at: &At, request: Key, answer: Answer) -> Result<(), EngineError> {
+        // The answer to a question that no turn waits for begins one.
+        self.is_free(at).await?;
+        at.place.stir();
+        let words = answer::in_words(&answer);
+        // Again for the same request, it is the same message.
+        let message = MessageId(format!("answer {}", request.as_str()));
+        let (done, came) = oneshot::channel();
+        let order = Order {
+            request,
+            answer,
+            done,
+        };
+        at.orders.send(order).map_err(|_| EngineError)?;
+        match (came.await.map_err(|_| EngineError)?, words) {
+            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await,
+            _ => Ok(()),
+        }
+    }
+
+    /// Sees that the bot is at work nowhere else, and lets go of where it was.
+    async fn is_free(&self, at: &At) -> Result<(), EngineError> {
+        for other in &at.others {
+            let gone = self.link.let_go(other).await;
+            if gone.is_err() {
+                return self.after(&at.place, gone).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Lets go on what T3 Code holds for the bot, one of its channels after the other.
+    async fn resumed(&self, bot: &BotId, id: u64) -> Result<(), EngineError> {
+        let mut channels: Vec<_> = match self.all().get(bot).and_then(|bot| bot.runs.as_ref()) {
+            Some(runs) => runs.rooms.keys().cloned().collect(),
+            None => return Err(EngineError),
+        };
+        channels.sort_by(|a, b| a.0.cmp(&b.0));
+        let alone = channels.len() == 1;
+        for channel in channels {
+            let at = self.at(bot, &channel)?;
+            let waits = match alone {
+                true => Ok(true),
+                false => self.link.waits(&at.place).await,
+            };
+            match waits {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(trouble) => return self.after(&at.place, Err(trouble)).await,
+            }
+            self.is_free(&at).await?;
+            let gone_on = self.link.go_on(&at.place, id).await;
+            self.after(&at.place, gone_on).await?;
+        }
+        Ok(())
+    }
+
+    /// Ends all that the bot does in a channel it is in no longer.
+    async fn left(&self, bot: &BotId, channel: &ChannelId) -> Result<(), EngineError> {
+        let (place, doing, room) = {
+            let mut all = self.all();
+            let runs = all.get_mut(bot).and_then(|bot| bot.runs.as_mut());
+            let runs = runs.filter(|runs| !runs.paused).ok_or(EngineError)?;
+            let room = runs.rooms.remove(channel);
+            if !runs.leaving.contains_key(channel) {
+                let place = runs.place(bot, channel);
+                runs.leaving.insert(channel.clone(), place);
+            }
+            let place = runs.leaving[channel].clone();
+            (place, runs.doing.clone(), room)
+        };
+        if let Some(room) = room {
+            // Nothing that is on its way goes there any more.
+            room.place.pause(true);
+            room.task.ended().await;
+        }
+        if !doing.left(&self.reports, bot, channel).await {
             return Err(EngineError);
         }
-        let (message, text) = match body {
-            Body::Message { message, text, .. } => (message, text),
-            Body::Resumed => {
-                let gone_on = self.link.go_on(place, id).await;
-                return self.after(place, gone_on).await;
-            }
-            Body::Answer { request, answer } => {
-                let words = answer::in_words(&answer);
-                // Again for the same request, it is the same message.
-                let message = MessageId(format!("answer {}", request.as_str()));
-                let (done, came) = oneshot::channel();
-                let order = Order {
-                    request,
-                    answer,
-                    done,
-                };
-                orders.send(order).map_err(|_| EngineError)?;
-                match (came.await.map_err(|_| EngineError)?, words) {
-                    (Came::TooLate, Some(words)) => (message, words),
-                    _ => return Ok(()),
-                }
-            }
-        };
-        let sent = self.link.send(place, &message, &text).await;
-        self.after(place, sent).await
+        let left = self.link.leave(&place).await;
+        self.after(&place, left).await?;
+        if let Some(runs) = self.all().get_mut(bot).and_then(|bot| bot.runs.as_mut()) {
+            runs.leaving.remove(channel);
+        }
+        Ok(())
     }
 
-    /// What became of something for the bot. One that is paused has nothing in its way.
+    /// What became of something for the bot. One that is paused has nothing in its way, nor has one that is at
+    /// work elsewhere.
     async fn after(&self, place: &Place, sent: Result<(), Trouble>) -> Result<(), EngineError> {
         match sent {
-            Err(Trouble::Paused) => Err(EngineError),
+            Err(Trouble::Paused | Trouble::AtWork) => Err(EngineError),
             Ok(()) => {
                 place.delivering.well();
                 place.halted.store(false, Ordering::SeqCst);

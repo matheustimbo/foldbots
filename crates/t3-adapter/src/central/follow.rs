@@ -1,5 +1,5 @@
-//! Follows one bot's thread for as long as the program runs: what the bot writes, does and asks goes
-//! to its owner, and what the owner answers to a request goes back.
+//! Follows one thread of a bot, of which it has one for each of its channels, for as long as the program runs:
+//! what the bot writes, does and asks goes to its owner, and what the owner answers to a request goes back.
 //!
 //! **The wall.** The bot's confinement is that of its own instance. T3 Code lets any client with a
 //! session of `orchestration:operate` write in the thread for another instance, which then has the
@@ -359,7 +359,15 @@ impl<'a> Thread<'a> {
             // Nothing was read yet.
             return Ok(());
         }
-        let way = if blind { Way::Waits } else { self.way() };
+        // Of a thread that cannot be read, or that takes nothing, nothing comes. It keeps the bot from no other
+        // channel.
+        let about = self.about.as_ref();
+        let shut = about.is_some_and(|it| it.archived_at.is_some() || it.deleted_at.is_some());
+        let way = if blind || shut {
+            Way::Settled
+        } else {
+            self.way()
+        };
         let unsettled = !matches!(way, Way::Settled);
         self.place.unsettled.send_replace(unsettled);
         let view = if blind { View::Blind } else { View::Clear };
@@ -428,7 +436,7 @@ impl<'a> Thread<'a> {
                 };
                 link.send_again(client, place, self.id, message).await
             }
-            Way::LetGo(run) => link.let_go(client, place, self.id, run).await,
+            Way::LetGo(run) => link.go_on_behind(client, place, self.id, run).await,
         };
         match (done, way) {
             (Ok(()), Way::LetGo(run)) => {
@@ -827,6 +835,9 @@ impl<'a> Thread<'a> {
         let halted = self.place.halted.load(Ordering::SeqCst);
         let waits = !registered || archived || halted || paused;
         let at_work = self.story.is_at_work();
+        if at_work {
+            self.place.is_stirred();
+        }
         let activity = if self.story.is_blind() || waits && !at_work {
             BotActivity::Paused
         } else if unsettled && !at_work {

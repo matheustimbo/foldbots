@@ -14,21 +14,21 @@ use super::*;
 const STOP: &str = "thread.stop";
 const RESUME: &str = "queue.resume";
 const SEND: &str = "message.dispatch";
-const MODE: &str = "thread.runtime-mode.set";
+pub const MODE: &str = "thread.runtime-mode.set";
 
-fn id(bot: &str) -> BotId {
+pub(super) fn id(bot: &str) -> BotId {
     BotId(bot.into())
 }
 
-fn pause(bot: &str) -> Command {
+pub(super) fn pause(bot: &str) -> Command {
     Command::PauseBot(PauseBot { bot_id: id(bot) })
 }
 
-fn resume(bot: &str) -> Command {
+pub(super) fn resume(bot: &str) -> Command {
     Command::ResumeBot(ResumeBot { bot_id: id(bot) })
 }
 
-fn remove(bot: &str) -> Command {
+pub(super) fn remove(bot: &str) -> Command {
     Command::RemoveBot(RemoveBot { bot_id: id(bot) })
 }
 
@@ -53,16 +53,16 @@ fn asks_first(bot: &str) -> Command {
 }
 
 /// The two services, their owner, and one bot made from the app.
-struct With {
-    two: Two,
-    node: NodeRuns,
-    server: Server,
-    owner: Owner,
-    pipa: String,
+pub(super) struct With {
+    pub two: Two,
+    pub node: NodeRuns,
+    pub server: Server,
+    pub owner: Owner,
+    pub pipa: String,
 }
 
 impl With {
-    async fn pipa() -> Self {
+    pub async fn pipa() -> Self {
         let two = Two::new().await;
         let node = two.node().await;
         let server = two.lab.server().await;
@@ -80,16 +80,16 @@ impl With {
         }
     }
 
-    fn t3(&self) -> &T3 {
+    pub fn t3(&self) -> &T3 {
         &self.two.lab.t3
     }
 
-    async fn asks(&mut self, command: Command) {
+    pub async fn asks(&mut self, command: Command) {
         assert_eq!(self.owner.client.ask(command).await, ACCEPTED);
     }
 
     /// `bot` is at its first message, and two more wait behind it in T3 Code.
-    async fn at_work(&mut self, bot: &str) {
+    pub async fn at_work(&mut self, bot: &str) {
         for words in ["one", "two", "three"] {
             self.owner.write(bot, words).await;
         }
@@ -115,7 +115,7 @@ impl With {
     }
 
     /// The first turn is over, and what waits behind it is held.
-    async fn until_still(&self) {
+    pub async fn until_still(&self) {
         let still = |run: &Value| match run["status"].as_str() {
             Some("queued") => run["queueHeld"] == true,
             status => {
@@ -127,17 +127,17 @@ impl With {
     }
 
     /// The turn that runs ends well, and the next begins.
-    fn next(&self, n: usize) {
+    pub fn next(&self, n: usize) {
         self.t3().run(n, "completed");
         self.t3().run(n + 1, "running");
     }
 
-    fn status(&self, n: usize) -> Value {
+    pub fn status(&self, n: usize) -> Value {
         let thread = self.t3().thread();
         self.t3().state().threads[&thread].runs[n - 1]["status"].clone()
     }
 
-    async fn end(self) {
+    pub async fn end(self) {
         clean(self.server.stop().await);
         clean(self.node.kill().await);
     }
@@ -529,7 +529,7 @@ impl With {
     /// The message "two" lands in T3 Code after the owner has the bot ask first, and before T3 Code lets the
     /// mode be set. Its turn stands as `status`. With `behind`, "three" of another client waits behind it. T3
     /// Code never answers the next command of `hold`, which takes effect or not.
-    async fn two_lands_late(
+    pub async fn two_lands_late(
         &mut self,
         bot: &str,
         status: &str,

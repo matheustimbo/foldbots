@@ -153,6 +153,7 @@ fn handed(world: &World) -> Vec<String> {
         Body::Message { text, .. } => text,
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
         Body::Resumed => "resumed".into(),
+        Body::Left { channel } => format!("left {}", channel.0),
     };
     let taken = world.hand.taken().into_iter();
     taken.map(|delivery| word(delivery.body)).collect()
@@ -175,7 +176,7 @@ async fn shown(client: &mut Client, bot: &BotId) -> Bot {
     own.expect("in the space").clone()
 }
 
-fn whole() -> [Ability; 7] {
+fn whole() -> [Ability; 8] {
     [
         Ability::MakeBots,
         Ability::ExistingFolders,
@@ -183,6 +184,7 @@ fn whole() -> [Ability; 7] {
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::Channels,
         Ability::Spaces,
     ]
 }
