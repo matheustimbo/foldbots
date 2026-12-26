@@ -1,10 +1,12 @@
 //! What each report of an engine does to the space.
 
 use crate::admit::{Admitted, admit};
+use crate::changing::is_paused;
 use crate::commands::end_request;
 use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report, Written};
 use crate::limits::Limits;
-use crate::space::{Tx, digest, json, named, new_id, signed, summary};
+use crate::removed;
+use crate::space::{Tx, digest, json, named, new_id, parse, signed, summary};
 use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
 use client_contract::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -19,6 +21,10 @@ pub(crate) fn take(
     bot: &BotId,
     report: &Report,
 ) -> Sql<Result<(), Refused>> {
+    // One that was queued before the bot was removed.
+    if removed::is_removed(tx, bot)? {
+        return Ok(Err(Refused::Unknown));
+    }
     match report {
         Report::Wrote {
             channel,
@@ -104,12 +110,13 @@ pub(crate) fn written(sql: &Connection, bot: &BotId, key: &Key) -> Sql<Written> 
     })
 }
 
-/// The keys of the bot's requests that did not end, the oldest first.
-pub(crate) fn open_requests(sql: &Connection, bot: &BotId) -> Sql<Vec<Key>> {
+/// The keys of the bot's requests in this channel that did not end, the oldest first.
+pub(crate) fn open_requests(sql: &Connection, bot: &BotId, channel: &ChannelId) -> Sql<Vec<Key>> {
     let mut open = sql.prepare(
-        "SELECT key FROM requests WHERE bot_id = ?1 AND resolution IS NULL ORDER BY opened_seq",
+        "SELECT key FROM requests WHERE bot_id = ?1 AND channel_id = ?2 AND resolution IS NULL
+         ORDER BY opened_seq",
     )?;
-    let keys = open.query_map([&bot.0], |r| r.get::<_, String>(0))?;
+    let keys = open.query_map([&bot.0, &channel.0], |r| r.get::<_, String>(0))?;
     // Each was a key when the store took it.
     keys.filter_map(|key| key.map(|key| Key::parse(&key).ok()).transpose())
         .collect()
@@ -324,6 +331,23 @@ fn end_writing(
     Ok(Ok(()))
 }
 
+/// Fails every message the bot is writing, in one channel or in all: it stops now.
+pub(crate) fn stop_writing(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
+    let open: Vec<String> = tx
+        .sql
+        .prepare(
+            "SELECT key FROM writings JOIN messages ON ord = message_ord
+             WHERE writings.bot_id = ?1 AND (?2 IS NULL OR channel_id = ?2) AND touched IS NOT NULL
+             ORDER BY message_ord",
+        )?
+        .query_map(params![bot.0, only.map(|only| &only.0)], |r| r.get(0))?
+        .collect::<Sql<_>>()?;
+    for key in open {
+        end_writing(tx, bot, &named(&key)?, Some(FailureReason::Stopped))?.ok();
+    }
+    Ok(())
+}
+
 /// Fails every message whose last piece came before `limit`, by the space's age, or every one
 /// being written when there is no limit: the service started, and no one writes them now.
 pub(crate) fn fail_silent(tx: &mut Tx<'_>, limit: Option<i64>) -> Sql<()> {
@@ -342,16 +366,35 @@ pub(crate) fn fail_silent(tx: &mut Tx<'_>, limit: Option<i64>) -> Sql<()> {
     Ok(())
 }
 
+/// What the bot's engine said last that it does.
+pub(crate) fn activity(tx: &Tx<'_>, bot: &BotId) -> Sql<BotActivity> {
+    let held = "SELECT activity FROM bots WHERE bot_id = ?1";
+    let held: String = tx.sql.query_row(held, [&bot.0], |r| r.get(0))?;
+    parse(&held)
+}
+
 pub(crate) fn set_activity(tx: &mut Tx<'_>, bot: &BotId, activity: &BotActivity) -> Sql<()> {
     let changed = tx.sql.execute(
         "UPDATE bots SET activity = ?2 WHERE bot_id = ?1 AND activity <> ?2",
         [&bot.0, &json(activity)?],
     )?;
-    if changed > 0 {
+    // The clients see one the owner paused as paused, whatever its engine says.
+    if changed > 0 && !is_paused(tx, bot)? {
         tx.emit(Event::BotActivityChanged(BotActivityChanged {
             bot_id: bot.clone(),
             activity: activity.clone(),
         }))?;
+    }
+    // What waited for it to be done in one channel goes to it now, and not only at the next try.
+    let rests = matches!(
+        activity,
+        BotActivity::Idle | BotActivity::Done | BotActivity::Error
+    );
+    if changed > 0 && rests {
+        let waits = "SELECT EXISTS (SELECT 1 FROM deliveries WHERE bot_id = ?1)";
+        if tx.sql.query_row(waits, [&bot.0], |r| r.get(0))? {
+            tx.wake.insert(bot.clone());
+        }
     }
     Ok(())
 }
@@ -424,6 +467,10 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
     }
     if tx.full {
         return Ok(Err(Refused::Full));
+    }
+    if is_paused(tx, bot)? {
+        // It ends now. A request that nobody answers may be opened again once it is resumed.
+        return Ok(Err(Refused::Unavailable));
     }
     use crate::space::fits;
     let request = BotRequest {

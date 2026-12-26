@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'keyboard.dart';
 import 'press.dart';
 import 'still.dart';
 
@@ -80,6 +81,9 @@ final class Asking extends ChangeNotifier {
     stop();
     _node.requestFocus();
   }
+
+  /// Whether a press now does it, and does not ask.
+  bool _acts(bool Function()? loses) => isAsking ? isReady : (_passing ? !(loses?.call() ?? true) : _about == null);
 
   void _press(BuildContext context, {required VoidCallback onConfirm, VoidCallback? onAsk, bool Function()? loses}) {
     final wasAsking = isAsking;
@@ -201,18 +205,22 @@ class AskPress extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Listener(
     onPointerDown: (event) => asking._ours = event.pointer,
-    child: Opacity(
-      opacity: asking.isFaint ? faintOpacity : 1,
-      child: Press(
-        key: asking._still.key,
-        focusNode: asking._node,
-        label: label,
-        color: color,
-        hoverColor: hoverColor,
-        radius: radius,
-        onBegan: asking._still.began,
-        onPress: () => asking._press(context, onConfirm: onConfirm, onAsk: onAsk, loses: loses),
-        child: child,
+    // A phone's keyboard that closes moves the control, and its question would be taken back.
+    child: FieldGround(
+      holds: !asking._acts(loses),
+      child: Opacity(
+        opacity: asking.isFaint ? faintOpacity : 1,
+        child: Press(
+          key: asking._still.key,
+          focusNode: asking._node,
+          label: label,
+          color: color,
+          hoverColor: hoverColor,
+          radius: radius,
+          onBegan: asking._still.began,
+          onPress: () => asking._press(context, onConfirm: onConfirm, onAsk: onAsk, loses: loses),
+          child: child,
+        ),
       ),
     ),
   );

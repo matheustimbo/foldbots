@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { decodeAbility, decodeCommand } from "@foldbots/client-contract";
 import { expect, it } from "vitest";
 import cases from "../../../../crates/client-contract/cases.json";

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { TEXT_MAX } from "../core/model.ts";
 import { linkShown, readMarks, settled, shortWords, spokenWords, type Block, type Piece } from "./marks.ts";

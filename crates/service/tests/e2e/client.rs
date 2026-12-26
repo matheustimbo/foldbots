@@ -1,4 +1,4 @@
-//! The broker's hostile client (`crates/broker/tests/hostile.rs`), as a provider inside a bot's
+//! The broker's hostile client (`crates/broker/tests/integration/hostile.rs`), as a provider inside a bot's
 //! jail: its 17 forbidden requests, with the bot it runs as in green's place and the other bot in
 //! blue's, sent through the jail's entry to the bot's real exit. It prints one JSON line per
 //! request, `{"attack", "status", "body"}`; the host judges them.

@@ -23,11 +23,21 @@
 //! ([`copy_in`]).
 //!
 //! What cannot be told is refused: while it is not known where the hidden files lead, as in a home with
-//! more of them than the look goes through ([`links::BOUND`]), no folder is a bot's, a new one included.
-//! The owner's terminal says which hidden folder is too big or too deep.
+//! more of them than the look goes through ([`links::BOUND`]), no folder that was there is a bot's. The
+//! owner's terminal says which hidden folder is too big or too deep, and the owner's file can leave one out
+//! of the look. A new folder that the node makes right in [`FOLDBOTS`] is a bot's all the same: it was not
+//! there, so nothing of before leads to it but what the first two of the holes below say.
 //!
 //! # What these rules cannot see
 //!
+//! - **A link to a new folder from before it was there.** One that hung in the air, to the very name the new
+//!   folder gets, or one to `FoldBots` itself. While no look ended well, such a link closes the new folder
+//!   only when a look came to see it by then. Else the bot has the folder until it starts after a good look.
+//!   In a home where every look fails, that is never: the bot comes up at each start by what those looks saw,
+//!   and a link the owner made after the folder, where none came by, does not close it either.
+//! - **A link inside a folder left out of the look** (`not_searched`). What it leads to is not known to hold
+//!   settings, unless another link leads through that one. So too when a link leads into such a folder: that
+//!   folder is closed, and what its own links lead to is not.
 //! - **What a file holds.** Passwords in an ordinary file, or keys under a name that is not in [`SECRETS`].
 //! - **That a listed folder holds a copy of a home.** A list does not look inside the folders it shows,
 //!   which may hold millions of files. One that holds a copy is listed as any other, and refused when a
@@ -44,8 +54,9 @@
 //! - **What changes later.** A folder is judged when its bot is made and at each start of the bot. The
 //!   end of a `takeBack` does not judge it again, nor does a start once the bot is up; only `make` does.
 //! - **A link made just now.** What the look for links found is used for a while after its end
-//!   ([`links::Looks::good_for`]), and a link made behind its back is not in it: one may be missed for as
-//!   long as the look took and that while more.
+//!   ([`links::Looks::good_for`]), up to an hour when the look was dear, and a link made behind its back is
+//!   not in it: one may be missed for as long as the look took and that while more. A list may show a folder
+//!   by what was known before, however old: to have it is judged anew.
 //! - **A hard link.** `Projetos/dots/bashrc` that is the same file as `~/.bashrc` has two names and no link
 //!   that leads from one to the other. A bot given `Projetos/dots` writes the owner's `~/.bashrc`.
 //! - **Settings linked through a bot's folder.** When the owner's settings are links into the project of a
@@ -87,7 +98,7 @@ mod links;
 #[cfg(test)]
 use links::BOUND;
 pub use links::Looks;
-pub(crate) use links::{Found, Links};
+pub(crate) use links::{But, Found, Links, may_be_left_out};
 
 /// The folder of the home where a new bot gets one of its own.
 pub const FOLDBOTS: &str = "FoldBots";

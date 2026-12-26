@@ -14,6 +14,7 @@ import '../../ui/fold.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
+import '../../ui/peek.dart';
 import '../../ui/rows.dart';
 import '../../words/words.dart';
 import '../bot_face/face_parts.dart';
@@ -59,11 +60,7 @@ class _QuickBotState extends State<QuickBot> {
   Set<BotField> _tried = const {};
   bool _works = false;
   WorkPart? _part;
-  late final FocusNode? _first = switch (BotPages.of(context).last) {
-    FixedRoute.botFace => _face,
-    FixedRoute.botFolder => _folder,
-    _ => hasPointer() ? _name : null,
-  };
+  FocusNode? _first;
 
   /// The field that the last refusal was about.
   BotField? _refused;
@@ -71,7 +68,15 @@ class _QuickBotState extends State<QuickBot> {
   @override
   void initState() {
     super.initState();
-    _first?.requestFocus();
+    onceHere(
+      () => setState(() {
+        _first = switch (BotPages.of(context).last) {
+          FixedRoute.botFace => _face,
+          FixedRoute.botFolder => _folder,
+          _ => hasPointer() ? _name : null,
+        }?..requestFocus();
+      }),
+    );
   }
 
   @override

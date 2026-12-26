@@ -233,8 +233,8 @@ impl Bots {
             }
         }
         for (what, table, most) in [
-            ("bots", "bots", BOTS_MAX),
-            ("channels", "channels", CHANNELS_MAX),
+            ("bots", "live_bots", BOTS_MAX),
+            ("channels", "live_channels", CHANNELS_MAX),
         ] {
             let found: i64 =
                 tx.sql
@@ -299,7 +299,9 @@ fn numbered(name: &str, n: usize) -> Text<BOT_NAME_MAX> {
 }
 
 fn has_in_other_capitals(tx: &Tx<'_>, id: &BotId) -> rusqlite::Result<bool> {
-    let held = "SELECT 1 FROM bots WHERE bot_id = ?1 COLLATE NOCASE AND bot_id <> ?1";
+    // One that was removed keeps its id for good, whatever the capitals.
+    let held = "SELECT 1 FROM bots WHERE bot_id = ?1 COLLATE NOCASE
+                  AND (bot_id <> ?1 OR bot_id IN (SELECT bot_id FROM removed_bots))";
     let held = tx.sql.query_row(held, [&id.0], |_| Ok(())).optional()?;
     Ok(held.is_some())
 }

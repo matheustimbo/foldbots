@@ -174,7 +174,7 @@ run = [
   "node tool/drawing.mjs --check",
   "dart format --output=none --set-exit-if-changed lib test tool example/lib",
   "flutter analyze",
-  "flutter test",
+  "../../scripts/dart-test.sh flutter",
 ]
 
 [tasks.foldies-flutter-web]

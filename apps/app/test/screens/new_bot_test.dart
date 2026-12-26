@@ -275,11 +275,11 @@ void main() {
       await tester.does(button(RegExp('^Como age')));
       sees(tester, 'Ainda não dá para escolher: o app ainda não mostra os pedidos deste bot.');
       await tester.does(find.text('Pergunta antes'));
-      sees(tester, 'Mais forte, age direto, pergunta só para enviar');
+      sees(tester, 'Opus 5.6, age direto, pergunta só para enviar');
       await tester.does(button(RegExp('^Para publicar')));
       sees(tester, 'Não dá para escolher: este bot usa o seu acesso ao Claude');
       await tester.does(find.text('Pergunta sempre'));
-      sees(tester, 'Mais forte, age direto, pergunta sempre');
+      sees(tester, 'Opus 5.6, age direto, pergunta sempre');
     });
 
     testWidgets('offers every way of working when the service does', (tester) async {
@@ -287,7 +287,7 @@ void main() {
       await tester.does(button(RegExp('^Como trabalha')));
       await tester.does(button(RegExp('^Como age')));
       await tester.does(find.text('Pergunta antes'));
-      sees(tester, 'Mais forte, pergunta antes, pergunta só para enviar');
+      sees(tester, 'Opus 5.6, pergunta antes, pergunta só para enviar');
     });
 
     testWidgets("has no place left at the contract's most", (tester) async {
