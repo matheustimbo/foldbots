@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The rules of the page that makes a bot, and of the folder it works in.
 import { ClientId, FolderPath, SpaceId, type Bot, type FolderEntry } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";

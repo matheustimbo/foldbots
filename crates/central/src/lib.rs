@@ -79,8 +79,8 @@
 //!   the approval is accepted, and it is delivered when the `id` comes back, with no bound in time. An
 //!   engine that still holds the request would then run the command, weeks later perhaps.
 //! - Once 256 deliveries wait for a bot (`deliveries_waiting`), a message to it is refused as `busy`, and
-//!   so is one to a channel it shares with a bot that is served. An answer is still taken. When the bot
-//!   comes back all of them are delivered, however old.
+//!   so is one to a channel it shares with a bot that is served, unless the message names other bots alone. An
+//!   answer is still taken. When the bot comes back all of them are delivered, however old.
 //!
 //! `engine` is for the engine alone. The service hands it over unread ([`EngineSection`]).
 //!
@@ -190,11 +190,12 @@
 //! can and this service does its part: `makeBots`, and `existingFolders`, `asksFirst`, `editBots`, `pauseBots`
 //! and `removeBots` with it. Whether a
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
-//! ([`Engine::runs`](engine::Engine::runs)). `spaces` asks nothing of the computer, and comes with `makeBots` all
-//! the same: without it no bot can be put in another space. The others are not there:
+//! ([`Engine::runs`](engine::Engine::runs)). `channels` and `spaces` ask nothing of the computer, and come with
+//! `makeBots` all the same: without it no bot can be put in another space. What a channel takes of an engine is
+//! in [`Engine::deliver`](engine::Engine::deliver). The others are not there:
 //!
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
-//! - `changeFolder` and `channels`: their commands are `notOffered`, and so is an `editBot` with a `folder`.
+//! - `changeFolder`: an `editBot` with a `folder` is `notOffered`.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The
@@ -321,6 +322,41 @@
 //! **Which space is on the screen is the device's own to remember.** No command says it, and the service sends
 //! every event to every client, of whichever space it is.
 //!
+//! # Channels
+//!
+//! Each bot has its own conversation, which has no name and nobody else in it. The owner makes others, each with
+//! a name and 2 to 8 bots of one space, those of the configuration too. With the conversations of the bots there
+//! are at most 100. What each command does, in one unit of work:
+//!
+//! | Command | Refused, in this order |
+//! |---|---|
+//! | `makeChannel` | `invalid` for a blank name, `notFound` for the space, `invalid` for fewer than 2 bots or one twice, `notFound` for a bot, `invalid` for one of another space, `nameTaken` in that space, `tooMany` |
+//! | `editChannel` | `notFound`, `invalid` for a bot's own conversation, for nothing to change and for a blank name, and the rest as above. To what it is already it is accepted, and no event says so |
+//! | `removeChannel` | `notFound`, `invalid` for a bot's own conversation |
+//!
+//! **Who answers.** The bots that `to` names, or all of them. The service looks for no name in the text.
+//!
+//! **What a bot hears.** The owner's message to it, and with it what was said there to others since the last one
+//! ([`Shared`](engine::Shared)): by the other bots, and by the owner to other bots alone. A text that a bot is
+//! still writing comes with the next message after it ended. One that ended cut comes as far as it went. All of
+//! it is fixed in the unit of work that takes the owner's message, so a delivery that is repeated is the same.
+//! It is 32,768 characters at most, the newest, and the engine is told when there was more. Nothing that was
+//! said before the bot came goes to it, nor what began before that, nor what is said once it left. What a bot
+//! hears in one channel is not put in its conversation in another, but its own tools can reach it: its folder and
+//! its home are one, for all its channels. **No bot is
+//! given a turn by another**: only a message of the owner's is delivered.
+//!
+//! **Who leaves** stops there: what it asked there ends as `taskCancelled`, what it was writing there as
+//! `stopped`, and what waited for it there is dropped. What it does elsewhere goes on. That it left is
+//! itself a delivery ([`Body::Left`](engine::Body::Left)), before all others, so a kill does not leave the bot
+//! at work in a channel it is not in. It is so for each bot of a channel that is removed. A bot that is removed
+//! leaves its channels. One that has a single bot left, or none, stays and can be read. With none, a message
+//! there is `notFound`, and an edit can put bots in it again.
+//!
+//! **A removed channel** is out of the app with its commit, and its name is free. What was said and asked there
+//! is deleted after that, 500 of each at every tick, and a kill only delays the rest. Its text can stay in the
+//! list of recent events until those are dropped.
+//!
 //! # The order of a start
 //!
 //! 1. The configuration is read and judged, the engine is prepared, and the web app is read whole. A refusal here
@@ -417,10 +453,11 @@
 //! - **After a crash** the service starts from the last commit. What was being written then ends as
 //!   `messageFailed` with the reason `serviceRestarted`, because no one is writing it now, and a bot that was
 //!   thinking, working or writing is `paused` until its engine reports again.
-//! - **The engine gets every message and answer of the owner at least once, per bot, each kind in order
-//!   and the answers first.** They wait in the store until it takes them. **It may get the same one twice, with the same
-//!   id**: after a crash, or when it took one and the service did not hear so in time. The engine
-//!   must recognize the id and act once; the service cannot do that for it.
+//! - **The engine gets every message and answer of the owner at least once, per bot and channel, each kind in
+//!   order and the answers first.** What it does not take for one channel does not hold back another. They
+//!   wait in the store until it takes them. **It may get the same one twice, with the same id**: after a
+//!   crash, or when it took one and the service did not hear so in time. The engine must recognize the id and
+//!   act once; the service cannot do that for it.
 //! - **An engine can ask what the service holds of a message** ([`Reports::message`]), and the answer
 //!   is what is on the disk. So after a crash of either side it sends what is missing, and the text is
 //!   there whole, once. Only what stood in the one message that was cut is sent again: that message stays,
@@ -467,13 +504,13 @@
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new space and the start of an update are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a channel or a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a channel or a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new channel or space and the start of an update are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
 //! | A `ping` | `commandAccepted`, from the core, so the answer says that commands are served. It counts in the connection's limits like any command, changes nothing, and is not remembered |
 //! | What is blank | What the contract's `is_blank` says, for a post, a name, and the owner's own words |
-//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
+//! | A post | Blank text is `invalid`. An attachment is `notFound`: nothing can be uploaded yet. It goes to the bots that `to` names, or to every bot of the channel without one. A bot named twice, or not of the channel, is `invalid`. In a channel whose bots were all removed it is `notFound`. Past what may wait for a bot it is `waitingFull` when that bot is paused, and `busy` when it is not |
 //! | A message a bot writes | Counts as unread, and shows on the home screen, once it ends, complete or failed. A text longer than a message holds goes on in the next one, up to 64; a longer one fails as `tooLong`. One with no new piece for 10 minutes fails as `silent` |
 //! | Why a message failed | `stopped` when the engine says so, `unreadable` for a piece that is not text or is over 256 KiB, `tooLong`, `spaceFull`, `silent`, and `serviceRestarted`. One that failed under version 2 of the service has no reason |
 //! | A request's place | After the channel's newest message when the bot asked, one being written included. It is kept with the request, and never changes |
@@ -935,7 +972,7 @@
 //!   has one starts.
 //! - It does not edit or remove a bot of the file while it runs: that takes the file and a restart.
 //! - It does not move a bot to another folder.
-//! - A message to one bot of a channel is not told to the others.
+//! - A bot does not write to another: what one says waits until the owner writes to the other.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
 //! - It has no tasks, no routines, and no push notifications.
@@ -947,6 +984,7 @@ mod ask;
 mod bots;
 mod called;
 mod changing;
+mod channels;
 mod clock;
 mod commands;
 pub mod computer;

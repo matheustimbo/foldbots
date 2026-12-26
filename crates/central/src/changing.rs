@@ -105,7 +105,7 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     let set = "UPDATE bots SET paused = ?2 WHERE bot_id = ?1";
     tx.sql.execute(set, params![bot.0, paused])?;
     if paused {
-        end_requests(tx, bot)?;
+        end_requests(tx, bot, None)?;
         // Nothing the owner allowed before is done after, and the task they stopped ends with the pause. What
         // holds words of theirs waits, as the messages do.
         let answers = "DELETE FROM deliveries WHERE bot_id = ?1 AND (body = ?2
@@ -127,18 +127,23 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     Ok(accepted(false))
 }
 
-/// The order of the deliveries, before their ids: [`Body::Resumed`], the answers, and then each
-/// [`Body::Message`].
-pub(crate) const ORDER: &str = r#"CASE WHEN body = '"Resumed"' THEN 0 WHEN substr(body, 1, 11) = '{"Message":' THEN 2 ELSE 1 END"#;
+/// The order of the deliveries, before their ids: each [`Body::Left`], [`Body::Resumed`], the answers, and then
+/// each [`Body::Message`].
+pub(crate) const ORDER: &str = r#"CASE
+  WHEN substr(body, 1, 8) = '{"Left":' THEN 0
+  WHEN body = '"Resumed"' THEN 1
+  WHEN substr(body, 1, 11) = '{"Message":' THEN 3
+  ELSE 2 END"#;
 
-fn end_requests(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
+/// Ends what the bot asked and nobody answered, in one channel or in all.
+pub(crate) fn end_requests(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
     let open = tx
         .sql
         .prepare(
             "SELECT request_id, channel_id FROM requests
-             WHERE bot_id = ?1 AND resolution IS NULL ORDER BY ord",
+             WHERE bot_id = ?1 AND (?2 IS NULL OR channel_id = ?2) AND resolution IS NULL ORDER BY ord",
         )?
-        .query_map([&bot.0], |r| {
+        .query_map(params![bot.0, only.map(|only| &only.0)], |r| {
             Ok((BotRequestId(r.get(0)?), ChannelId(r.get(1)?)))
         })?
         .collect::<Sql<Vec<_>>>()?;
@@ -495,8 +500,8 @@ pub(crate) fn remove(tx: &Tx<'_>, remove: &RemoveBot) -> Sql<Reply> {
 /// Takes a stopped bot out of the space, for good. What it wrote stays, and what waited for it is dropped.
 fn take_out(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
     let (app, at) = (app_bot(tx, bot)?, kept(tx, bot)?);
-    end_requests(tx, bot)?;
-    reports::stop_writing(tx, bot)?;
+    end_requests(tx, bot, None)?;
+    reports::stop_writing(tx, bot, None)?;
     let waiting = "DELETE FROM deliveries WHERE bot_id = ?1";
     tx.sql.execute(waiting, [&bot.0])?;
     let shared = removed::leave_space(tx, bot)?;

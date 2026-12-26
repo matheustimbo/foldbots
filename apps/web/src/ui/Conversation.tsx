@@ -1111,14 +1111,17 @@ function Composer({ botIds, field, composerBox, sendIcon, label, placeholder, dr
     const quiet = setTimeout(() => setKeystrokes(0), TYPING_QUIET_MS);
     return () => clearTimeout(quiet);
   }, [keystrokes]);
+  const beforeHeight = useRef(0);
   const fitHeight = useCallback(() => {
     const el = field.current;
     if (el !== null) fitTextareaHeight(el);
-  }, [field]);
+    animateComposerHeight(composerBox.current, beforeHeight.current);
+    beforeHeight.current = 0;
+  }, [field, composerBox]);
   useLayoutEffect(fitHeight, [fitHeight, text]);
 
   const edit = (next: string) => {
-    const beforeHeight = composerBox.current?.getBoundingClientRect().height ?? 0;
+    beforeHeight.current = composerBox.current?.getBoundingClientRect().height ?? 0;
     const { reactions: played, memory: kept } = composerEdit(memory.current, next);
     memory.current = kept;
     for (const reaction of played) for (const botId of botIds) reactions.play(botId, reaction);
@@ -1128,7 +1131,6 @@ function Composer({ botIds, field, composerBox, sendIcon, label, placeholder, dr
     onChange();
     onGaze(Math.max(-2, Math.min(2, next.length / 8 - 1)));
     setKeystrokes((n) => (next === "" ? 0 : n + 1));
-    requestAnimationFrame(() => animateComposerHeight(composerBox.current, beforeHeight));
   };
   const send = (send_: (text: string) => Sent) => {
     if (isBlank(text)) return;

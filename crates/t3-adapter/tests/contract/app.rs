@@ -17,6 +17,9 @@ use tokio::io::AsyncWriteExt;
 
 use super::*;
 
+#[path = "channels.rs"]
+mod channels;
+
 /// What `app.models` calls the fastest. The strongest is the model of every other bot of the lab.
 const FAST: &str = "claude-sonnet-5-5";
 

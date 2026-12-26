@@ -374,6 +374,7 @@ async fn a_bot_made_from_the_app_answers_its_first_message_beside_those_of_the_f
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::Channels,
         Ability::Spaces,
     ];
     assert_eq!(abilities, Some(owner::list(all)));

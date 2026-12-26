@@ -153,6 +153,7 @@ fn handed(world: &World) -> Vec<String> {
         Body::Message { text, .. } => text,
         Body::Answer { request, .. } => format!("answer to {}", request.as_str()),
         Body::Resumed => "resumed".into(),
+        Body::Left { channel } => format!("left {}", channel.0),
     };
     let taken = world.hand.taken().into_iter();
     taken.map(|delivery| word(delivery.body)).collect()
@@ -175,7 +176,7 @@ async fn shown(client: &mut Client, bot: &BotId) -> Bot {
     own.expect("in the space").clone()
 }
 
-fn whole() -> [Ability; 7] {
+fn whole() -> [Ability; 8] {
     [
         Ability::MakeBots,
         Ability::ExistingFolders,
@@ -183,6 +184,7 @@ fn whole() -> [Ability; 7] {
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::Channels,
         Ability::Spaces,
     ]
 }
@@ -655,6 +657,38 @@ async fn how_a_bot_works_changes_only_while_it_does_not_work() {
         (bot.acts.clone(), bot.strength.clone()) == (Acts::AsksFirst, Strength::Strongest)
     };
     world.hand.until_runs(&bot, so).await;
+}
+
+/// Once the owner reads that the bot asks first, or is paused, nothing goes to it any more as it was: the
+/// engine knows by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_hears_of_a_change_before_the_owner_reads_that_it_is_done() {
+    let tower = Tower::whole();
+    let world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = pipa(&mut client, &tower).await.bot_id;
+    world.hand.slow(true);
+    let edit = Command::EditBot(EditBot {
+        acts: Some(Acts::AsksFirst),
+        ..nothing(&bot)
+    });
+    let last = || world.hand.told().pop().expect("it was told").0;
+    assert_eq!(client.ask(edit).await, ACCEPTED);
+    assert_eq!(last().acts, Acts::AsksFirst);
+    assert_eq!(client.ask(pause(&bot)).await, ACCEPTED);
+    assert!(last().paused);
+}
+
+/// Without what tells the engine no bot gets anything any more, so the service does not go on in silence.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_panics_at_a_change_ends_the_service() {
+    let tower = Tower::whole();
+    let mut world = world(&tower).await;
+    let mut client = world.client("web").await;
+    let bot = pipa(&mut client, &tower).await.bot_id;
+    world.hand.breaks();
+    client.send(&envelope(pause(&bot))).await;
+    world.until_failed().await;
 }
 
 /// Asks until the computer has taken back what it did for the last one.

@@ -1,6 +1,6 @@
 //! Commands for `orchestration.dispatchCommand`, tagged by `type` the way T3 Code reads them.
 
-use crate::ids::{MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
+use crate::ids::{MessageId, ProjectId, ProviderInstanceId, ProviderSessionId, RunId, ThreadId};
 use crate::model::{Actor, Attachment, CreationSource};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -48,6 +48,13 @@ pub enum Command {
     /// Takes a message back that waits its turn.
     #[serde(rename = "queued-run.cancel", rename_all = "camelCase")]
     QueuedRunCancel { thread_id: ThreadId, run_id: RunId },
+    /// Ends a session of the provider, and what it left in the background. The thread stays, and its next
+    /// message begins another session that goes on with it.
+    #[serde(rename = "provider-session.detach", rename_all = "camelCase")]
+    ProviderSessionDetach {
+        thread_id: ThreadId,
+        provider_session_id: ProviderSessionId,
+    },
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]

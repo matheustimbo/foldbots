@@ -34,6 +34,10 @@ type Sql<T> = rusqlite::Result<T>;
 /// back reads the state.
 pub(crate) const EVENTS_KEPT: i64 = 10_000;
 
+/// The channel a delivery is for, read out of its body. None for what is for the bot as a whole.
+pub(crate) const OF_CHANNEL: &str =
+    "coalesce(json_extract(body, '$.Message.channel'), json_extract(body, '$.Answer.channel'))";
+
 /// What never changes while the store is open.
 pub(crate) struct Facts {
     pub owner: PersonId,
@@ -251,7 +255,7 @@ impl<'a> Tx<'a> {
     /// that was removed.
     pub fn has_channel(&self, channel: &ChannelId) -> Sql<bool> {
         self.sql.query_row(
-            "SELECT EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1)",
+            "SELECT EXISTS (SELECT 1 FROM channels WHERE channel_id = ?1 AND NOT gone)",
             [&channel.0],
             |r| r.get(0),
         )

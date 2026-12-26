@@ -331,7 +331,8 @@ function Space() {
     pendingReturn.current = null;
     resetAllMotion(appRef.current);
   }, [beside, side, three]);
-  useEffect(() => {
+  // Detached elements no longer report their animations. Cancel them while the space is still mounted.
+  useLayoutEffect(() => {
     const root = appRef.current;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onChange = () => {

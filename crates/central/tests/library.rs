@@ -31,6 +31,7 @@ impl Engine for Echo {
             channel,
             message,
             text,
+            ..
         } = delivery.body
         else {
             return Ok(());

@@ -1313,14 +1313,16 @@ fn known(sequence: &str) -> Known {
             ],
             holds: vec![],
         },
-        // The recorded service removes bots, and makes no other space. Its bot has a role that no command gave
+        // The recorded service removes bots, and makes no channel and no other space. Its bot has a role that no command gave
         // it, and lacks the job that one did.
         "bot_made_again" => Known {
             differs: vec![
-                ("state-1/reply/abilities/1", json!("spaces")),
+                ("state-1/reply/abilities/1", json!("channels")),
+                ("state-1/reply/abilities/2", json!("spaces")),
                 ("901/event/bot/job", json!("Invitations")),
                 ("901/event/bot/role", json!("Invitations")),
-                ("state-2/reply/abilities/1", json!("spaces")),
+                ("state-2/reply/abilities/1", json!("channels")),
+                ("state-2/reply/abilities/2", json!("spaces")),
                 ("state-2/reply/bots/0/job", json!("Invitations")),
                 ("state-2/reply/bots/0/role", json!("Invitations")),
             ],
@@ -1351,8 +1353,9 @@ fn known(sequence: &str) -> Known {
             });
             Known {
                 differs: vec![
-                    // It comes with `makeBots`.
-                    ("state-1/reply/abilities/2", json!("spaces")),
+                    // They come with `makeBots`.
+                    ("state-1/reply/abilities/2", json!("channels")),
+                    ("state-1/reply/abilities/3", json!("spaces")),
                     ("state-1/reply/bots/1/folderNotice", notice),
                     ("state-1/reply/olderRemovedBots", json!(false)),
                     ("state-1/reply/removedBots/0", fofa),
@@ -1529,7 +1532,7 @@ fn made_from_the_app(world: &World) {
                 vec![&channel],
             ),
             (
-                "INSERT INTO channel_bots VALUES (?1, 0, ?2)",
+                "INSERT INTO channel_bots (channel_id, ord, bot_id) VALUES (?1, 0, ?2)",
                 vec![&channel, id],
             ),
         ] {

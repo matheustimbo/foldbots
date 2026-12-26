@@ -78,6 +78,12 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    /// The channel it never answers for.
+    hangs_in: Mutex<Option<ChannelId>>,
+    /// The one channel it takes something for, while it is at work there.
+    at_work: Mutex<Option<ChannelId>>,
+    slow: AtomicBool,
+    breaks: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
     heard: Mutex<Vec<Word>>,
     changed: Notify,
@@ -100,6 +106,10 @@ impl Engine for Hand {
     }
 
     fn runs(&self, bot: AppBot) {
+        if self.0.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(!self.0.breaks.load(Ordering::SeqCst), "a bug of the engine");
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
         told.push((bot, tries));
@@ -115,7 +125,15 @@ impl Engine for Hand {
         if self.0.down.load(Ordering::SeqCst) {
             return Err(EngineError);
         }
-        if self.0.hangs.load(Ordering::SeqCst) {
+        let at_work = self.0.at_work.lock();
+        let at_work = at_work.unwrap_or_else(|e| panic!("{e}")).clone();
+        if at_work.is_some() && at_work.as_ref() != delivery.channel() {
+            return Err(EngineError);
+        }
+        let hangs_in = self.0.hangs_in.lock();
+        let hangs_in = hangs_in.unwrap_or_else(|e| panic!("{e}")).clone();
+        let hangs_here = hangs_in.is_some() && hangs_in.as_ref() == delivery.channel();
+        if hangs_here || self.0.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         self.0
@@ -169,6 +187,26 @@ impl Hand {
 
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// It takes only what is for this channel, or everything again.
+    pub fn busy_but_for(&self, channel: Option<ChannelId>) {
+        *self.0.at_work.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
+    }
+
+    /// It never answers for what is for this channel, or answers for everything again.
+    pub fn hangs_in(&self, channel: Option<ChannelId>) {
+        *self.0.hangs_in.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
+    }
+
+    /// Whether it takes a while to hear of a bot of the app.
+    pub fn slow(&self, slow: bool) {
+        self.0.slow.store(slow, Ordering::SeqCst);
+    }
+
+    /// It panics when it hears of a bot of the app.
+    pub fn breaks(&self) {
+        self.0.breaks.store(true, Ordering::SeqCst);
     }
 
     /// Whether it takes deliveries and never answers for them.
@@ -595,6 +633,12 @@ impl World {
         Client::connect(self.addr(), name).await
     }
 
+    /// Waits until the service failed on its own.
+    pub async fn until_failed(&mut self) {
+        let central = self.central.as_mut().expect("it runs");
+        soon(central.failed()).await;
+    }
+
     pub async fn report(&self, report: Report) -> Result<(), central::engine::Refused> {
         soon(self.reports().report(&bento(), report)).await
     }
@@ -677,7 +721,9 @@ pub fn push_request(name: &str) -> Asked {
 /// The answer in a delivery, with the key of its request.
 pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     match &delivery.body {
-        Body::Answer { request, answer } => (request.as_str().to_owned(), answer.clone()),
+        Body::Answer {
+            request, answer, ..
+        } => (request.as_str().to_owned(), answer.clone()),
         other => panic!("not an answer: {other:?}"),
     }
 }

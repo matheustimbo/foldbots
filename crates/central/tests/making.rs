@@ -104,7 +104,12 @@ async fn the_owner_makes_a_bot_and_talks_to_it() {
     let before = client.state().await;
     assert_eq!(before.had_bots, Some(false));
     assert_eq!(before.computer, Some(ComputerState::Reachable));
-    let abilities = [Ability::MakeBots, Ability::ExistingFolders, Ability::Spaces];
+    let abilities = [
+        Ability::MakeBots,
+        Ability::ExistingFolders,
+        Ability::Channels,
+        Ability::Spaces,
+    ];
     assert_eq!(before.abilities, Some(list(abilities.into())));
 
     let at = client.frames.len();
@@ -346,7 +351,11 @@ async fn a_folder_that_exists_takes_an_ability_of_its_own() {
     let state = client.state().await;
     assert_eq!(
         state.abilities,
-        Some(list(vec![Ability::MakeBots, Ability::Spaces]))
+        Some(list(vec![
+            Ability::MakeBots,
+            Ability::Channels,
+            Ability::Spaces
+        ]))
     );
     let refused = make(&mut client, "Pipa", uses("Projetos/cartazes")).await;
     assert_eq!(refused, rejected(Why::NotOffered));
@@ -365,7 +374,12 @@ async fn the_service_lists_only_what_works_whole() {
                 Ability::RemoveBots,
                 Ability::MakeBots,
             ],
-            vec![Ability::MakeBots, Ability::RemoveBots, Ability::Spaces],
+            vec![
+                Ability::MakeBots,
+                Ability::RemoveBots,
+                Ability::Channels,
+                Ability::Spaces,
+            ],
         ),
         (&[Ability::AsksFirst, Ability::ExistingFolders], vec![]),
     ] {

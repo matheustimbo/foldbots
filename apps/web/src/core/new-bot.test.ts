@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Making a bot, choosing its folder, and the notices of folders, as the client does them with the mock service.
 import { BotId, ChannelId, ClientId, FolderName, FolderNoticeId, FolderPath, Timestamp, type Ability, type Bot, type Channel, type FolderProblem } from "@foldbots/client-contract";
 import { afterEach, describe, expect, it } from "vitest";

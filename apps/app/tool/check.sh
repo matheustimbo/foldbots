@@ -21,7 +21,7 @@ flutter analyze --no-pub
 echo "== the theme's tokens are what design/ says"
 dart run tool/tokens.dart --check
 echo "== tests"
-flutter test --no-pub --reporter failures-only "$@"
+../../scripts/dart-test.sh flutter --no-pub --reporter failures-only "$@"
 echo "== tests in Chrome"
 chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
 if [ -n "${FOLDBOTS_CHROMIUM:-}" ] || [ -x "$chromium" ]; then export CHROME_EXECUTABLE="$chromium"; fi

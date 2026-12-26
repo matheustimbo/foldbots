@@ -545,6 +545,18 @@ describe("the layout, by the width of the window", () => {
     }
   });
 
+  it("cancels the space's animations before the browser detaches the conversation", async () => {
+    await mount("away", { at: channelOf(BENTO) });
+    const root = document.querySelector(".app");
+    if (!root) throw new Error("Missing space");
+    const cancel = vi.fn();
+    Object.defineProperty(root, "getAnimations", {
+      value: () => root.isConnected ? [{ id: "lume-motion", cancel }] : [],
+    });
+    cleanup();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it("keeps the inert list behind a row opening until its reveal ends", async () => {
     await mount("away");
     const source = row(/^Bento/);

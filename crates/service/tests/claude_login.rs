@@ -85,6 +85,7 @@ async fn the_mode_is_one_bots_alone_and_no_file_holds_the_token() {
         [
             "ANTHROPIC_BASE_URL",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
             "PATH",
             "FORCE_PROMPT_CACHING_5M",
         ]
@@ -95,6 +96,7 @@ async fn the_mode_is_one_bots_alone_and_no_file_holds_the_token() {
             "ANTHROPIC_BASE_URL",
             "ANTHROPIC_API_KEY",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
             "PATH",
         ]
     );
