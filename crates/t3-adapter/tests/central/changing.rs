@@ -47,7 +47,7 @@ fn edit(bot: &str, over: impl FnOnce(&mut EditBot)) -> Command {
     Command::EditBot(edit)
 }
 
-fn asks_first(bot: &str) -> Command {
+pub fn asks_first(bot: &str) -> Command {
     let first = client_contract::Acts::AsksFirst;
     edit(bot, |edit| edit.acts = Some(first))
 }
@@ -485,6 +485,30 @@ async fn a_turn_that_begins_as_the_bot_was_is_stopped() {
     clean(with.node.kill().await);
 }
 
+/// An edit is no pause: what the bot runs in the background goes on. Who followed the thread before the edit
+/// may not take its own end for one, which it did now and then, so the bot is edited many times.
+#[tokio::test]
+async fn an_edit_stops_nothing_in_the_background() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.has_answered_one(&pipa).await;
+    with.background(true);
+    for n in 0..40 {
+        let acts = if n % 2 == 0 {
+            client_contract::Acts::AsksFirst
+        } else {
+            client_contract::Acts::Directly
+        };
+        let command = edit(&pipa, |edit| edit.acts = Some(acts));
+        with.asks(command).await;
+        // The one after it follows the thread by then.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(with.t3().done(STOP), Vec::<Value>::new());
+    with.background(false);
+    with.end().await;
+}
+
 /// An edit of what the owner reads leaves the bot at its work.
 #[tokio::test]
 async fn a_bot_renamed_at_its_work_goes_on() {
@@ -559,7 +583,7 @@ impl With {
         self.t3().answers_held();
     }
 
-    fn background(&self, on: bool) {
+    pub fn background(&self, on: bool) {
         let thread = self.t3().thread();
         let mut state = self.t3().state();
         state.threads.get_mut(&thread).expect("it").background = on;

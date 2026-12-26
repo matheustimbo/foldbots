@@ -219,6 +219,8 @@ pub(super) struct Place {
     pub unsettled: watch::Sender<bool>,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
+    /// The bot goes on in another place, or was removed.
+    over: AtomicBool,
     /// What stands in the way of a delivery, and of following the thread.
     pub delivering: Said,
     pub following: Said,
@@ -263,6 +265,7 @@ impl Place {
             view: watch::Sender::new(View::NotYet),
             unsettled: watch::Sender::new(false),
             halted: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             delivering: Said::default(),
             following: Said::default(),
             away: Said::default(),
@@ -326,6 +329,18 @@ impl Place {
             }
             changes
         });
+    }
+
+    /// Nothing more goes on here. That it is paused from here on keeps back what is on its way, and is no pause
+    /// of the owner's: who follows the thread can still be in the middle of a look, and may not stop it.
+    pub fn ends(&self) {
+        self.over.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the thread is to stand still since the owner paused the bot, and since when.
+    pub fn stands_still(&self) -> (bool, Option<Instant>) {
+        let (paused, since) = *self.paused.borrow();
+        (paused && !self.over.load(Ordering::SeqCst), since)
     }
 
     pub fn is_paused(&self) -> bool {

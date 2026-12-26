@@ -187,6 +187,7 @@ async fn read(
         }
         // What was open in one that was deleted ends here.
         teller.tell(&Story::over(own())).await;
+        place.unsettled.send_replace(false);
         place.view.send_replace(View::Clear);
         said_registered(place, registered);
         let halted = place.halted.load(Ordering::SeqCst) || place.is_paused();
@@ -470,7 +471,7 @@ impl<'a> Thread<'a> {
 
     /// While the bot is paused: stops its thread once for each pause, and whenever something works there.
     async fn hush(&mut self) -> Result<(), Trouble> {
-        let (paused, pause) = *self.place.pauses().borrow();
+        let (paused, pause) = self.place.stands_still();
         if !paused {
             return Ok(());
         }
