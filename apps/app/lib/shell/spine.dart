@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
@@ -38,7 +39,7 @@ class Spine extends StatelessWidget {
     final color = context.fold.color;
     final safe = MediaQuery.paddingOf(context);
     final head = headRoom(context);
-    return ColoredBox(
+    final page = ColoredBox(
       color: color.listBackground,
       child: AboveKeyboard(
         child: Builder(
@@ -136,6 +137,7 @@ class Spine extends StatelessWidget {
         ),
       ),
     );
+    return kIsWeb ? TintOnly(child: page) : page;
   }
 }
 

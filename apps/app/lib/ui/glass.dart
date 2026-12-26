@@ -4,6 +4,14 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 
+/// Over a scrolling list on the web, the fade and a stronger tint replace live backdrop sampling.
+class TintOnly extends InheritedWidget {
+  const TintOnly({required super.child, super.key});
+
+  @override
+  bool updateShouldNotify(TintOnly oldWidget) => false;
+}
+
 /// The ground of a control that floats over what scrolls: the tint of the theme over a blur of what is behind it, with
 /// an edge, and light at its top. Only what is behind the control itself is read, and never the whole screen.
 class Glass extends StatelessWidget {
@@ -42,30 +50,30 @@ class Glass extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = context.fold.color;
     final tint = color.glass;
-    return DecoratedBox(
+    final tinted = context.dependOnInheritedWidgetOfExactType<TintOnly>() != null;
+    final paint = CustomPaint(
+      painter: _GlassPainter(
+        tint.withValues(alpha: isStill && !tinted ? tint.a * strength : 0.94),
+        edge ?? color.edge,
+        radius,
+      ),
+      child: child,
+    );
+    final surface = DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: [
-          const BoxShadow(color: Color(0x12000000), offset: Offset(0, 3), blurRadius: 10, blurStyle: BlurStyle.outer),
+          if (!tinted)
+            const BoxShadow(color: Color(0x12000000), offset: Offset(0, 3), blurRadius: 10, blurStyle: BlurStyle.outer),
           if (halo case final halo?) BoxShadow(color: halo, spreadRadius: 3, blurStyle: BlurStyle.outer),
         ],
       ),
       child: ClipRRect(
         borderRadius: radius,
-        child: BackdropFilter.grouped(
-          filter: _blur,
-          enabled: isStill,
-          child: CustomPaint(
-            painter: _GlassPainter(
-              tint.withValues(alpha: isStill ? tint.a * strength : 0.94),
-              edge ?? color.edge,
-              radius,
-            ),
-            child: child,
-          ),
-        ),
+        child: tinted ? paint : BackdropFilter.grouped(filter: _blur, enabled: isStill, child: paint),
       ),
     );
+    return tinted ? RepaintBoundary(child: surface) : surface;
   }
 }
 

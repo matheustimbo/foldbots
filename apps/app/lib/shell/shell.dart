@@ -68,7 +68,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     _router.addListener(_moved);
     _router.hasOpen.addListener(_tellSystem);
     _tellSystem();
-    WidgetsBinding.instance.addPostFrameCallback((_) => Part.prefetch(besideTheList));
+    // Let the browser paint the list before competing for CPU with the other pages' WebAssembly.
+    unawaited(
+      WidgetsBinding.instance.waitUntilFirstFrameRasterized.then((_) {
+        if (mounted) Part.prefetch(besideTheList);
+      }),
+    );
   }
 
   @override
