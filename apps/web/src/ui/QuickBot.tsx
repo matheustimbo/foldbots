@@ -10,6 +10,7 @@ import { colorOf } from "./face.ts";
 import { BotOnTop } from "./FaceParts.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
+import { useReturnGuard } from "./lock.ts";
 import { failedText, ideaOf, wrongText } from "./making.ts";
 import type { NewBotProps } from "./NewBot.tsx";
 import { Page } from "./Page.tsx";
@@ -35,6 +36,7 @@ export function QuickBot({ state, draft, from, onBack, onFace, onFolder, notice 
   const sending = state.making?.status === "sending";
   const failed = state.making?.status === "failed" ? failedText(state, state.making, draft) : null;
   const [arrivedFrom] = useState(from);
+  const canSubmit = useReturnGuard(arrivedFrom !== null);
   useEffect(() => {
     if (arrivedFrom === "botFace") face.current?.focus();
     else if (arrivedFrom === "botFolder") folder.current?.focus();
@@ -58,6 +60,7 @@ export function QuickBot({ state, draft, from, onBack, onFace, onFolder, notice 
     return wrong === undefined ? null : wrongText(wrong, "quick");
   };
   const make = () => {
+    if (!canSubmit()) return;
     const [first] = wrongs;
     if (first !== undefined) {
       setTried(new Set(wrongs.map((w) => w.field)));

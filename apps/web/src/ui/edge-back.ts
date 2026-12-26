@@ -31,7 +31,12 @@ export function useEdgeBack(
     const down = (e: TouchEvent) => {
       reset();
       const finger = e.touches[0];
-      if (e.touches.length === 1 && finger && finger.clientX <= 62) start = finger;
+      if (e.touches.length !== 1 || !finger || finger.clientX > 62) return;
+      for (const el of e.composedPath()) {
+        if (el === talk) break;
+        if (el instanceof HTMLElement && el.scrollLeft > 0 && ["auto", "scroll"].includes(getComputedStyle(el).overflowX)) return;
+      }
+      start = finger;
     };
     const width = () => talk.clientWidth || window.innerWidth;
     const move = (e: TouchEvent) => {

@@ -18,11 +18,19 @@ void main() {
     WidgetTester tester, {
     ClientState? state,
     String? at,
+    bool moves = false,
     Size size = phone,
     double textScale = 1,
   }) async {
     final served = Served(state ?? oficina());
-    final history = await showApp(tester, client: served.client, size: size, at: at ?? newBot, textScale: textScale);
+    final history = await showApp(
+      tester,
+      client: served.client,
+      size: size,
+      moves: moves,
+      at: at ?? newBot,
+      textScale: textScale,
+    );
     await settle(tester, served);
     return (served, history);
   }
@@ -30,6 +38,35 @@ void main() {
   Future<void> fill(WidgetTester tester, String name, String job) async {
     await tester.write('Nome', name);
     await tester.write('Função', job);
+  }
+
+  for (final face in [true, false]) {
+    testWidgets('guards creation on return from the ${face ? "face" : "folder"}', (tester) async {
+      final (served, _) = await open(tester, moves: face);
+      await fill(tester, 'Nuno', 'Cartazes');
+      if (face) {
+        await tester.does(button('Mudar o rosto'));
+        await tester.does(button('Pronto'));
+      } else {
+        await tester.does(button(RegExp('^Pasta')), served);
+        await tester.does(button('Projetos'), served);
+        await tester.does(button('loja'), served);
+        await tester.does(button('Usar “loja”'), served);
+      }
+      await tester.does(button('Criar bot'));
+      expect(served.client.state.making, isNull);
+      final held = await tester.startGesture(tester.getCenter(button('Criar bot')));
+      await tester.pump(const Duration(seconds: 1));
+      await held.up();
+      await tester.pump();
+      expect(served.client.state.making, isNull);
+      await tester.tap(button('Criar bot'));
+      await tester.pump();
+      expect(served.client.state.making, isNotNull);
+      served.makes();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    });
   }
 
   group('the first bot of all', () {

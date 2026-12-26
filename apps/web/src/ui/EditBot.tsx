@@ -14,6 +14,7 @@ import { colorOf } from "./face.ts";
 import { BotOnTop } from "./FaceParts.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
+import { useReturnGuard } from "./lock.ts";
 import { failedEditText, notDone, wrongText } from "./making.ts";
 import { Page } from "./Page.tsx";
 import { useAsking, type Asking } from "./second-press.ts";
@@ -56,6 +57,7 @@ function Editing({ state, edit, edited, from, open, onOpen, onBack, onFace, onFo
   const face = useRef<HTMLButtonElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [arrivedFrom] = useState(from);
+  const canSubmit = useReturnGuard(arrivedFrom !== null);
   useEffect(() => {
     if (arrivedFrom === "editFace") face.current?.focus();
     else if (arrivedFrom === "editFolder") scroll.current?.querySelector<HTMLElement>('[data-fold="folder"] > button')?.focus();
@@ -143,7 +145,7 @@ function Editing({ state, edit, edited, from, open, onOpen, onBack, onFace, onFo
       data-asks={asks ? "" : undefined}
       aria-disabled={busy || undefined}
       onKeyDown={askKey}
-      onClick={asksFirst ? ask : press}
+      onClick={(e) => { if (canSubmit()) (asksFirst ? ask : press)(e); }}
     >
       {busy ? (
         <>

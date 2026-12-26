@@ -17,6 +17,7 @@ import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
 import '../../ui/peek.dart';
 import '../../ui/rows.dart';
+import '../../ui/still.dart';
 import '../../words/words.dart';
 import '../bot_face/face_parts.dart';
 import '../edit_bot/bot_pages.dart';
@@ -65,6 +66,8 @@ class _QuickBotState extends State<QuickBot> {
   /// The field that the last refusal was about.
   BotField? _refused;
 
+  final _guard = ReturnGuard();
+
   @override
   void initState() {
     super.initState();
@@ -75,12 +78,14 @@ class _QuickBotState extends State<QuickBot> {
           FixedRoute.botFolder => _folder,
           _ => hasPointer() ? _name : null,
         }?..requestFocus();
+        if (_first == _face || _first == _folder) _guard.start();
       }),
     );
   }
 
   @override
   void dispose() {
+    _guard.dispose();
     for (final node in [_name, _job, _folder, _face]) {
       node.dispose();
     }
@@ -201,7 +206,10 @@ class _QuickBotState extends State<QuickBot> {
           : words.make,
       busy: isSending,
       faint: missing != null,
-      onPress: _make,
+      onBegan: _guard.began,
+      onPress: () {
+        if (_guard.allows) _make();
+      },
     );
     final router = RouterScope.of(context);
     final beside = context.shellWidth.beside;
@@ -274,7 +282,10 @@ class _QuickBotState extends State<QuickBot> {
                 _typing.typed();
                 _change(BotField.job, (draft, _) => draft.copyWith(job: value));
               },
-              onEnter: _make,
+              onEnter: () {
+                _guard.began(Duration.zero);
+                if (_guard.allows) _make();
+              },
             ),
           ],
         ),

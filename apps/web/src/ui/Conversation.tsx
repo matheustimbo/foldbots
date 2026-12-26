@@ -343,12 +343,10 @@ export function Conversation({ state, channelId, wide, three = false, onBack, on
         <p className="visually-hidden" aria-live="polite">
           {announcement.text}
         </p>
-        {(notice || strip) && (
-          <div className="conversation-notices">
-            {notice}
-            {strip}
-          </div>
-        )}
+        <div className="conversation-notices">
+          {notice}
+          {strip}
+        </div>
         <div
           className="log"
           ref={logRef}
@@ -781,6 +779,8 @@ function useLog(
     const column = log?.firstElementChild;
     if (log === null || !(column instanceof HTMLElement)) return;
     const talk = log.closest<HTMLElement>(".conversation");
+    const notices = talk?.querySelector<HTMLElement>(".conversation-notices");
+    column.style.setProperty("--notices-h", `${notices?.offsetHeight ?? 0}px`);
     const cover = writingCover(log);
     if (talk !== null && cover > 0) talk.style.setProperty("--writing-h", `${cover}px`);
     if (heedScroll(log)) toHear.current = true;
@@ -826,8 +826,8 @@ function useLog(
     const log = ref.current;
     if (log === null || typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => latest.current.settle());
-    const writing = log.closest(".conversation")?.querySelector(".writing");
-    for (const box of [log, ...log.children, ...(writing ? [writing] : [])]) sizes.observe(box);
+    const floating = log.closest(".conversation")?.querySelectorAll(".writing, .conversation-notices") ?? [];
+    for (const box of [log, ...log.children, ...floating]) sizes.observe(box);
     return () => sizes.disconnect();
   }, [ref]);
 
@@ -1221,7 +1221,8 @@ function Composer({ botIds, field, composerBox, sendIcon, label, placeholder, dr
           value={text}
           onChange={(e) => edit(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            // eslint-disable-next-line @typescript-eslint/no-deprecated -- WebKit can end composition before Enter and still report 229.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
               e.preventDefault();
               triggerSubmit();
             }

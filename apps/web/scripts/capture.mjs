@@ -172,6 +172,11 @@ const cuts = () => {
   if (document.documentElement.scrollWidth > window.innerWidth) bad.push(`the page is ${document.documentElement.scrollWidth} px wide in ${window.innerWidth} px`);
   if (document.documentElement.scrollHeight > window.innerHeight + 1) bad.push(`the page is ${document.documentElement.scrollHeight} px high in ${window.innerHeight} px`);
   const log = document.querySelector("[role=log]");
+  const notices = document.querySelector(".conversation-notices");
+  const first = log?.querySelector(".column > :first-child");
+  if (notices?.childElementCount && first && first.getBoundingClientRect().top + log.scrollTop < notices.getBoundingClientRect().bottom - 1) {
+    bad.push("the first item cannot scroll clear of the conversation notice");
+  }
   if (log && log.scrollHeight - log.scrollTop - log.clientHeight > 32) bad.push("the log is not at its end") /* NOT_AT_END: this runs in the page */;
   return bad;
 };

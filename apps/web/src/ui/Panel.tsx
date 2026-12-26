@@ -141,8 +141,8 @@ function AboutBot({
   const theme = useSyncExternalStore(subscribeTheme, themeChoice);
   const removed = removedIn(state, channel.channelId);
   useEffect(() => {
-    if (removed === undefined && !state.settings.has(bot.botId)) client.readSettings(bot.botId);
-  }, [client, bot.botId, removed, state.settings]);
+    return removed === undefined ? client.showSettings(bot.botId) : undefined;
+  }, [client, bot.botId, removed]);
 
   const request = state.requests.find((r) => r.channelId === channel.channelId);
   const read = request && readOf(state, request.requestId);

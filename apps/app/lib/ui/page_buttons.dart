@@ -9,6 +9,7 @@ class MainButton extends StatelessWidget {
   const MainButton(
     this.says, {
     required this.onPress,
+    this.onBegan,
     this.before,
     this.faint = false,
     this.busy = false,
@@ -21,6 +22,7 @@ class MainButton extends StatelessWidget {
 
   final String says;
   final VoidCallback onPress;
+  final ValueChanged<Duration>? onBegan;
 
   /// Before the words: an icon, or a `TimeRing`. It has their colour.
   final Widget? before;
@@ -46,6 +48,7 @@ class MainButton extends StatelessWidget {
     final look = dim && fades || faint ? MainLook.faint : MainLook.strong;
     final ground = look._ground(context);
     return Press(
+      onBegan: onBegan,
       onPress: dim ? () {} : onPress,
       dim: dim,
       label: label,

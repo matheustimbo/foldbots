@@ -1953,12 +1953,12 @@ button.identity {
 .column {
   position: relative;
   margin-top: auto;
-  padding: calc(var(--fb-size-talk-start) + env(safe-area-inset-top)) 0 calc(var(--writing-h, 88px) + 12px);
+  padding: calc(var(--fb-size-talk-start) + env(safe-area-inset-top) + var(--notices-h, 0px)) 0 calc(var(--writing-h, 88px) + 12px);
   line-height: 1.49;
 }
 
 .app:not([data-width="phone"]) .column {
-  padding-top: calc(var(--fb-size-talk-start-wide) + env(safe-area-inset-top));
+  padding-top: calc(var(--fb-size-talk-start-wide) + env(safe-area-inset-top) + var(--notices-h, 0px));
 }
 
 .log-note {
@@ -2181,6 +2181,10 @@ button.identity {
   white-space: pre;
   color: var(--fb-color-text);
   background: none;
+}
+
+.patch code:empty::before {
+  content: "\00a0";
 }
 
 .patch .remove {

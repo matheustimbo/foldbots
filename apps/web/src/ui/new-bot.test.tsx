@@ -92,6 +92,7 @@ describe("the plus button", () => {
     const plus = button("Novo pedido, bot ou canal");
     await user.click(plus);
     const menu = screen.getByRole("dialog", { name: "Criar" });
+    expect(button("Fechar")).toBeDefined();
     expect(document.activeElement).toBe(menu);
     expect(within(menu).getAllByRole("button").map((b) => plain(b.textContent))).toEqual(["Novo pedidoPara um bot ou um canal", "Novo botUm nome e uma função bastam", "Novo canalUma conversa com vários bots"]);
     await user.keyboard("{ArrowDown}{ArrowDown}");
@@ -218,6 +219,27 @@ describe("the next bot", () => {
     await user.type(field("Nome"), name);
     await user.type(field(/^Função/), job);
   };
+
+  it.each(["face", "folder"])("ignores a second press on return from the %s", async (page) => {
+    const { user, service } = await open({ at: NEW_BOT, guard: 1000 });
+    await fill(user, "Nuno", "Cartazes");
+    if (page === "face") {
+      await user.click(button("Mudar o rosto"));
+      await user.click(button("Pronto"));
+    } else {
+      await user.click(button(/^Pasta/));
+      await user.click(await screen.findByRole("button", { name: /^Projetos/ }));
+      await user.click(await screen.findByRole("button", { name: /^loja-da-mostra/ }));
+      await user.click(await screen.findByRole("button", { name: /^Usar “.?loja-da-mostra/ }));
+    }
+    await user.click(button("Criar bot"));
+    await settled();
+    expect(service.received("makeBot")).toEqual([]);
+    await user.type(field("Nome"), "a");
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1100)));
+    await user.click(button("Criar bot"));
+    await vi.waitFor(() => expect(service.received("makeBot")).toHaveLength(1));
+  });
 
   it("needs a name and what it does, and opens its conversation", async () => {
     const { user, service } = await open({ at: NEW_BOT });

@@ -21,6 +21,7 @@ import '../../ui/page_frame.dart';
 import '../../ui/part_name.dart';
 import '../../ui/peek.dart';
 import '../../ui/rows.dart';
+import '../../ui/still.dart';
 import '../../ui/toast.dart';
 import '../../words/sentences.dart';
 import '../../words/words.dart';
@@ -107,6 +108,8 @@ class _EditingState extends State<_Editing> {
   /// The page of the face or of the folder, when the owner comes back from there.
   EditPart? _from;
 
+  final _guard = ReturnGuard();
+
   @override
   void initState() {
     super.initState();
@@ -119,6 +122,7 @@ class _EditingState extends State<_Editing> {
           EditBotRoute(:final part, :final botId) when botId == widget.route.botId && part != EditPart.all => part,
           _ => null,
         };
+        if (_from != null) _guard.start();
         if (_from == EditPart.face) _face.requestFocus();
         if (_from == EditPart.folder) _folder.requestFocus();
       }),
@@ -130,6 +134,7 @@ class _EditingState extends State<_Editing> {
 
   @override
   void dispose() {
+    _guard.dispose();
     _open.removeListener(_changed);
     for (final each in [_saves, _drops, _typing, _name, _job, _face, _folder, _ground]) {
       each.dispose();
@@ -348,6 +353,7 @@ class _EditingState extends State<_Editing> {
       busy: busy ? words.saving : null,
       child: AskPress(
         asking: _saves,
+        guard: _guard,
         onAsk: () {
           _open.value = EditFold.folder;
           _bringUp(EditFold.folder);

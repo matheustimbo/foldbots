@@ -1,5 +1,6 @@
 // The states of the design of editing, pausing and removing a bot, by the design's own names: the address of each in
 // the mock build, and what brings the page to it. After them, those that the contract brings and the design does not draw.
+import { pressSeen } from "./designed.mjs";
 const press = (page, name) => page.getByRole("button", { name }).first().click();
 const says = (page, text) => page.getByText(text).first().waitFor();
 const service = (page, does, arg) => page.evaluate(does, arg);
@@ -58,7 +59,7 @@ export const editings = [
   editing("editar-pasta", FREE, "iris", (page) => moves(page, "Documentos", "Contratos")),
   editing("editar-pasta-confirma", FREE, "iris", async (page) => {
     await moves(page, "Documentos", "Contratos");
-    await save(page);
+    await pressSeen(page, "Salvar");
     await page.getByRole("button", { name: "Confirmar: trocar a pasta" }).waitFor();
   }),
   editing("editar-longo", `${FREE}&long`, "iris"),
@@ -120,7 +121,7 @@ export const editings = [
   editing("x-folder-refused", FREE, "iris", async (page) => {
     await service(page, () => globalThis.mock.service.refuseNext("folderRefused", "editBot", { folderProblem: "othersCanWrite" }));
     await moves(page, "Documentos", "Contratos");
-    await save(page);
+    await pressSeen(page, "Salvar");
     await page.waitForTimeout(ARMED);
     await press(page, "Confirmar: trocar a pasta");
     await says(page, /^Outras pessoas deste computador/);

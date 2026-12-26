@@ -2,11 +2,12 @@
 // them; Back or Escape cancels uncommitted edits.
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Look } from "@foldbots/client-contract";
-import { drawnLook, tidy } from "../core/bots.ts";
+import { drawnLook, sameLook, tidy } from "../core/bots.ts";
 import { t } from "../i18n/index.ts";
 import { colorOf } from "./face.ts";
 import { BotOnTop, FACE_TABS, FaceGrid, PaintGrid, TemperGrid, tabTitle, type FaceTab } from "./FaceParts.tsx";
 import { Icon } from "./Icon.tsx";
+import { useTyped } from "./memory.ts";
 import { TAB_CURVE, motion } from "./motion.ts";
 import { Page } from "./Page.tsx";
 import { Said, displayName } from "./text.tsx";
@@ -22,6 +23,7 @@ export interface BotFaceProps {
 
 export function BotFace({ bot: { look, name, job }, paused = false, onLook, onBack, notice }: BotFaceProps) {
   const [picked, setPicked] = useState<Look>(look);
+  useTyped("bot face", sameLook(picked, look) ? "" : null);
   const [tab, setTab] = useState<FaceTab>("shape");
   const [drawn, setDrawn] = useState(0);
   const tabsRef = useRef<HTMLDivElement>(null);

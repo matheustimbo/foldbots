@@ -1,6 +1,7 @@
 // A frosted popover menu anchored near its opener, or the left slide-in navigation drawer.
 // Keeps focus inside while open, disables the rest of the page, and animates out cleanly via closeSnapshot.
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { t } from "../i18n/index.ts";
 import type { IconName } from "./Icon.tsx";
 import { MENU_CURVE, closeSnapshot, isReduced, motion } from "./motion.ts";
 import { Plate } from "./Settings.tsx";
@@ -157,7 +158,7 @@ export function Menu({ opener, drawer = false, right = 0, under = GAP, over = fa
 
   return (
     <div ref={layer} className={`menu-layer${drawer ? " menu-layer-drawer" : ""}`} data-talk="channel">
-      <button type="button" className="menu-veil" tabIndex={-1} aria-label={label} onClick={close} />
+      <button type="button" className="menu-veil" tabIndex={-1} aria-hidden={drawer || undefined} aria-label={t.create.close} onClick={close} />
       <div
         ref={sheet}
         role="dialog"

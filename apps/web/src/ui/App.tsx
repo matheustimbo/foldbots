@@ -676,7 +676,7 @@ function Space() {
                   update={updateRow(state, running)}
                   open={route.at === "look" || route.at === "update" ? route.at : route.at === "settings" ? null : "devices"}
                   back={before === "devices" || before === "update" || before === "look" ? before : null}
-                  onBack={() => go(HOME)}
+                  onBack={goUp}
                   onDevices={() => toDevices(null)}
                   onUpdate={() => go(UPDATE)}
                   onLook={() => go(LOOK)}

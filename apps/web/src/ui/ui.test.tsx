@@ -576,18 +576,35 @@ describe("the layout, by the width of the window", () => {
     }
   });
 
+  it("keeps Enter for the input method when only keyCode says so", async () => {
+    const { user, service } = await mount("away", { at: channelOf(BENTO) });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "Pode");
+    fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+    expect(field.value).toBe("Pode");
+    expect(service.received("postMessage")).toEqual([]);
+  });
+
   it("an edge swipe cancels with the draft intact, closes the profile first, then returns home", async () => {
     const { user } = await mount("away", { at: channelOf(BENTO) });
     const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Mensagem para Bento" });
     await user.type(field, "Pode");
     const talk = document.querySelector<HTMLElement>(".conversation");
     if (!talk) throw new Error("Missing conversation");
-    const drag = (start: number, end: number, y = 0) => {
+    const drag = (start: number, end: number, y = 0, target = talk) => {
       const point = (clientX: number, clientY: number) => ({ identifier: 1, clientX, clientY });
-      fireEvent.touchStart(talk, { touches: [point(start, 0)] });
+      fireEvent.touchStart(target, { touches: [point(start, 0)] });
       fireEvent.touchMove(talk, { touches: [point(end, y)] });
       fireEvent.touchEnd(talk, { touches: [], changedTouches: [point(end, y)] });
     };
+    const patch = document.createElement("div");
+    patch.style.overflowX = "auto";
+    patch.scrollLeft = 60;
+    const line = patch.appendChild(document.createElement("code"));
+    talk.appendChild(patch);
+    drag(20, 380, 0, line);
+    expect(field.isConnected).toBe(true);
+    patch.remove();
     drag(63, 380);
     drag(16, 180, 200);
     drag(16, 52);

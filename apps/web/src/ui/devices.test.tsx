@@ -128,8 +128,10 @@ describe("the settings", () => {
     await user.click(places.getByRole("button", { name: "Ajustes" }));
     expect(window.location.hash).toBe("#/ajustes");
     expect(h1()).toEqual(["Ajustes"]);
+    const entries = history.length;
     await user.click(button("Voltar ao início"));
     await vi.waitFor(() => expect(h1()).toEqual(["Lume"]));
+    expect(history.length).toBe(entries);
   });
 
   it("say how many devices open the app, and lead to them and back to their row", async () => {
