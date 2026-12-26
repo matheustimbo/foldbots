@@ -129,6 +129,7 @@ async fn a_message_that_stopped_growing_can_be_cut_short() {
                 "stop" => {
                     let stop = Command::ThreadStop {
                         thread_id: scene.thread.clone(),
+                        reason: None,
                     };
                     dispatch(&stage.client, stop).await;
                 }

@@ -14,7 +14,7 @@ use super::*;
 const STOP: &str = "thread.stop";
 const RESUME: &str = "queue.resume";
 const SEND: &str = "message.dispatch";
-const MODE: &str = "thread.runtime-mode.set";
+pub const MODE: &str = "thread.runtime-mode.set";
 
 pub(super) fn id(bot: &str) -> BotId {
     BotId(bot.into())
@@ -47,7 +47,7 @@ fn edit(bot: &str, over: impl FnOnce(&mut EditBot)) -> Command {
     Command::EditBot(edit)
 }
 
-fn asks_first(bot: &str) -> Command {
+pub fn asks_first(bot: &str) -> Command {
     let first = client_contract::Acts::AsksFirst;
     edit(bot, |edit| edit.acts = Some(first))
 }
@@ -485,6 +485,30 @@ async fn a_turn_that_begins_as_the_bot_was_is_stopped() {
     clean(with.node.kill().await);
 }
 
+/// An edit is no pause: what the bot runs in the background goes on. Who followed the thread before the edit
+/// may not take its own end for one, which it did now and then, so the bot is edited many times.
+#[tokio::test]
+async fn an_edit_stops_nothing_in_the_background() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.has_answered_one(&pipa).await;
+    with.background(true);
+    for n in 0..40 {
+        let acts = if n % 2 == 0 {
+            client_contract::Acts::AsksFirst
+        } else {
+            client_contract::Acts::Directly
+        };
+        let command = edit(&pipa, |edit| edit.acts = Some(acts));
+        with.asks(command).await;
+        // The one after it follows the thread by then.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(with.t3().done(STOP), Vec::<Value>::new());
+    with.background(false);
+    with.end().await;
+}
+
 /// An edit of what the owner reads leaves the bot at its work.
 #[tokio::test]
 async fn a_bot_renamed_at_its_work_goes_on() {
@@ -507,4 +531,365 @@ async fn a_bot_renamed_at_its_work_goes_on() {
     let made = with.t3().done("thread.create");
     assert_eq!(made[1]["title"], "Rabiola");
     with.end().await;
+}
+
+// ---------- a turn stopped for its mode ----------
+
+/// Every command the thread took of these kinds, in order: a mode by its name, a message by its words.
+fn steps(state: &t3::State) -> Vec<String> {
+    let step = |c: &Value| {
+        let what = match c["type"].as_str()? {
+            MODE => &c["runtimeMode"],
+            SEND => &c["text"],
+            kind @ (STOP | RESUME) => return Some(kind.to_owned()),
+            _ => return None,
+        };
+        Some(what.as_str()?.to_owned())
+    };
+    state.done.iter().filter_map(step).collect()
+}
+
+impl With {
+    /// The message "two" lands in T3 Code after the owner has the bot ask first, and before T3 Code lets the
+    /// mode be set. Its turn stands as `status`. With `behind`, "three" of another client waits behind it. T3
+    /// Code never answers the next command of `hold`, which takes effect or not.
+    pub async fn two_lands_late(
+        &mut self,
+        bot: &str,
+        status: &str,
+        behind: bool,
+        hold: Option<(&str, bool)>,
+    ) {
+        self.has_answered_one(bot).await;
+        self.t3().hold(SEND, false);
+        self.owner.write(bot, "two").await;
+        self.t3().until(|state| state.holds).await;
+        self.background(true);
+        self.asks(asks_first(bot)).await;
+        self.t3().until(|state| !state.refused.is_empty()).await;
+        // T3 Code hears nothing between these.
+        self.t3().does_held();
+        if behind {
+            let own = json!({
+                "type": SEND, "messageId": "three", "text": "three",
+                "modelSelection": { "instanceId": instance(bot), "model": "model-fast" }
+            });
+            self.t3().other("c3", own).expect("taken");
+        }
+        self.t3().run(2, status);
+        if let Some((kind, applied)) = hold {
+            self.t3().hold(kind, applied);
+        }
+        self.t3().answers_held();
+    }
+
+    pub fn background(&self, on: bool) {
+        let thread = self.t3().thread();
+        let mut state = self.t3().state();
+        state.threads.get_mut(&thread).expect("it").background = on;
+    }
+
+    async fn until_steps(&self, last: &[&str]) {
+        self.t3()
+            .until(|state| {
+                steps(state).ends_with(&last.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+            })
+            .await;
+    }
+}
+
+/// The provider got nothing of the message, so it goes again, once and in the right mode.
+#[tokio::test]
+async fn a_message_stopped_before_its_turn_began_goes_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "starting", false, None).await;
+    with.until_steps(&["two", STOP, "approval-required", "two"])
+        .await;
+    let sent = with.t3().done(SEND);
+    assert_ne!(sent[1]["messageId"], sent[2]["messageId"]);
+    with.owner.until_it(&pipa, BotActivity::Thinking).await;
+    with.t3().run(3, "running");
+    with.t3().say(3, "m3", "to two", false);
+    with.t3().run(3, "completed");
+    with.owner
+        .until_reads_just(&pipa, &[Said::whole("to two")])
+        .await;
+    with.owner.until_it(&pipa, BotActivity::Done).await;
+    with.owner.write(&pipa, "three").await;
+    assert_eq!(
+        with.t3().until_asked(4).await,
+        ["one", "two", "two", "three"]
+    );
+    with.end().await;
+}
+
+/// What the owner writes meanwhile goes behind it.
+#[tokio::test]
+async fn a_new_message_waits_for_the_one_that_goes_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    // T3 Code is slow to say that it set the mode.
+    with.two_lands_late(&pipa, "starting", false, Some((MODE, true)))
+        .await;
+    with.t3().until(|state| state.holds).await;
+    with.owner.write(&pipa, "three").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    with.t3().answers_held();
+    let all = with.t3().until_asked(4).await;
+    assert_eq!(all, ["one", "two", "two", "three"]);
+    with.end().await;
+}
+
+/// The provider may have the message, so it never goes again, and the app says that the task was cut.
+#[tokio::test]
+async fn a_message_stopped_in_its_turn_is_told_as_cut_and_never_goes_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "running", false, None).await;
+    with.until_steps(&["two", STOP, "approval-required"]).await;
+    with.owner.until_it(&pipa, BotActivity::Error).await;
+    // Also after a start of the program.
+    with.server.kill().await;
+    with.server = with.two.lab.server().await;
+    with.owner = Owner::open(with.server.addr()).await;
+    with.owner.until_it(&pipa, BotActivity::Error).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(with.t3().done(SEND).len(), 2);
+    with.end().await;
+}
+
+/// The owner resumes a bot with messages held in T3 Code, and has it ask first while that is on its way. No
+/// message is lost, and none begins as the bot was.
+#[tokio::test]
+async fn what_waited_as_the_bot_was_resumed_and_edited_is_all_answered() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.at_work(&pipa).await;
+    with.asks(pause(&pipa)).await;
+    with.until_still().await;
+    with.t3().hold(RESUME, false);
+    with.asks(resume(&pipa)).await;
+    with.t3().until(|state| state.holds).await;
+    with.background(true);
+    with.asks(asks_first(&pipa)).await;
+    with.t3().until(|state| !state.refused.is_empty()).await;
+    with.t3().does_held();
+    with.until_steps(&[STOP, "approval-required", "two"]).await;
+    // The second turn never began. The third waits, and goes on behind what went again.
+    assert_eq!(with.status(2), "interrupted");
+    assert_eq!(with.status(3), "queued");
+    let thread = with.t3().thread();
+    assert_ne!(
+        with.t3().state().threads[&thread].runs[2]["queueHeld"],
+        true
+    );
+    with.end().await;
+}
+
+/// The turn that was stopped had begun: what waited behind it goes on by itself.
+#[tokio::test]
+async fn what_waits_behind_a_turn_that_was_cut_goes_on() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "running", true, None).await;
+    with.until_steps(&[STOP, "approval-required", RESUME]).await;
+    assert_eq!(with.status(2), "interrupted");
+    assert_eq!(with.t3().done(SEND).len(), 3);
+    let said = with.server.stop().await;
+    assert!(!said.contains("T3 Code holds a message"), "{said}");
+    clean(with.node.kill().await);
+}
+
+/// What waited begins after the message that went again, though T3 Code told of it before. When it is stopped
+/// for its mode too, it is that turn which the app tells about.
+#[tokio::test]
+async fn what_waited_is_told_as_cut_after_a_message_that_went_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "starting", true, None).await;
+    with.until_steps(&["approval-required", "two"]).await;
+    with.t3().run(4, "running");
+    with.background(true);
+    with.t3().run(4, "completed");
+    // Somebody changes the mode in T3 Code just before the turn begins.
+    with.t3().set("runtimeMode", json!("full-access"));
+    with.t3().run(3, "running");
+    with.until_steps(&[STOP, "approval-required"]).await;
+    assert_eq!(with.status(3), "interrupted");
+    with.owner.until_it(&pipa, BotActivity::Error).await;
+    with.end().await;
+}
+
+/// Somebody stopped a turn before it began, in T3 Code's own app. That is theirs: nothing goes again.
+#[tokio::test]
+async fn a_turn_that_somebody_else_stopped_does_not_go_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.asks(asks_first(&pipa)).await;
+    with.at_work(&pipa).await;
+    with.t3().run(1, "completed");
+    with.t3().run(2, "starting");
+    with.t3()
+        .other("theirs", json!({ "type": STOP }))
+        .expect("taken");
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(with.t3().done(SEND).len(), 3);
+        assert_eq!(with.t3().done(RESUME), Vec::<Value>::new());
+        with.server.kill().await;
+        with.server = with.two.lab.server().await;
+    }
+    with.end().await;
+}
+
+/// T3 Code took the stop and is slow to say so. What the owner writes meanwhile goes behind the message that
+/// goes again.
+#[tokio::test]
+async fn a_new_message_waits_while_the_stop_is_not_answered() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.two_lands_late(&pipa, "starting", false, Some((STOP, true)))
+        .await;
+    with.t3().until(|state| state.holds).await;
+    with.owner.write(&pipa, "three").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    with.t3().answers_held();
+    let all = with.t3().until_asked(4).await;
+    assert_eq!(all, ["one", "two", "two", "three"]);
+    with.end().await;
+}
+
+/// The turn is over by itself, or by somebody else, before the stop for it is there. The stop then ends the
+/// next one, which had not begun: that message goes again.
+#[tokio::test]
+async fn a_stop_that_comes_late_loses_nothing_of_the_next_turn() {
+    for by_somebody in [true, false] {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        with.two_lands_late(&pipa, "running", true, Some((STOP, false)))
+            .await;
+        with.t3().until(|state| state.holds).await;
+        if by_somebody {
+            let end = json!({ "type": "run.interrupt", "runId": "run-2" });
+            with.t3().other("theirs", end).expect("taken");
+        } else {
+            with.t3().run(2, "completed");
+            with.t3().run(3, "starting");
+        }
+        assert_eq!(with.status(3), "starting");
+        with.t3().does_held();
+        with.t3().answers_held();
+        with.until_steps(&[STOP, "approval-required", "three"])
+            .await;
+        assert_eq!(with.t3().done(SEND).len(), 4);
+        with.end().await;
+    }
+}
+
+/// The stop for a turn came once that was over, and ended none. What the owner stops later is theirs, and does
+/// not go again.
+#[tokio::test]
+async fn what_the_owner_stops_after_a_stop_that_came_late_does_not_go_again() {
+    for by_somebody in [true, false] {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        with.two_lands_late(&pipa, "running", false, Some((STOP, false)))
+            .await;
+        with.t3().until(|state| state.holds).await;
+        if by_somebody {
+            let end = json!({ "type": "run.interrupt", "runId": "run-2" });
+            with.t3().other("theirs", end).expect("taken");
+        } else {
+            with.t3().run(2, "completed");
+        }
+        with.t3().does_held();
+        with.t3().answers_held();
+        with.until_steps(&[STOP, "approval-required"]).await;
+        with.owner.write(&pipa, "later").await;
+        with.t3().until_asked(3).await;
+        with.t3().run(3, "starting");
+        with.t3()
+            .other("theirs too", json!({ "type": STOP }))
+            .expect("taken");
+        for _ in 0..2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(with.t3().done(SEND).len(), 3);
+            with.server.kill().await;
+            with.server = with.two.lab.server().await;
+        }
+        with.end().await;
+    }
+}
+
+/// T3 Code can take a stop and not reach the provider. The turn would go on in the wrong mode.
+#[tokio::test]
+async fn a_turn_that_goes_on_after_its_stop_is_stopped_again() {
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    with.t3().state().undo.insert(STOP.into(), 1);
+    with.two_lands_late(&pipa, "running", false, None).await;
+    with.until_steps(&["two", STOP, STOP, "approval-required"])
+        .await;
+    assert_eq!(with.status(2), "interrupted");
+    with.end().await;
+}
+
+/// The program is killed at each command of the way back, before the command took effect.
+#[tokio::test]
+async fn a_kill_before_a_step_of_the_way_back_loses_and_doubles_nothing() {
+    killed_at_each_step(false).await;
+}
+
+/// The same, once the command took effect and before T3 Code said so.
+#[tokio::test]
+async fn a_kill_after_a_step_of_the_way_back_loses_and_doubles_nothing() {
+    killed_at_each_step(true).await;
+}
+
+async fn killed_at_each_step(applied: bool) {
+    for kind in [STOP, MODE, SEND] {
+        killed_on_the_way_back(kind, applied, false).await;
+    }
+    for kind in [STOP, MODE, RESUME] {
+        killed_on_the_way_back(kind, applied, true).await;
+    }
+}
+
+async fn killed_on_the_way_back(kind: &'static str, applied: bool, began: bool) {
+    let what = format!("{kind}, applied: {applied}, began: {began}");
+    let mut with = With::pipa().await;
+    let pipa = with.pipa.clone();
+    let status = if began { "running" } else { "starting" };
+    with.two_lands_late(&pipa, status, true, Some((kind, applied)))
+        .await;
+    with.t3().until(|state| state.holds).await;
+    with.server.kill().await;
+    with.server = with.two.lab.server().await;
+    let thread = with.t3().thread();
+    let goes = |state: &t3::State| {
+        let sent = steps(state).iter().filter(|step| *step == "two").count();
+        let held = &state.threads[&thread].runs[2]["queueHeld"];
+        *held == false && sent == if began { 1 } else { 2 }
+    };
+    with.t3().until(goes).await;
+    // Time to do something twice.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let did = steps(&with.t3().state());
+    let sent = did.iter().filter(|step| *step == "two").count();
+    assert_eq!(sent, if began { 1 } else { 2 }, "{what}: {did:?}");
+    let last = if began { RESUME } else { "two" };
+    assert_eq!(
+        did.last().map(String::as_str),
+        Some(last),
+        "{what}: {did:?}"
+    );
+    assert_eq!(did[did.len() - 2], "approval-required", "{what}: {did:?}");
+    assert_eq!(
+        did.iter().filter(|step| *step == STOP).count(),
+        1,
+        "{what}: {did:?}"
+    );
+    clean(with.server.stop().await);
+    clean(with.node.kill().await);
 }

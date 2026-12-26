@@ -2780,7 +2780,7 @@ fn a_filter_shows_no_credential_of_its_own() {
     assert_eq!(format!("{:?}", Dropped::default()), "Dropped(0 values)");
 }
 
-/// The rule of `crates/broker/tests/neutral.rs`, held here by the files that must follow it.
+/// The rule of `crates/broker/tests/integration/neutral.rs`, held here by the files that must follow it.
 #[test]
 fn the_filter_names_no_engine() {
     for source in [

@@ -13,7 +13,13 @@ pub enum Command {
     #[serde(rename = "message.dispatch")]
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
-    ThreadStop { thread_id: ThreadId },
+    ThreadStop {
+        thread_id: ThreadId,
+        /// T3 Code writes it at the turn that this ends, for whoever reads the thread. Without one it writes
+        /// "Stopped by user".
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+    },
     /// Lets the messages go on that a [`ThreadStop`](Self::ThreadStop) holds, in the order they came. T3
     /// Code refuses it for a thread that is archived or deleted.
     #[serde(rename = "queue.resume", rename_all = "camelCase")]
