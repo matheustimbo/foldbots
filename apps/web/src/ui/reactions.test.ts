@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { BotId, BotRequestId, ChannelId, ClaimedSummary, ClientId, CommandId, MessageId, Timestamp, type Author, type Channel, type RequestAnswer, type Resolution } from "@foldbots/client-contract";
 import { describe, expect, it, vi } from "vitest";
 import { initialState, type ClientState, type Outgoing } from "../core/model.ts";

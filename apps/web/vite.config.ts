@@ -1,6 +1,17 @@
+import { availableParallelism } from "node:os";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
 import { defineConfig } from "vitest/config";
+
+function testWorkers(): number {
+  const value = process.env.FOLDBOTS_VITEST_WORKERS;
+  if (value === undefined) return Math.min(availableParallelism(), 6);
+  const workers = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(workers) || workers < 1) {
+    throw new Error("FOLDBOTS_VITEST_WORKERS must be a positive integer");
+  }
+  return workers;
+}
 
 /**
  * Fails every build but `--mode mock` when a module under mock/ ships in it, whatever its code
@@ -36,6 +47,7 @@ export default defineConfig({
   // packages/foldies keeps its own React for its tests: the app's one React must serve both.
   resolve: { dedupe: ["react", "react-dom"] },
   test: {
+    maxWorkers: testWorkers(),
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
     restoreMocks: true,

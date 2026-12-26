@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { abilitiesOf } from "../mock/dev.ts";
 import { BOT_ABILITIES } from "../mock/service.ts";

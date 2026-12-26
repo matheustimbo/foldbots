@@ -34,7 +34,7 @@ uuid = { version = "1.29.3", features = ["v4"] }
 [dev-dependencies]
 # `test-util` moves the clock in the command line's tests.
 tokio = { version = "1.54.2", features = ["test-util"] }
-# Driving a broker over this engine the way the exit does, in tests/engine.rs. All three are
+# Driving a broker over this engine the way the exit does, in tests/integration/engine.rs. All three are
 # already in the workspace through `broker`.
 bytes = "1.12.2"
 http = "1.6.0"

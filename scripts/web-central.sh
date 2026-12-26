@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2329 # The cleanup function runs from the EXIT trap, which shellcheck does not follow.
-# The web app and the central service together: builds both, then drives the production build in
+# The web app and the central service together: drives the production build in
 # headless Chromium against the real service (apps/web/scripts/central.mjs). The stores, the
 # browser's profile and every process live under one fresh directory. When the script ends, by
 # success, failure, Ctrl-C, or SIGTERM, it stops every process that names that directory and removes
@@ -14,6 +14,12 @@ fail() {
   echo "$1" >&2
   exit 1
 }
+
+if [[ ${FOLDBOTS_WEB_DIST+x} ]]; then
+  # Both check-bundle.mjs and central.mjs read apps/web/dist.
+  [[ "$FOLDBOTS_WEB_DIST" -ef apps/web/dist && -f "$FOLDBOTS_WEB_DIST/index.html" ]] ||
+    fail "FOLDBOTS_WEB_DIST must point to apps/web/dist containing index.html: $FOLDBOTS_WEB_DIST"
+fi
 
 chromium="${FOLDBOTS_CHROMIUM:-/usr/bin/chromium}"
 [ -x "$chromium" ] ||
@@ -78,8 +84,10 @@ cargo build -q -p central --bin foldbots-central &
 service_build=$!
 trap 'kill "$service_build" 2>/dev/null || true' EXIT
 pnpm install --frozen-lockfile
-# The build must name no service, whatever the caller's environment says.
-env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build
+if [[ ! ${FOLDBOTS_WEB_DIST+x} ]]; then
+  # The build must name no service, whatever the caller's environment says.
+  env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build
+fi
 node apps/web/scripts/check-bundle.mjs
 wait "$service_build"
 target="$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')"
@@ -90,7 +98,9 @@ trap 'interrupted=INT; exit 130' INT
 trap 'interrupted=TERM; exit 143' TERM
 
 # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
-env -i PATH=/usr/bin:/bin HOME="$LAB" TMPDIR="$LAB" "$(command -v node)" \
+env -i PATH=/usr/bin:/bin HOME="$LAB" TMPDIR="$LAB" \
+  ${FOLDBOTS_WEB_CENTRAL_CONCURRENCY+FOLDBOTS_WEB_CENTRAL_CONCURRENCY="$FOLDBOTS_WEB_CENTRAL_CONCURRENCY"} \
+  "$(command -v node)" \
   apps/web/scripts/central.mjs "${target}/debug/foldbots-central" "$LAB" "$chromium" &
 driver=$!
 status=0
