@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // The production build in headless Chromium against the real central service, on loopback. Each flow
-// has a service, a store and a page of its own, so they run at once. A flow is judged twice: by what
+// has a service, a store and a page of its own, so they can overlap. A flow is judged twice: by what
 // the page shows, and by what the service holds, read by a second client or from the stopped store.
 // Usage: node scripts/central.mjs <foldbots-central> <empty private folder> [chromium path]
 // `mise run web-central` builds both sides, runs this, and checks that nothing is left behind.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request as ask } from "node:http";
 import { connect, createServer as createTcpServer } from "node:net";
+import { availableParallelism } from "node:os";
 import { extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -29,6 +31,11 @@ import { tellable } from "./tell.mjs";
 
 const [binary, lab, executablePath = "/usr/bin/chromium"] = process.argv.slice(2);
 if (!lab) throw new Error("usage: central.mjs <foldbots-central> <empty private folder> [chromium path]");
+const limit = process.env.FOLDBOTS_WEB_CENTRAL_CONCURRENCY;
+const concurrency = limit === undefined ? Math.min(8, Math.max(2, availableParallelism())) : Number(limit);
+if (limit !== undefined && (!/^\d+$/.test(limit) || !Number.isSafeInteger(concurrency) || concurrency < 1)) {
+  throw new Error("FOLDBOTS_WEB_CENTRAL_CONCURRENCY must be a positive integer");
+}
 const dist = new URL("../dist/", import.meta.url).pathname;
 /** The build as it is installed: a copy no one else can write. */
 const web = join(lab, "web");
@@ -46,7 +53,7 @@ const BACK_WITHIN = RECONNECT_MAX_MS + WITHIN;
 /** What `promise` gives, or a failure that says what never came. */
 const within = (promise, never) => Promise.race([promise, wait(WITHIN, null, { ref: false }).then(() => assert.fail(`${never} in ${WITHIN / 1000} s`))]);
 
-const stops = [];
+const flowStops = new AsyncLocalStorage();
 const listen = async (server) => {
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -67,7 +74,7 @@ async function serveApp(address) {
   });
   const files = new Set(readdirSync(dist, { recursive: true }));
   const port = await listen(server);
-  stops.push(() => {
+  flowStops.getStore().push(() => {
     server.closeAllConnections();
     server.close();
   });
@@ -179,7 +186,7 @@ async function layWire() {
     wire.loses = null;
     wire.down = false;
   };
-  stops.push(() => {
+  flowStops.getStore().push(() => {
     wire.drop();
     server.close();
   });
@@ -216,7 +223,7 @@ class Service {
   async start() {
     this.child = spawn(binary, ["--config", this.config, ...this.args], { env: { HOME: this.folder }, stdio: ["ignore", "pipe", "inherit"] });
     this.ended = once(this.child, "exit");
-    stops.push(() => this.end("SIGKILL"));
+    flowStops.getStore().push(() => this.end("SIGKILL"));
     const lines = createInterface({ input: this.child.stdout });
     const ended = this.ended.then(([code]) => assert.fail(`the service ended with ${code}`));
     const [line] = await within(Promise.race([once(lines, "line"), ended]), "the service never said where it listens");
@@ -234,7 +241,7 @@ class Service {
 
   #spawn(program, args) {
     const child = spawn(program, args, { env: { HOME: this.folder, PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "inherit"] });
-    stops.push(() => child.kill("SIGKILL"));
+    flowStops.getStore().push(() => child.kill("SIGKILL"));
     return child;
   }
 
@@ -319,7 +326,7 @@ class Client {
     const closed = once(client.socket, "close").then(() => client.leaving || assert.fail("the service closed the second client's connection"));
     await within(Promise.race([once(client.socket, "open"), closed]), "the service never took the second client's connection");
     client.id = (await client.ask({ type: "hello", contractVersion: CONTRACT_VERSION })).clientId;
-    stops.push(() => client.socket.close());
+    flowStops.getStore().push(() => client.socket.close());
     return client;
   }
 
@@ -782,7 +789,7 @@ const flows = {
     const own = await open();
     const framed = async (address) => {
       const server = createServer((_, response) => response.writeHead(200, { "content-type": "text/html" }).end(`<iframe src="${address}"></iframe>`));
-      stops.push(() => server.close());
+      flowStops.getStore().push(() => server.close());
       const port = await listen(server);
       // The browser writes down that it refused, and that is no error of the app's: `newPage` would take it for one.
       const page = await own.context().newPage();
@@ -792,7 +799,7 @@ const flows = {
     const textOf = (frame) => frame.evaluate(() => document.body.textContent);
     // A frame does show what lets it.
     const plain = createServer((_, response) => response.writeHead(200, { "content-type": "text/html" }).end("dentro"));
-    stops.push(() => plain.close());
+    flowStops.getStore().push(() => plain.close());
     const lets = await framed(`http://127.0.0.1:${await listen(plain)}/`);
     await until(async () => assert.equal(await textOf(lets), "dentro"));
     for (const path of ["/", "/pair"]) {
@@ -2024,7 +2031,7 @@ async function withUpdater({ service, wire, client }) {
   client.leave();
   await service.end("SIGTERM");
   const updater = new PlayedUpdater(join(service.folder, "update"));
-  stops.push(() => updater.stop());
+  flowStops.getStore().push(() => updater.stop());
   updater.toHave = (...words) => until(() => assert.deepEqual(updater.taken, words));
   service.configure({ update: { folder: updater.folder } });
   await service.start();
@@ -2381,16 +2388,64 @@ async function run(browser, name, flow, folder) {
   }
 }
 
-const tailnet = await layTailnet(lab);
-stops.push(tailnet.stop);
-const browser = await chromium.launch({ executablePath, headless: true, args: tailnet.browserArgs, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
-stops.push(() => browser.close());
-let passed;
-try {
-  passed = await Promise.all(Object.entries(flows).map(([name, flow], i) => run(browser, name, flow, `flow-${i}`)));
-} finally {
-  for (const stop of stops.reverse()) await stop();
+async function drain(stops) {
+  let first = null;
+  for (const stop of stops.splice(0).reverse()) {
+    try {
+      await stop();
+    } catch (error) {
+      first ??= error;
+    }
+  }
+  return first;
 }
+
+const tailnet = await layTailnet(lab);
+const entries = Object.entries(flows);
+const pending = entries.entries();
+const passed = new Array(entries.length);
+let failed = null;
+const active = new Set();
+let browser = null;
+try {
+  browser = await chromium.launch({ executablePath, headless: true, args: tailnet.browserArgs, env: { HOME: lab, PATH: "/usr/bin:/bin", TMPDIR: lab } });
+  const work = async () => {
+    for (const [i, [name, flow]] of pending) {
+      if (failed !== null) break;
+      const stops = [];
+      active.add(stops);
+      try {
+        passed[i] = await flowStops.run(stops, run, browser, name, flow, `flow-${i}`);
+      } catch (error) {
+        failed ??= error;
+        break;
+      } finally {
+        active.delete(stops);
+        const stopError = await drain(stops);
+        failed ??= stopError;
+      }
+    }
+  };
+  await Promise.allSettled(Array.from({ length: Math.min(concurrency, entries.length) }, work));
+} finally {
+  for (const stops of active) {
+    const stopError = await drain(stops);
+    failed ??= stopError;
+  }
+  if (browser !== null) {
+    try {
+      await browser.close();
+    } catch (error) {
+      failed ??= error;
+    }
+  }
+  try {
+    await tailnet.stop();
+  } catch (error) {
+    failed ??= error;
+  }
+}
+if (failed !== null) throw failed;
 const count = passed.filter(Boolean).length;
 console.log(`${count}/${passed.length} flows ok`);
 process.exitCode = count === passed.length ? 0 : 1;

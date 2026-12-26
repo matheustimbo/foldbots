@@ -13,9 +13,9 @@ import 'toast.dart';
 /// A small letter of the app's own: how a device gets in, a link, what a removal leaves to look at.
 class PaperCard extends StatefulWidget {
   const PaperCard({
-    required this.icon,
     required this.head,
     required this.says,
+    this.icon,
     this.aside,
     this.wrong = false,
     this.brief = false,
@@ -24,7 +24,8 @@ class PaperCard extends StatefulWidget {
     super.key,
   });
 
-  final Pic icon;
+  /// Null: something goes on, and dots say so.
+  final Pic? icon;
   final String head;
 
   /// At the end of the head.
@@ -105,7 +106,13 @@ class _PaperCardState extends State<PaperCard> {
                             mainAxisSize: MainAxisSize.min,
                             spacing: 7,
                             children: [
-                              PicIcon(widget.icon, size: 17, stroke: 1.9, color: headColor),
+                              if (widget.icon case final icon?)
+                                PicIcon(icon, size: 17, stroke: 1.9, color: headColor)
+                              else
+                                SizedBox.square(
+                                  dimension: 17,
+                                  child: Center(child: Dots.sign(size: 4, gap: 3, color: headColor)),
+                                ),
                               Flexible(
                                 child: Text(
                                   widget.head,
@@ -196,7 +203,15 @@ class Trouble extends StatelessWidget {
 
 /// A text the owner takes elsewhere, and the button that copies it.
 class CopyBox extends StatefulWidget {
-  const CopyBox({required this.text, required this.copied, this.value, this.code = false, super.key});
+  const CopyBox({
+    required this.text,
+    required this.copied,
+    this.value,
+    this.code = false,
+    this.bare = false,
+    this.over = 10,
+    super.key,
+  });
 
   /// As the box shows it.
   final String text;
@@ -209,6 +224,12 @@ class CopyBox extends StatefulWidget {
 
   /// Shown whole, in as many lines as it takes.
   final bool code;
+
+  /// On a ground that is there already.
+  final bool bare;
+
+  /// The space over it.
+  final double over;
 
   @override
   State<CopyBox> createState() => _CopyBoxState();
@@ -241,11 +262,14 @@ class _CopyBoxState extends State<CopyBox> {
   Widget build(BuildContext context) {
     final talk = context.talk;
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: EdgeInsets.only(top: widget.over),
       child: DecoratedBox(
-        decoration: BoxDecoration(color: talk.background, borderRadius: const BorderRadius.all(Radius.circular(12))),
+        decoration: BoxDecoration(
+          color: widget.bare ? null : talk.background,
+          borderRadius: const BorderRadius.all(Radius.circular(12)),
+        ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+          padding: widget.bare ? const EdgeInsets.only(top: 4) : const EdgeInsets.fromLTRB(14, 4, 4, 4),
           child: Row(
             spacing: 10,
             children: [
@@ -286,16 +310,20 @@ class _CopyBoxState extends State<CopyBox> {
 
 /// Something goes on. What it is, a text beside it says.
 class Dots extends StatefulWidget {
-  const Dots({this.color, super.key}) : size = 7, height = 22;
+  const Dots({this.color, super.key}) : size = 7, gap = 5, height = 22;
 
   /// Beside small words.
-  const Dots.small({this.color, super.key}) : size = 5, height = 18;
+  const Dots.small({this.color, super.key}) : size = 5, gap = 5, height = 18;
+
+  /// In the place of a picture.
+  const Dots.sign({required this.size, required this.gap, this.color, super.key}) : height = size;
 
   /// Null: that of what is said in passing. In a button, that of its words.
   final Color? color;
 
   /// Of each.
   final double size;
+  final double gap;
   final double height;
 
   @override
@@ -324,18 +352,18 @@ class _DotsState extends State<Dots> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: CustomPaint(
-      size: Size(3 * widget.size + 2 * _DotsPainter.gap, widget.height),
-      painter: _DotsPainter(_turn, widget.color ?? context.talk.support, widget.size / 2),
+      size: Size(3 * widget.size + 2 * widget.gap, widget.height),
+      painter: _DotsPainter(_turn, widget.color ?? context.talk.support, widget.size / 2, widget.gap),
     ),
   );
 }
 
 class _DotsPainter extends CustomPainter {
-  _DotsPainter(this.turn, this.color, this.radius) : super(repaint: turn);
-  static const gap = 5.0;
+  _DotsPainter(this.turn, this.color, this.radius, this.gap) : super(repaint: turn);
   final Animation<double> turn;
   final Color color;
   final double radius;
+  final double gap;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -353,5 +381,5 @@ class _DotsPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_DotsPainter old) => old.color != color || old.radius != radius;
+  bool shouldRepaint(_DotsPainter old) => old.color != color || old.radius != radius || old.gap != gap;
 }

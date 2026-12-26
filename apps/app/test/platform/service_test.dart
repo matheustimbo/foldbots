@@ -17,9 +17,9 @@ final class _Asked implements ThisDevice {
   final names = <String>{};
 
   @override
-  String? read(String key) {
+  String? stored(String key) {
     names.add(key);
-    return _device.read(key);
+    return _device.stored(key);
   }
 
   @override
@@ -47,7 +47,7 @@ void main() {
   test('what is kept for one service is under names that no other has', () async {
     final device = TestDevice();
     final ones = await namesOf(one, device);
-    expect(ones, hasLength(3));
+    expect(ones, hasLength(4));
     expect(ones, everyElement(endsWith('https://machine.example-tailnet.ts.net')));
     expect(ones.intersection(await namesOf(other, device)), isEmpty);
     expect(await namesOf(one, device), ones, reason: 'the next time the app starts');
@@ -102,7 +102,7 @@ void main() {
   test('a page has the names it was given', () async {
     final asked = _Asked(TestDevice());
     await clientOf(one, asked, MemoryCredentialStore(), name: 'Firefox', named: (name) => name);
-    expect(asked.names, {'foldbots.removedDevices', 'foldbots.newBot', 'foldbots.newChannel'});
+    expect(asked.names, {'foldbots.removedDevices', 'foldbots.newBot', 'foldbots.newChannel', 'foldbots.seenUpdates'});
   });
 
   test('each system has a name that the owner knows it by', () {

@@ -163,6 +163,9 @@ version_make() {
   use_version "$before"
   name="$(remembered name)" model="$(remembered model)" login="$(remembered login)"
   [ -n "$name" ] && [ -n "$model" ] && [ -n "$login" ] && [ -n "$page_port" ] && [ -n "$engine_port" ] || exit 3
+  called_at="$(outside_address)"
+  # One that the owner put in by hand is an answer from now on.
+  [ "$(remembered outside_address)" = "$called_at" ] || keep_address "$called_at" || exit 1
   make_version "$1" "$before"
 }
 
@@ -547,6 +550,7 @@ back() {
   need_set_up
   old="$version"
   new="$(fact before)"
+  called_at="$(outside_address)"
   { [ "$old" != 0 ] && [ -n "$new" ] && is_whole "$new"; } ||
     fail "There is no version to go back to. Nothing was done."
   mkdir -p "$updates/home"
@@ -564,6 +568,8 @@ back() {
   say "Taking every device out..."
   heed close_devices "$new" || go_back "The devices could not be taken out of the version from before."
   step closed
+  # Its own script can be from before there was an address to keep.
+  put_address "$(folder_of "$new")/central.json" "$called_at" || go_back "The address for other devices could not be written."
   say "Starting the version from before..."
   heed of_version "$(script_of "$new")" version-start "$new" || go_back "The version from before did not start."
   change_ends

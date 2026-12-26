@@ -1,5 +1,6 @@
 import 'dart:ui' show CheckedState, SemanticsRole;
 
+import 'package:app/routes/route.dart';
 import 'package:app/screens/home/home_screen.dart';
 // Only to load it before the tests, which the analyzer does not count as a use.
 // ignore: unused_import
@@ -7,6 +8,7 @@ import 'package:app/screens/look/look_screen.dart' deferred as look;
 import 'package:app/theme/theme.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/rows.dart';
+import 'package:app/words/time.dart';
 import 'package:app/words/words.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +18,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldbots_client/testing.dart';
 
 import '../app_kit.dart';
+import 'update_kit.dart';
 
 /// The list of the settings, and "Aparência" as the owner uses it: `look.test.tsx`. What a theme does to the app itself
 /// is in `theme_test.dart`.
@@ -136,6 +139,37 @@ void main() {
       await open(tester, at: '#/ajustes', client: _client(devices: null));
       expect(row('Aparelhos'), findsNothing);
       expect(row('Aparência'), findsOneWidget);
+    });
+
+    testWidgets('have the update between the devices and the look, by the version that runs', (tester) async {
+      deviceNow = () => updateNow;
+      addTearDown(() => deviceNow = DateTime.now);
+      for (final (name, says) in [
+        ('current', 'Versão de 23\u00a0de\u00a0dezembro'),
+        ('offer', 'Versão de 23\u00a0de\u00a0dezembro\nNova'),
+        ('computer', 'Versão de 23\u00a0de\u00a0dezembro\nNova'),
+        ('fetching', 'Preparando a versão nova'),
+        ('building', 'Preparando a versão nova'),
+        ('leaving', 'Cancelando'),
+        ('changing', 'Trocando de versão'),
+        ('unknownPhase', 'Atualizando'),
+      ]) {
+        await tester.pumpWidget(const SizedBox());
+        await open(tester, at: '#/ajustes', client: updateClient(name));
+        expect(find.bySemanticsLabel('Atualização\n$says'), findsOneWidget, reason: name);
+      }
+      final [devices, update, look] = [
+        for (final each in ['Aparelhos', 'Atualização', 'Aparência']) tester.getTopLeft(row(each)).dy,
+      ];
+      expect((devices < update, update < look), (true, true));
+      await tester.tap(row('Atualização'));
+      await settle(tester);
+      expect(tester.router.value, FixedRoute.update);
+    });
+
+    testWidgets('have no update with a service that does not update from the app', (tester) async {
+      await open(tester, at: '#/ajustes');
+      expect(row('Atualização'), findsNothing);
     });
 
     testWidgets('have the plus once, at the foot or in the bar', (tester) async {

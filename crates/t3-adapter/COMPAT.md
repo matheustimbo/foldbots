@@ -531,12 +531,27 @@ Claude Code (`talk` in `tests/contract.rs`).
 | A turn that is over, with something in the background, and no other began since | what is in the background ends | the same (read in the source) | not for this |
 | A turn that is over, with nothing there | refused, as above | taken, and does nothing (read in the source) | not for this |
 | A turn that has no `startedAt` yet | ends as `interrupted`, still without one | not checked | not for this |
-| Messages that wait behind it | go on by themselves | are held until the owner writes another | go on |
+| Messages that wait behind it | go on by themselves | are held until the owner writes another, or `queue.resume` | go on |
 
-The connector ends every turn with `run.interrupt`, the bot's own too, and takes a waiting one back
+The connector ends one turn with `run.interrupt`, the bot's own too, and takes a waiting one back
 with `queued-run.cancel`. A `thread.stop` would also end a turn that began between the look and the
-command, and hold a message of the owner's. It is sent only for a turn that comes without an id, which
-0.1.17 was not seen to send. What T3 Code holds for any reason is told on the terminal.
+command, and hold a message of the owner's. It is sent for a turn that comes without an id, which
+0.1.17 was not seen to send, and for a bot that is paused or was removed, where all of that is wanted.
+What T3 Code holds for any other reason is told on the terminal.
+
+**A pause is a `thread.stop`, and its end a `queue.resume`.**
+(`what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed`,
+`a_paused_bot_stops_in_its_turn_and_a_removed_one_for_good`) `queue.resume` clears every `queueHeld` of
+the thread, and the messages begin one after the other in the order they came. A new message clears them
+too, but T3 Code then answers that one first, so the connector sends `queue.resume` before the first
+message that waited in the central service. T3 Code takes both commands where there is nothing to stop or
+to let go on. It refuses `queue.resume` in a thread that is archived.
+
+**A turn that fails because its instance went holds what waits behind it, with no `thread.stop`.**
+(`what_waited_is_answered_after_a_removal_that_came_to_nothing`) The node service stops a bot and takes
+its instance away. The turn under way ends as `failed`, and up to two seconds later every message behind
+it has `queueHeld: true`. Once the instance is there again, `queue.resume` lets them go on, in order. Not
+checked: a turn that ends well in the moment before its instance goes, so that the next begins on none.
 
 An interrupt lets what waits begin at once, so the connector takes back every turn that waits for
 another instance before it interrupts one. When T3 Code gives no answer to that which can be read, the
@@ -557,6 +572,51 @@ the turn is still `starting` (read in the source). Not verified: whether to open
 the bot's folder, as a hook or a tool server that a file there names.
 
 A refusal is for ever under its id, so each later try goes under the next of the chain.
+
+### A bot in several channels
+
+(`a_bot_in_two_channels_is_at_work_in_one_at_a_time`, `a_bot_removed_from_a_channel_hears_nothing_more`,
+`a_skill_that_another_bot_names_does_not_run`)
+
+- T3 Code keeps one session of Claude Code for each thread, and it stays open between turns. The launcher
+  lets a bot have one session at a time, and refuses the second after 10 seconds. The turn of the second thread
+  then ends as `failed`. (seen once by hand, with no detach between two threads of one bot)
+- `orchestration.getThreadProjection` with `fields: ["runs", "providerSessions"]` gives the runs, and the
+  sessions that are open for the thread, each with its `id` and `status`. A status of `ready` was seen, and
+  the list is empty after a detach. Any other status than `stopped` is taken for an open one.
+- `provider-session.detach` with `threadId` and `providerSessionId` ends that session, and what the provider left
+  in the background with it. The session of `orchestration:operate` may send it. The turn of another thread
+  begins right after it, and the next message in the first thread begins another session, which goes on with
+  that conversation.
+- The connector sends it only once no run of the thread is under way. A queued run with `queueHeld: true` is
+  none: nothing works on it.
+- `queued-run.cancel` takes a held run back too. After `thread.stop` the connector does so with each that waits in
+  a channel the bot left, so that none of them begins when the bot comes to that channel again.
+- T3 Code also starts Claude Code by itself, to ask what it can do. That is no session of a thread, and it does
+  not wait for one that is open.
+- **The detach is answered before the process is gone** (read in the source). The session leaves the list with the
+  command, and T3 Code ends the process after that. Nothing it says tells when. A session that takes longer to
+  die than the launcher waits makes the next turn, in the other thread, end as `failed`.
+- **T3 Code opens links of its own wherever they stand in a message**, also on a line that begins with `>` (read
+  in the source, and seen). `[Assistant quote](t3-citation://v1/…)` becomes a number, and what it cites goes to the
+  end of the message, its `comment` as "a user-authored request". `[…](t3-context://v1/…)` becomes a reference
+  with a block at the end. Both patterns take their letters as they are, with no space, no angle brackets and no
+  reference link. `t3-thread:` links it finds in more forms, and in all of them by the scheme in one piece. So
+  the connector puts U+2060 in every `t3-…:` that is not the owner's own word to the bot, as T3 Code itself does
+  with `t3-context:` and `@` in what a webhook sent.
+- **T3 Code runs a skill that is named anywhere in a message to Claude Code**
+  (`a_skill_that_another_bot_names_does_not_run`). `$name` counts when the bot has a skill of that name that a
+  user may invoke, in its folder, its home or a plugin, also one with `disable-model-invocation: true`. T3 Code
+  then sends two blocks. The second begins with `/name` of the last skill named and carries all that came after
+  it. The sign is any of `\p{Sc}`, at the start, after a space or after wide punctuation, with `*` and `~`
+  between; the name follows the sign at once and begins with a letter or digit of ASCII (read in the source). So
+  the connector puts U+2060 between such a sign and such a letter or digit, whatever stands before, in all that is
+  not the owner's own word to the bot. A price as `$50` gets one too, and a command copied from there carries it.
+- What else T3 Code makes of a message on its way to Claude Code hangs on how the whole message begins: `/compact`,
+  `/goal`, any other `/command`, and "Ultrathink:", which it adds by the effort chosen (read in the source). What
+  a bot hears in a channel begins with the connector's own words.
+- **A message has at most 120,000 UTF-16 units**, counted again as its turn starts, with its citations put in.
+  The turn of a longer one ends as `failed`, "Message is too long" (read in the source).
 
 ### What the owner is asked
 

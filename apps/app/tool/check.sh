@@ -26,6 +26,6 @@ in_chrome() {
 }
 at_once "analyze" flutter analyze --no-pub
 at_once "the theme's tokens are what design/ says" dart run tool/tokens.dart --check
-at_once "tests" flutter test --no-pub --reporter failures-only "$@"
+at_once "tests" ../../scripts/dart-test.sh flutter --no-pub --reporter failures-only "$@"
 at_once "tests in Chrome" in_chrome
 all_ended

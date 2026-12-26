@@ -15,7 +15,9 @@
 //!   bot's id, once for as long as the node stays near. Why is on the node's own terminal, which may name the
 //!   owner's folders. This one names none.
 
-use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Made, Make, NotMade, Standing, State};
+use crate::computer::{
+    Asked, Away, BotAt, Cannot, Computer, Made, Make, NotChanged, NotMade, Standing, State,
+};
 use crate::making::say;
 use client_contract::{
     Ability, BotId, FolderChoice, FolderEntry, FolderName, FolderPath, FolderProblem, FolderState,
@@ -400,7 +402,7 @@ impl Link {
         }
     }
 
-    /// `keep`, `takeBack` and `stop`.
+    /// `keep`, `takeBack`, `stop` and `forget`.
     async fn does(
         self: Arc<Self>,
         at: BotAt,
@@ -422,6 +424,38 @@ impl Link {
             Answer::No { why } => {
                 self.say(&bot, to, &why);
                 Ok(Err(Cannot))
+            }
+            _ => Err(Away),
+        }
+    }
+
+    async fn change(
+        self: Arc<Self>,
+        at: BotAt,
+        publishes: Option<node_protocol::Publishes>,
+    ) -> Result<Result<(), NotChanged>, Away> {
+        let bot = at.bot.clone();
+        let (Some(at), Some(publishes)) = (self.at(&at, "change"), publishes) else {
+            return Ok(Err(NotChanged::Cannot));
+        };
+        let question = Question::Change {
+            at,
+            folder: None,
+            publishes: Some(publishes),
+        };
+        match self.clone().step(bot.clone(), question).await? {
+            Answer::Placed(_) => Ok(Ok(())),
+            Answer::No {
+                why: No::LoginMayNotPublish,
+            } => Ok(Err(NotChanged::LoginMayNotPublish)),
+            Answer::No { why } if is_away(&why) => Err(Away),
+            // Whoever asks has it kept first, and asks again.
+            Answer::No {
+                why: No::InState { .. },
+            } => Ok(Err(NotChanged::Cannot)),
+            Answer::No { why } => {
+                self.say(&bot, "change", &why);
+                Ok(Err(NotChanged::Cannot))
             }
             _ => Err(Away),
         }
@@ -517,6 +551,9 @@ impl Computer for Node {
         vec![
             Ability::MakeBots,
             Ability::ExistingFolders,
+            Ability::EditBots,
+            Ability::PauseBots,
+            Ability::RemoveBots,
             Ability::AsksFirst,
         ]
     }
@@ -547,6 +584,14 @@ impl Computer for Node {
 
     fn stop(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>> {
         boxed(self.link.clone().does(bot, "stop", Question::Stop))
+    }
+
+    fn change(&self, bot: BotAt, to: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+        boxed(self.link.clone().change(bot, publishes(&to)))
+    }
+
+    fn forget(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        boxed(self.link.clone().does(bot, "forget", Question::Forget))
     }
 }
 
