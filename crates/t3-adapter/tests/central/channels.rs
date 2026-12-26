@@ -8,7 +8,7 @@ use client_contract::{
 use owner::client::ACCEPTED;
 use owner::requests::note;
 
-use super::changing::{With, id, pause, remove, resume};
+use super::changing::{MODE, With, asks_first, id, pause, remove, resume};
 use super::*;
 
 const SEND: &str = "message.dispatch";
@@ -470,6 +470,92 @@ async fn a_turn_that_is_held_in_one_channel_does_not_hold_back_another() {
         assert!(asked[1].ends_with("\n\nat the party"), "{asked:?}");
         assert_eq!(with.runs("Pipa")[1], ("queued".to_owned(), true));
         with.ends().await;
+    })
+    .await;
+}
+
+/// A turn was stopped for its mode, and its message is to go again. T3 Code has no turn under way then, and
+/// still the bot is not free for its other channel, also after a start of this program.
+#[tokio::test]
+async fn a_message_that_goes_again_in_one_channel_does_not_cross_with_another() {
+    within(async {
+        for killed in [false, true] {
+            let mut with = With::pipa().await;
+            let pipa = with.pipa.clone();
+            let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+            // T3 Code is slow to say that it set the mode, so the message does not go again yet.
+            with.two_lands_late(&pipa, "starting", false, Some((MODE, true)))
+                .await;
+            with.t3().until(|state| state.holds).await;
+            with.says(&festa, "at the party", &[&pipa]).await;
+            a_while().await;
+            assert_eq!(with.t3().done(SEND).len(), 2);
+            if killed {
+                with.server.kill().await;
+                with.server = with.two.lab.server().await;
+                with.owner = Owner::open(with.server.addr()).await;
+            } else {
+                with.t3().answers_held();
+            }
+            assert_eq!(with.t3().until_asked(3).await[2], "two");
+            a_while().await;
+            assert_eq!(with.t3().done(SEND).len(), 3);
+            with.answers("Pipa", 3, "to two");
+            let asked = with.t3().until_asked(4).await;
+            assert!(asked[3].ends_with("\n\nat the party"), "{asked:?}");
+            with.ends().await;
+        }
+    })
+    .await;
+}
+
+/// The same words go again, with what the others said and the name of the channel.
+#[tokio::test]
+async fn a_message_of_a_shared_channel_goes_again_with_its_words() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.says(&festa, "one", &[&pipa]).await;
+        with.t3().until_asked(1).await;
+        with.answers("Pipa · Festa", 1, "to one");
+        with.until_said(&festa, "to one").await;
+        with.t3().hold(SEND, false);
+        with.says(&festa, "/two", &[&pipa]).await;
+        with.t3().until(|state| state.holds).await;
+        with.background(true);
+        with.asks(asks_first(&pipa)).await;
+        with.t3().until(|state| !state.refused.is_empty()).await;
+        with.t3().does_held();
+        with.t3().run(2, "starting");
+        with.t3().answers_held();
+        let asked = with.t3().until_asked(3).await;
+        assert!(asked[1].contains("Festa") && asked[1].ends_with("\n\n/two"));
+        assert_eq!(asked[1], asked[2]);
+        with.ends().await;
+    })
+    .await;
+}
+
+/// The thread is deleted while T3 Code is out of reach, with a turn in it that was stopped and not settled.
+/// Nothing comes of that any more, and the bot is free for its other channel.
+#[tokio::test]
+async fn a_deleted_thread_with_a_stopped_turn_holds_back_no_other_channel() {
+    within(async {
+        let mut with = With::pipa().await;
+        let pipa = with.pipa.clone();
+        let festa = with.makes("Festa", &[&pipa, "lia"]).await;
+        with.two_lands_late(&pipa, "starting", false, Some((MODE, true)))
+            .await;
+        with.t3().until(|state| state.holds).await;
+        with.two.lab.t3.stop().await;
+        let thread = with.t3().thread();
+        with.t3().delete(&thread);
+        with.two.lab.t3.again().await;
+        with.says(&festa, "at the party", &[&pipa]).await;
+        let asked = with.t3().until_asked(3).await;
+        assert!(asked[2].ends_with("\n\nat the party"), "{asked:?}");
+        with.end().await;
     })
     .await;
 }

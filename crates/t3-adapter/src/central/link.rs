@@ -30,7 +30,7 @@ use crate::command::{
 };
 use crate::engine::{BOT_DRIVER, known, program_of, thread_deleted, thread_not_found};
 use crate::ids::{CommandId, MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
-use crate::model::{Actor, CreationSource, ListedProject, ThreadSummary};
+use crate::model::{Actor, CreationSource, ListedProject, Message, ThreadSummary};
 use crate::requests::{refused_before, taken_elsewhere};
 use crate::rpc::{
     CreateProject, DispatchCommand, GetSettings, GetThreadSummary, GetThreadWork, Rpc,
@@ -64,6 +64,12 @@ const STOPPING: Duration = Duration::from_millis(200);
 /// How long the node service may take to register a bot again that was resumed, before the terminal says that
 /// it is not.
 const COMES_BACK: Duration = Duration::from_secs(30);
+
+/// The reason T3 Code keeps at a turn that this program stopped for its mode. After a start of this program
+/// it is all that tells such a turn from one that somebody else stopped: with other words here, what an earlier
+/// version stopped goes unknown.
+pub(super) const CUT: &str =
+    "Stopped by Foldbots: the turn ran in a mode in which the bot does not ask first";
 
 /// What stands in the way of a bot, in words for its owner. None of them holds a word T3 Code said:
 /// its reasons can quote what the owner wrote, now or before.
@@ -208,8 +214,13 @@ pub(super) struct Place {
     /// The bot's thread may have come to be.
     pub nudge: Notify,
     pub view: watch::Sender<View>,
+    /// A turn was stopped for its mode, and what comes of its message is not settled. What the owner writes
+    /// meanwhile goes after it.
+    pub unsettled: watch::Sender<bool>,
     /// What the owner wrote waits for something.
     pub halted: AtomicBool,
+    /// The bot goes on in another place, or was removed.
+    over: AtomicBool,
     /// What stands in the way of a delivery, and of following the thread.
     pub delivering: Said,
     pub following: Said,
@@ -252,7 +263,9 @@ impl Place {
             paused: watch::Sender::new((false, None)),
             nudge: Notify::new(),
             view: watch::Sender::new(View::NotYet),
+            unsettled: watch::Sender::new(false),
             halted: AtomicBool::new(false),
+            over: AtomicBool::new(false),
             delivering: Said::default(),
             following: Said::default(),
             away: Said::default(),
@@ -316,6 +329,18 @@ impl Place {
             }
             changes
         });
+    }
+
+    /// Nothing more goes on here. That it is paused from here on keeps back what is on its way, and is no pause
+    /// of the owner's: who follows the thread can still be in the middle of a look, and may not stop it.
+    pub fn ends(&self) {
+        self.over.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the thread is to stand still since the owner paused the bot, and since when.
+    pub fn stands_still(&self) -> (bool, Option<Instant>) {
+        let (paused, since) = *self.paused.borrow();
+        (paused && !self.over.load(Ordering::SeqCst), since)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -560,17 +585,7 @@ impl Link {
         let message_id = ids::message(message);
         // Before it goes: its turn may end before the thread is followed, and is news all the same.
         place.awaited().insert(message_id.clone());
-        let command = Command::MessageDispatch(MessageDispatch {
-            thread_id: place.thread(),
-            message_id,
-            text: words(text),
-            attachments: Vec::new(),
-            created_by: Actor::User,
-            creation_source: CreationSource::Web,
-            dispatch_mode: DispatchMode::StartImmediately,
-            fresh_context: None,
-            model_selection: Some(place.selection.clone()),
-        });
+        let command = message_of(place, &place.thread(), message_id, words(text));
         place.stir();
         let id = ids::command(Does::Send, &message.0);
         let sent = self.dispatch(&client, place, id, command, "the message");
@@ -614,13 +629,14 @@ impl Link {
         if !self.is_registered(&client, place).await? {
             return Err(Trouble::NotRegistered);
         }
-        let mut view = place.view.subscribe();
-        let seen = tokio::time::timeout(CALL, view.wait_for(|view| *view != View::NotYet));
-        match seen.await.map(|view| view.map(|view| *view)) {
-            Ok(Ok(View::Clear)) => Ok(client),
-            Ok(Ok(_)) => Err(Trouble::Unseen),
-            _ => Err(Trouble::Unreachable("its thread was not read yet")),
+        if seen(place).await? == View::Blind {
+            return Err(Trouble::Unseen);
         }
+        // For the order alone, so not for ever.
+        let mut unsettled = place.unsettled.subscribe();
+        let settled = unsettled.wait_for(|unsettled| !unsettled);
+        tokio::time::timeout(CALL, settled).await.ok();
+        Ok(client)
     }
 
     /// Sees that what begins in the thread runs as the owner has the bot run. It is the last look before
@@ -642,8 +658,12 @@ impl Link {
     /// that the provider keeps open for it. A bot is confined in one session at a time, so what goes to it in
     /// another channel begins only after this. The thread goes on in another session with the next message.
     ///
-    /// What T3 Code holds there stays held, and is no work.
+    /// What T3 Code holds there stays held, and is no work. It is while a turn that was stopped for its mode is
+    /// not settled: what comes of its message begins by itself, and would cross with the other channel's.
     pub async fn let_go(&self, place: &Place) -> Result<(), Trouble> {
+        if *place.unsettled.borrow() {
+            return Err(Trouble::AtWork);
+        }
         let stirs = place.stirs.load(Ordering::SeqCst);
         if place.rested.load(Ordering::SeqCst) == stirs {
             return Ok(());
@@ -653,6 +673,12 @@ impl Link {
         if let Some(now) = self.work(&client, &place.thread()).await? {
             let works = |run: &RunStands| !run.status.ended() && !is_held(run);
             if now.runs.iter().any(works) {
+                return Err(Trouble::AtWork);
+            }
+            // After a start of this program only the thread says that a turn is not settled. And a turn that ran
+            // above a moment ago can have been stopped since.
+            seen(place).await?;
+            if *place.unsettled.borrow() {
                 return Err(Trouble::AtWork);
             }
             self.detach(&client, place, &now.provider_sessions).await?;
@@ -736,8 +762,21 @@ impl Link {
         place: &Place,
         id: &ThreadId,
     ) -> Result<(), Trouble> {
+        self.stop_now(client, place, id, None).await
+    }
+
+    /// Each time under an id of its own: T3 Code does nothing for one it had, and it can take a stop without
+    /// ending the turn.
+    async fn stop_now(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        id: &ThreadId,
+        reason: Option<&'static str>,
+    ) -> Result<(), Trouble> {
         let command = Command::ThreadStop {
             thread_id: id.clone(),
+            reason,
         };
         let id = ids::command(Does::Hush, &once(id.as_str()));
         self.dispatch(client, place, id, command, "to stop its thread")
@@ -779,9 +818,57 @@ impl Link {
         let id = ids::command(Does::Stop, of);
         let command = Command::ThreadStop {
             thread_id: thread.clone(),
+            reason: None,
         };
         self.dispatch(client, place, id, command, "to stop its thread")
             .await
+    }
+
+    /// Stops the thread for a turn in a mode in which the bot does not ask, and has T3 Code hold what waits
+    /// behind it: to end the turn alone would let the next begin in the same mode. `false` when T3 Code
+    /// refuses. [`CUT`] is then at the turn it ended, which can be the next one.
+    pub async fn cut(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+    ) -> Result<bool, Trouble> {
+        taken(self.stop_now(client, place, thread, Some(CUT)).await)
+    }
+
+    /// Sends once more a message whose turn was stopped before the provider got anything of it. T3 Code lets
+    /// what it holds go on behind it.
+    pub async fn send_again(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        message: &Message,
+    ) -> Result<(), Trouble> {
+        let message_id = ids::again(&message.id);
+        place.awaited().insert(message_id.clone());
+        let command = message_of(place, thread, message_id, message.text.clone());
+        place.stir();
+        let id = ids::command(Does::Again, message.id.as_str());
+        let what = "a message once more";
+        self.dispatch(client, place, id, command, what).await
+    }
+
+    /// Lets go on what the [`cut`](Self::cut) for this turn holds.
+    pub async fn go_on_behind(
+        &self,
+        client: &T3Client,
+        place: &Place,
+        thread: &ThreadId,
+        run: &RunId,
+    ) -> Result<(), Trouble> {
+        let id = ids::command(Does::GoOn, run.as_str());
+        place.stir();
+        let command = Command::QueueResume {
+            thread_id: thread.clone(),
+        };
+        let what = "to let its thread go on";
+        self.dispatch(client, place, id, command, what).await
     }
 
     /// Takes a turn back that waits to begin. `false` when T3 Code refuses, as for one that began.
@@ -1042,6 +1129,31 @@ impl Link {
         }
         // The next call goes on from here.
         Err(Trouble::Refused(what))
+    }
+}
+
+/// The owner's message to the bot, on its own instance.
+fn message_of(place: &Place, thread: &ThreadId, message_id: MessageId, text: String) -> Command {
+    Command::MessageDispatch(MessageDispatch {
+        thread_id: thread.clone(),
+        message_id,
+        text,
+        attachments: Vec::new(),
+        created_by: Actor::User,
+        creation_source: CreationSource::Web,
+        dispatch_mode: DispatchMode::StartImmediately,
+        fresh_context: None,
+        model_selection: Some(place.selection.clone()),
+    })
+}
+
+/// How the thread shows, once it was read.
+async fn seen(place: &Place) -> Result<View, Trouble> {
+    let mut view = place.view.subscribe();
+    let seen = tokio::time::timeout(CALL, view.wait_for(|view| *view != View::NotYet));
+    match seen.await {
+        Ok(Ok(view)) => Ok(*view),
+        _ => Err(Trouble::Unreachable("its thread was not read yet")),
     }
 }
 

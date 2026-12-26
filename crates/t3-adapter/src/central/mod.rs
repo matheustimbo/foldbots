@@ -383,6 +383,7 @@ impl Bot {
     fn end(mut self) -> Ended {
         let mut tasks = Vec::from_iter(self.other.take());
         if let Some(mut runs) = self.runs.take() {
+            runs.rooms.values().for_each(|room| room.place.ends());
             runs.pause(true);
             tasks.extend(runs.rooms.into_values().map(|room| room.task));
             tasks.iter().for_each(|task| task.0.abort());
