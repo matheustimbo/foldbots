@@ -1044,6 +1044,8 @@ async fn a_leave_without_an_answer_is_never_busy_and_still_holds() {
     let asked = envelope(leave(&run));
     web.send(&asked).await;
     desk.until_ordered(2).await;
+    // The service counts the minute only once the order is out. It hears the updater after that.
+    desk.until_heard(1).await;
     world.pass(MINUTE - Duration::from_secs(1));
     desk.until_heard(3).await;
     let waiting = web.update().await;
@@ -1154,6 +1156,8 @@ async fn a_leave_that_heard_no_answer_hears_later_that_it_was_too_late() {
     let asked = envelope(leave(&run));
     web.send(&asked).await;
     desk.until_ordered(2).await;
+    // The service counts the minute only once the order is out. It hears the updater after that.
+    desk.until_heard(1).await;
     world.pass(MINUTE);
     let unreachable = rejected(CommandRejection::ComputerUnreachable);
     assert_eq!(soon(web.reply_to(&asked.command_id)).await, unreachable);
