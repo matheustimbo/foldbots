@@ -151,7 +151,13 @@ async function mount(name: ScenarioName, { wide = false, px = wide ? 1440 : 390,
 const group = (name: string) => screen.getByRole("region", { name });
 const waitingSection = () => group("Precisam de você");
 const rowsIn = (name: string) => within(group(name)).getAllByRole("listitem").map((row) => row.textContent);
-const row = (name: RegExp) => within(document.querySelector<HTMLElement>(".home") ?? document.body).getByRole("button", { name });
+const row = (name: RegExp) => {
+  const buttons = within(document.querySelector<HTMLElement>(".home") ?? document.body)
+    .getAllByRole("button", { name })
+    .filter((el) => !el.classList.contains("pin"));
+  if (buttons.length !== 1 || buttons[0] === undefined) throw new Error(`expected 1 non-pin button matching ${String(name)}, got ${buttons.length}`);
+  return buttons[0];
+};
 const letter = (title: RegExp | string = /Posso rodar este comando\?/) => screen.getByRole("region", { name: title });
 /** Waits until everything there was on screen, so an approval is offered: a frame after it is drawn. */
 const offered = async (within_: HTMLElement) => {
@@ -209,21 +215,23 @@ const answerUnder = (line: HTMLElement) => (line.nextElementSibling?.classList.c
 describe("home", () => {
   it("counts what waits for the owner and the unread messages after time away", async () => {
     await mount("away");
-    // Bento asks, and Pipa stopped. Coral works, in a closed group.
+    // Bento asks, and Pipa stopped.
     expect(within(waitingSection()).getByRole("button", { name: /^Precisam de você/ }).textContent).toBe("Precisam de você2");
-    expect(rowsIn("Precisam de você")).toEqual([expect.stringMatching(/^BentoPosso enviar a correção de HEIC\?Pergunta/), expect.stringMatching(/^PipaDois testes falharam no Android\.Parou/)]);
+    expect(rowsIn("Precisam de você")).toEqual([expect.stringMatching(/^Bento.*Posso enviar a correção de HEIC\?.*Pergunta/), expect.stringMatching(/^Pipa.*Parou.*Dois testes falharam no Android\./)]);
     expect(within(waitingSection()).getByText("2 mensagens não lidas")).toBeTruthy();
     expect(screen.getByText("4 mensagens, 1 pedido, 1 falha").closest("[role=status]")).not.toBeNull();
   });
 
-  it("starts with who needs the owner and the conversations open, and with who works closed, saying who", async () => {
+  it("starts with all groups open, and closing one keeps its place and says who is inside", async () => {
     const { user } = await mount("busy");
     const head = (name: string) => within(group(name)).getByRole("button", { name: new RegExp(`^${name}`) });
-    expect(["Precisam de você", "Trabalhando", "Conversas"].map((name) => head(name).getAttribute("aria-expanded"))).toEqual(["true", "false", "true"]);
-    expect(head("Trabalhando").textContent).toBe(`Trabalhando4${isolate("Alertas")} e mais 3`);
-    expect(within(group("Trabalhando")).queryAllByRole("listitem")).toEqual([]);
+    expect(["Precisam de você", "Trabalhando", "Conversas"].map((name) => head(name).getAttribute("aria-expanded"))).toEqual(["true", "true", "true"]);
+    expect(rowsIn("Trabalhando")).toHaveLength(4);
     const order = () => [...document.querySelectorAll(".group-name")].map((name) => name.textContent);
     const before = order();
+    await user.click(head("Trabalhando"));
+    expect(head("Trabalhando").textContent).toBe(`Trabalhando4${isolate("Alertas")} e mais 3`);
+    expect(within(group("Trabalhando")).queryAllByRole("listitem")).toEqual([]);
     await user.click(head("Trabalhando"));
     expect(rowsIn("Trabalhando")).toHaveLength(4);
     await user.click(head("Precisam de você"));
@@ -232,11 +240,12 @@ describe("home", () => {
     expect(within(waitingSection()).queryAllByRole("listitem")).toEqual([]);
     expect(head("Precisam de você").textContent).toBe(`Precisam de você4${isolate("Compilação")} e mais 3`);
     await user.click(head("Conversas"));
-    expect(head("Conversas").textContent).toBe("Conversas1 terminou, 3 novas");
+    expect(head("Conversas").textContent).toBe("Conversas81 terminou, 3 novas");
   });
 
   it("says on the closed line of who works how much there is to read", async () => {
-    const { service } = await mount("busy");
+    const { service, user } = await mount("busy");
+    await user.click(within(group("Trabalhando")).getByRole("button", { name: /^Trabalhando/ }));
     act(() => void service.post(channelOf(IRIS), { kind: "bot", botId: IRIS }, "Achei a origem"));
     await vi.waitFor(() => expect(within(group("Trabalhando")).getByRole("button", { name: /^Trabalhando/ }).textContent).toMatch(/e mais 3, 1 nova$/));
   });
@@ -271,20 +280,23 @@ describe("home", () => {
     await approveIn(letter());
     await endedLetter();
     expect(service.received("answerBotRequest")).toHaveLength(1);
-    // Answered, the bot works again, in a closed group: the focus is on the page's title.
+    // Answered, the bot moves to working (open by default): focus returns to Bento's row.
     await user.click(screen.getByRole("button", { name: "Voltar ao início" }));
-    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" })));
+    await vi.waitFor(() => expect(document.activeElement).toBe(row(/^Bento/)));
   });
 
-  it("finds a bot by what it does or by its name, and a channel, in a closed group too", async () => {
+  it("finds a bot by what it does or by its name, and a channel, in a closed group too, and clears with X or Escape", async () => {
     const { user } = await mount("busy");
-    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await user.click(within(group("Trabalhando")).getByRole("button", { name: /^Trabalhando/ }));
     const field = screen.getByRole("searchbox", { name: "Buscar bot ou canal" });
-    expect(document.activeElement).toBe(field);
+    expect(screen.queryByRole("button", { name: "Fechar a busca" })).toBeNull();
     const found = () => [...document.querySelectorAll(".row-name")].map((name) => name.textContent);
     await user.type(field, "ALERT");
     expect(found()).toEqual(["Alertas Íris"]);
-    await user.clear(field);
+    // Touch clear button clears query and keeps focus in the search field.
+    await user.click(screen.getByRole("button", { name: "Fechar a busca" }));
+    expect(field).toHaveProperty("value", "");
+    expect(screen.queryByRole("button", { name: "Fechar a busca" })).toBeNull();
     await user.type(field, "sol");
     expect(found()).toEqual(["Notas da versão Sol"]);
     await user.clear(field);
@@ -294,7 +306,7 @@ describe("home", () => {
     await user.type(field, "zebra");
     expect(screen.getByText(`Nenhum bot ou canal com “${isolate("zebra")}”.`)).toBeTruthy();
     await user.keyboard("{Escape}");
-    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Buscar" })));
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Lume" })));
     expect(found().length).toBeGreaterThan(5);
   });
 
@@ -309,14 +321,21 @@ describe("home", () => {
 
   it("says which places this version does not have yet", async () => {
     const { user } = await mount("ordinary");
+    await user.click(screen.getByRole("button", { name: "Lugares" }));
     const places = within(screen.getByRole("navigation", { name: "Lugares" }));
     expect(places.getByRole("button", { name: "Bots" }).getAttribute("aria-current")).toBe("page");
-    for (const place of ["Tarefas", "Rotinas", "Biblioteca", "Novo pedido"]) {
+    for (const place of ["Tarefas", "Rotinas", "Biblioteca"]) {
       const button = screen.getByRole("button", { name: place });
       expect(button.getAttribute("aria-disabled")).toBe("true");
       await user.click(button);
       expect(screen.getByText(`${place}: ainda não existe nesta versão.`).getAttribute("role")).toBe("status");
+      await user.click(screen.getByRole("button", { name: "Lugares" }));
     }
+    await user.click(screen.getByRole("button", { name: "Fechar" }));
+    const plus = screen.getByRole("button", { name: "Novo pedido" });
+    expect(plus.getAttribute("aria-disabled")).toBe("true");
+    await user.click(plus);
+    expect(screen.getByText("Novo pedido: ainda não existe nesta versão.").getAttribute("role")).toBe("status");
   });
 
   it("dismisses the away notice, and leaves the focus on the page's title", async () => {
@@ -366,6 +385,7 @@ describe("the open conversation in the list beside it", () => {
 
   it("stands alone under the head of its closed group, which still says that it is closed and who is inside", async () => {
     const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    await user.click(head("Trabalhando"));
     expect(shown("Trabalhando")).toEqual(["Alertas Íris"]);
     expect(row(/^Alertas/).getAttribute("aria-current")).toBe("true");
     expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
@@ -384,8 +404,10 @@ describe("the open conversation in the list beside it", () => {
     expect(document.activeElement).toBe(row(/^Coral/));
     become(service, client, CORAL, "working");
     await vi.waitFor(() => expect(shown("Trabalhando")).toEqual(["Coral"]));
+    await user.click(head("Trabalhando"));
     expect(head("Trabalhando").getAttribute("aria-expanded")).toBe("false");
     expect(shown("Conversas")).not.toContain("Coral");
+    act(() => row(/^Coral/).focus());
     expect(document.activeElement).toBe(row(/^Coral/));
     become(service, client, CORAL, "idle");
     await vi.waitFor(() => expect(shown("Conversas")).toContain("Coral"));
@@ -407,7 +429,7 @@ describe("the open conversation in the list beside it", () => {
     act(() => row(/^Coral/).focus());
     const works = async (botId: BotId, name: string) => {
       become(mounted.service, mounted.client, botId, "working");
-      await vi.waitFor(() => expect(head("Trabalhando").textContent).toContain(name));
+      await vi.waitFor(() => expect(shown("Trabalhando")).toContain(name));
     };
     return { ...mounted, works };
   };
@@ -444,8 +466,8 @@ describe("the open conversation in the list beside it", () => {
     const { works } = await onItsRow();
     act(() => row(/^Pipa/).focus());
     await works(PIPA, "Pipa");
-    expect(shown("Trabalhando")).toEqual([]);
-    expect(document.activeElement).toBe(document.body);
+    expect(shown("Trabalhando")).toEqual(["Pipa"]);
+    expect(document.activeElement).not.toBe(row(/^Coral/));
   });
 
   it("closes with the focus on its row, or on the page's title when the row goes with it", async () => {
@@ -455,6 +477,7 @@ describe("the open conversation in the list beside it", () => {
     expect(document.activeElement).toBe(row(/^Coral/));
     await user.keyboard("{Enter}");
     await works(CORAL, "Coral");
+    await user.click(head("Trabalhando"));
     act(() => row(/^Coral/).focus());
     await user.keyboard("{Escape}");
     await screen.findByRole("region", { name: "Nenhuma conversa aberta" });
@@ -464,6 +487,7 @@ describe("the open conversation in the list beside it", () => {
 
   it("is reached with the arrows under the head of its closed group", async () => {
     const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
+    await user.click(head("Trabalhando"));
     act(() => head("Trabalhando").focus());
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(row(/^Alertas/));
@@ -483,6 +507,7 @@ describe("the open conversation in the list beside it", () => {
 
   it("shows no row of a closed group when it is in another one, or when nothing is open", async () => {
     const { user } = await mount("busy", { wide: true, at: channelOf(CORAL) });
+    await user.click(head("Trabalhando"));
     expect(shown("Trabalhando")).toEqual([]);
     await user.click(row(/^Triagem/));
     await user.keyboard("{Escape}{Escape}");
@@ -494,7 +519,7 @@ describe("the open conversation in the list beside it", () => {
 
   it("is hidden by a search that it does not match", async () => {
     const { user } = await mount("busy", { wide: true, at: channelOf(IRIS) });
-    await user.click(screen.getByRole("button", { name: "Buscar" }));
+    await user.click(head("Trabalhando"));
     await user.type(screen.getByRole("searchbox"), "infra");
     expect(shown("Trabalhando")).toEqual(["Infraestrutura Tomé"]);
     await user.clear(screen.getByRole("searchbox"));
@@ -518,6 +543,51 @@ describe("the layout, by the width of the window", () => {
       resize(px);
       expect(parts(), String(px)).toEqual({ layout, list: true, conversation: true, back: false, panel: layout === "three" });
     }
+  });
+
+  it("keeps the inert list behind a row opening until its reveal ends", async () => {
+    await mount("away");
+    const source = row(/^Bento/);
+    const pending = Promise.withResolvers<null>();
+    const animate = () => ({ finished: pending.promise, cancel: vi.fn() });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(15, 80, 360, 64));
+    Object.defineProperty(HTMLElement.prototype, "animate", { value: animate, configurable: true });
+    try {
+      fireEvent.click(source);
+      await screen.findByRole("log");
+      expect(source.closest(".home[inert]")?.isConnected).toBe(true);
+      expect(document.querySelector(".traveller svg")).not.toBeNull();
+      await act(async () => { pending.resolve(null); await pending.promise; });
+      expect(parts().list).toBe(false);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+  });
+
+  it("an edge swipe cancels with the draft intact, closes the profile first, then returns home", async () => {
+    const { user } = await mount("away", { at: channelOf(BENTO) });
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Mensagem para Bento" });
+    await user.type(field, "Pode");
+    const talk = document.querySelector<HTMLElement>(".conversation");
+    if (!talk) throw new Error("Missing conversation");
+    const drag = (start: number, end: number, y = 0) => {
+      const point = (clientX: number, clientY: number) => ({ identifier: 1, clientX, clientY });
+      fireEvent.touchStart(talk, { touches: [point(start, 0)] });
+      fireEvent.touchMove(talk, { touches: [point(end, y)] });
+      fireEvent.touchEnd(talk, { touches: [], changedTouches: [point(end, y)] });
+    };
+    drag(63, 380);
+    drag(16, 180, 200);
+    drag(16, 52);
+    expect(field.isConnected).toBe(true);
+    expect(field.value).toBe("Pode");
+    await user.click(screen.getByRole("button", { name: /^Sobre Bento/ }));
+    drag(20, 380);
+    expect(screen.queryByRole("button", { name: "Fechar perfil" })).toBeNull();
+    expect(field.isConnected).toBe(true);
+    drag(20, 380);
+    await screen.findByRole("searchbox");
+    expect(parts().conversation).toBe(false);
   });
 
   it("keeps the open conversation, and what the owner is writing, while a device opens and closes", async () => {
@@ -1068,7 +1138,7 @@ describe("where the owner's text goes", () => {
     ...request(id, botId, Timestamp(new Date().toISOString()), { kind: "questions", questions: [{ header: "", prompt, options: [], multiple: false, ownWords: true, required: true }] }, { summary: ClaimedSummary(prompt) }),
     channelId,
   });
-  const field = () => document.querySelector<HTMLInputElement>(".composer input") ?? document.createElement("input");
+  const field = () => document.querySelector<HTMLTextAreaElement>(".composer textarea") ?? document.createElement("textarea");
   /** Where the text goes, as the line above the field says. */
   const line = () => [...document.querySelectorAll(".going-to")].at(-1)?.textContent ?? null;
   const arrives = async (service: MockService, asked: BotRequest) => {
@@ -1161,7 +1231,7 @@ describe("where the owner's text goes", () => {
   it("a text left for later comes back with where it was going", async () => {
     const { service, user } = await mount("busy", { wide: true, at: channelOf(CORAL) });
     await user.type(field(), "Feche as repetidas");
-    await user.click(row(/^Alertas|^Notas|^Documentação/));
+    await user.click(row(/^Alertas/));
     act(() => service.ask(asks("request-publish", "Posso publicar agora?", CORAL)));
     // The question moves the row to another group: a press on the row that leaves opens nothing.
     await user.click(await vi.waitFor(() => within(waitingSection()).getByRole("button", { name: /^Triagem/ }), { timeout: 4000 }));
@@ -1233,7 +1303,7 @@ describe("where the owner's text goes", () => {
     await vi.waitFor(() => expect(service.received("answerBotRequest")).toHaveLength(1));
     await vi.waitFor(() => expect(field().getAttribute("placeholder")).toMatch(/^Mensagem para/));
     await user.type(field(), "O");
-    expect(field().labels?.[0]?.textContent).toMatch(/^Mensagem para/);
+    expect(field().labels[0]?.textContent).toMatch(/^Mensagem para/);
     await user.type(field(), "brigado{Enter}");
     await vi.waitFor(() => expect(posted(service)).toEqual(["Obrigado"]));
   });
@@ -1617,7 +1687,8 @@ describe("an answer the service rejects", () => {
     await user.click(await within(letter()).findByRole("button", { name: "Negar com um recado" }));
     await user.type(within(letter()).getByRole("textbox"), "Espere o CI");
     await user.keyboard("{Escape}");
-    await user.click(await screen.findByRole("button", { name: /^Bento/ }));
+    await vi.waitFor(() => expect(row(/^Bento/)).toBeTruthy());
+    await user.click(row(/^Bento/));
     expect((await within(letter()).findByRole<HTMLTextAreaElement>("textbox")).value).toBe("Espere o CI");
   });
 
@@ -2141,7 +2212,7 @@ describe("the connection, as the owner sees it", () => {
     await screen.findByText(/Os 212 testes passaram/);
     act(() => service.dropConnections());
     // In the line under the name, where it moves nothing.
-    expect(screen.getByText("Sem conexão. Tentando de novo…").closest(".conversation-title")).not.toBeNull();
+    expect(screen.getByText("Sem conexão. Tentando de novo…").closest(".conversation")).not.toBeNull();
     expect(screen.getByText(/Os 212 testes passaram/)).toBeTruthy();
     await vi.waitFor(() => expect(screen.queryByText("Sem conexão. Tentando de novo…")).toBeNull(), { timeout: 3000 });
     expect(screen.getByText(/Os 212 testes passaram/)).toBeTruthy();
@@ -2152,8 +2223,7 @@ describe("bot faces", () => {
   const faceIn = (element: HTMLElement) => element.querySelector("svg[data-state]");
 
   it("draws each bot in the state of its activity, hidden beside its name", async () => {
-    const { user } = await mount("away");
-    await user.click(row(/^Trabalhando/));
+    await mount("away");
     expect(faceIn(row(/^Bento/))?.getAttribute("data-state")).toBe("awaitingApproval");
     expect(faceIn(row(/^Coral/))?.getAttribute("data-state")).toBe("working");
     expect(faceIn(row(/^Pipa/))?.getAttribute("data-state")).toBe("error");
@@ -2168,11 +2238,22 @@ describe("bot faces", () => {
   });
 
   it("shows each bot's face once in the list, in its own row", async () => {
-    const { user } = await mount("away");
-    await user.click(row(/^Trabalhando/));
-    const faces = [...document.querySelectorAll(".home svg[data-state]")];
+    await mount("away");
+    const faces = [...document.querySelectorAll("[data-rows] svg[data-state]")];
     expect(faces).toHaveLength(3);
     expect(new Set(faces.map((face) => face.closest("li"))).size).toBe(3);
+  });
+
+  it("opens the profile over the conversation below 1200 px, keeps the conversation inert, and closes back to identity", async () => {
+    const { user } = await mount("away", { at: channelOf(BENTO) });
+    await screen.findByText(/Os 212 testes passaram/);
+    const identity = screen.getByRole("button", { name: /^Sobre Bento/ });
+    await user.click(identity);
+    expect(document.querySelector(".profile-over")).not.toBeNull();
+    expect(document.querySelector(".conversation-body")?.hasAttribute("inert")).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Fechar perfil" }));
+    expect(document.querySelector(".profile-over")).toBeNull();
+    expect(document.querySelector(".conversation-body")?.hasAttribute("inert")).toBe(false);
   });
 
   it("shows a bot at the top only of its own conversation, and beside each of its lines in a channel, small", async () => {

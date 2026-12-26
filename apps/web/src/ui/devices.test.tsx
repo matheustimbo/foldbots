@@ -120,17 +120,15 @@ const back = () =>
   });
 
 describe("the settings", () => {
-  it("are the fifth place, which says where the owner is and keeps the focus", async () => {
+  it("are the fifth place in the navigation drawer, which leads to settings and back", async () => {
     const { user } = await open({ at: "#/" });
+    await user.click(button("Lugares"));
     const places = within(screen.getByRole("navigation"));
-    expect(places.getAllByRole("listitem").map((li) => li.querySelector(".place-name")?.textContent)).toEqual(["Bots", "Tarefas", "Rotinas", "Biblioteca", "Ajustes"]);
+    expect(places.getAllByRole("listitem").slice(0, 5).map((li) => li.querySelector(".drawer-item-label")?.textContent)).toEqual(["Bots", "Tarefas", "Rotinas", "Biblioteca", "Ajustes"]);
     await user.click(places.getByRole("button", { name: "Ajustes" }));
     expect(window.location.hash).toBe("#/ajustes");
     expect(h1()).toEqual(["Ajustes"]);
-    const here = button("Ajustes");
-    expect(here.getAttribute("aria-current")).toBe("page");
-    expect(document.activeElement).toBe(here);
-    await user.click(button(/^Bots/));
+    await user.click(button("Voltar ao início"));
     await vi.waitFor(() => expect(h1()).toEqual(["Lume"]));
   });
 
@@ -701,7 +699,10 @@ describe("the notice of a new device", () => {
   it("stays over the list until the owner knows each device, the oldest first", async () => {
     const { service, user } = await open({ set: "threeNew", at: "#/" });
     expect(says()).toBe("Celular novo entrou1 de 3. Às 10:26, por Computador");
-    expect(document.querySelector('[data-place="bots"] .place-count')?.textContent, "what waits for the owner is of bots").toBe(document.querySelector(".group-count")?.textContent);
+    const waitingCount = document.querySelector(".group-count")?.textContent;
+    await user.click(button("Lugares"));
+    expect(document.querySelector('[data-place="bots"] .count')?.textContent, "what waits for the owner is of bots").toBe(waitingCount);
+    await user.click(button("Fechar"));
     await user.click(button("Fui eu"));
     await vi.waitFor(() => expect(says()).toBe("Tablet emprestado entrou1 de 2. Às 10:41, por Notebook"));
     await user.click(button("Fui eu"));
@@ -911,9 +912,14 @@ describe("a press on what the owner did not see there", () => {
 });
 
 describe("the way back", () => {
+  const openSettings = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(button("Lugares"));
+    await user.click(within(screen.getByRole("navigation")).getByRole("button", { name: "Ajustes" }));
+  };
+
   it("is Escape, one step at a time: the question, the open device, the devices, the settings", async () => {
     const { user } = await open({ at: "#/" });
-    await user.click(button("Ajustes"));
+    await openSettings(user);
     await user.click(button(/^Aparelhos/));
     await user.click(row("Tablet da cozinha"));
     await user.click(button("Remover"));
@@ -930,20 +936,18 @@ describe("the way back", () => {
     await vi.waitFor(() => expect(h1()).toEqual(["Lume"]));
   });
 
-  it("leaves the focus where the owner pressed, and on the row when what had it went away", async () => {
-    const { user } = await open({ px: 720 });
-    await user.click(button("Ajustes"));
+  it("leaves the focus on the row when what had it went away, and Escape closes settings beside it", async () => {
+    const { user } = await open({ at: "#/", px: 720 });
+    await openSettings(user);
     expect(h1()).toEqual(["Ajustes"]);
-    expect(document.activeElement).toBe(button("Ajustes"));
     await user.click(button(/^Aparelhos/));
     await user.keyboard("{Escape}");
     expect(h1()).toEqual(["Lume"]);
-    expect(document.activeElement).toBe(button("Ajustes"));
   });
 
   it("is the device's own back, one page at a time", async () => {
     const { user } = await open({ at: "#/" });
-    await user.click(button("Ajustes"));
+    await openSettings(user);
     await user.click(button(/^Aparelhos/));
     await user.click(button("Adicionar aparelho"));
     expect(h1()).toEqual(["Adicionar aparelho"]);

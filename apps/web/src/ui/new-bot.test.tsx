@@ -427,18 +427,33 @@ describe("a refusal of the folder", () => {
 });
 
 describe("the face", () => {
-  it("changes in sight, by part, and stays when the owner goes back", async () => {
+  it("changes across 6 tabs, cancels on back, and commits on Pronto", async () => {
     const { user, client } = await open({ at: NEW_BOT });
+    const before = client.getState().draft?.look;
     await user.click(button("Mudar o rosto"));
     expect(window.location.hash).toBe("#/novo-bot/rosto");
     await user.click(screen.getByRole("tab", { name: "Olhos" }));
     const [first] = within(screen.getByRole("radiogroup", { name: "Olhos" })).getAllByRole("radio");
     if (first === undefined) throw new Error("no eyes");
     await user.click(first);
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
     await user.click(screen.getByRole("radio", { name: /^Calmo/ }));
-    expect(client.getState().draft?.look).toMatchObject({ temperament: "calm", eyes: first.getAttribute("value") });
+    // Uncommitted until Pronto.
+    expect(client.getState().draft?.look).toEqual(before);
+    await user.click(button("Voltar"));
+    expect(window.location.hash).toBe(NEW_BOT);
+    expect(client.getState().draft?.look).toEqual(before);
+
+    await user.click(button("Mudar o rosto"));
+    await user.click(screen.getByRole("tab", { name: "Olhos" }));
+    const [pickedEyes] = within(screen.getByRole("radiogroup", { name: "Olhos" })).getAllByRole("radio");
+    if (pickedEyes === undefined) throw new Error("no eyes");
+    await user.click(pickedEyes);
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
+    await user.click(screen.getByRole("radio", { name: /^Calmo/ }));
     await user.click(button("Pronto"));
     expect(window.location.hash).toBe(NEW_BOT);
+    expect(client.getState().draft?.look).toMatchObject({ temperament: "calm", eyes: pickedEyes.getAttribute("value") });
     expect(document.activeElement).toBe(button("Mudar o rosto"));
   });
 });

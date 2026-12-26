@@ -75,7 +75,6 @@ describe("the menu of a bot's row", () => {
 
   it("says that a bot at work stops now, and that nothing changed when the service refuses", async () => {
     const { user, service } = await open({ seed: {}, px: 1440 });
-    await user.click(button(/^Trabalhando/));
     fireEvent.contextMenu(row(IRIS));
     expect(menuRows()).toContain("PausarPara agora. O que já foi feito fica na pasta.");
     service.refuseNext("busy", "pauseBot");
@@ -218,9 +217,16 @@ describe("the page that edits a bot", () => {
     expect(document.querySelector(".toast")).toBeNull();
   });
 
-  it("changes the face on its own page", async () => {
+  it("changes the face on its own page, and cancels uncommitted edits on back", async () => {
     const { user, service } = await open({ at: page(IRIS) });
     await user.click(button("Mudar o rosto"));
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
+    await user.click(screen.getByRole("radio", { name: /^Calmo/ }).closest("label") ?? document.body);
+    await user.click(button("Voltar"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(button("Mudar o rosto")));
+    noButton("Salvar");
+    await user.click(button("Mudar o rosto"));
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
     await user.click(screen.getByRole("radio", { name: /^Calmo/ }).closest("label") ?? document.body);
     await user.click(button("Pronto"));
     await vi.waitFor(() => expect(document.activeElement).toBe(button("Mudar o rosto")));
@@ -535,7 +541,8 @@ describe("a bot that is removed", () => {
     await vi.waitFor(() => expect(panel()).toMatch(/Este pedido.*Nos canais/));
     act(() => service.removeBot(VEGA));
     await sees("Vega saiu do app hoje.");
-    expect(panel()).toBe("");
+    expect(panel()).not.toMatch(/Este pedido|Nos canais/);
+    expect(panel()).toContain("Removido hoje");
   });
 
   it.each([

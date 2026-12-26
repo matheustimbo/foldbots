@@ -1,9 +1,9 @@
 // The shell. A phone shows the home, the settings or one page over them. From 600 px the list and what it opens
-// stand side by side, from 840 the places go to the side, and from 1200 a third column says who the owner talks to.
-// Where the page is lives in the URL hash (route.ts).
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+// stand side by side, from 840 the list holds its fixed column, and from 1200 a third column says who the owner talks
+// to. Where the page is lives in the URL hash (route.ts).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import type { Bot, ChannelId, ClientId } from "@foldbots/client-contract";
-import { canMakeBots, drawnLook } from "../core/bots.ts";
+import { canMakeBots } from "../core/bots.ts";
 import { canMakeChannels, editable } from "../core/channels.ts";
 import { editedOf, hasEditPage, isAtWork, mayPause, removedIn } from "../core/edit-bot.ts";
 import { newcomers, offers, type ClientState } from "../core/model.ts";
@@ -31,16 +31,40 @@ import { NoBotYet } from "./FirstBot.tsx";
 import { groupsOf } from "./groups.ts";
 import { Home, freshHome } from "./Home.tsx";
 import { MemoryContext, hasUnsent, newMemory, type Memory } from "./memory.ts";
+import { carryFace, currentFlightRect, expandFromRow, partHomeRows, resetAllMotion } from "./motion.ts";
 import { Look } from "./Look.tsx";
 import { useNewPage } from "./new-page.ts";
 import { NewBot } from "./NewBot.tsx";
 import { Notices, NoticesAloud, type FolderNotices } from "./Notices.tsx";
 import { NotMine } from "./NotMine.tsx";
 import { Panel } from "./Panel.tsx";
-import { NewRequest, Places, type OpenPlace } from "./Places.tsx";
+import { ActionsMenu, NewRequest, PlacesDrawer, type OpenPlace } from "./Places.tsx";
 import { useStateReactions } from "./reactions.ts";
 import { reloadPage } from "./reload.ts";
-import { ADD_DEVICE, BOT_FACE, BOT_FOLDER, DEVICES, HOME, NEW_BOT, NEW_CHANNEL, LOOK, NOT_MINE, SETTINGS, UPDATE, goTo, goUp, isChannelPage, isEditing, isMaking, isSettings, leaveAll, routeNow, useRoute, type Route } from "./route.ts";
+import {
+  ADD_DEVICE,
+  BOT_FACE,
+  BOT_FOLDER,
+  DEVICES,
+  HOME,
+  NEW_BOT,
+  NEW_CHANNEL,
+  LOOK,
+  NOT_MINE,
+  SETTINGS,
+  UPDATE,
+  aboveRoute,
+  goTo,
+  goUp,
+  isChannelPage,
+  isEditing,
+  isMaking,
+  isSettings,
+  leaveAll,
+  routeNow,
+  useRoute,
+  type Route,
+} from "./route.ts";
 import { RowMenu, type RowAction } from "./RowMenu.tsx";
 import { Settings } from "./Settings.tsx";
 import { BotName, displayName, forDisplay, isolate, spokenName } from "./text.tsx";
@@ -249,10 +273,23 @@ function Space() {
   const [openDevice, setOpenDevice] = useState<ClientId | null>(null);
   /** The plus button, while its menu is open. */
   const [menuOf, setMenuOf] = useState<HTMLElement | null>(null);
+  /** The navigation drawer opener, while open. */
+  const [drawerFrom, setDrawerFrom] = useState<HTMLElement | null>(null);
+  /** The actions menu opener, while open. */
+  const [actionsFrom, setActionsFrom] = useState<HTMLElement | null>(null);
   /** The conversation whose row has its menu open. */
   const [rowMenu, setRowMenu] = useState<ChannelId | null>(null);
   /** The row that is open on the page that edits a bot. */
   const [fold, setFold] = useState<EditFold | null>(null);
+  const [parting, setParting] = useState<Animation | null>(null);
+  const [previewHome, setPreviewHome] = useState(false);
+  const appRef = useRef<HTMLDivElement>(null);
+  const sideRef = useRef<HTMLElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const pendingOpen = useRef<{ readonly channelId: ChannelId; readonly source: DOMRect; readonly original: HTMLElement | null; readonly face: DOMRect | null } | null>(null);
+  const openedPin = useRef<ChannelId | null>(null);
+  const pendingReturn = useRef<{ readonly channelId: ChannelId; readonly face: DOMRect } | null>(null);
+
   useMakingPage(state, isMaking(route), memory);
   useEditingPage(state, asked, route);
   useChannelPages(state, route, memory);
@@ -266,14 +303,18 @@ function Space() {
   const [[here, last], setHere] = useState<readonly [Route, Route | null]>([route, null]);
   if (here.at !== route.at || (isEditing(here) && isEditing(route) && here.botId !== route.botId)) {
     setHere([route, here]);
-    // A menu is of the page that it opened on: going back to that page is not opening it.
+    // A menu or drawer belongs to the page that opened it: leaving that page closes it.
     setMenuOf(null);
+    setDrawerFrom(null);
+    setActionsFrom(null);
     setRowMenu(null);
   }
   const [at, before] = [here.at, last?.at ?? null];
   // The page of a channel that was removed goes, and the focus with it.
   useEffect(() => {
-    if (at === "home" && (before === "editChannel" || before === "newChannel") && document.activeElement === document.body) document.querySelector<HTMLElement>(".home h1[tabindex], .home [type=search]")?.focus({ preventScroll: true });
+    if (at === "home" && (before === "editChannel" || before === "newChannel") && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>(".home h1[tabindex], .home [type=search]")?.focus({ preventScroll: true });
+    }
   }, [at, before]);
   useEffect(() => client.holdsUnsent(() => hasUnsent(memory, client)), [client, memory]);
   useEffect(
@@ -284,6 +325,27 @@ function Space() {
       }),
     [client],
   );
+  // Reset any in-flight Motion+ transitions when layout breakpoints or reduced-motion preference change.
+  useEffect(() => {
+    pendingOpen.current = null;
+    pendingReturn.current = null;
+    resetAllMotion(appRef.current);
+  }, [beside, side, three]);
+  useEffect(() => {
+    const root = appRef.current;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => {
+      pendingOpen.current = null;
+      pendingReturn.current = null;
+      resetAllMotion(appRef.current);
+    };
+    media.addEventListener("change", onChange);
+    return () => {
+      media.removeEventListener("change", onChange);
+      resetAllMotion(root);
+    };
+  }, []);
+
   const noLink = route.at === "addDevice" && state.link === null;
   useEffect(() => {
     if (route.at !== "addDevice") client.leaveLink();
@@ -293,6 +355,42 @@ function Space() {
 
   const closed = closedText(state.closed);
   const channel = route.at === "talk" ? talkIn(state, route.channelId) : undefined;
+  const openChannelId = channel?.channelId ?? null;
+
+  useLayoutEffect(() => {
+    if (route.at === "talk" && openChannelId !== null && pendingOpen.current?.channelId === openChannelId) {
+      const entry = pendingOpen.current;
+      pendingOpen.current = null;
+      expandFromRow(appRef.current, sideRef.current, entry.source);
+      const dest = sideRef.current?.querySelector<HTMLElement>(".conversation-header .conversation-face") ?? null;
+      carryFace(appRef.current, entry.face, dest, [entry.original, dest], 380);
+    } else if (route.at === "home" && pendingReturn.current !== null) {
+      const ret = pendingReturn.current;
+      pendingReturn.current = null;
+      const row = homeRow(ret.channelId)?.querySelector<HTMLElement>(".row-face");
+      const pin = [...document.querySelectorAll<HTMLElement>(".home [data-pin]")]
+        .find((el) => el.dataset.pin === ret.channelId)?.querySelector<HTMLElement>(".pin-face");
+      const choices = openedPin.current === ret.channelId ? [pin, row] : [row, pin];
+      const dest = choices.find((el) => {
+        const box = el?.getBoundingClientRect();
+        return box && box.width > 0 && box.bottom > 76 && box.top < window.innerHeight - 94;
+      }) ?? null;
+      openedPin.current = null;
+      carryFace(appRef.current, ret.face, dest, [dest], 340);
+    }
+  }, [route.at, openChannelId]);
+
+  const favorites = useMemo(
+    () =>
+      state.bots
+        .filter((bot) => bot.pinned)
+        .flatMap((bot) => {
+          const ch = channelOfBot(state, bot.botId);
+          return ch === undefined ? [] : [{ bot, channelId: ch.channelId }];
+        }),
+    [state],
+  );
+
   // While the version changes, the band says why there is no connection, between two tries and during each.
   const banner = state.status !== "live" && !(changing && closed === null) && (
     <div className="notice connection-banner fb-text-hint">
@@ -304,6 +402,34 @@ function Space() {
     </div>
   );
   const go = (to: Route) => goTo(to, beside);
+  const openTalk = (channelId: ChannelId, sourceEl?: HTMLElement | null) => {
+    openedPin.current = sourceEl?.dataset.pin === channelId ? channelId : null;
+    if (sourceEl != null) {
+      const faceEl = sourceEl.querySelector<HTMLElement>(".row-face, .pin-face");
+      if (!beside) {
+        const sourceRect = sourceEl.getBoundingClientRect();
+        const faceRect = currentFlightRect() ?? (faceEl !== null ? faceEl.getBoundingClientRect() : null);
+        const leaving = partHomeRows(appRef.current?.querySelector<HTMLElement>(".home .list") ?? null, sourceRect, false, null);
+        if (leaving) {
+          setParting(leaving);
+          const finish = () => setParting((current) => current === leaving ? null : current);
+          void leaving.finished.then(finish, finish);
+        }
+        pendingOpen.current = { channelId, source: sourceRect, original: faceEl, face: faceRect };
+      } else {
+        partHomeRows(null, null, true, faceEl);
+      }
+    }
+    go({ at: "talk", channelId });
+  };
+  const backFromTalk = () => {
+    if (!beside && channel !== undefined) {
+      const faceEl = appRef.current?.querySelector<HTMLElement>(".conversation-header .conversation-face");
+      const faceRect = currentFlightRect() ?? (faceEl != null ? faceEl.getBoundingClientRect() : null);
+      if (faceRect !== null && faceRect.width > 0) pendingReturn.current = { channelId: channel.channelId, face: faceRect };
+    }
+    goUp();
+  };
   const goToPlace = (place: OpenPlace) => {
     if (place === "bots") {
       if (route.at === "settings") goUp();
@@ -347,18 +473,36 @@ function Space() {
     setFold(open);
     go({ at: "editBot", botId: bot.botId, back });
   };
-  const inSettings = isSettings(route);
+  const lookAbove = route.at === "look" ? aboveRoute() : null;
+  const lookFromOutside = lookAbove !== null && !isSettings(lookAbove);
+  const inSettings = isSettings(route) && !lookFromOutside;
+  const lookBackLabel =
+    lookAbove?.at === "home" ? t.conversation.back : lookAbove?.at === "settings" ? t.devices.back : t.newBot.back;
+
+  const behind = !beside && channel !== undefined && (previewHome || parting !== null);
   const page: ReactNode =
     channel !== undefined ? (
-      <Conversation key={channel.channelId} state={state} channelId={channel.channelId} wide={beside} onBack={goUp} notice={!beside && banner} strip={!beside && strip} onEdit={(bot, folder) => openEdit(bot, channel.channelId, folder ? "folder" : null)} edited={last !== null && isEditing(last) && last.botId === directBot(state, channel)?.botId} />
+      <Conversation
+        key={channel.channelId}
+        state={state}
+        channelId={channel.channelId}
+        wide={beside}
+        three={three}
+        onBack={backFromTalk}
+        onPreviewHome={setPreviewHome}
+        onOpen={(channelId) => go({ at: "talk", channelId })}
+        onLook={() => go(LOOK)}
+        notice={!beside && banner}
+        strip={!beside && strip}
+        onEdit={(bot, folder) => openEdit(bot, channel.channelId, folder ? "folder" : null)}
+        edited={last !== null && isEditing(last) && last.botId === directBot(state, channel)?.botId}
+      />
     ) : editing?.at === "editFace" && edited !== null ? (
       <BotFace
         key="editFace"
         bot={edited}
         paused={edited.bot.paused === true}
-        side={side}
         onLook={(look) => client.changeEdit(() => ({ look }))}
-        onDraw={() => client.changeEdit(({ look }, random) => ({ look: drawnLook(look, random) }))}
         onBack={goUp}
         notice={!beside && banner}
       />
@@ -367,8 +511,8 @@ function Space() {
         key="editFolder"
         state={state}
         pick={edit.changes.folder ?? null}
+        face={edited?.look}
         moves={{ botId: editing.botId, from: state.settings.get(editing.botId)?.settings?.folder ?? null }}
-        side={side}
         onPick={(folder) => {
           client.changeEdit(() => ({ folder }));
           setFold("folder");
@@ -382,7 +526,6 @@ function Space() {
         key={`editBot ${editing.botId}`}
         state={state}
         edit={edit}
-        side={side}
         from={before === "editFace" || before === "editFolder" ? before : null}
         open={fold}
         onOpen={setFold}
@@ -396,7 +539,6 @@ function Space() {
         key="devices"
         state={state}
         beside={beside}
-        side={side}
         open={openDevice}
         onOpen={setOpenDevice}
         onBack={goUp}
@@ -423,7 +565,6 @@ function Space() {
         key="newBot"
         state={state}
         beside={beside}
-        side={side}
         from={before === "botFace" || before === "botFolder" ? before : null}
         onBack={goUp}
         onFace={() => go(BOT_FACE)}
@@ -434,9 +575,7 @@ function Space() {
       <BotFace
         key="botFace"
         bot={draft}
-        side={side}
         onLook={(look) => client.changeDraft((d) => ({ ...d, look }))}
-        onDraw={() => client.changeDraft((d, random) => ({ ...d, look: drawnLook(d.look, random) }))}
         onBack={goUp}
         notice={!beside && banner}
       />
@@ -445,7 +584,7 @@ function Space() {
         key="botFolder"
         state={state}
         pick={draft.folder}
-        side={side}
+        face={draft.look}
         onPick={(folder) => {
           client.changeDraft((d) => ({ ...d, folder }));
           goUp();
@@ -466,13 +605,12 @@ function Space() {
         notice={!beside && banner}
       />
     ) : route.at === "look" ? (
-      <Look key="look" onBack={beside ? null : goUp} notice={!beside && banner} />
+      <Look key="look" back={lookBackLabel} onBack={beside && !lookFromOutside ? null : goUp} notice={!beside && banner} />
     ) : route.at === "newChannel" || route.at === "editChannel" ? (
       <ChannelPage
         key={route.at === "editChannel" ? `edit ${route.channelId}` : "newChannel"}
         state={state}
         channelId={route.at === "editChannel" ? route.channelId : null}
-        side={side}
         onBack={goUp}
         onNewBot={makes ? () => goTo(NEW_BOT, true) : null}
         notice={!beside && banner}
@@ -509,118 +647,166 @@ function Space() {
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Escape" || e.defaultPrevented) return;
     if (inSettings) {
-      // The place stays on screen when the settings go, and what has the focus in them does not.
-      if (route.at === "settings" || beside) e.currentTarget.querySelector<HTMLElement>(".place[aria-current]")?.focus({ preventScroll: true });
       if ((route.at === "devices" || route.at === "update" || route.at === "look") && beside) go(HOME);
       else goUp();
       return;
     }
-    if (isMaking(route) || isEditing(route) || isChannelPage(route) || route.at === "notMine") {
+    if (lookFromOutside || isMaking(route) || isEditing(route) || isChannelPage(route) || route.at === "notMine") {
       goUp();
       return;
     }
     if (channel === undefined) return;
     const row = beside ? e.currentTarget.querySelector<HTMLElement>(".row[aria-current]") : null;
-    if (row === null || row === document.activeElement) goUp();
+    if (row === null || row === document.activeElement) backFromTalk();
     else row.focus();
   };
 
   return (
     <MemoryContext value={memory}>
       <div className="with-band">
-      <Band is={band} state={state} memory={memory} />
-      <div className="app" data-width={three ? "three" : side ? "side" : beside ? "halves" : "phone"} onKeyDown={onKeyDown}>
-        {(beside || page === null) && (
-          <div key="home" className="home" role={beside ? undefined : "main"}>
-            {inSettings ? (
-              <Settings
-                key={route.at === "settings" ? "settings" : "beside"}
-                devices={state.devices?.length ?? null}
-                plus={side && plus}
-                update={updateRow(state, running)}
-                open={route.at === "look" || route.at === "update" ? route.at : route.at === "settings" ? null : "devices"}
-                back={before === "devices" || before === "update" || before === "look" ? before : null}
-                onDevices={() => toDevices(null)}
-                onUpdate={() => go(UPDATE)}
-                onLook={() => go(LOOK)}
-                notice={banner}
-              />
-            ) : (
-              <Home
-                state={state}
-                plus={side && plus}
-                openChannel={!beside ? null : editing !== null ? (channelOfBot(state, editing.botId)?.channelId ?? null) : route.at === "talk" || route.at === "editChannel" ? route.channelId : null}
-                memory={home}
-                onMemory={setHome}
-                onOpen={(channelId) => go({ at: "talk", channelId })}
-                onMenu={setRowMenu}
-                notice={banner}
-                strip={strip}
-                empty={noBotYet && (beside ? <p className="none-waiting fb-text-hint">{state.hadBots === false ? t.newBot.first.noneYet : t.newBot.emptySpace.says}</p> : firstCard)}
-              />
-            )}
-            <Places here={inSettings ? "settings" : "bots"} waiting={groupsOf(state).waiting.length} onGo={goToPlace}>
-              {!side && plus}
-            </Places>
-          </div>
-        )}
-        {/* The same element at every width: a device that opens or closes keeps the page and its text. */}
-        {(beside || page !== null) && (
-          <main key="side" className="side">
-            {page ??
-              (inSettings ? (
-                <section className="empty-side">
-                  <p className="fb-text-empty-side">{t.settings.choose}</p>
-                </section>
-              ) : noBotYet ? (
-                <section className="empty-side">{firstCard}</section>
+        <Band is={band} state={state} memory={memory} />
+        <div ref={appRef} className="app" data-width={three ? "three" : side ? "side" : beside ? "halves" : "phone"} onKeyDown={onKeyDown}>
+          {(beside || page === null || behind) && (
+            <div key="home" className="home" inert={behind || undefined} role={beside ? undefined : "main"}>
+              {inSettings ? (
+                <Settings
+                  key={route.at === "settings" ? "settings" : "beside"}
+                  devices={state.devices?.length ?? null}
+                  update={updateRow(state, running)}
+                  open={route.at === "look" || route.at === "update" ? route.at : route.at === "settings" ? null : "devices"}
+                  back={before === "devices" || before === "update" || before === "look" ? before : null}
+                  onBack={() => go(HOME)}
+                  onDevices={() => toDevices(null)}
+                  onUpdate={() => go(UPDATE)}
+                  onLook={() => go(LOOK)}
+                  notice={banner}
+                />
               ) : (
-                <EmptySide state={state} size={side ? 52 : 42} onOpen={(channelId) => go({ at: "talk", channelId })} />
-              ))}
-          </main>
-        )}
-        {three && channel !== undefined && <Panel key="panel" state={state} channel={channel} onOpen={(channelId) => go({ at: "talk", channelId })} />}
-        {rowMenu !== null && menuBot !== undefined && !inSettings && (beside || page === null) && (
-          <RowMenu
-            key={rowMenu}
-            opener={() => homeRow(rowMenu)}
-            beside={beside}
-            label={spokenName(menuBot)}
-            head={
-              <>
-                <Avatar bot={menuBot} size={42} />
-                <BotName bot={menuBot} className="fb-text-strong ellipsis" />
-              </>
-            }
-            actions={actionsOf(menuBot, rowMenu)}
-            onClose={() => setRowMenu(null)}
-          />
-        )}
-        {menuOf !== null && hasMenu && (
-          <CreateMenu
-            from={menuOf}
-            beside={beside}
-            up={!side}
-            onClose={() => setMenuOf(null)}
-            onBot={
-              makes
-                ? () => {
-                    setMenuOf(null);
-                    go(NEW_BOT);
+                <Home
+                  state={state}
+                  plus={plus}
+                  openChannel={
+                    !beside
+                      ? null
+                      : editing !== null
+                        ? (channelOfBot(state, editing.botId)?.channelId ?? null)
+                        : route.at === "talk" || route.at === "editChannel"
+                          ? route.channelId
+                          : null
                   }
-                : null
-            }
-            onChannel={
-              makesChannels
-                ? () => {
-                    setMenuOf(null);
-                    go(NEW_CHANNEL);
-                  }
-                : null
-            }
-          />
-        )}
-      </div>
+                  memory={home}
+                  onMemory={setHome}
+                  onOpen={openTalk}
+                  onMenu={setRowMenu}
+                  onOpenDrawer={setDrawerFrom}
+                  onOpenActions={setActionsFrom}
+                  searchRef={searchRef}
+                  notice={banner}
+                  strip={strip}
+                  empty={noBotYet && (beside ? <p className="none-waiting fb-text-hint">{state.hadBots === false ? t.newBot.first.noneYet : t.newBot.emptySpace.says}</p> : firstCard)}
+                />
+              )}
+            </div>
+          )}
+          {/* The same element at every width: a device that opens or closes keeps the page and its text. */}
+          {(beside || page !== null) && (
+            <main ref={sideRef} key="side" className="side">
+              {page ??
+                (inSettings ? (
+                  <section className="empty-side">
+                    <p className="fb-text-empty-side">{t.settings.choose}</p>
+                  </section>
+                ) : noBotYet ? (
+                  <section className="empty-side">{firstCard}</section>
+                ) : (
+                  <EmptySide state={state} size={side ? 52 : 42} onOpen={(channelId) => go({ at: "talk", channelId })} />
+                ))}
+            </main>
+          )}
+          {three && channel !== undefined && (
+            <Panel
+              key="panel"
+              state={state}
+              channel={channel}
+              onOpen={(channelId) => go({ at: "talk", channelId })}
+              onEdit={(bot) => openEdit(bot, channel.channelId, null)}
+              onLook={() => go(LOOK)}
+            />
+          )}
+          {rowMenu !== null && menuBot !== undefined && !inSettings && (beside || page === null) && (
+            <RowMenu
+              key={rowMenu}
+              opener={() => homeRow(rowMenu)}
+              label={spokenName(menuBot)}
+              head={
+                <>
+                  <Avatar bot={menuBot} size={42} />
+                  <BotName bot={menuBot} className="fb-text-strong ellipsis" />
+                </>
+              }
+              actions={actionsOf(menuBot, rowMenu)}
+              onClose={() => setRowMenu(null)}
+            />
+          )}
+          {menuOf !== null && hasMenu && (
+            <CreateMenu
+              from={menuOf}
+              onClose={() => setMenuOf(null)}
+              onBot={
+                makes
+                  ? () => {
+                      setMenuOf(null);
+                      go(NEW_BOT);
+                    }
+                  : null
+              }
+              onChannel={
+                makesChannels
+                  ? () => {
+                      setMenuOf(null);
+                      go(NEW_CHANNEL);
+                    }
+                  : null
+              }
+            />
+          )}
+          {drawerFrom !== null && (
+            <PlacesDrawer
+              from={drawerFrom}
+              spaceName={state.space?.name ?? t.entry.app}
+              here={inSettings ? "settings" : "bots"}
+              waiting={groupsOf(state).waiting.length}
+              favorites={favorites}
+              onGo={goToPlace}
+              onOpenBot={(channelId) => openTalk(channelId)}
+              onClose={() => setDrawerFrom(null)}
+            />
+          )}
+          {actionsFrom !== null && (
+            <ActionsMenu
+              from={actionsFrom}
+              onClose={() => setActionsFrom(null)}
+              onBot={
+                makes
+                  ? () => {
+                      setActionsFrom(null);
+                      go(NEW_BOT);
+                    }
+                  : null
+              }
+              onChannel={
+                makesChannels
+                  ? () => {
+                      setActionsFrom(null);
+                      go(NEW_CHANNEL);
+                    }
+                  : null
+              }
+              onSearch={() => searchRef.current?.focus()}
+              onLook={() => go(LOOK)}
+            />
+          )}
+        </div>
       </div>
       <NoticesAloud state={state} shown={!inSettings && (beside || page === null || channel !== undefined)} />
     </MemoryContext>

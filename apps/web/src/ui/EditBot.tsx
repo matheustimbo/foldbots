@@ -10,6 +10,7 @@ import { JOB_NEAR, Line, NAME_NEAR, Touches, useTyping } from "./BotFields.tsx";
 import { Dots, Wrong as WrongLine } from "./Card.tsx";
 import { channelName, directBot } from "./channels.ts";
 import { useClient } from "./client-context.ts";
+import { colorOf } from "./face.ts";
 import { BotOnTop } from "./FaceParts.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
@@ -28,7 +29,6 @@ export type EditFold = "folder" | WorkPart | "remove";
 export interface EditBotProps {
   state: ClientState;
   edit: BotEdit;
-  side: boolean;
   /** Where the owner comes back from. */
   from: "editFace" | "editFolder" | null;
   open: EditFold | null;
@@ -44,7 +44,7 @@ export function EditBot(props: EditBotProps) {
   return edited && <Editing {...props} edited={edited} />;
 }
 
-function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace, onFolder, notice }: EditBotProps & { edited: Edited }) {
+function Editing({ state, edit, edited, from, open, onOpen, onBack, onFace, onFolder, notice }: EditBotProps & { edited: Edited }) {
   const client = useClient();
   const say = useToast();
   const { typing, typed } = useTyping();
@@ -139,7 +139,7 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
     <button
       ref={asker}
       type="button"
-      className="main-button fb-text-strong"
+      className="main-button cta fb-text-strong"
       data-asks={asks ? "" : undefined}
       aria-disabled={busy || undefined}
       onKeyDown={askKey}
@@ -160,17 +160,16 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
     </button>
   );
   const drops = !busy && (
-    <button ref={dropper} type="button" className="quiet-button fb-text-strong" data-asks={asksToDrop ? "" : undefined} onKeyDown={dropKey} onClick={asks ? cancel : drop}>
+    <button ref={dropper} type="button" className="quiet-button pill fb-text-strong" data-asks={asksToDrop ? "" : undefined} onKeyDown={dropKey} onClick={asks ? cancel : drop}>
       {asks ? t.devices.cancel : asksToDrop ? words.confirmDiscard : words.discard}
     </button>
   );
   const buttons = changed && (
-    <>
-      {side && drops}
+    <div className="foot-actions">
+      {drops}
       {saves}
-      {!side && drops}
       <AskedAloud asks={asks || asksToDrop} withdrawn={withdrawn || keptAll} />
-    </>
+    </div>
   );
 
   const pausing = state.pauses.get(botId);
@@ -239,11 +238,11 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
       back={t.newBot.back}
       onBack={onBack}
       notice={notice}
+      tint={`var(--fb-bot-${colorOf(look)})`}
       scroll={scroll}
       className="make-page edit-page"
       focused={from === null}
-      aside={side && buttons}
-      foot={!side && buttons}
+      foot={buttons}
     >
       {failed?.field === null && (
         <div className="not-made">
@@ -264,7 +263,7 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
       <div className="make-columns">
         <BotOnTop
           look={look}
-          size={104}
+          size={78}
           thinking={busy}
           paused={paused}
           typing={typing}
@@ -278,13 +277,13 @@ function Editing({ state, edit, edited, side, from, open, onOpen, onBack, onFace
         >
           {edits && (
             <div className="small-buttons">
-              <button ref={face} type="button" className="fb-text-strong" aria-disabled={busy || undefined} onClick={() => !busy && onFace()}>
+              <button ref={face} type="button" className="pill fb-text-strong" aria-disabled={busy || undefined} onClick={() => !busy && onFace()}>
                 <Icon name="pencil" size={18} />
                 {t.newBot.look.change}
               </button>
               <button
                 type="button"
-                className="fb-text-strong"
+                className="pill fb-text-strong"
                 aria-disabled={busy || undefined}
                 onClick={() => {
                   if (busy) return;

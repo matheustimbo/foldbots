@@ -12,6 +12,7 @@ import { Card, CopyBox, Dots, Wrong } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
 import { namesOf } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
+import { Page } from "./Page.tsx";
 import { ARM_MS } from "./second-press.ts";
 import { useStill } from "./still.ts";
 import { Said, displayName, inFull, isolate } from "./text.tsx";
@@ -42,16 +43,12 @@ export function useVersionDates({ update: { now } }: ClientState): { readonly ru
 export function Update({ state, beside, onBack, notice }: UpdateProps) {
   const client = useClient();
   const say = useToast();
-  const title = useRef<HTMLHeadingElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const { running, offered } = useVersionDates(state);
   const { last, offer } = state.update.now ?? {};
   /** The end of an update that the owner read and goes on from. */
   const [passed, setPassed] = useState<UpdateRunId | null>(null);
   const view = updateView(state.update, last !== undefined && passed === last.run.runId);
-  useEffect(() => {
-    title.current?.focus({ preventScroll: true });
-  }, []);
   useEffect(() => client.showUpdate(), [client]);
 
   // Another version came out while the owner read about this one.
@@ -78,28 +75,20 @@ export function Update({ state, beside, onBack, notice }: UpdateProps) {
   };
   const says = saysOf(view, running, offered);
   return (
-    <section className="page update-page" data-talk="channel" aria-label={t.update.title}>
-      <header className="conversation-header page-header">
-        {!beside && (
-          <button type="button" className="icon-button" onClick={onBack} aria-label={t.devices.back}>
-            <Icon name="arrowLeft" size={23} />
-          </button>
-        )}
-        <span className="conversation-title">
-          <h1 ref={title} tabIndex={-1} className="fb-text-title ellipsis">
-            {t.update.title}
-          </h1>
-          <span className="page-under fb-text-situation">{t.update.version(running)}</span>
-        </span>
-      </header>
-      <div className="page-scroll" ref={scroller} tabIndex={-1}>
-        <div className="page-column page-cards">
-          {notice}
-          <ViewCard key={view.is} view={view} says={says} state={state} running={running} offered={offered} scroller={scroller} onLook={look} onGoOn={goOn} />
-        </div>
+    <Page
+      title={t.update.title}
+      under={t.update.version(running)}
+      back={t.devices.back}
+      onBack={beside ? null : onBack}
+      notice={notice}
+      scroll={scroller}
+      className="update-page"
+    >
+      <div className="page-column page-cards">
+        <ViewCard key={view.is} view={view} says={says} state={state} running={running} offered={offered} scroller={scroller} onLook={look} onGoOn={goOn} />
       </div>
       <Aloud says={says} />
-    </section>
+    </Page>
   );
 }
 
@@ -404,7 +393,9 @@ function OfferCard({ says, offer, old, state, scroller }: { says: string; offer:
   useLayoutEffect(() => {
     const [box, el] = [scroller.current, actions.current];
     if (!asking || box === null || el === null) return;
-    const over = el.getBoundingClientRect().bottom - box.getBoundingClientRect().bottom + ROOM;
+    const foot = box.closest(".page")?.querySelector<HTMLElement>(".page-foot");
+    const bottom = foot ? Math.min(box.getBoundingClientRect().bottom, foot.getBoundingClientRect().top) : box.getBoundingClientRect().bottom;
+    const over = el.getBoundingClientRect().bottom - bottom + ROOM;
     if (over > 0) box.scrollTop += over;
   }, [asking, scroller]);
   const onKeyDown = (e: KeyboardEvent) => {

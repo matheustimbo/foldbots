@@ -6,8 +6,8 @@ import { smallLookOf } from "./face.ts";
 
 /** Up to four faces fit. Past them, three and how many more. */
 const FIT = 4;
-/** The size of each face in px, for one, two, and more. */
-const sizeFor = (faces: number) => (faces === 1 ? 36 : faces === 2 ? 28 : 22);
+/** The size of each face in px, for one, two, and more, in Lume's 39 px row box. */
+const sizeFor = (faces: number) => (faces === 1 ? 34 : faces === 2 ? 24 : 18);
 
 export function ChannelFaces({ state, channel }: { state: ClientState; channel: Pick<Channel, "botIds"> }) {
   const bots = channel.botIds.flatMap((id) => botById(state, id) ?? []);

@@ -32,7 +32,7 @@ async function moves(page, ...path) {
 }
 const FREE = "scenario=busy&idle=iris";
 const writes = async (page, text) => {
-  await page.locator(".composer input").fill(text);
+  await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
   await says(page, /mensagens esperando, o máximo\./);
   await page.locator(".toast").waitFor({ state: "hidden" }); // it stands over the sentence for a while
@@ -64,7 +64,7 @@ export const editings = [
   editing("editar-longo", `${FREE}&long`, "iris"),
   editing("pausado", "scenario=busy&paused=vega", "vega"),
   { name: "pausado-conversa", query: "scenario=busy&paused=vega", hash: talk("vega"), ready: (page) => says(page, /^Em pausa\. O que/) },
-  editing("remover", "scenario=busy", "vega", removal),
+  editing("remover-bot", "scenario=busy", "vega", removal),
   editing("remover-confirma", "scenario=busy", "vega", async (page) => {
     await removal(page);
     await press(page, REMOVE);
@@ -81,7 +81,7 @@ export const editings = [
   { name: "fila-cheia", query: "scenario=busy&paused=vega&waiting=vega", hash: talk("vega"), ready: (page) => writes(page, "E as legendas da sala 3?") },
   { name: "fila-sem-contato", query: `${FREE}&computerAway&waiting=iris`, hash: talk("iris"), ready: (page) => writes(page, "Revise também o texto da entrada") },
   { name: "sem-pasta", query: "scenario=busy&folderGone=kiko", ready: (page) => says(page, "Sem pasta no computador") },
-  { name: "sem-pasta-conversa", query: "scenario=busy&folderGone=kiko", hash: talk("kiko"), ready: (page) => page.locator(".folder-trail").waitFor() },
+  { name: "sem-pasta-conversa", query: "scenario=busy&folderGone=kiko", hash: talk("kiko"), ready: (page) => page.locator(".log .folder-trail").waitFor() },
   { name: "sem-resposta", query: "scenario=busy&asked=3", hash: talk("coral"), ready: (page) => says(page, /ainda não respondeu\.$/) },
   editing("av-proprio", "scenario=busy&devices=blue&this=blue&placed=1", "nuno", (page) => press(page, FOLDER)),
 
@@ -161,7 +161,7 @@ export const editings = [
     query: FREE,
     hash: talk("iris"),
     ready: async (page) => {
-      await page.locator(".composer input").fill("Revise também o texto da entrada, e me diga o que mudou na sala 3");
+      await page.locator(".composer textarea").fill("Revise também o texto da entrada, e me diga o que mudou na sala 3");
       await service(page, () => globalThis.mock.service.removeBot("bot-iris"));
       await says(page, "Você escreveu isto e não enviou:");
     },

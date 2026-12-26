@@ -96,7 +96,7 @@ const shot = async (page, name) => {
 };
 const box = (page, selector) => page.locator(selector).first().boundingBox();
 const answer = (page, name) => page.getByRole("log").getByRole("button", { name, exact: true });
-const FONTS = ['400 16px "Figtree"', '600 16px "Figtree"', '800 20px "Bricolage Grotesque"', '400 14px "Geist Mono Variable"'];
+const FONTS = ['400 14px "Geist Mono Variable"'];
 const settled = async (page) => {
   await page.locator("h1, .splash").first().waitFor();
   await page.evaluate((fonts) => Promise.all(fonts.map((font) => document.fonts.load(font))), FONTS);
@@ -117,7 +117,7 @@ const cuts = () => {
   const bad = [];
   const name = (el) => `${el.tagName.toLowerCase()}.${[...el.classList].join(".")} "${el.textContent.slice(0, 24)}"`;
   const shown = (el) => el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !el.closest(".visually-hidden") && getComputedStyle(el).clipPath !== "inset(50%)";
-  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .panel-row, .place, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .held, .removed-end, .band, .at-work, .steps";
+  const boxes = ".balloon, .fact-box, .option, .answer, .notice, .letter, .toast, .composer, .search-field, .panel-row, .profile-row, .row, .device-detail, .copy-box, .name-field, .way, .choice, .strip, .add-device, .pick, .face-option, .text-line, .folder-button, .answered-row, .menu, .drawer, .make-columns, .theme-card, .night-dark, .channel-column, .prefixed, .fold-inside, .channel-actions button, .held, .removed-end, .band, .at-work, .steps, .patch, .pill, .box";
   const clips = (el) => {
     for (let at = el.parentElement; at; at = at.parentElement) if (getComputedStyle(at).overflowX !== "visible") return at;
     return document.documentElement;
@@ -142,7 +142,7 @@ const cuts = () => {
   // What closes an open menu lies under it, and is what a finger presses everywhere around it.
   const veil = document.querySelector(".menu-veil");
   if (veil !== null) {
-    const [v, m] = [veil.getBoundingClientRect(), veil.parentElement.querySelector(".menu").getBoundingClientRect()];
+    const [v, m] = [veil.getBoundingClientRect(), veil.parentElement.querySelector(".menu, .drawer").getBoundingClientRect()];
     const [midX, midY] = [(m.left + m.right) / 2, (m.top + m.bottom) / 2];
     const around = [[m.top - v.top, midX, (v.top + m.top) / 2], [m.left - v.left, (v.left + m.left) / 2, midY], [v.right - m.right, (m.right + v.right) / 2, midY], [v.bottom - m.bottom, midX, (m.bottom + v.bottom) / 2]].filter(([room]) => room > 4);
     if (around.length === 0) bad.push(`${name(veil)} has no room around the menu`);
@@ -151,14 +151,23 @@ const cuts = () => {
       if (at !== veil) bad.push(`${name(veil)} is under ${at === null ? "nothing" : name(at)}`);
     }
   }
-  // Each control in view is what a finger there would press, but for those out of reach behind an open menu.
-  for (const el of document.querySelectorAll(":is(button, input):not([inert] *, .menu-veil)")) {
+  // Each control in view is what a finger there would press, but for those out of reach behind an open menu,
+  // or mid-scroll rows passing under their own pane's floating glass header/footer (which scrolling clears).
+  for (const el of document.querySelectorAll(":is(button, input, textarea):not([inert] *, .menu-veil)")) {
     const r = el.getBoundingClientRect();
     const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
     const within = [...function* up(p) { for (; p; p = p.parentElement) if (getComputedStyle(p).overflowY !== "visible") yield p.getBoundingClientRect(); }(el.parentElement)];
     if (!shown(el) || y < 0 || y > window.innerHeight || within.some((w) => y < w.top || y > w.bottom)) continue;
     const at = document.elementFromPoint(x, y);
-    if (at !== null && !el.contains(at) && !at.contains(el) && !at.closest(".group-head, label")) bad.push(`${name(el)} is under ${name(at)}`);
+    if (at !== null && !el.contains(at) && !at.contains(el) && !at.closest(".group-head, label")) {
+      const scroller = el.closest(".list, .page-scroll, .log");
+      const pane = scroller?.parentElement ?? null;
+      const chrome = pane !== null ? at.closest(".top, .bottom") : null;
+      const underFloatingTop = chrome !== null && chrome.classList.contains("top") && pane.contains(chrome) && scroller.scrollTop > 2;
+      const underFloatingBottom =
+        chrome !== null && chrome.classList.contains("bottom") && pane.contains(chrome) && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 2;
+      if (!underFloatingTop && !underFloatingBottom) bad.push(`${name(el)} is under ${name(at)}`);
+    }
   }
   if (document.documentElement.scrollWidth > window.innerWidth) bad.push(`the page is ${document.documentElement.scrollWidth} px wide in ${window.innerWidth} px`);
   if (document.documentElement.scrollHeight > window.innerHeight + 1) bad.push(`the page is ${document.documentElement.scrollHeight} px high in ${window.innerHeight} px`);
@@ -201,7 +210,7 @@ const faint = (page, least) =>
 
 const openGroup = (page, name) => page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
 
-const field = (page) => page.locator(".composer input");
+const field = (page) => page.locator(".composer textarea");
 /** A bot of the page's own mock asks one more question. */
 const opens = (page, bot, prompt) =>
   page.evaluate(
@@ -220,9 +229,9 @@ const asks = async (page, control) => {
 /** Every state, as its address and what brings the page to it. `below`: more of the conversation is under what shows. `from`: the least width that has it. */
 const states = [
   { name: "home", query: "scenario=busy", beside: "empty-side" },
-  { name: "home-open", query: "scenario=busy", ready: (page) => openGroup(page, "Trabalhando") },
-  { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Conversas"); } },
-  { name: "home-closed-open-row", from: 600, query: "scenario=busy", hash: channel("bot-iris"), ready: (page) => page.locator("[data-message]").first().waitFor() },
+  { name: "home-open", query: "scenario=busy" },
+  { name: "home-closed", query: "scenario=busy", ready: async (page) => { await openGroup(page, "Precisam de você"); await openGroup(page, "Trabalhando"); await openGroup(page, "Conversas"); } },
+  { name: "home-closed-open-row", from: 600, query: "scenario=busy", hash: channel("bot-iris"), ready: async (page) => { await page.locator("[data-message]").first().waitFor(); await openGroup(page, "Trabalhando"); } },
   { name: "home-away", query: "scenario=away" },
   { name: "home-nobody", query: "scenario=ordinary" },
   { name: "home-full", query: "scenario=busy&full" },
@@ -435,17 +444,14 @@ async function measures() {
   const phone = await newPage(390, 844);
   await show(phone, states[0]);
   near("row height", (await box(phone, ".row")).height, size.row);
-  near("sheet margin", (await box(phone, ".rows")).x, size.sheetMargin);
-  near("top bar", (await box(phone, ".top")).height, size.topBar);
-  near("the menu at the foot", (await box(phone, ".places")).height, size.menu);
+  near("list side margin", (await box(phone, ".rows")).x, size.sheetMargin);
   near("a bot in a row", (await box(phone, ".row .avatar")).width, size.rowBot);
   await show(phone, stateOf("question"));
   add(
-    "the fonts of the design, bundled and loaded",
-    await phone.evaluate(() => [...new Set([...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family))].sort()),
-    ["Bricolage Grotesque", "Figtree", "Geist Mono Variable"],
+    "the monospace font of the design, bundled and loaded",
+    await phone.evaluate(() => [...new Set([...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family))].includes("Geist Mono Variable")),
+    true,
   );
-  near("the top of a conversation", (await box(phone, ".conversation-header")).height, size.talkTop);
   near("the least height of an answer", (await box(phone, ".answer")).height, size.answer);
   near("the field", (await box(phone, ".composer")).height, size.field);
   await phone.context().close();
@@ -463,8 +469,7 @@ async function measures() {
 
   const desk = await newPage(1440, 900);
   await show(desk, stateOf("question"));
-  near("the menu at the side", (await box(desk, ".places")).width, size.menuSide);
-  near("the list and the menu", (await box(desk, ".home")).width, size.menuSide + size.list);
+  near("the list column", (await box(desk, ".home")).width, size.list);
   await show(desk, stateOf("design-canal-apagar-confirma"));
   const [cancel, scrolls] = [await box(desk, ".channel-actions .take-back"), await box(desk, ".page-scroll")];
   add("the button that takes back the question of a channel is in view", cancel.y + cancel.height <= scrolls.y + scrolls.height, true);
@@ -479,9 +484,9 @@ const walks = [
   { name: "approval", ready: readWhole, reaches: ["Aprovar", "Negar", "Cancelar a tarefa", "fb-text-body"] },
   {
     name: "design-aberto",
-    reaches: ["Ajustes", "Adicionar aparelho", "Usados há pouco", "Remover"],
+    reaches: ["Aparelhos", "Adicionar aparelho", "Usados há pouco", "Remover"],
   },
-  { name: "design-tema-auto", reaches: (theme) => ["Ajustes", "Aparelhos", "Aparência", "radio device", theme === "blue" ? "radio blue" : "radio dark"] },
+  { name: "design-tema-auto", reaches: (theme) => ["Aparelhos", "Aparência", "radio device", theme === "blue" ? "radio blue" : "radio dark"] },
   { name: "design-link", reaches: ["Voltar aos aparelhos", "Copiar", "Cancelar o link"] },
   { name: "design-entrar", reaches: ["Nome deste aparelho", "Entrar"] },
   { name: "design-b-rosto", reaches: ["Voltar", "Sortear", "Olhos e temperamento", "Continuar"] },
@@ -492,7 +497,7 @@ const walks = [
   { name: "design-canal-mudou", reaches: ["Voltar", "Descartar", "Salvar", "text-line", "Triagem, Coral", "Apagar o canal"] },
   { name: "design-av-nao", reaches: ["Voltar", "Remover o aparelho", "Ler o que foi pedido", "Já resolvi, tirar o aviso"] },
   { name: "design-editar-pasta", reaches: ["Voltar", "Mudar o rosto", "Pasta no computador", "Escolher outra", "Manter a pasta de antes", "Descartar", "Salvar"] },
-  { name: "design-remover-confirma", reaches: ["Voltar", "Confirmar: remover", "Cancelar"] },
+  { name: "design-remover-bot", ask: /^Remover .?Vega/, reaches: ["Voltar", "Confirmar: remover", "Cancelar"] },
   { name: "design-pausado-conversa", reaches: ["Editar", "Retomar"] },
   { name: "update-oferta-confirma", reaches: ["Atualização", "Confirmar: atualizar", "Cancelar"] },
   { name: "update-pronto-texto", reaches: ["Copiar o texto", "Recarregar", "Enviar mensagem"] },
@@ -500,7 +505,7 @@ const walks = [
 
 /** Every step of the keyboard shows where it is, in each theme. */
 async function keyboard() {
-  await all(walks.flatMap((walk) => THEMES.map((theme) => ({ ...walk, theme }))), async ({ name, ready, reaches, theme }) => {
+  await all(walks.flatMap((walk) => THEMES.map((theme) => ({ ...walk, theme }))), async ({ name, ready, reaches, theme, ask }) => {
     const state = stateOf(name);
     const page = await newPage(1440, 900, { theme, day: state.day });
     await show(page, state);
@@ -511,22 +516,45 @@ async function keyboard() {
     let around = false;
     for (let i = 0; i < 60; i++) {
       await page.keyboard.press("Tab");
+      // Scrolling to another field withdraws a pending removal. Ask when Tab reaches the button.
+      if (ask && await page.getByRole("button", { name: ask }).and(page.locator(":focus")).count()) {
+        await page.keyboard.press("Enter");
+        await page.getByRole("button", { name: "Confirmar: remover" }).waitFor();
+      }
       const step = await page.evaluate((least) => {
         const el = document.activeElement;
         if (el === null || el === document.body) return null;
-        const drawn = el.matches("[type=radio], [type=checkbox]") ? el.closest(".theme-card, .night-dark, .pick, .face-option, .paint-option, .member") : el.closest(".composer, .search, .prefixed") ?? el;
-        const canvas = document.createElement("canvas").getContext("2d");
-        const light = (color) => {
-          canvas.fillStyle = color;
-          canvas.fillRect(0, 0, 1, 1);
-          return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const drawn = el.matches("[type=radio], [type=checkbox]") ? el.closest(".theme-card, .night-dark, .pick, .face-option, .paint-option, .member") : el.closest(".composer, .search-field, .prefixed") ?? el;
+        const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+        const lum = (data) =>
+          [...data]
+            .slice(0, 3)
+            .map((v) => v / 255)
+            .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const lightOf = (layers) => {
+          canvas.clearRect(0, 0, 1, 1);
+          for (const color of layers) {
+            canvas.fillStyle = color;
+            canvas.fillRect(0, 0, 1, 1);
+          }
+          return lum(canvas.getImageData(0, 0, 1, 1).data);
         };
         const { outlineStyle, outlineWidth, outlineColor, outlineOffset, boxShadow } = getComputedStyle(drawn);
         // The field draws its focus as a line inside its edge. An outline outside a control is seen on what is around it.
-        const line = drawn.matches(".composer, .name-field, .text-line, .prefixed") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
-        let ground = parseFloat(outlineOffset) > 0 ? drawn.parentElement : drawn;
-        while (ground.parentElement && getComputedStyle(ground).backgroundColor === "rgba(0, 0, 0, 0)") ground = ground.parentElement;
-        const [a, b] = [light(line), light(getComputedStyle(ground).backgroundColor)];
+        const line = drawn.matches(".composer, .search-field, .name-field, .text-line, .prefixed") ? (/rgba?\([^)]*\)/.exec(boxShadow)?.[0] ?? "transparent") : outlineStyle === "solid" && parseFloat(outlineWidth) >= 2 ? outlineColor : "transparent";
+        const layers = [];
+        for (let at = parseFloat(outlineOffset) > 0 ? drawn.parentElement : drawn; at; at = at.parentElement) {
+          const bg = getComputedStyle(at).backgroundColor;
+          if (bg === "rgba(0, 0, 0, 0)" || bg === "transparent") continue;
+          layers.unshift(bg);
+          canvas.clearRect(0, 0, 1, 1);
+          canvas.fillStyle = bg;
+          canvas.fillRect(0, 0, 1, 1);
+          if (canvas.getImageData(0, 0, 1, 1).data[3] === 255) break;
+        }
+        if (layers.length === 0) layers.push(getComputedStyle(document.body).backgroundColor);
+        const [a, b] = [lightOf([...layers, line]), lightOf(layers)];
         const contrast = line === "transparent" ? 1 : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
         const name = (el.getAttribute("aria-label") ?? el.textContent.trim()).slice(0, 40) || (el.type === "radio" ? `radio ${el.value}` : el.className);
         return { name, seen: contrast >= least, how: contrast.toFixed(2) };
@@ -551,13 +579,14 @@ async function keyboard() {
 async function themes() {
   const page = await newPage(1440, 900, { theme: "light", reducedMotion: "reduce" });
   await show(page, stateOf("question"));
-  const now = () => page.evaluate(() => `${getComputedStyle(document.documentElement).colorScheme}, ${document.querySelector("meta[name=color-scheme]").content}, ${getComputedStyle(document.querySelector(".top")).backgroundColor}`);
+  const now = () => page.evaluate(() => `${getComputedStyle(document.documentElement).colorScheme}, ${document.querySelector("meta[name=color-scheme]").content}, ${getComputedStyle(document.querySelector(".home")).backgroundColor}`);
   await page.getByRole("textbox", { name: /^Responder/ }).fill("A curta");
   const reads = async (scheme) => (await page.waitForFunction((only) => document.querySelector("meta[name=color-scheme]").content === only, `only ${scheme}`), now());
   const light = await reads("light");
   await page.emulateMedia({ colorScheme: "dark" });
   const dark = await reads("dark");
   add("the conversation stays open through it, with its text", [await page.locator(".conversation-header h1").textContent(), await page.getByRole("textbox", { name: /^Responder/ }).inputValue()], ["Traduções Jade", "A curta"]);
+  await page.getByRole("button", { name: "Lugares" }).click();
   await page.getByRole("button", { name: "Ajustes" }).click();
   await page.getByRole("button", { name: /^Aparência/ }).click();
   await page.getByRole("radiogroup", { name: "Quando ele estiver escuro, usar" }).getByRole("radio", { name: "Azul" }).check();

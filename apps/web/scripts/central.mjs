@@ -371,7 +371,7 @@ const shown = (page) =>
     return {
       banner: text(document, ".connection-banner"),
       groups: all(".group-button", (el) => el.textContent),
-      rows: all(".row", (el) => [el.closest(".rows").dataset.rows, text(el, ".row-name"), text(el, ".row-hint"), text(el, ".unread [aria-hidden]")]),
+      rows: all(".row", (el) => [el.closest(".rows").dataset.rows, text(el, ".row-name"), text(el, ".row-hint"), text(el, ".unread")]),
       standing: all(".standing-bot", (el) => el.textContent),
       bot: [text(document, ".conversation-header h1"), text(document, ".conversation-header .situation")],
       messages: all("[data-message]", (el) => [el.dataset.message, text(el, ".message-text"), text(el, ".message-stopped")]),
@@ -453,7 +453,7 @@ const flows = {
     const now = await shown(page);
     assert.equal(await page.locator(".home h1").textContent(), "Lume");
     // Bento is pinned. A bot goes by what it does, and then by its name.
-    assert.deepEqual(now.rows.slice(0, 2), [["talks", "Release Bento", "Você: Can you fix the HEIC test?", null], ["talks", "Alerts Lola", "No alert since yesterday.", "1 nova"]]);
+    assert.deepEqual(now.rows.slice(0, 2), [["talks", "Release Bento", "Você: Can you fix the HEIC test?", null], ["talks", "Alerts Lola", "No alert since yesterday.", "1 mensagem não lida"]]);
     assert.deepEqual(now.rows.slice(2).map(([group, name]) => [group, name]).sort(), [["talks", "#Release"], ["talks", "Nino"]]);
     assert.equal(now.rows.length, channels.length);
     // Nothing is open, and nobody needs the owner.
@@ -574,7 +574,7 @@ const flows = {
     const [older] = await wonder("How many tries?", 1);
     const newer = (await wonder("Which branch?", 2)).find((id) => id !== older);
     const inWords = (question) => log.locator(".request-card").filter({ hasText: question }).getByRole("button", { name: "Responder com suas palavras" });
-    const field = page.locator(".composer input");
+    const field = page.locator(".composer textarea");
     const answered = async () => (await answersOf(page)).map((c) => [c.requestId, JSON.stringify(c.reply)]);
 
     // Nothing was chosen: it is a message, and both questions go on waiting.
@@ -976,7 +976,7 @@ const flows = {
   async "reading moves the marker, and it stays"({ open, client }) {
     const unread = async (page) => (await shown(page)).rows.find(([, name]) => name === "Alerts Lola")[3];
     const page = await open("ch_bento");
-    assert.equal(await unread(page), "1 nova");
+    assert.equal(await unread(page), "1 mensagem não lida");
     assert.deepEqual([(await client.channel("ch_lola")).unread, (await client.channel("ch_lola")).readUpTo], [1, null]);
     await page.getByRole("button", { name: /^Alerts Lola/ }).click();
     await until(async () => assert.equal(await unread(page), null));

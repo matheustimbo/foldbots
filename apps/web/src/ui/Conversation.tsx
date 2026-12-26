@@ -20,6 +20,7 @@ import { ChannelArrived } from "./ChannelPage.tsx";
 import { channelName, directBot, talkIn, writerIn } from "./channels.ts";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, type AnswerTo } from "./draft.ts";
+import { useEdgeBack } from "./edge-back.ts";
 import { colorOf } from "./face.ts";
 import { Arrived } from "./FirstBot.tsx";
 import { Icon } from "./Icon.tsx";
@@ -27,6 +28,8 @@ import { BotReactionsContext } from "./reactions.ts";
 import { ClosedLetter, EndedLetter, Letter, StoppedLetter, answerTo, onlyQuestion, readOf, type WordsField } from "./Letter.tsx";
 import { CLOSED_LETTERS, OPEN_LETTERS, useLock } from "./lock.ts";
 import { MemoryContext } from "./memory.ts";
+import { animateComposerHeight, animateOutgoing, carryFace, clearFlight, closeSnapshot, currentFlightRect, foldReceipt, motion, reveal } from "./motion.ts";
+import { Panel } from "./Panel.tsx";
 import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, onDay, sameDay, since, useNow, useOnceAfter } from "./time.ts";
@@ -43,6 +46,8 @@ export const TYPING_QUIET_MS = 3000;
 
 /** The owner is at the end of the log when this close to it, in px. */
 const END_SLACK = 32;
+/** Show the jump-to-end circle past this distance from the end, in px. */
+const JUMP_AFTER = 75;
 /** Scrolling this close to the start of the log reads the page before it, in px. */
 const OLDER_WITHIN = 200;
 
@@ -67,7 +72,14 @@ export interface ConversationProps {
   channelId: ChannelId;
   /** The list is beside it. */
   wide: boolean;
+  /** The third column shows the profile beside it. */
+  three?: boolean;
   onBack: () => void;
+  onPreviewHome: (visible: boolean) => void;
+  /** Opens another channel from the profile overlay. */
+  onOpen?: (channelId: ChannelId) => void;
+  /** Opens Appearance from the profile overlay. */
+  onLook?: () => void;
   /** What the app has to say of the connection, when nothing else on screen says it. */
   notice?: ReactNode;
   /** What another device did, under the header. */
@@ -78,20 +90,25 @@ export interface ConversationProps {
   edited?: boolean;
 }
 
-export function Conversation({ state, channelId, wide, onBack, notice, strip, onEdit, edited = false }: ConversationProps) {
+export function Conversation({ state, channelId, wide, three = false, onBack, onPreviewHome, onOpen, onLook, notice, strip, onEdit, edited = false }: ConversationProps) {
   const client = useClient();
   const say = useToast();
   const now = useNow();
   const channel = talkIn(state, channelId);
+  const rootRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLElement>(null);
   const pencil = useRef<HTMLButtonElement>(null);
   const [arrivedFrom] = useState(edited);
-  const field = useRef<HTMLInputElement>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const composerBox = useRef<HTMLFormElement>(null);
+  const sendIcon = useRef<HTMLButtonElement>(null);
   // Opening a conversation moves focus to its title, so keyboard and screen reader users land in it.
   useEffect(() => {
     (arrivedFrom ? (pencil.current ?? titleRef.current) : titleRef.current)?.focus({ preventScroll: true });
   }, [arrivedFrom]);
   useEffect(() => client.show(channelId), [client, channelId]);
+  if (three && profileOpen) setProfileOpen(false);
 
   const history = shownHistory(state, channelId);
   const messages = history?.messages ?? [];
@@ -104,7 +121,7 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
   // What is there when the conversation opens is open. What comes later is closed until the owner opens it.
   const [opened, setOpened] = useState<ReadonlySet<BotRequestId>>(() => new Set(requests.map((r) => r.requestId)));
   const [lastOpened, setLastOpened] = useState<BotRequestId | null>(null);
-  const { onScroll, toEnd, toLetter, makeRoom, news, toNews } = useLog(logRef, look, { messages, requests, toSee: (channel?.unread ?? 0) > 0 }, {
+  const { onScroll, toEnd, toLetter, makeRoom, news, toNews, farFromEnd } = useLog(logRef, look, { messages, requests, toSee: (channel?.unread ?? 0) > 0 && !profileOpen }, {
     onOlder: () => {
       if (history?.hasOlder && !state.pageRefusals.has(channelId)) client.readOlder(channelId);
     },
@@ -159,6 +176,11 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
   }, [backId]);
   const announcement = useAnnouncement(state, history === undefined ? null : messages.at(-1), requests);
 
+  useEdgeBack(rootRef, !wide && channel !== undefined, profileOpen, onPreviewHome, () => {
+    if (!profileOpen) { onBack(); return; }
+    setProfileOpen(false);
+    requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
+  });
   if (channel === undefined) return null;
   const bot = directBot(state, channel);
   const name = bot ? calledBy(bot) : channelName(state, channel);
@@ -186,54 +208,147 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
       return { held: "" };
     }
     // The owner's own message brings them to the end.
+    const previousTop = logRef.current?.querySelector<HTMLElement>(".column > :last-child")?.getBoundingClientRect().top ?? null;
     toEnd();
     const parts = client.postMessage(channelId, text).length;
     if (noFolder && parts > 0) say(t.noFolder.waits);
+    if (parts > 0) {
+      requestAnimationFrame(() => {
+        const bubble = logRef.current?.querySelector<HTMLElement>(".column > .message-owner:last-of-type .balloon-own") ?? null;
+        animateOutgoing(bubble, composerBox.current, logRef.current, previousTop, sendIcon.current?.querySelector("svg") ?? null);
+      });
+    }
     return { parts };
+  };
+
+  const openProfile = () => {
+    if (three || profileOpen) return;
+    const from = currentFlightRect() ?? rootRef.current?.querySelector<HTMLElement>(".conversation-face")?.getBoundingClientRect() ?? null;
+    clearFlight();
+    field.current?.blur();
+    setProfileOpen(true);
+    requestAnimationFrame(() => {
+      const over = rootRef.current?.querySelector<HTMLElement>(".profile-over");
+      const target = over?.querySelector<HTMLElement>("[data-profile-face]") ?? null;
+      const head = rootRef.current?.querySelector<HTMLElement>(".conversation-face") ?? null;
+      if (over !== null && over !== undefined) {
+        carryFace(rootRef.current, from, target, [target, head], 355);
+        motion(over, [{ opacity: 0 }, { opacity: 1 }], 175);
+        reveal(over.querySelector(".profile-role"), 8, 75);
+        reveal(over.querySelector(".profile-name"), 8, 95);
+        over.querySelectorAll(".box").forEach((el, i) => reveal(el, 13, 90 + i * 50));
+      }
+    });
+  };
+
+  const closeProfile = () => {
+    if (!profileOpen) return;
+    const over = rootRef.current?.querySelector<HTMLElement>(".profile-over") ?? null;
+    const fromEl = over?.querySelector<HTMLElement>("[data-profile-face]") ?? null;
+    const toEl = rootRef.current?.querySelector<HTMLElement>(".conversation-face") ?? null;
+    const from = currentFlightRect() ?? fromEl?.getBoundingClientRect() ?? null;
+    clearFlight();
+    if (fromEl !== null) fromEl.style.visibility = "hidden";
+    closeSnapshot(rootRef.current, over, false);
+    if (fromEl !== null) fromEl.style.visibility = "";
+    setProfileOpen(false);
+    requestAnimationFrame(() => {
+      carryFace(rootRef.current, from, toEl, [toEl], 310);
+      titleRef.current?.focus({ preventScroll: true });
+    });
   };
 
   /** Beside the list, what the owner types with the conversation in focus goes to its field. */
   const typeAnywhere = (e: KeyboardEvent<HTMLElement>) => {
-    if (!wide || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (e.key === "Escape" && profileOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeProfile();
+      return;
+    }
+    if (profileOpen || !wide || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
     field.current?.focus();
   };
 
+  const identityContent = (
+    <>
+      <span className="conversation-face" data-head-face={bot?.botId}>
+        {bot ? <Avatar bot={bot} size={43} /> : <ChannelFaces state={state} channel={channel} />}
+      </span>
+      <span className="glass tag">
+        {bot ? (
+          <BotName bot={bot} as="h1" ref={titleRef} tabIndex={-1} className="fb-text-tag ellipsis" beside="fb-text-aside" />
+        ) : (
+          <Said as="h1" ref={titleRef} tabIndex={-1} className="fb-text-tag ellipsis">
+            {name}
+          </Said>
+        )}
+        {!three && <Icon name="chevronRight" size={12} stroke={2.1} />}
+      </span>
+    </>
+  );
+
   return (
-      <section className="conversation" data-talk={bot ? colorOf(bot.look) : "channel"} aria-label={t.conversation.messages(name)} onKeyDown={typeAnywhere} onClickCapture={onClickCapture}>
-        <header className="conversation-header">
-          {!wide && (
-            <button type="button" className="icon-button" onClick={onBack} aria-label={t.conversation.back}>
-              <Icon name="arrowLeft" size={23} />
+    <section
+      ref={rootRef}
+      className="conversation"
+      data-talk={bot ? colorOf(bot.look) : "channel"}
+      aria-label={t.conversation.messages(name)}
+      onKeyDown={typeAnywhere}
+      onClickCapture={onClickCapture}
+    >
+      <div className="conversation-body" inert={profileOpen || undefined}>
+        <header className="conversation-header top">
+          {!wide ? (
+            <button type="button" className="round glass" onClick={onBack} aria-label={t.conversation.back}>
+              <Icon name="chevronLeft" size={21} stroke={1.9} />
+            </button>
+          ) : (
+            <span className="space" />
+          )}
+          {three ? (
+            <div className="identity">{identityContent}</div>
+          ) : (
+            <button
+              type="button"
+              className="identity"
+              aria-label={t.bot.details(bot ? spokenName(bot) : name)}
+              onClick={openProfile}
+            >
+              {identityContent}
             </button>
           )}
-          <span className="conversation-face">{bot ? <Avatar bot={bot} size={40} /> : <ChannelFaces state={state} channel={channel} />}</span>
-          <span className="conversation-title">
-            {bot ? (
-              <BotName bot={bot} as="h1" ref={titleRef} tabIndex={-1} className="fb-text-title ellipsis" beside="fb-text-hint" />
-            ) : (
-              <Said as="h1" ref={titleRef} tabIndex={-1} className="fb-text-title ellipsis">
-                {name}
-              </Said>
-            )}
-            {/* The notice comes and goes in the room of this line, and moves nothing. */}
-            {notice || (removed ? <span className="situation fb-text-situation">{t.removedBot.on(onDay(removed.removedAt, now))}</span> : bot ? <Situation bot={bot} waitsSince={requests[0]?.openedAt} now={now} /> : <span className="situation fb-text-situation">{t.channel.members(channel.botIds.length)}</span>)}
-          </span>
-          {bot !== undefined && removed === undefined && onEdit !== undefined && hasEditPage(state, bot) && (
-            <button ref={pencil} type="button" className="icon-button edit-this" aria-label={t.editBot.open(spokenName(bot))} onClick={() => onEdit(bot, false)}>
-              <Icon name="pencil" size={21} stroke={1.9} />
+          {bot !== undefined && removed === undefined && onEdit !== undefined && hasEditPage(state, bot) ? (
+            <button ref={pencil} type="button" className="round glass edit-this" aria-label={t.editBot.open(spokenName(bot))} onClick={() => onEdit(bot, false)}>
+              <Icon name="pencil" size={19} stroke={1.8} />
             </button>
+          ) : (
+            <span className="space" />
+          )}
+          {/* Accessible state summary for screen readers and status observers; visually state lives on the face. */}
+          {removed ? (
+            <span className="situation visually-hidden">{t.removedBot.on(onDay(removed.removedAt, now))}</span>
+          ) : bot ? (
+            <Situation bot={bot} waitsSince={requests[0]?.openedAt} now={now} />
+          ) : (
+            <span className="situation visually-hidden">{t.channel.members(channel.botIds.length)}</span>
           )}
           {/* Over the header and not beside it: it must move nothing, and hide nothing of a request. */}
           <p className={refused === null ? "visually-hidden" : "refused-press fb-text-hint-strong"} role="status">
             {refused !== null && t.refused[refused]}
           </p>
         </header>
-        {strip}
 
         {/* Read out once per message, when it is finished; the log itself is silent. */}
         <p className="visually-hidden" aria-live="polite">
           {announcement.text}
         </p>
+        {(notice || strip) && (
+          <div className="conversation-notices">
+            {notice}
+            {strip}
+          </div>
+        )}
         <div
           className="log"
           ref={logRef}
@@ -317,7 +432,20 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
               const asking = botById(state, request.botId);
               if (asking === undefined) return null;
               const letter = { bot: asking, request, inChannel: bot === undefined };
-              if (opened.has(requestId)) return <Letter key={requestId} {...letter} state={state} now={now} field={words} opened={requestId === lastOpened} onNotTaken={notTaken} />;
+              if (opened.has(requestId)) {
+                return (
+                  <Letter
+                    key={requestId}
+                    {...letter}
+                    state={state}
+                    now={now}
+                    field={words}
+                    opened={requestId === lastOpened}
+                    onNotTaken={notTaken}
+                    onWillAnswer={(card) => foldReceipt(rootRef.current, card, logRef.current)}
+                  />
+                );
+              }
               return (
                 <ClosedLetter
                   key={requestId}
@@ -333,7 +461,21 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
           </div>
         </div>
 
-        <div className="writing">
+        <div className="writing bottom">
+          {farFromEnd && news === null && (
+            <button
+              type="button"
+              className="round glass to-end"
+              aria-label={t.conversation.toEnd}
+              onClick={() => {
+                toEnd();
+                if (logRef.current !== null) scrollTo(logRef.current, logRef.current.scrollHeight);
+                logRef.current?.focus({ preventScroll: true });
+              }}
+            >
+              <Icon name="chevronDown" size={19} stroke={2} />
+            </button>
+          )}
           {news !== null && (
             <button type="button" className="news fb-text-hint-strong" onClick={toNews}>
               {t.conversation.news[news]}
@@ -354,27 +496,44 @@ export function Conversation({ state, channelId, wide, onBack, notice, strip, on
               )}
             </div>
           ) : (
-          <Composer
-            botIds={channel.botIds}
-            field={field}
-            label={pointed ? t.conversation.answerTo(pointed.question) : t.conversation.placeholder(name)}
-            placeholder={pointed ? t.conversation.orInWords : t.conversation.placeholder(isolate(name))}
-            draft={draft}
-            gone={gone}
-            besideRequest={requests.some((r) => isOpen(state, r.requestId))}
-            onChange={makeRoom}
-            onMessage={post}
-            onAnswer={(text, { requestId }) => {
-              const answer = answers.current.get(requestId);
-              const held = answer === undefined ? t.conversation.answerAgain : answer(text);
-              if (held !== null) return { held };
-              toEnd();
-              return { parts: 1 };
-            }}
-          />
+            <Composer
+              botIds={channel.botIds}
+              field={field}
+              composerBox={composerBox}
+              sendIcon={sendIcon}
+              label={pointed ? t.conversation.answerTo(pointed.question) : t.conversation.placeholder(name)}
+              placeholder={pointed ? t.conversation.orInWords : t.conversation.placeholder(isolate(name))}
+              draft={draft}
+              gone={gone}
+              besideRequest={requests.some((r) => isOpen(state, r.requestId))}
+              onChange={makeRoom}
+              onGaze={(gaze) => rootRef.current?.style.setProperty("--gaze", `${gaze}px`)}
+              onMessage={post}
+              onAnswer={(text, { requestId }) => {
+                const answer = answers.current.get(requestId);
+                const held = answer === undefined ? t.conversation.answerAgain : answer(text);
+                if (held !== null) return { held };
+                toEnd();
+                return { parts: 1 };
+              }}
+            />
           )}
         </div>
-      </section>
+      </div>
+      {!three && profileOpen && (
+        <Panel
+          state={state}
+          channel={channel}
+          onClose={closeProfile}
+          onOpen={(id) => {
+            setProfileOpen(false);
+            onOpen?.(id);
+          }}
+          onEdit={onEdit === undefined ? undefined : (target) => onEdit(target, false)}
+          onLook={onLook}
+        />
+      )}
+    </section>
   );
 }
 
@@ -472,11 +631,11 @@ function hold(log: HTMLElement, column: HTMLElement, el: HTMLElement, place: Pla
   release(column);
   const over = () => column.getBoundingClientRect().top - log.getBoundingClientRect().top + log.scrollTop;
   const low = strayed(log, el, place);
-  if (low > 0 && over() > 0) column.style.marginTop = `${Math.max(0, over() - low)}px`;
+  if (low >= 1 && over() > 0) column.style.marginTop = `${Math.max(0, over() - low)}px`;
   scrollTo(log, log.scrollTop + strayed(log, el, place));
   const by = strayed(log, el, place);
-  if (by < 0) column.style.marginTop = `${over() - by}px`;
-  if (by > 0) {
+  if (by <= -1) column.style.marginTop = `${over() - by}px`;
+  if (by >= 1) {
     column.style.paddingBottom = `${parseFloat(getComputedStyle(column).paddingBottom) + by}px`;
     scrollTo(log, log.scrollTop + by);
   }
@@ -487,9 +646,39 @@ const SETTLES_MS = 500;
 /** Between a letter that is brought into view and the edges of the log, in px. */
 const ROOM = 14;
 
-/** Brings all of a letter into view, or its start when it is taller than the log. */
+/** Height of the floating bottom composer/banners inside `.writing`, excluding transient `.to-end` and `.news`. */
+function writingCover(log: HTMLElement): number {
+  const writing = log.closest(".conversation")?.querySelector<HTMLElement>(".writing");
+  if (writing == null) return 0;
+  const logBottom = log.getBoundingClientRect().bottom;
+  let top = logBottom;
+  for (const el of writing.children) {
+    if (!(el instanceof HTMLElement) || el.classList.contains("visually-hidden") || el.classList.contains("to-end") || el.classList.contains("news")) continue;
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.top < top) top = r.top;
+  }
+  return Math.max(0, Math.ceil(logBottom - top));
+}
+
+/** The unobstructed vertical bounds of `log`, excluding the floating header and bottom composer bar. */
+function unobstructedLog(log: HTMLElement): [top: number, bottom: number] {
+  let { top, bottom } = log.getBoundingClientRect();
+  const talk = log.closest(".conversation");
+  const head = talk?.querySelector<HTMLElement>(".conversation-header");
+  if (head != null) {
+    for (const el of head.querySelectorAll<HTMLElement>(".identity, .round")) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > top) top = r.bottom;
+    }
+  }
+  const cover = writingCover(log);
+  if (cover > 0) bottom = Math.min(bottom, log.getBoundingClientRect().bottom - cover);
+  return [top, bottom];
+}
+
+/** Brings all of a letter into view, or its start when it is taller than the unobstructed log. */
 function bring(log: HTMLElement, el: HTMLElement) {
-  const [{ top, bottom }, box] = [log.getBoundingClientRect(), el.getBoundingClientRect()];
+  const [[top, bottom], box] = [unobstructedLog(log), el.getBoundingClientRect()];
   if (box.bottom + ROOM > bottom) scrollTo(log, log.scrollTop + Math.min(box.bottom + ROOM - bottom, box.top - ROOM - top));
 }
 
@@ -517,6 +706,7 @@ function useLog(
   /** The newest of each when the end was last on screen. */
   const reached = useRef<{ message: MessageId | undefined; requests: ReadonlySet<BotRequestId> }>({ message: undefined, requests: new Set() });
   const [news, setNews] = useState<"request" | "message" | null>(null);
+  const [farFromEnd, setFarFromEnd] = useState(false);
 
   /** The letter the owner just opened. It is brought into view until its answers are there. */
   const opening = useRef<BotRequestId | null>(null);
@@ -547,11 +737,16 @@ function useLog(
       letters,
       answerable: answerable(open),
       row: first ? { id: first.dataset.message ?? "", edge: "top", at: placeIn(log, first, "top") } : null,
-      height: log.clientHeight,
+      height: Math.round(log.clientHeight - writingCover(log)),
       window: windowSize(),
     };
   };
   const isAtEnd = (log: HTMLElement) => log.scrollHeight - log.scrollTop - log.clientHeight <= END_SLACK;
+  const checkFar = (log: HTMLElement) => {
+    const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
+    const open = openLetters(log).some((el) => el.getBoundingClientRect().top < log.getBoundingClientRect().bottom && el.getBoundingClientRect().bottom > log.getBoundingClientRect().bottom - 64);
+    setFarFromEnd(gap > JUMP_AFTER && !open);
+  };
   /** Whether the owner scrolled since it was last asked. Only that takes them from the end: text that grows does not. */
   const heedScroll = (log: HTMLElement) => {
     const [perhaps, surely] = [scrolledPerhapsByOwner(log), scrolledByOwner(log)];
@@ -585,6 +780,9 @@ function useLog(
     const log = ref.current;
     const column = log?.firstElementChild;
     if (log === null || !(column instanceof HTMLElement)) return;
+    const talk = log.closest<HTMLElement>(".conversation");
+    const cover = writingCover(log);
+    if (talk !== null && cover > 0) talk.style.setProperty("--writing-h", `${cover}px`);
     if (heedScroll(log)) toHear.current = true;
     const was = place.current;
     const open = openLetters(log);
@@ -596,7 +794,8 @@ function useLog(
     const letter = kept && letterOf(kept);
     const turned = was.window !== windowSize();
     const row = rows(log).find((el) => el.dataset.message === was.row?.id);
-    if (letter !== undefined && kept !== undefined && !(atEnd.current && (turned || (yields.current && log.clientHeight < was.height)))) {
+    const room = Math.round(log.clientHeight - cover);
+    if (letter !== undefined && kept !== undefined && !(atEnd.current && (turned || (yields.current && room < was.height)))) {
       hold(log, column, letter, kept);
       if (turned) bring(log, letter);
     } else {
@@ -612,6 +811,7 @@ function useLog(
     // A letter still being read grows: its end is not here yet. Until the owner scrolls, the log is at its end.
     if (letter !== undefined || wanted !== undefined || !atEnd.current) atEnd.current = isAtEnd(log) && answerable(open);
     remember(log);
+    checkFar(log);
     look();
     sayNews();
   };
@@ -626,7 +826,8 @@ function useLog(
     const log = ref.current;
     if (log === null || typeof ResizeObserver === "undefined") return;
     const sizes = new ResizeObserver(() => latest.current.settle());
-    for (const box of [log, ...log.children]) sizes.observe(box);
+    const writing = log.closest(".conversation")?.querySelector(".writing");
+    for (const box of [log, ...log.children, ...(writing ? [writing] : [])]) sizes.observe(box);
     return () => sizes.disconnect();
   }, [ref]);
 
@@ -642,6 +843,7 @@ function useLog(
 
   return {
     news,
+    farFromEnd,
     /** The owner goes to what arrived. */
     toNews: () => {
       const log = ref.current;
@@ -676,6 +878,7 @@ function useLog(
       toHear.current = false;
       if (scrolled) {
         remember(log);
+        checkFar(log);
         look();
         sayNews();
       }
@@ -733,11 +936,11 @@ function askedAloud(state: ClientState, request: RequestSummary): string {
   return `${t.request.from} ${name}. ${t.conversation.said(t.request.says(bot?.name ?? name), inFull(request.summary))}`;
 }
 
-/** What the bot does now, or since when it waits for the owner. */
+/** What the bot does now, or since when it waits for the owner. Kept accessible while visually shown on the face. */
 function Situation({ bot, waitsSince, now }: { bot: Bot; waitsSince: Timestamp | undefined; now: Date }) {
   const stopped = bot.activity === "error";
   return (
-    <span className={`situation fb-text-situation ${stopped ? "danger" : ""}`}>{!stopped && waitsSince !== undefined ? since(waitsSince, now) : situationText(bot)}</span>
+    <span className={`situation visually-hidden ${stopped ? "danger" : ""}`}>{!stopped && waitsSince !== undefined ? since(waitsSince, now) : situationText(bot)}</span>
   );
 }
 
@@ -857,7 +1060,9 @@ type Sent = { readonly parts: number } | { readonly held: string };
 
 interface ComposerProps {
   botIds: readonly BotId[];
-  field: RefObject<HTMLInputElement | null>;
+  field: RefObject<HTMLTextAreaElement | null>;
+  composerBox: RefObject<HTMLFormElement | null>;
+  sendIcon: RefObject<HTMLButtonElement | null>;
   label: string;
   placeholder: string;
   /** The text, and where it goes. */
@@ -868,12 +1073,18 @@ interface ComposerProps {
   besideRequest: boolean;
   /** The owner does something here, which may change how tall it is. */
   onChange: () => void;
+  onGaze: (px: number) => void;
   onMessage: (text: string) => Sent;
   onAnswer: (text: string, to: AnswerTo) => Sent;
 }
 
 /** The field, and over it where its text goes. What the owner types plays on the bots' faces: the package says what it means. */
-function Composer({ botIds, field, label, placeholder, draft, gone, besideRequest, onChange, onMessage, onAnswer }: ComposerProps) {
+function fitTextareaHeight(el: HTMLTextAreaElement): void {
+  el.style.height = "44px";
+  el.style.height = `${Math.min(110, Math.max(44, el.scrollHeight))}px`;
+}
+
+function Composer({ botIds, field, composerBox, sendIcon, label, placeholder, draft, gone, besideRequest, onChange, onGaze, onMessage, onAnswer }: ComposerProps) {
   const reactions = useContext(BotReactionsContext);
   const { text, to } = draft;
   const [note, setNote] = useState("");
@@ -900,7 +1111,14 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
     const quiet = setTimeout(() => setKeystrokes(0), TYPING_QUIET_MS);
     return () => clearTimeout(quiet);
   }, [keystrokes]);
+  const fitHeight = useCallback(() => {
+    const el = field.current;
+    if (el !== null) fitTextareaHeight(el);
+  }, [field]);
+  useLayoutEffect(fitHeight, [fitHeight, text]);
+
   const edit = (next: string) => {
+    const beforeHeight = composerBox.current?.getBoundingClientRect().height ?? 0;
     const { reactions: played, memory: kept } = composerEdit(memory.current, next);
     memory.current = kept;
     for (const reaction of played) for (const botId of botIds) reactions.play(botId, reaction);
@@ -908,7 +1126,9 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
     setNote("");
     setTried(null);
     onChange();
+    onGaze(Math.max(-2, Math.min(2, next.length / 8 - 1)));
     setKeystrokes((n) => (next === "" ? 0 : n + 1));
+    requestAnimationFrame(() => animateComposerHeight(composerBox.current, beforeHeight));
   };
   const send = (send_: (text: string) => Sent) => {
     if (isBlank(text)) return;
@@ -924,15 +1144,19 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
     draft.sent();
     setTried(null);
     setKeystrokes(0);
+    onGaze(0);
   };
-  const submit = (e: SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const triggerSubmit = () => {
     if (to === "message") send(onMessage);
     else if (gone === null) send((said) => onAnswer(said, to));
     else {
       onChange();
       setTried(to.requestId);
     }
+  };
+  const submit = (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    triggerSubmit();
   };
   return (
     <>
@@ -976,7 +1200,7 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
           </div>
         </div>
       )}
-      <form className="composer" onSubmit={submit}>
+      <form ref={composerBox} className="composer glass" onSubmit={submit}>
         <label htmlFor={id} className="visually-hidden">
           {label}
         </label>
@@ -986,17 +1210,25 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
             {t.conversation.goesAsMessage} <span className="visually-hidden">{t.conversation.notAnAnswer}</span>
           </p>
         )}
-        <input
+        <textarea
           id={id}
           ref={field}
+          rows={1}
           className="fb-text-body"
           placeholder={placeholder}
           value={text}
           onChange={(e) => edit(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              triggerSubmit();
+            }
+          }}
           aria-describedby={`${id}-to`}
           onFocus={draft.enter}
           onBlur={() => {
             setKeystrokes(0);
+            onGaze(0);
             draft.leave();
           }}
           onPaste={(e) => {
@@ -1005,8 +1237,10 @@ function Composer({ botIds, field, label, placeholder, draft, gone, besideReques
           autoComplete="off"
           enterKeyHint="send"
         />
-        <button type="submit" className="send" aria-label={t.conversation.send} disabled={isBlank(text)}>
-          <Icon name="arrowUp" size={21} stroke={2.1} />
+        <button ref={sendIcon} type="submit" className="send-wrap" aria-label={t.conversation.send} disabled={isBlank(text)}>
+          <span className="send">
+            <Icon name="arrowUp" size={20} stroke={2.1} />
+          </span>
         </button>
       </form>
     </>
