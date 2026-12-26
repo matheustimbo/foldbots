@@ -1371,6 +1371,38 @@ async fn a_yes_is_taken_back_while_no_order_can_be_given() {
     assert_eq!(desk.begun(), []);
 }
 
+/// The yes was taken back, and the updater read it before it could be given the order to leave. That order is
+/// still due: also to a service that ended in between and starts again.
+#[tokio::test]
+async fn a_yes_that_was_taken_back_and_then_begun_is_left_all_the_same() {
+    for starts_again in [false, true] {
+        let (mut world, desk) = world().await;
+        let mut web = world.client("web").await;
+        desk.is_quick(false);
+        let run = starts(&mut web).await;
+        desk.until_ordered(1).await;
+        desk.shuts(true);
+        assert_eq!(web.ask(leave(&run)).await, ACCEPTED);
+        if starts_again {
+            world.stop().await;
+        }
+        desk.reads();
+        assert_eq!(desk.begun().len(), 1);
+        if starts_again {
+            world.start().await;
+            web = world.client("web").await;
+        }
+        desk.until_heard(3).await;
+        assert_eq!(web.update().await.phase, UpdatePhase::Leaving);
+        desk.shuts(false);
+        assert_eq!(words(&desk.until_ordered(2).await)[1..], [(2, "leave")]);
+        desk.reads();
+        let update = web.until(|update| update.left.is_some()).await;
+        assert_eq!(update.left.expect("one").run.run_id, run);
+        assert_eq!((update.phase, update.last), (UpdatePhase::Idle, None));
+    }
+}
+
 /// Whoever took it back has what they asked for, also when the updater would not have begun it.
 #[tokio::test]
 async fn a_yes_that_was_taken_back_and_then_refused_is_left() {
