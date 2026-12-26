@@ -666,6 +666,7 @@ async fn a_stop_ends_the_turn_and_the_question_it_waits_on() {
         let request = scene.request().await;
         let stop = Command::ThreadStop {
             thread_id: scene.thread.clone(),
+            reason: None,
         };
         dispatch(&stage.client, stop).await;
         let ended = scene.end_of(&request).await;

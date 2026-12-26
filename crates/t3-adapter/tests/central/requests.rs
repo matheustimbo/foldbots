@@ -2072,8 +2072,8 @@ async fn a_turn_that_would_not_ask_is_stopped_and_told() {
                      you, though your file has it ask first. This program stopped it",
                 )
                 .await;
-            lab.stopped("run-1").await;
-            owner.until_it("lia", BotActivity::Idle).await;
+            // It had begun, so the owner is told that it was cut.
+            owner.until_it("lia", BotActivity::Error).await;
             // What it does next asks first, and goes on.
             owner.write("lia", "more").await;
             lab.t3.until_asked(2).await;
@@ -2081,7 +2081,8 @@ async fn a_turn_that_would_not_ask_is_stopped_and_told() {
         }
         owner.until_it("lia", BotActivity::Working).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(super::interrupts(&lab).len(), usize::from(asks));
+        assert_eq!(super::interrupts(&lab), Vec::<Value>::new());
+        assert_eq!(lab.t3.done("thread.stop").len(), usize::from(asks));
         let said = clean(server.stop().await);
         assert_eq!(said.contains("without asking you"), asks, "{said}");
     }

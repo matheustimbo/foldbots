@@ -244,6 +244,7 @@ async fn a_message_sent_with_the_cli_shows_up() {
             &client,
             Command::ThreadStop {
                 thread_id: thread.clone(),
+                reason: None,
             },
         )
         .await;
@@ -549,6 +550,7 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
             &client,
             Command::ThreadStop {
                 thread_id: thread.clone(),
+                reason: None,
             },
         )
         .await;

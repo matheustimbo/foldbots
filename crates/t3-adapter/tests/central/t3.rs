@@ -144,6 +144,11 @@ fn at_the_provider(run: &Value) -> bool {
         .any(|status| run["status"] == *status)
 }
 
+/// The id of what T3 Code keeps of a stop at this turn.
+fn stop_of(run: &Value) -> Value {
+    json!(format!("stop-{}", run["id"].as_str().unwrap_or("none")))
+}
+
 fn ended(run: &Value) -> bool {
     let over = [
         "completed",
@@ -625,6 +630,13 @@ impl Shared {
             Some(_) => return Ok(answer),
             None => {}
         }
+        if !["project.create", "thread.create"].contains(&&*kind)
+            && !state.threads.contains_key(&thread)
+        {
+            let why = format!("No orchestration projection exists for thread {thread}.");
+            state.receipts.insert(id, (thread, Err(why.clone())));
+            return Err(why);
+        }
         let refusals = state.refuse.get_mut(&kind);
         if let Some(why) = refusals.and_then(|why| (!why.is_empty()).then(|| why.remove(0))) {
             state.refused.push(command.clone());
@@ -728,6 +740,13 @@ impl Shared {
                     "providerInstanceId": instance
                 });
                 self.tell(state, &thread, "run.updated", run);
+                // What a stop held goes on behind it. The contract suite pins that in
+                // `a_message_after_a_stop_goes_before_what_the_stop_held`.
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
                 let mut message = json!({
                     "id": command["messageId"], "threadId": thread, "runId": format!("run-{n}"),
                     "role": "user", "text": command["text"], "createdBy": "user",
@@ -739,7 +758,10 @@ impl Shared {
                 self.tell(state, &thread, "message.updated", message);
             }
             "thread.stop" => {
-                self.end_turn(state, &thread, None);
+                if state.threads[&thread].under_way().is_none() {
+                    self.stopped_late(state, &thread, &command["reason"]);
+                }
+                self.end_turn(state, &thread, None, &command["reason"]);
                 let runs = state.threads[&thread].runs.clone();
                 for mut run in runs.into_iter().filter(|run| run["status"] == "queued") {
                     run["queueHeld"] = json!(true);
@@ -759,10 +781,10 @@ impl Shared {
                 let own = held.session.map(|n| format!("session-{n}"));
                 assert_eq!(own, Some(text("providerSessionId")), "no such session");
                 held.session = None;
-                self.end_turn(state, &thread, None);
+                self.end_turn(state, &thread, None, &Value::Null);
             }
             "run.interrupt" => {
-                self.end_turn(state, &thread, Some(&command["runId"]));
+                self.end_turn(state, &thread, Some(&command["runId"]), &command["reason"]);
                 self.begin_next(state, &thread);
             }
             "runtime-request.respond" | "thread.user-input.dismiss" => {
@@ -775,12 +797,38 @@ impl Shared {
 }
 
 impl Shared {
+    /// The reason of a stop stands at the turn it ended. With none under way it stands at the last, unless
+    /// somebody ended that. The contract suite pins it in
+    /// `the_reason_of_a_stop_stands_at_the_turn_it_ended`.
+    fn stopped(&self, state: &mut State, thread: &str, run: &Value, reason: &Value) {
+        let reason = reason.as_str().unwrap_or("Stopped by user");
+        let item = json!({
+            "id": stop_of(run), "threadId": thread, "runId": run["id"], "status": "completed",
+            "type": "run_interrupt_request", "title": "Interrupt requested", "message": reason
+        });
+        self.tell(state, thread, "turn-item.updated", item);
+    }
+
+    fn stopped_late(&self, state: &mut State, thread: &str, reason: &Value) {
+        let held = &state.threads[thread];
+        let over = held.runs.iter().filter(|run| ended(run));
+        let last = over.max_by_key(|run| run["completedAt"].as_str().map(str::to_owned));
+        let told = |run: &&Value| held.items.iter().any(|item| item["id"] == stop_of(run));
+        if let Some(run) = last.filter(|run| !told(run)).cloned() {
+            self.stopped(state, thread, &run, reason);
+        }
+    }
+
     /// The turn under way is over, and so is what runs in the background.
-    fn end_turn(&self, state: &mut State, thread: &str, run: Option<&Value>) {
+    fn end_turn(&self, state: &mut State, thread: &str, run: Option<&Value>, reason: &Value) {
         let held = state.threads.get_mut(thread).expect("a thread");
         held.background = false;
         let of = |under_way: &&Value| run.is_none_or(|run| under_way["id"] == *run);
-        let Some(mut run) = held.under_way().filter(of).cloned() else {
+        let under_way = held.under_way().filter(of).cloned();
+        if let Some(run) = &under_way {
+            self.stopped(state, thread, run, reason);
+        }
+        let Some(mut run) = under_way else {
             return;
         };
         run["status"] = json!("interrupted");
@@ -841,7 +889,7 @@ impl Shared {
         let begins = !dismiss && asked["responseCapability"]["type"] == "message";
         self.tell(state, thread, "runtime-request.updated", asked);
         if of_a_tool && command["decision"] == "cancel" && !state.goes_on {
-            self.end_turn(state, thread, None);
+            self.end_turn(state, thread, None, &Value::Null);
         }
         if begins {
             let held = &state.threads[thread];
