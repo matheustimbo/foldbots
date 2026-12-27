@@ -1079,6 +1079,8 @@ mod space;
 mod spaces;
 mod store;
 mod tasks;
+#[cfg_attr(not(test), expect(dead_code))]
+mod times;
 mod update_files;
 pub mod updater;
 mod updates;
