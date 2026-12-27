@@ -47,7 +47,7 @@ void main() {
     sees(tester, 'Não aparecem: pastas ocultas, de programas e as que outras pessoas podem mudar.');
     sees(tester, 'Abra uma pasta para começar.');
     await tester.does(button('Projetos'), served);
-    sees(tester, 'Abra a pasta em que o bot vai trabalhar.');
+    sees(tester, 'Escolha uma pasta dentro de Projetos');
     await tester.does(button('loja'), served);
     expect(writtenIn(tester, written), 'Projetos/loja');
     sees(tester, 'Não há outras pastas aqui dentro.');
@@ -77,15 +77,30 @@ void main() {
     await tester.does(button('Documentos'), served);
     sees(tester, 'Inverno Um bot trabalha aqui dentro');
     await tester.does(button(RegExp('^Inverno')), served);
-    sees(tester, 'Um bot já trabalha aqui dentro. Escolha outra pasta.');
+    sees(tester, 'Um bot trabalha dentro desta pasta');
     expect(button(RegExp('^Usar')), findsNothing);
     expect(button('Subir para Documentos'), findsOneWidget);
   });
 
-  for (final (problem, says) in [
-    (null, 'Essa pasta não serve para um bot. Escolha outra.'),
-    (FolderProblemKnown.cannotWork, 'Um bot não pode começar nesta pasta agora. Escolha outra.'),
-    (FolderProblemKnown.notAllowed, 'Um bot não pode trabalhar nesta pasta. Escolha outra.'),
+  for (final (problem, head, says) in [
+    (null, 'O computador não aceitou esta pasta', 'Ele não disse o motivo. Escolha outra pasta.'),
+    (
+      FolderProblemKnown.cannotWork,
+      'O computador não abriu esta pasta',
+      'Ele não disse o motivo. Veja se ela abre aí no computador. Se abrir, tente de novo.',
+    ),
+    (
+      FolderProblemKnown.notAllowed,
+      'Esta pasta não pode ser de um bot',
+      'Ficam de fora as ocultas, as de programas, os atalhos para outro lugar e outras em que um erro estragaria mais '
+          'do que o trabalho do bot. O computador não disse qual é o caso desta.',
+    ),
+    (
+      FolderProblemKnown.othersCanWrite,
+      'Outras pessoas podem mudar esta pasta',
+      'Quem entra neste computador com outra conta pode trocar arquivos aqui, e o bot usaria esses arquivos sem saber. '
+          'Escolha uma pasta que só você muda.',
+    ),
   ]) {
     testWidgets('that the service does not open says no more than it did: ${problem?.name}', (tester) async {
       final (served, _) = await open(tester);
@@ -95,21 +110,181 @@ void main() {
       );
       await tester.does(button('Projetos'), served);
       await tester.does(button('loja'), served);
+      sees(tester, head);
       sees(tester, says);
-      sees(tester, 'Abra uma das pastas acima.');
+      expect(tester.getSemantics(find.text(head)).flagsCollection.isLiveRegion, isTrue);
       expect(button(RegExp('^Usar')), findsNothing);
+      // Nothing to open, until the owner looks elsewhere.
+      expect(button('cartazes'), findsNothing);
+      if (problem == FolderProblemKnown.notAllowed) {
+        await tester.does(button('Voltar à sua pasta pessoal'), served);
+        expect(writtenIn(tester, written), '');
+      } else {
+        await tester.does(button('Ver outras em Projetos'), served);
+        expect(writtenIn(tester, written), 'Projetos');
+        expect(button('cartazes'), findsOneWidget);
+      }
+      seesNot(tester, head);
     });
   }
+
+  testWidgets('that did not open is tried again, where the owner was', (tester) async {
+    final (served, _) = await open(tester);
+    served.refused['Projetos/loja'] = const CommandRejected(
+      reason: CommandRejectionKnown.folderRefused,
+      folderProblem: FolderProblemKnown.cannotWork,
+    );
+    await writes(tester, served, 'Projetos/loja');
+    await tester.does(button('Tentar de novo'), served);
+    sees(tester, 'O computador não abriu esta pasta');
+    served.refused.clear();
+    await tester.does(button('Tentar de novo'), served);
+    expect(writtenIn(tester, written), 'Projetos/loja');
+    expect(button('Usar “loja”'), findsOneWidget);
+  });
+
+  testWidgets('of another bot says whose it is, and leads to the others', (tester) async {
+    final (served, _) = await open(tester);
+    await writes(tester, served, 'Projetos/convites');
+    sees(tester, 'Íris já trabalha nesta pasta');
+    sees(
+      tester,
+      'Dois bots nos mesmos arquivos desfazem o trabalho um do outro. Escolha outra pasta, ou peça isto a Íris.',
+    );
+    served.refused['Projetos/convites'] = CommandRejected(
+      reason: CommandRejectionKnown.folderRefused,
+      folderProblem: FolderProblemKnown.takenByBot,
+      botId: botNamed('Íris'),
+    );
+    await writes(tester, served, 'Projetos/convites/capas');
+    sees(tester, 'Íris já trabalha em “convites”');
+    await tester.does(button('Ver outras em Projetos'), served);
+    expect(button('cartazes'), findsOneWidget);
+  });
+
+  testWidgets('of a bot that is not known here is of a bot', (tester) async {
+    final (served, _) = await open(
+      tester,
+      folders: {
+        ...home,
+        'Projetos': [folder('alheia', state: FolderStateKnown.takenByBot)],
+      },
+    );
+    await writes(tester, served, 'Projetos/alheia');
+    sees(tester, 'Um bot já trabalha nesta pasta');
+    sees(tester, 'Dois bots nos mesmos arquivos desfazem o trabalho um do outro. Escolha outra pasta.');
+  });
+
+  testWidgets('that the bot has now is not of another', (tester) async {
+    final (served, _) = await open(tester, at: moves);
+    await writes(tester, served, 'Projetos/convites');
+    sees(tester, 'Íris já está nesta pasta');
+    seesNot(tester, 'Dois bots');
+  });
+
+  group('that holds the folder of a bot', () {
+    Future<Served> holding(WidgetTester tester, List<FolderEntry> inside, {AppRoute at = FixedRoute.botFolder}) async {
+      final (served, _) = await open(tester, at: at, folders: {...home, 'Documentos/Inverno': inside});
+      await writes(tester, served, 'Documentos/Inverno');
+      return served;
+    }
+
+    testWidgets('says whose, and lets the owner open or make another', (tester) async {
+      final served = await holding(tester, [
+        folder('catalogo', state: FolderStateKnown.takenByBot, bot: 'Vega'),
+        folder('livre'),
+      ]);
+      sees(tester, 'Vega trabalha dentro desta pasta');
+      sees(
+        tester,
+        'A pasta de Vega é “catalogo”. Quem ficasse aqui mexeria também no trabalho de Vega. '
+        'Abra uma pasta livre abaixo ou crie outra.',
+      );
+      expect(button('livre'), findsOneWidget);
+      await tester.does(button('Criar uma pasta aqui'), served);
+      await tester.write('Nome da pasta nova', 'capas');
+      await tester.enter();
+      await settle(tester, served);
+      expect(button('Usar “capas”'), findsOneWidget);
+    });
+
+    testWidgets('says whose they are', (tester) async {
+      await holding(tester, [
+        folder('catalogo', state: FolderStateKnown.takenByBot, bot: 'Vega'),
+        folder('capas', state: FolderStateKnown.takenByBot, bot: 'Íris'),
+      ]);
+      sees(tester, '2 bots trabalham dentro desta pasta');
+      sees(tester, 'São Vega e Íris. Quem ficasse aqui mexeria também no trabalho deles.');
+    });
+
+    testWidgets('names nobody when one of them is not known', (tester) async {
+      await holding(tester, [
+        folder('catalogo', state: FolderStateKnown.takenByBot, bot: 'Vega'),
+        folder('fundo', state: FolderStateKnown.holdsBot),
+      ]);
+      sees(tester, 'Um bot trabalha dentro desta pasta');
+      seesNot(tester, 'A pasta de Vega');
+    });
+
+    testWidgets('of the bot that moves says so', (tester) async {
+      await holding(tester, [folder('capas', state: FolderStateKnown.takenByBot, bot: 'Íris')], at: moves);
+      sees(tester, 'Íris trabalha dentro desta pasta');
+      sees(tester, 'A pasta de agora é “capas”. Abra uma pasta livre abaixo ou crie outra.');
+    });
+  });
+
+  testWidgets("right in the owner's home is only on the way to another", (tester) async {
+    final (served, _) = await open(tester);
+    await writes(tester, served, 'Documentos');
+    sees(tester, 'Escolha uma pasta dentro de Documentos');
+    sees(
+      tester,
+      '“Documentos” guarda muita coisa sua de uma vez. Um bot trabalha em uma pasta só, para não mexer no resto. '
+      'Abra uma abaixo ou crie outra.',
+    );
+    expect(button('Contratos'), findsOneWidget);
+    expect(button('Criar uma pasta aqui'), findsOneWidget);
+    // Deeper, the service does not say why.
+    await writes(tester, served, 'Projetos/ferramentas');
+    sees(tester, 'Escolha uma pasta dentro de ferramentas');
+    sees(
+      tester,
+      'O computador não deixa um bot trabalhar aqui, só em uma pasta de dentro. Abra uma abaixo ou crie outra.',
+    );
+    expect(button('serra'), findsOneWidget);
+  });
+
+  testWidgets('with a hidden name says that, which the app saw by itself', (tester) async {
+    final (served, _) = await open(tester);
+    await writes(tester, served, 'Projetos/.config/editor');
+    sees(tester, 'Esta pasta não pode ser de um bot');
+    sees(tester, 'Pastas ocultas ficam de fora. Um erro ali pode estragar mais do que o trabalho do bot.');
+    await tester.does(button('Voltar à sua pasta pessoal'), served);
+    expect(button('Projetos'), findsOneWidget);
+  });
 
   testWidgets('that is written and does not exist can be made', (tester) async {
     final (served, _) = await open(tester);
     await writes(tester, served, 'Projetos/cartazes-2027');
-    sees(tester, 'Esta pasta não existe no computador.');
-    sees(tester, 'Crie esta pasta ou abra outra.');
+    sees(tester, 'Não há uma pasta “cartazes-2027” em Projetos');
+    sees(tester, 'Confira se o nome está certo. Se ela ainda não existe, você pode criá-la agora.');
+    expect(button('Ver outras em Projetos'), findsOneWidget);
     await tester.does(button('Criar “cartazes-2027”'), served);
     sees(tester, 'Esta pasta ainda não existe. Ela será criada junto com o bot.');
     await tester.does(button('Usar “cartazes-2027”'), served);
     expect(picked(served), const PlacePick(FolderPath('Projetos/cartazes-2027'), isNew: true));
+  });
+
+  testWidgets('that is written and does not exist, where none can be made, may have moved', (tester) async {
+    final (served, _) = await open(tester);
+    await writes(tester, served, 'Projetos/lojas/capas');
+    sees(tester, 'Não há uma pasta “capas” em lojas');
+    sees(tester, 'Confira se o nome está certo. Ela pode ter mudado de lugar ou de nome.');
+    expect(button(RegExp('^Criar')), findsNothing);
+    await writes(tester, served, 'Imagens');
+    sees(tester, 'Não há uma pasta “Imagens” na sua pasta pessoal');
+    await tester.does(button('Voltar à sua pasta pessoal'), served);
+    expect(button('Projetos'), findsOneWidget);
   });
 
   testWidgets('is looked for once the owner stops writing, or at Enter', (tester) async {
@@ -255,6 +430,10 @@ void main() {
       await tester.does(button('cartazes'), served);
       expect(button('Usar “cartazes”'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      for (final path in ['Projetos/convites', 'Projetos/cartazes-para-a-feira-de-inverno', 'Documentos/Inverno']) {
+        await writes(tester, served, path);
+        expect(tester.takeException(), isNull);
+      }
     });
   }
 }

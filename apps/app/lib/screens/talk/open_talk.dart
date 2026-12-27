@@ -188,7 +188,8 @@ final class OpenTalk {
     field.requestFocus();
   }
 
-  Sent post(String text) {
+  /// Only the bots in [to] answer. Null: all of them.
+  Sent post(String text, {List<BotId>? to}) {
     if (isChanging(state)) {
       toaster.say(t.update.cannotSend);
       return const Held('');
@@ -201,7 +202,7 @@ final class OpenTalk {
     log.toEnd();
     var parts = 0;
     motion.sends(() {
-      final ids = client.postMessage(channelId, text);
+      final ids = client.postMessage(channelId, text, to: to);
       parts = ids.length;
       return ids.lastOrNull;
     });

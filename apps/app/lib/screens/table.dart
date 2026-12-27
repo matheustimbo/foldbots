@@ -113,6 +113,10 @@ Widget settingsPage({@visibleForTesting Part? part}) => Deferred(
   ),
 );
 
+/// Asks who leaves the page of a bot about its changes. It comes with that page.
+Widget leavingSheet({required VoidCallback onStay}) =>
+    Deferred(_editBot, () => edit_bot.LeavingSheet(onStay: onStay), meanwhile: const SizedBox());
+
 /// Beside the conversation, on the widest windows.
 Widget panelOf(ChannelId channelId) =>
     Deferred(_panel, () => panel.PanelScreen(channelId), meanwhile: const SizedBox.expand());
