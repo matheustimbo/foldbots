@@ -32,14 +32,17 @@ enum EditFold {
 
 /// From [here] to where [go] leads.
 final class Leaving {
-  const Leaving(this.here, this.go, {this.isSaving = false});
+  const Leaving(this.here, this.go, {this.isSaving = false, this.savedBut});
   final EditBotRoute here;
   final VoidCallback go;
 
   /// It goes as soon as the service saved the changes.
   final bool isSaving;
 
-  Leaving saves() => Leaving(here, go, isSaving: true);
+  /// Said then, when something waits for the work of the bot and is not saved.
+  final String? savedBut;
+
+  Leaving saves(String? savedBut) => Leaving(here, go, isSaving: true, savedBut: savedBut);
 }
 
 /// What the pages that make and edit a bot remember for as long as the space is open. The `BotWatch` writes the first

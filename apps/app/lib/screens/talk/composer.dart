@@ -53,6 +53,7 @@ class ComposerState extends State<Composer> {
   OpenTalk get _talk => widget.talk;
   late final _reactions = BotReactions.of(context);
   late final _answerers = Answerers.of(context);
+  late final _shown = ClientScope.of(context);
   final _line = GlobalKey<WhoAnswersState>();
 
   /// Why the text did not go, or in how many parts it did.
@@ -71,11 +72,20 @@ class ComposerState extends State<Composer> {
   void initState() {
     super.initState();
     _talk.field.addListener(_focused);
+    _shown.addListener(_remember);
+    // Not while the page is built: a choice that goes is told to who shows it.
+    scheduleMicrotask(() {
+      if (mounted) _remember();
+    });
   }
+
+  /// Messages go out from here alone. `TalkWatch` could do it too, but then the web's first load has all of [Answerers].
+  void _remember() => _answerers.look(_shown.state);
 
   @override
   void dispose() {
     _talk.field.removeListener(_focused);
+    _shown.removeListener(_remember);
     _quiet?.cancel();
     // The faces are drawn again, which they cannot be while this goes.
     scheduleMicrotask(_stopTyping);

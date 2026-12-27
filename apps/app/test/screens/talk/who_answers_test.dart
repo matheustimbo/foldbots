@@ -276,7 +276,7 @@ void main() {
     seesNot(tester, 'Todos respondem');
   });
 
-  testWidgets('the choice of a channel that was removed goes with it', (tester) async {
+  testWidgets('the choice of a channel that was removed is gone once a conversation opens', (tester) async {
     final device = TestDevice();
     final client = lab();
     await open(tester, client, device: device);
@@ -284,6 +284,7 @@ void main() {
     await goTo(tester, null);
     client.event(const ChannelRemoved(channelId: here));
     await tester.pumpAndSettle();
+    await goTo(tester, 'outro');
     expect(device.kept[Answerers.choiceKey] ?? '', isNot(contains('entrega')));
   });
 

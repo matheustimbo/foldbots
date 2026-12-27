@@ -1,5 +1,6 @@
 import 'dart:ui' show SemanticsRole;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState, FoldieStill;
@@ -24,21 +25,72 @@ final _words = channelEditorWords.leaving;
 
 typedef _Shows = ({Bot bot, BotEdit edit, BotSettings? now, BotChanges changes, bool isAtWork, bool isSaving});
 
+/// "pasta e modelo", of what [changes] has.
+String namesOfParts(BotChanges changes) => channelEditorWords.who.listed([
+  for (final (name, value) in [
+    (t.newBot.name.label, changes.name),
+    (t.newBot.job.label, changes.job),
+    (channelEditorWords.leaving.face, changes.look),
+    (channelEditorWords.leaving.folder, changes.folder),
+    (t.work.strength.name, changes.strength),
+    (t.work.acts.name, changes.acts),
+    (t.work.publishes.name, changes.publishes),
+  ])
+    if (value != null) name.toLowerCase(),
+]);
+
+/// What of [changes] is not in [ready]: it waits for the work of the bot.
+BotChanges _waits(BotChanges changes, {required BotChanges ready}) => BotChanges(
+  look: ready.look == null ? changes.look : null,
+  name: ready.name == null ? changes.name : null,
+  job: ready.job == null ? changes.job : null,
+  folder: ready.folder == null ? changes.folder : null,
+  strength: ready.strength == null ? changes.strength : null,
+  acts: ready.acts == null ? changes.acts : null,
+  publishes: ready.publishes == null ? changes.publishes : null,
+);
+
 /// What the owner changed in the bot, from what to what, and whether to save it before they go. On a phone it is at the
 /// foot of the window, and elsewhere in the middle.
-class LeavingSheet extends StatelessWidget {
+class LeavingSheet extends StatefulWidget {
   const LeavingSheet({required this.onStay, super.key});
   final VoidCallback onStay;
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
+  State<LeavingSheet> createState() => _LeavingSheetState();
+}
+
+class _LeavingSheetState extends State<LeavingSheet> {
+  final _scope = FocusScopeNode(debugLabel: 'the question about the changes');
+
+  @override
+  void dispose() {
+    _scope.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _key(FocusNode _, KeyEvent event) {
+    if (event.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) widget.onStay();
+    return KeyEventResult.handled;
+  }
+
+  @override
+  Widget build(BuildContext context) => BlockSemantics(
+    child: Closes(
+      onClose: widget.onStay,
+      child: FocusScope(node: _scope, autofocus: true, onKeyEvent: _key, child: _question()),
+    ),
+  );
+
+  Widget _question() => ValueListenableBuilder(
     valueListenable: BotPages.of(context).leaving,
     builder: (context, leaving, _) => leaving == null
         ? const SizedBox.shrink()
         : Select(
             (state) => _shows(state, leaving),
             builder: (context, shows, _) =>
-                shows == null ? const SizedBox.shrink() : _Sheet(leaving: leaving, shows: shows, onStay: onStay),
+                shows == null ? const SizedBox.shrink() : _Sheet(leaving: leaving, shows: shows, onStay: widget.onStay),
           ),
   );
 
@@ -79,7 +131,8 @@ class _Sheet extends StatelessWidget {
       return;
     }
     // Before it is asked for: a client with no connection answers at once.
-    pages.leaving.value = leaving.saves();
+    final waits = _waits(shows.changes, ready: readyIn(shows.bot, shows.changes));
+    pages.leaving.value = leaving.saves(waits.isEmpty ? null : _words.savedBut(namesOfParts(waits)));
     if (!client.saveEdit()) onStay();
   }
 

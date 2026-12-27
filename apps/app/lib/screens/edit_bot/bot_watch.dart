@@ -8,11 +8,9 @@ import '../../routes/router.dart';
 import '../../store/display.dart';
 import '../../store/select.dart';
 import '../../ui/toast.dart';
-import '../../words/channel_editor_pt_br.dart';
 import '../../words/words.dart';
 import '../new_bot/making_words.dart';
 import 'bot_pages.dart';
-import 'leaving.dart';
 
 /// What the pages that make and edit a bot do whatever page is open: `useMakingPage` and `useEditingPage`. What the
 /// owner filled in is kept or lost as they leave, and what came of what they asked is said wherever they are by then.
@@ -192,11 +190,8 @@ class _BotWatchState extends State<BotWatch> {
     final edit = _client.state.edit;
     final left = edit?.botId == botId ? changesOf(state, edit!) : const BotChanges();
     _toaster.say(
-      !left.isEmpty
-          ? channelEditorWords.leaving.savedBut(namesOfParts(left))
-          : saving.command.folder == null
-          ? t.editBot.saved
-          : t.editBot.startsOver(_nameOf(state, botId)),
+      leaving.savedBut ??
+          (saving.command.folder == null ? t.editBot.saved : t.editBot.startsOver(_nameOf(state, botId))),
     );
     _client.heardSaving(botId);
     if (!left.isEmpty) _client.dropEdit();

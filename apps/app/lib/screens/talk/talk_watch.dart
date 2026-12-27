@@ -1,7 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
-import '../../store/answerers.dart';
 import '../../store/display.dart';
 import '../../store/memory.dart';
 import '../../store/select.dart';
@@ -20,7 +19,6 @@ class TalkWatch extends StatefulWidget {
 class _TalkWatchState extends State<TalkWatch> {
   late final Shown _shown = ClientScope.of(context);
   late final TalkMemory _memory = PageMemory.of(context).one(TalkMemory.new);
-  late final Answerers _answerers = Answerers.of(context);
   late final Cancel _release;
 
   @override
@@ -32,7 +30,6 @@ class _TalkWatchState extends State<TalkWatch> {
 
   void _forget() {
     final state = _shown.state;
-    _answerers.look(state);
     if (_memory.drafts.isEmpty || state.status != ConnectionStatus.live) return;
     _memory.drafts.removeWhere((channelId, _) => talkIn(state, channelId) == null);
   }
