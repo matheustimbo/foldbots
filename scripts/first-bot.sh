@@ -224,7 +224,11 @@ last_that_ran() {
   done
   say "$last"
 }
-it_ran() { touch -- "$here/ran" || true; }
+# For `status`, `started` says in which boot the test last started well, and by its time when.
+it_ran() {
+  touch -- "$here/ran" || true
+  boot_id >"$folder/started" 2>/dev/null || true
+}
 
 highest() {
   local at last=0
@@ -408,6 +412,8 @@ take_lock() {
           # What a killed command had begun ends by itself, and so does the updater when it puts things right.
           # A look was just told to end. On a slow computer that takes longer than the five seconds.
           if [ "$what" = look ]; then patience=60; elif holds_lock "$who" && [ "$what $whose" != "start app" ]; then patience=5; else patience=300; fi
+          # A `start` waits for another one: the computer can type one while the owner types theirs.
+          [ "$command $what" != "start start" ] || patience=300
           wait_for_lock "$patience" || busy "${what:-unknown}" "$whose"
           ;;
       esac
@@ -1540,6 +1546,11 @@ setup() {
 
   mkdir -p -- "$folder"
   chmod 700 "$folder"
+  # One of an earlier test at this path, with nothing left to run: it is not the new one's.
+  if unit_is_ours && [ ! -f "$folder/boot/first-bot.sh" ]; then
+    remove_unit
+    say "A start with the computer that was left from an earlier test here is taken away. To turn it on: $ME autostart"
+  fi
   # Those of a test that is there change with its version, at the end.
   [ -n "$again" ] || { write_answers; take_lock; }
   mkdir -p "$folder"/{claude,keys,run,logs,pids,engine-home,v} \
@@ -1966,11 +1977,13 @@ has_systemd() { command -v systemctl >/dev/null && systemctl --user show -p Vers
 # Whether the user's services start when the computer does, and go on with nobody logged in.
 lingers() { [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" = yes ]; }
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
+# The boot that file $1 of the test folder was written in.
+boot_of() { cat -- "$folder/$1" 2>/dev/null || true; }
 
 # The folder of the test that the unit there is starts. Nothing, when there is none.
 unit_test() { sed -n 's/^# test=//p' "$units/$UNIT" 2>/dev/null || true; }
 unit_is_ours() { [ "$(unit_test)" = "$folder" ]; }
-unit_is_on() { unit_is_ours && systemctl --user is-enabled --quiet "$UNIT" 2>/dev/null; }
+unit_is_on() { unit_is_ours && [ -f "$folder/boot/first-bot.sh" ] && systemctl --user is-enabled --quiet "$UNIT" 2>/dev/null; }
 
 # Text $1 as systemd reads it between double quotes. In the words of a command, a dollar is doubled too.
 quoted() {
@@ -1993,9 +2006,14 @@ show_autostart() {
     say "Start with the computer: this computer has no systemd for your user, so FoldBots cannot start by itself with it."
   elif unit_is_on; then
     say "Start with the computer: on. $(when_it_starts)"
-    if systemctl --user is-failed --quiet "$UNIT" 2>/dev/null; then
+    if [ -e "$updates/outside" ]; then
+      say "The computer does not start it until you have started it yourself once, for the reason that follows."
+    elif systemctl --user is-failed --quiet "$UNIT" 2>/dev/null && ! [ "$folder/started" -nt "$folder/booted" ]; then
       say "The last time the computer started it, it did not start. What it said then, from $folder/logs/boot.log:"
-      [ ! -e "$folder/logs/boot.log" ] || last_lines boot 15
+      [ ! -f "$folder/logs/boot.log" ] || last_lines boot 15
+    elif [ "$(boot_of booted)" != "$(boot_id)" ] && [ "$(boot_of started)" != "$(boot_id)" ]; then
+      # Its folder was not there when systemd looked, on a disk that was mounted later, and it says no word of that.
+      say "The computer did not start it since it started. If $folder is on another disk, that was not there in time."
     fi
   else
     other="$(unit_test)"
@@ -2039,6 +2057,8 @@ autostart() {
   [[ "$folder$home" != *[[:cntrl:]]* ]] || fail "The test folder's path holds a character that cannot be written in a file."
   mkdir -p "$folder/boot" "$units"
   for file in first-bot.sh first-bot-update.sh first-bot-updater.sh; do place "$(dirname -- "$self")/$file" "$folder/boot/$file"; done
+  # What the computer did not do before this counts for nothing.
+  boot_id >"$folder/booted" 2>/dev/null || true
   write "$units/$UNIT" <<END || fail "$units/$UNIT could not be written. Is the disk full?"
 # Written by $ME autostart. \`autostart off\` and \`clean\` delete it.
 # test=$folder
@@ -2051,6 +2071,8 @@ Type=exec
 RemainAfterExit=yes
 Restart=no
 OOMPolicy=continue
+# systemd would have all of it, the bot too, go on after a broken pipe, as no terminal does.
+IgnoreSIGPIPE=no
 Environment=$(quoted "FOLDBOTS_TEST=$folder") $(quoted "FOLDBOTS_TEST_HOME=$home")
 ExecStart=$(quoted "${BASH//\$/\$\$}") $(quoted "${folder//\$/\$\$}/boot/first-bot.sh") at-boot
 
@@ -2069,23 +2091,36 @@ END
 at_boot() {
   local now words="$folder/pids/boot.words" log="$folder/logs/boot.log" code=0
   need_folder
-  if [ "$(cat -- "$folder/stopped" 2>/dev/null)" = "$(boot_id)" ]; then
+  # It ran in this boot, whatever it does now.
+  boot_id >"$folder/booted" 2>/dev/null || true
+  # A start would run again what T3 Code found outside the walls, so this one is the owner's. See `may_try`.
+  if [ -e "$updates/outside" ]; then
+    say "FoldBots was not started: T3 Code found a program outside the bot's walls. See \`$ME status\`."
+    return
+  fi
+  if [ "$(boot_of stopped)" = "$(boot_id)" ]; then
     say "FoldBots was stopped since the computer started, so it stays stopped."
     return
   fi
   now="$(current)" || exit 1
   "$BASH" "$(script_of "$now")" start </dev/null >"$words" 2>&1 || code=$?
   sed -e '/pair#/d' -e '/^The link below /d' -e '/^The two links below /d' -e '/^On this computer, the last line/d' \
-    -e '/^On another device, first run there/d' "$words" >"$log"
-  rm -f -- "$words"
-  # One that was typed at the same moment, or that ran already, is no failure.
-  if [ "$code" = 0 ]; then
-    say "FoldBots started."
-  elif (need_set_up && all_run); then
-    say "FoldBots runs already."
-  else
-    fail "FoldBots did not start. What it said is in $log, and \`$ME status\` shows it."
-  fi
+    -e '/^On another device, first run there/d' "$words" 2>/dev/null >"$log" ||
+    say "What FoldBots said could not be written to $log. Is the disk full?"
+  rm -f -- "$words" || true
+  # 130 and 143 are a `start` that was told to end, as `stop` does. One that was typed at the same moment,
+  # or that ran already, is no failure either.
+  case "$code" in
+    0) say "FoldBots started." ;;
+    130 | 143) say "FoldBots was stopped while it started." ;;
+    *)
+      if (need_set_up && all_run); then
+        say "FoldBots runs already."
+      else
+        fail "FoldBots did not start. What it said is in $log, and \`$ME status\` shows it."
+      fi
+      ;;
+  esac
 }
 
 # shellcheck source=scripts/first-bot-update.sh
@@ -2097,8 +2132,8 @@ case "$command" in
   link | status) hand_over ;;
   address) if [ -n "$asked" ]; then in_turn; else hand_over; fi ;;
   start | stop | restart-server | update | back | clean) in_turn ;;
-  # It does not hand over: to turn it off has to work whatever version runs.
-  autostart) need_folder; take_lock ;;
+  # It does not hand over: to turn it off has to work whatever version runs, and with no folder there.
+  autostart) if [ "$asked" != off ] || is_ours; then need_folder && take_lock; fi ;;
 esac
 case "$command" in
   setup) setup ;;

@@ -3660,14 +3660,15 @@ enabled() { [ -L "$at/home/.config/systemd/user/default.target.wants/foldbots-fi
 # What the user's systemd does when it starts: it runs what was enabled, with the unit's own words and an
 # environment with nothing of a terminal's in it. What the unit says goes to $said, as to the journal.
 boot() {
-  local line environment=() command=()
+  local line environment=() command=() pipe=--ignore-signal=PIPE
   enabled || return 0
+  ! grep -qxF 'IgnoreSIGPIPE=no' "$(unit)" || pipe=--default-signal=PIPE
   line="$(sed -n 's/^Environment=//p' "$(unit)")"
   eval "environment=($line)"
   line="$(sed -n 's/^ExecStart=//p' "$(unit)")"
   eval "command=($line)"
   code=0
-  said="$(env -i --default-signal HOME="$at/home" PATH=/usr/bin:/bin "${environment[@]}" "${command[@]}" 2>&1 </dev/null)" || code=$?
+  said="$(env -i --default-signal "$pipe" HOME="$at/home" PATH=/usr/bin:/bin "${environment[@]}" "${command[@]}" 2>&1 </dev/null)" || code=$?
   [ "$code" = 0 ] || touch "$at/orders/unit-failed"
   printf '$ boot (%s)\n%s\n' "$code" "$said"
 }
@@ -3675,7 +3676,30 @@ boot() {
 # The power goes, and comes back: nothing runs, and the kernel has another number for this boot.
 restart_computer() {
   all_gone
-  [ ! -e "$test/stopped" ] || echo "the boot before" >"$test/stopped"
+  rm -f "$at/orders/unit-failed"
+  local file
+  # Each of these says of which boot it is. The times of the files stay.
+  for file in "$test/stopped" "$test/booted" "$test/started"; do
+    [ ! -e "$file" ] || { echo "the boot before" >"$file.case" && touch -r "$file" "$file.case" && mv "$file.case" "$file"; }
+  done
+}
+
+# Whether process $1 is deaf to a broken pipe.
+deaf_to_pipes() {
+  local ignored
+  ignored="$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$1/status")"
+  [ -n "$ignored" ] || die "no process $1"
+  ((16#$ignored & 0x1000))
+}
+# Starts `$@` while the node service waits to be let go on, and keeps how it ends in $at/$1.code.
+in_the_back() {
+  local name="$1"
+  shift
+  (
+    "$@"
+    echo "$code" >"$at/$name.code"
+    printf '%s\n' "$said" >"$at/$name.said"
+  ) >/dev/null 2>&1 &
 }
 
 autostart_is_off_until_asked_for_and_can_be_undone() {
@@ -3871,6 +3895,203 @@ autostart_takes_a_folder_with_signs_in_its_name() {
   run clean --yes
   is 0
   [ ! -e "$(unit)" ] || die "the unit stayed"
+}
+
+# T3 Code ran a program of the owner's, outside the walls. Each start would run it again.
+autostart_starts_nothing_after_a_program_was_found_outside() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/finds-claudeAgent"
+  run start
+  is 1
+  [ -e "$test/update/outside" ] || die "there is no mark"
+  rm "$at/orders/finds-claudeAgent" "$at/orders/engine-ran-with"
+  restart_computer
+  boot
+  is 0
+  [ ! -e "$at/orders/engine-ran-with" ] || die "it started T3 Code again"
+  [ -e "$test/update/outside" ] || die "the mark is gone"
+  says "outside the bot's walls"
+  run status
+  says "The computer does not start it"
+  says "Nothing starts it again but you."
+  run start
+  is 0
+  run status
+  hides "The computer does not start it"
+  run stop
+  is 0
+}
+
+autostart_and_a_typed_start_wait_for_each_other() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  local first second
+  for first in typed computer; do
+    rm -f "$at"/{typed,computer}.{code,said} "$at/orders/node-began"
+    touch "$at/orders/node-waits"
+    if [ "$first" = typed ]; then second=computer; else second=typed; fi
+    if [ "$first" = typed ]; then in_the_back typed run start; else in_the_back computer boot; fi
+    until_true test -s "$at/orders/node-began"
+    if [ "$second" = typed ]; then in_the_back typed run start; else in_the_back computer boot; fi
+    # Longer than a command waits for another one.
+    sleep 8
+    [ ! -e "$at/$second.code" ] || die "the second gave up: $(cat "$at/$second.said")"
+    rm "$at/orders/node-waits"
+    until_true test -s "$at/typed.code" -a -s "$at/computer.code"
+    [ "$(cat "$at/computer.code")" = 0 ] || die "the unit failed: $(cat "$at/computer.said")"
+    if [ "$first" = typed ]; then
+      [ "$(cat "$at/typed.code")" = 0 ] || die "the typed one failed"
+    else
+      grep -qF "is running already" "$at/typed.said" || die "the typed one says: $(cat "$at/typed.said")"
+    fi
+    all_run
+    run stop
+    is 0
+    rm "$test/stopped"
+  done
+}
+
+autostart_that_is_stopped_while_it_starts_is_no_failure() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/node-waits"
+  in_the_back computer boot
+  until_true test -s "$at/orders/node-began"
+  run stop
+  is 0
+  until_true test -s "$at/computer.code"
+  [ "$(cat "$at/computer.code")" = 0 ] || die "the unit failed: $(cat "$at/computer.said")"
+  grep -qF "was stopped while it started" "$at/computer.said" || die "it says: $(cat "$at/computer.said")"
+  [ -z "$(pieces)" ] || die "something is left"
+}
+
+autostart_is_turned_off_by_a_back_to_a_version_without_it() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  sed -i 's/^autostart()/of_a_later_version()/' "$test/v/1/first-bot.sh"
+  run back --yes
+  is 0
+  says "does not start by itself any more"
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+  run stop
+  is 0
+}
+
+# A back to a version that knows it leaves it on.
+autostart_stays_on_through_a_back_to_a_version_with_it() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  run back --yes
+  is 0
+  enabled || die "it was turned off"
+  run stop
+  is 0
+}
+
+autostart_with_nothing_to_run_is_not_on() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  rm "$test/boot/first-bot.sh"
+  run status
+  says "Start with the computer: off."
+  run setup
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the old unit stayed"; fi
+  run autostart
+  is 0
+  rm -rf "$test"
+  run autostart off
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed with no folder"; fi
+}
+
+# The folder can be on a disk that is mounted only later: systemd then skips the unit, with no word.
+autostart_that_the_computer_skipped_is_said_in_status() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run status
+  hides "did not start it"
+  restart_computer
+  run status
+  says "Start with the computer: on."
+  says "The computer did not start it since it started."
+  run start
+  is 0
+  run status
+  hides "did not start it"
+  run stop
+  is 0
+}
+
+autostart_that_failed_is_old_news_after_a_good_start() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  run status
+  says "it did not start"
+  rm "$at/orders/engine-fails"
+  run start
+  is 0
+  run status
+  hides "it did not start"
+  run stop
+  is 0
+}
+
+autostart_on_a_full_disk_says_so() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  ln -sfn /dev/full "$test/logs/boot.log"
+  boot
+  is 0
+  says "Is the disk full?"
+  all_run
+  run stop
+  is 0
+  rm "$test/stopped"
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  says "Is the disk full?"
+}
+
+# systemd would hand down to the bot and all it runs that a broken pipe is no end.
+autostart_leaves_a_broken_pipe_as_a_terminal_does() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  boot
+  is 0
+  until_true updater_runs
+  ! deaf_to_pipes "$(pid updater)" || die "what the computer starts is deaf to a broken pipe"
+  run stop
+  is 0
 }
 
 # --- All of them, many at once ---------------------------------------------------------------------

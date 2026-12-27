@@ -219,8 +219,11 @@ From then on your user's systemd starts when the computer does, and runs all the
 - It starts the version that runs, after an update and after a `back` too.
 - It prints no link. A device that is in connects by itself, and for another one run `scripts/first-bot.sh link`.
 - After `stop`, it stays stopped until the computer starts again, or you type `start`.
+- After T3 Code found a Claude Code or a Codex outside the bot's walls, the computer does not start it. Read what `status` says, and then type `start` yourself.
 - If it does not start, it does not try again. `status` says so, and why, which is also in `logs/boot.log` in the test's folder.
 - A computer without systemd hears that it cannot, and nothing changes.
+- If the test folder is on a disk that is mounted only later, nothing starts, and `status` says so.
+- A `back` to a version from before `autostart` turns it off, and says so.
 - If `autostart` says that the version that runs is from before it, run `update` first.
 
 ### From your other devices, through Tailscale
