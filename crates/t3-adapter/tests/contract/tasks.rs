@@ -52,21 +52,10 @@ impl Engine for Both {
     }
 }
 
-struct Tasks {
-    talk: Talk,
-    central: central::Central,
-    connector: Both,
-    owner: Owner,
-    ear: Arc<Ear>,
-}
-
-impl Tasks {
-    /// The bot asks its owner first.
-    async fn start(bin: &Binary) -> Self {
-        let mut talk = Talk::new(bin).await;
-        talk.asks_first();
-        talk.start_node().await;
-        let at = |path: &str| talk.lab.dir().join(path);
+impl Talk {
+    /// What a central service in this process is made of, by the owner's file.
+    pub fn in_process(&self) -> (Setup, Store, Options) {
+        let at = |path: &str| self.lab.dir().join(path);
         let file = fs::read_to_string(at("central/central.json")).expect("the file");
         let file: Value = serde_json::from_str(&file).expect("json");
         let bots = || serde_json::from_value::<Bots>(file["bots"].clone()).expect("bots");
@@ -82,6 +71,25 @@ impl Tasks {
             .expect("seeded");
         let mut options = Options::new(([127, 0, 0, 1], 0).into());
         options.bots = Some(bots());
+        (setup, store, options)
+    }
+}
+
+struct Tasks {
+    talk: Talk,
+    central: central::Central,
+    connector: Both,
+    owner: Owner,
+    ear: Arc<Ear>,
+}
+
+impl Tasks {
+    /// The bot asks its owner first.
+    async fn start(bin: &Binary) -> Self {
+        let mut talk = Talk::new(bin).await;
+        talk.asks_first();
+        talk.start_node().await;
+        let (setup, store, options) = talk.in_process();
         let ear = Arc::new(Ear::default());
         let made = engine_heard_by(setup, ear.clone()).await;
         let make = made.expect("good files").engine;
