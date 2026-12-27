@@ -24,6 +24,7 @@ import 'slices.dart';
 import 'state.dart';
 import 'status.dart';
 import 'store.dart';
+import 'tasks.dart';
 import 'text.dart';
 import 'transport.dart';
 import 'update.dart';
@@ -317,6 +318,9 @@ class FoldClient {
   final _shownNotices = <BotId, int>{};
   final _shownSettings = <BotId, int>{};
   final _shownUpdate = <Symbol, int>{};
+  final _shownTasks = <Symbol, int>{};
+  final _shownEnded = <BotId?, int>{};
+  final _shownTask = <TaskId, int>{};
 
   /// The page of updates opened, and wants a look for a newer version.
   bool _looks = false;
@@ -390,6 +394,7 @@ class FoldClient {
         savings: const {},
         pauses: const {},
         botRemovals: const {},
+        tasks: _state.tasks.copyWith(cancels: const {}),
       ),
     );
   }
@@ -479,6 +484,18 @@ class FoldClient {
     };
   }
 
+  /// Keeps every task that did not end read, while they are on screen. A conversation that is shown
+  /// does so too. Returns the release.
+  Cancel showOpenTasks() => _hold(_shownTasks, #open);
+
+  /// Keeps the tasks that ended last read while they are on screen: of one bot, or of all. Returns the
+  /// release.
+  Cancel showEndedTasks({BotId? of}) => _hold(_shownEnded, of);
+
+  /// Keeps one task read, with the owner's message that began it, while it is on screen. Returns the
+  /// release.
+  Cancel showTask(TaskId taskId) => _hold(_shownTask, taskId);
+
   Cancel _hold<K>(Map<K, int> shown, K key) {
     shown[key] = (shown[key] ?? 0) + 1;
     _pump();
@@ -506,6 +523,34 @@ class FoldClient {
     } else if (history.hasOlder && before != null) {
       _make([ReadMessages(channelId: channelId, before: before)]);
     }
+  }
+
+  /// Reads the tasks that ended before those held, of one bot or of all.
+  void readOlderTasks({BotId? of}) {
+    final list = _state.tasks.endedList(of);
+    if (!hasTasks(_state) ||
+        !list.hasOlder ||
+        _reading((c) => c is ReadTasks && c.ended && c.botId == of)) {
+      return;
+    }
+    _make([
+      ReadTasks(botId: of, ended: true, before: _state.tasks.ended[of]?.first),
+    ]);
+  }
+
+  /// Reads the tasks again after a refused read.
+  void readTasksAgain() {
+    final HeldTasks(:open, :ended) = _state.tasks;
+    _set(
+      _state.copyWith(
+        tasks: _state.tasks.copyWith(
+          open: open.refused(null),
+          ended: ended.map((of, pages) => MapEntry(of, pages.refused(null))),
+          refusals: const {},
+        ),
+      ),
+    );
+    _pump();
   }
 
   /// Reads a request again after a refused read.
@@ -1337,6 +1382,42 @@ class FoldClient {
       return;
     }
     _set(_state.copyWith(botRemovals: _state.botRemovals.minus(botId)));
+  }
+
+  /// Cancels a task, for good. Does nothing while that is on its way.
+  void cancelTask(TaskId taskId) {
+    final task = _state.tasks[taskId];
+    final cancel = _state.tasks.cancels[taskId];
+    if (task == null ||
+        !isTaskOpen(task) ||
+        !hasTasks(_state) ||
+        (cancel != null && cancel is! Failed)) {
+      return;
+    }
+    if (_isLive) {
+      _make([CancelTask(taskId: taskId)]);
+    } else {
+      _set(
+        _state.copyWith(
+          tasks: withCancelOf(
+            _state.tasks,
+            taskId,
+            const Failed(Unheard.noAnswer),
+          ),
+        ),
+      );
+    }
+  }
+
+  /// The app said what came of cancelling a task, or the owner goes on from one that failed.
+  void heardCancel(TaskId taskId) {
+    final cancels = _state.tasks.cancels;
+    if (cancels[taskId] == null || isInAir(cancels[taskId])) return;
+    _set(
+      _state.copyWith(
+        tasks: _state.tasks.copyWith(cancels: cancels.minus(taskId)),
+      ),
+    );
   }
 
   /// Reads the bots that were removed before those held.

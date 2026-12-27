@@ -160,10 +160,10 @@ void main() {
     testWidgets('say what does not exist yet', (tester) async {
       await showApp(tester, client: client());
       await open(tester);
-      await press(tester, t.places.tasks);
-      expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
+      await press(tester, t.places.routines);
+      expect(find.text(t.places.notYet(t.places.routines)), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
-      expect(find.text(t.places.notYet(t.places.tasks)), findsNothing);
+      expect(find.text(t.places.notYet(t.places.routines)), findsNothing);
     });
 
     testWidgets('say how many bots need the owner', (tester) async {
