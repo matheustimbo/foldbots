@@ -43,6 +43,16 @@ async fn lab() -> (App, LabEngine, Node<LabEngine>) {
     (app, engine, node)
 }
 
+/// A session of `c` in generation `g`, for as long as this is kept.
+fn session(app: &App, g: u32) -> File {
+    let lock = app.places("c").join(format!("g{g}/private/lock"));
+    let mut open = File::options();
+    let lock = open.create(true).truncate(false).write(true).open(lock);
+    let lock = lock.unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
 fn old(app: &App) -> PathBuf {
     app.lab.root.join(app.own).join("old")
 }
@@ -131,12 +141,13 @@ async fn a_move_taken_back_leaves_the_bot_and_the_home_as_they_were() {
         assert!(matches!(node.take_back("c", 2).await, Err(No::Open(_))));
         for _ in 0..2 {
             node.take_back("c", 1).await.unwrap();
+            assert!(!app.places("c").join("g2").exists());
         }
         is_as_before(&app, &node, &engine);
         assert_eq!(app.read("c")["now"]["publishes"], "asksToSend");
         assert!(!app.lab.root.join("FoldBots/novo").exists());
     }
-    until_shed(&app, &mut node, 2).await;
+    node.go_on().await;
     is_as_before(&app, &node, &engine);
 }
 
@@ -226,14 +237,7 @@ async fn a_bot_may_go_further_in_and_back_out() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_still_runs_keeps_the_old_memory_until_it_ends() {
     let (app, engine, mut node) = lab().await;
-    let lock = app.places("c").join("g1/private/lock");
-    let lock = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock)
-        .unwrap();
-    lock.lock().unwrap();
+    let lock = session(&app, 1);
     node.change("c", 2, to(fresh("Novo"))).await.unwrap();
     node.keep("c", 2).await.unwrap();
     for _ in 0..3 {
@@ -287,4 +291,83 @@ async fn nothing_is_kept_of_a_bot_that_never_was_for_good() {
     node.take_back("c", 1).await.unwrap();
     app.gone("c", &engine);
     assert!(!old(&app).exists());
+}
+
+/// `d` does not get this folder, since it is `c`'s.
+async fn is_taken(app: &App, node: &mut Node<LabEngine>, folder: &Path) {
+    let no = node.make(app.ask_in("d", folder)).await;
+    let Err(No::Folder(unfit)) = no else {
+        panic!("{}: {no:?}", folder.display());
+    };
+    assert_eq!(unfit.problem, FolderProblem::TakenByBot);
+    assert_eq!(unfit.bot.as_deref(), Some("c"));
+}
+
+/// A session of it may still write there. That holds for each folder it went from, and for a node that was
+/// started again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_it_went_from_is_the_bots_until_its_session_there_ends() {
+    let (app, engine, mut node) = lab().await;
+    let sessions = session(&app, 1);
+    let second = app.folder("second");
+    node.change("c", 2, to(app.there(&second))).await.unwrap();
+    node.keep("c", 2).await.unwrap();
+    let in_second = session(&app, 2);
+    let third = app.folder("third");
+    node.change("c", 3, to(app.there(&third))).await.unwrap();
+    node.keep("c", 3).await.unwrap();
+    for _ in 0..2 {
+        node.go_on().await;
+        is_taken(&app, &mut node, &app.folder("c")).await;
+        is_taken(&app, &mut node, &second).await;
+        drop(node);
+        node = app.start(&engine).await;
+    }
+    drop(in_second);
+    until_shed(&app, &mut node, 2).await;
+    is_taken(&app, &mut node, &app.folder("c")).await;
+    node.make(app.ask_in("e", &second)).await.unwrap();
+    drop(sessions);
+    until_shed(&app, &mut node, 1).await;
+    assert_eq!(app.read("c").get("left"), None);
+    node.make(app.ask_in("d", &app.folder("c"))).await.unwrap();
+}
+
+/// An older copy of the node's records names a generation before the one the bot is in. What it remembers there
+/// is not something it left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_record_takes_no_memory_of_a_later_generation() {
+    let (app, engine, mut node) = lab().await;
+    let older = std::fs::read(app.record("c")).unwrap();
+    node.change("c", 2, to(app.there(&app.folder("other"))))
+        .await
+        .unwrap();
+    node.keep("c", 2).await.unwrap();
+    until_shed(&app, &mut node, 1).await;
+    let memory = app.places("c").join("g2/state/memory");
+    std::fs::write(&memory, "a later word").unwrap();
+    drop(node);
+    std::fs::write(app.record("c"), older).unwrap();
+    let mut node = app.start(&engine).await;
+    for _ in 0..20 {
+        node.go_on().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(std::fs::read_to_string(memory).unwrap(), "a later word");
+}
+
+/// It is back only once nothing of the new folder runs, and what it had there is gone by then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_is_taken_back_once_no_session_of_it_runs() {
+    let (app, engine, mut node) = lab().await;
+    let there = app.folder("other");
+    node.change("c", 2, to(app.there(&there))).await.unwrap();
+    let lock = session(&app, 2);
+    assert_eq!(node.take_back("c", 1).await, Err(No::StillRuns));
+    assert_eq!(app.read("c")["now"]["generation"], 2);
+    is_taken(&app, &mut node, &there).await;
+    drop(lock);
+    node.take_back("c", 1).await.unwrap();
+    is_as_before(&app, &node, &engine);
+    assert!(!app.places("c").join("g2").exists());
 }

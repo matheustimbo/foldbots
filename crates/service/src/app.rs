@@ -324,8 +324,8 @@ struct Known {
     record: Result<Record, String>,
     /// Its places, once they are apart from the others'.
     claim: Option<Claim>,
-    /// Those it comes from, until they are gone: another bot does not get their folder before.
-    before: Option<Claim>,
+    /// Those it comes from, by generation, until they are gone: another bot does not get their folder before.
+    before: BTreeMap<u32, Claim>,
     /// The folder it works in, as it was judged last.
     fit: Option<Fit>,
     /// The folders a record that is not read names.
@@ -351,7 +351,7 @@ impl Known {
         Known {
             record,
             claim: None,
-            before: None,
+            before: BTreeMap::new(),
             fit: None,
             names: Vec::new(),
             why,
@@ -365,7 +365,7 @@ impl Known {
 impl Known {
     /// The places that are its own: those it works in, and those it comes from.
     fn claims(&self) -> impl Iterator<Item = &Claim> {
-        self.claim.iter().chain(&self.before)
+        self.claim.iter().chain(self.before.values())
     }
 }
 
@@ -486,9 +486,9 @@ impl AppBots {
             // What never ran wrote nothing where it was to work.
             let ran = record.as_ref().ok().filter(|r| records.may_have_run(r));
             let now = ran.map(|r| Path::new(&r.now.folder));
-            let before = ran.and_then(Record::moves_from);
-            let before = before.map(|before| Path::new(&before.folder));
-            for folder in [now].into_iter().chain(before.map(Some)) {
+            let befores = ran.into_iter().flat_map(Record::befores);
+            let befores = befores.map(|before| Some(Path::new(&before.folder)));
+            for folder in [now].into_iter().chain(befores) {
                 if let Some(found) = config.in_reach(records.app(), bot, folder)? {
                     let why = way_out(&records, bot, &found);
                     return Err(one_line(why.chars()));
@@ -529,7 +529,7 @@ impl AppBots {
         };
         for id in order {
             let claim = bots.claim(config, &id);
-            let before = bots.claim_before(config, &id);
+            let before = bots.claims_before(config, &id);
             let known = bots.known.get_mut(&id).expect("listed above");
             known.before = before;
             match &known.record {
@@ -552,10 +552,14 @@ impl AppBots {
         self.claim_as(config, bot, now)
     }
 
-    /// The places `bot` comes from, when it is on its way to another folder.
-    fn claim_before(&self, config: &Config, bot: &str) -> Option<Claim> {
-        let before = self.record_of(bot)?.moves_from()?;
-        self.claim_as(config, bot, before)?.ok()
+    /// The places `bot` comes from, by generation: on its way to another folder, or while they stay.
+    fn claims_before(&self, config: &Config, bot: &str) -> BTreeMap<u32, Claim> {
+        let befores = self.record_of(bot).into_iter().flat_map(Record::befores);
+        let claim = |before: &Setting| {
+            let claim = self.claim_as(config, bot, before)?.ok()?;
+            Some((before.generation, claim))
+        };
+        befores.filter_map(claim).collect()
     }
 
     fn claim_as(
@@ -814,6 +818,29 @@ impl AppBots {
         Ok(())
     }
 
+    /// Frees the folders `bot` went from whose places are gone: no session of it runs there any more.
+    fn lets_go(&mut self, bot: &str) -> Result<(), No> {
+        let Some(record) = self.record_of(bot).filter(|record| !record.left.is_empty()) else {
+            return Ok(());
+        };
+        let there = self.records.generations(bot).map_err(No::Stays)?;
+        let mut record = record.clone();
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut record.left)
+            .into_iter()
+            .partition(|left| there.contains(&left.generation));
+        if gone.is_empty() {
+            return Ok(());
+        }
+        record.left = stay;
+        self.save(record)?;
+        if let Some(known) = self.known.get_mut(bot) {
+            for left in gone {
+                known.before.remove(&left.generation);
+            }
+        }
+        Ok(())
+    }
+
     /// What is among the bots' places and is no known bot's, each told in a line.
     pub(crate) fn strays(&self) -> Result<Vec<String>, String> {
         let strays = self.records.strays(|bot| self.known.contains_key(bot))?;
@@ -861,9 +888,13 @@ impl AppBots {
                 let was = known.record.as_ref().ok().map(|was| was.now.generation);
                 match was {
                     // It goes elsewhere, and what it comes from stays its own.
-                    Some(was) if was < now => known.before = known.claim.take(),
+                    Some(was) if was < now => {
+                        known
+                            .before
+                            .extend(known.claim.take().map(|claim| (was, claim)));
+                    }
                     // It is back.
-                    Some(was) if was > now => known.claim = known.before.take(),
+                    Some(was) if was > now => known.claim = known.before.remove(&now),
                     _ => {}
                 }
                 known.record = Ok(record);
@@ -1258,11 +1289,13 @@ impl<E: Engine + Provision> Node<E> {
     }
 
     /// Has `bot`, on its way to another folder, as it was before it, and starts it there. The new folder
-    /// goes if the node made it and it is empty.
+    /// goes if the node made it and it is empty, and so do its places there, once no session of them runs: the
+    /// record it goes back to does not say whose they were.
     async fn go_back(&mut self, bot: &str, limit: Limit) -> Result<(), No> {
         by(limit.end, self.take_down(bot)).await?;
         let record = self.any_record(bot)?;
         let before = record.moves_from().cloned().ok_or(No::Unknown)?;
+        self.undo_places(bot, record.now.generation, limit).await?;
         if record.now.made {
             let app = self.app.as_ref().ok_or(No::NoApp)?;
             let ground = app.ground(&self.config, bot);
@@ -1283,6 +1316,32 @@ impl<E: Engine + Provision> Node<E> {
             ..record
         })?;
         self.settle(bot, limit).await;
+        Ok(())
+    }
+
+    /// Removes what `bot` has in `generation`, the one it goes back from. What cannot be removed does not keep
+    /// it from its folder: it is told, and the next try to go there removes it first.
+    async fn undo_places(&mut self, bot: &str, generation: u32, limit: Limit) -> Result<(), No> {
+        let app = self.app.as_ref().ok_or(No::NoApp)?;
+        let private = app.app().own(bot, generation).join("private");
+        let held = no_session(&private, SESSION_WAIT.min(limit.left())).await?;
+        let remove = app.records.shedding(bot, generation);
+        // Cut, it goes on, and the lock is held until it ends: the next step waits for that.
+        let removal = tokio::task::spawn_blocking(move || {
+            let done = remove();
+            drop(held);
+            done
+        });
+        let Ok(ended) = timeout_at(limit.end.into(), removal).await else {
+            let why = "what it had in the other folder is still being removed";
+            return Err(No::TooLong(why.into()));
+        };
+        if let Err(why) = ended.map_err(|e| e.to_string()).and_then(|done| done) {
+            self.say(format!(
+                "bot {bot}, from the app, is back in its folder, and something it had in the other one \
+                 stays: {why}"
+            ));
+        }
         Ok(())
     }
 
@@ -1318,10 +1377,7 @@ impl<E: Engine + Provision> Node<E> {
                 // The mould may have come to the owner's login since it was made.
                 let app = self.app.as_ref().ok_or(No::NoApp)?;
                 may_publish(app.app(), record.now.publishes)?;
-                self.save(Record {
-                    state: State::Kept,
-                    ..record
-                })
+                self.save(record.kept())
             }
             State::Kept => Ok(()),
             state => Err(No::Open(state)),
@@ -1446,27 +1502,13 @@ impl<E: Engine + Provision> Node<E> {
             return Ok(());
         };
         let ended = timeout_at(until.into(), &mut sweep.task).await;
-        let bot = sweep.bot.clone();
         let Ok(ended) = ended else {
             let why = "what a bot left behind is still being removed";
             return Err(No::TooLong(why.into()));
         };
         app.sweep = None;
         let (done, _held) = ended.map_err(|e| No::Stays(e.to_string()))?;
-        done.map_err(No::Stays)?;
-        // Nothing of where it was is its own any more.
-        if let Some(bot) = bot
-            && let Some(record) = app.record_of(&bot)
-            && record.moves_from().is_none()
-            && app
-                .records
-                .left_behind(record)
-                .is_ok_and(|left| left.is_empty())
-            && let Some(known) = app.known.get_mut(&bot)
-        {
-            known.before = None;
-        }
-        Ok(())
+        done.map_err(No::Stays)
     }
 
     /// Goes on with what the bots left behind in the folders they went from, one removal at a time beside
@@ -1484,6 +1526,7 @@ impl<E: Engine + Provision> Node<E> {
         let Some(app) = &mut self.app else { return };
         let bots: Vec<String> = app.known.keys().cloned().collect();
         for bot in bots {
+            stays.extend(app.lets_go(&bot).err());
             // What is on its way out goes whole.
             let record = app.record_of(&bot).filter(|record| !record.state.goes());
             let left = record.map(|record| app.records.left_behind(record));

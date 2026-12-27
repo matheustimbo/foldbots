@@ -14,10 +14,11 @@
 //! before the record goes. Places with no record all the same are told at the start, and no new bot
 //! comes up on them.
 //!
-//! A bot that goes to another folder gets places of the next generation. Those of another one than its record
-//! names are what it left behind: that they are there is all that says so, and they go once no session of
-//! them runs ([`Records::left_behind`]). The memory goes at once. The git history may hold commits nobody else
-//! has, so it is first moved to `old`, by one rename, where it stays for [`OLD_FOR`]. No bot sees it there.
+//! A bot that goes to another folder gets places of the next generation. Those of one before its record's are
+//! what it left behind: that they are there is all that says so, and they go once no session of them runs
+//! ([`Records::left_behind`]). Until then the record names the folder too, and no other bot gets it. The
+//! memory goes at once. The git history may hold commits nobody else has, so it is first moved to `old`, by
+//! one rename, where it stays for [`OLD_FOR`]. No bot sees it there.
 
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File};
@@ -104,6 +105,9 @@ pub struct Record {
     pub bot: String,
     pub now: Setting,
     pub state: State,
+    /// What it went from for good, while its places there stay: a session of it may still write in that folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) left: Vec<Setting>,
 }
 
 impl Record {
@@ -113,7 +117,20 @@ impl Record {
             bot,
             now,
             state: State::Held,
+            left: Vec::new(),
         }
+    }
+
+    /// The record once what was made or changed is for good.
+    pub(crate) fn kept(mut self) -> Record {
+        self.left.extend(self.moves_from().cloned());
+        self.state = State::Kept;
+        self
+    }
+
+    /// What the bot was before, each in a folder that is not free yet.
+    pub(crate) fn befores(&self) -> impl Iterator<Item = &Setting> {
+        self.moves_from().into_iter().chain(&self.left)
     }
 
     /// What the bot was, when it is on its way to another folder.
@@ -129,10 +146,11 @@ impl Record {
         self.state == State::Held || self.moves_from().is_some()
     }
 
-    /// Whether the places of `generation` are none of the bot's any more.
-    fn left(&self, generation: u32) -> bool {
+    /// Whether the places of `generation` are none of the bot's any more. Those of a later one than its own
+    /// are not: a record that is older than they are does not know them, and the bot may remember there.
+    fn went_from(&self, generation: u32) -> bool {
         let before = self.moves_from().map(|before| before.generation);
-        generation != self.now.generation && Some(generation) != before
+        generation < self.now.generation && Some(generation) != before
     }
 }
 
@@ -217,9 +235,14 @@ impl Records {
     pub(crate) fn names(&self, bot: &str) -> Vec<PathBuf> {
         let text = small_file(rustix::fs::CWD, self.path(bot), RECORD_MAX).unwrap_or_default();
         let record: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
-        let folders = ["/now/folder", "/state/changing/before/folder"];
-        let folders = folders.iter().filter_map(|at| record.pointer(at)?.as_str());
-        folders
+        let settings = ["/now", "/state/changing/before"].map(|at| record.pointer(at));
+        let left = record.get("left").and_then(|left| left.as_array());
+        let settings = settings
+            .into_iter()
+            .flatten()
+            .chain(left.into_iter().flatten());
+        settings
+            .filter_map(|setting| setting.get("folder")?.as_str())
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .collect()
@@ -298,7 +321,7 @@ impl Records {
     /// The generations whose places the bot of `record` left behind.
     pub(crate) fn left_behind(&self, record: &Record) -> Result<Vec<u32>, String> {
         let mut all = self.generations(&record.bot)?;
-        all.retain(|generation| record.left(*generation));
+        all.retain(|generation| record.went_from(*generation));
         Ok(all)
     }
 
