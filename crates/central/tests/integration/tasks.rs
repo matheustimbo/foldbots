@@ -846,6 +846,39 @@ async fn what_became_of_a_cut_turn_is_heard_before_its_new_try() {
     }
 }
 
+/// The hour at the limit is over while the computer is away, and the engine went on with the turn there.
+#[tokio::test]
+async fn what_became_of_a_turn_at_the_limit_is_heard_once_the_computer_is_back() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    for is_heard in [true, false] {
+        let (first, _) = lab.task().await;
+        let handed = lab.handed();
+        lab.says(ended(&first, TurnEnd::Limit)).await;
+        out_of_reach(&tower, &mut lab, false).await;
+        lab.world.pass(HOUR);
+        let away = suspended(SuspendReason::ServerOffline);
+        while lab.one_open().await.state != away {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        lab.quiet(handed).await;
+        out_of_reach(&tower, &mut lab, true).await;
+        lab.world.pass(MINUTE - Duration::from_secs(1));
+        lab.quiet(handed).await;
+        if is_heard {
+            lab.says(steps(&first, 4)).await;
+            lab.says(ended(&first, TurnEnd::Completed)).await;
+            assert_eq!(lab.over_and_done().await.len(), 1);
+            continue;
+        }
+        lab.world.pass(Duration::from_secs(1));
+        assert_eq!(lab.next(handed).await, stop(&first));
+        let tried = lab.tried(handed + 1).await.turn;
+        assert_eq!(tried, turn(&first.message, 2));
+        assert_eq!(lab.one_open().await.attempt, 1);
+    }
+}
+
 /// The computer stops a bot for what it changes, and the engine can say so once the change is over.
 #[tokio::test]
 async fn an_edit_of_the_bot_is_no_fault_of_its_task() {

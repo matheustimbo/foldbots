@@ -673,16 +673,13 @@ pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
 
 /// Hands the task to its bot once more, or has it wait for the computer. No turn of it is at work.
 fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
-    let is_away = is_away(tx);
-    // The one that was cut, or ended at the usage limit: the engine is not to go on with it beside the new one. While
-    // there is no new one, it may with a turn that was cut.
-    if !is_away || held.wait == Some(Wait::Limit) {
-        call_off(tx, &mut held)?;
-    }
-    if is_away {
+    if is_away(tx) {
+        // Its turn stays, if it was cut or ended at the usage limit: the engine may go on with it there.
         (held.wait, held.due) = (Some(Wait::Away), Some(tx.age));
         return save(tx, held);
     }
+    // From here on there is a new one, and the engine is not to go on with the one before beside it.
+    call_off(tx, &mut held)?;
     held.turns += 1;
     let Task {
         bot_id: bot,
