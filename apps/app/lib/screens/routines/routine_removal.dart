@@ -74,9 +74,10 @@ class _RoutineRemovalState extends State<RoutineRemoval> {
     const w = routineWords;
     final routine = widget.routine;
     final name = calledRoutine(routine.plan.name);
-    final isOpen = openRunOf(routine) != null;
+    // One that only waits goes with the routine.
+    final hasBegun = openRunOf(routine)?.progress is RunWork;
     // Another name, or a run that ended while the owner reads it, asks anew.
-    _asking.about(widget.isBusy ? null : '${routine.routineId.value}\n$name\n$isOpen');
+    _asking.about(widget.isBusy ? null : '${routine.routineId.value}\n$name\n$hasBegun');
     final asks = _asking.isAsking;
     final color = context.fold.color;
     final stopped = color.stoppedTalk;
@@ -95,7 +96,7 @@ class _RoutineRemovalState extends State<RoutineRemoval> {
               children: [
                 Text(w.asksRemove(name), style: TextStyles.answered.copyWith(color: color.text)),
                 const SizedBox(height: 5),
-                Text(isOpen ? '${w.removeSays} ${w.removeRunning}' : w.removeSays, style: hint),
+                Text(hasBegun ? '${w.removeSays} ${w.removeRunning}' : w.removeSays, style: hint),
               ],
             ),
           ),

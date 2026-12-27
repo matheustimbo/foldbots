@@ -123,6 +123,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
     final name = isolate(bot?.name ?? t.conversation.unknownBot);
     final schedule = plan.schedule;
     final isLost = lostPlace(routine);
+    final canEdit = scheduleSays(schedule) != null;
     final act = view.act;
     final asked = act != null && isInAir(act.status) ? act.command : null;
     return Column(
@@ -159,7 +160,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
               _Half(w.pauseIt, onPress: asked == null ? () => _client.pauseRoutine(_id) : null)
             else if (state is RoutinePause && !isLost)
               _Half(w.resume, strong: true, onPress: asked == null ? () => _client.resumeRoutine(_id) : null),
-            _Half(w.edit, onPress: _edit),
+            if (canEdit) _Half(w.edit, onPress: _edit),
           ],
         ),
         if (act?.status case Failed(:final reason))
@@ -214,7 +215,7 @@ class _RoutineScreenState extends State<RoutineScreen> {
         ink: stopped,
         head: why == PauseReasonKnown.channelRemoved ? w.removedHead : w.leftHead(name, view.channel),
         says: w.lostSays,
-        act: w.choosePlace,
+        act: scheduleSays(routine.plan.schedule) == null ? null : w.choosePlace,
         onAct: _edit,
       ),
       RoutinePause() => StateBox(pic: Pic.pause, head: w.pausedHead, says: w.pausedSays),
@@ -225,9 +226,12 @@ class _RoutineScreenState extends State<RoutineScreen> {
         : StateBox(
             pic: Pic.talk,
             head: w.asksHead(name),
-            says: w.awaitsHint,
+            says: switch (open!.progress) {
+              RunWork(state: Suspension(reason: SuspendReasonKnown.stepsLeft)) => w.stepsLeftHint,
+              _ => w.awaitsHint,
+            },
             act: w.answer,
-            onAct: () => _toTalk((open!.progress as RunWork).channelId),
+            onAct: () => _toTalk((open.progress as RunWork).channelId),
             isFolded: true,
           );
     if (box == null && question == null) return null;

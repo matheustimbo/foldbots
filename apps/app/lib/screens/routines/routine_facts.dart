@@ -63,15 +63,22 @@ String whenRuns(RoutineSchedule schedule) => switch (scheduleSays(schedule)) {
 /// How it is, in the list. Null: there is nothing sure to say. [name]: the bot's, isolated.
 String? shortSays(Routine routine, String name, DateTime now) {
   final open = openRunOf(routine);
-  if (routine.state case RoutinePause(:final why)) {
-    return switch (why) {
-      PauseReasonKnown.failures => routineWords.pausedByFailures,
-      PauseReasonKnown.botLeftChannel => routineWords.pausedByLeaving(name),
-      PauseReasonKnown.channelRemoved => routineWords.pausedByRemoval,
-      _ => routineWords.paused,
-    };
+  final pause = switch (routine.state) {
+    RoutinePause(:final why) => why,
+    _ => null,
+  };
+  switch (pause) {
+    case PauseReasonKnown.failures:
+      return routineWords.pausedByFailures;
+    case PauseReasonKnown.botLeftChannel:
+      return routineWords.pausedByLeaving(name);
+    case PauseReasonKnown.channelRemoved:
+      return routineWords.pausedByRemoval;
+    default:
   }
+  // One in pause may run too, when the owner asks for it.
   if (open != null && open.progress is! RunProgressUnknown) return openSays(open, name);
+  if (pause != null) return routineWords.paused;
   return switch (routine.nextAt) {
     null => null,
     final at => routineWords.next(nextSays(at, now)),
@@ -92,27 +99,82 @@ String openSays(RoutineRun run, String name) => switch (run.progress) {
   _ => routineWords.waitsTurn,
 };
 
-/// By how many minutes this device's clock is ahead of the one of [zone]: what a next time says of it, for no table of
-/// zones is in the app. Null: no routine tells.
+/// By how many minutes this device's clock is ahead of the one of [zone], with the day: what a next time says of it, for
+/// no table of zones is in the app. Of two zones a day apart that fit what it says, it is the one of this device. Null:
+/// neither is, or no routine tells.
 int? aheadOf(ZoneName zone, Iterable<Routine> routines) {
+  var mayBeOurs = false;
   for (final Routine(:plan, :nextAt) in routines) {
     final schedule = plan.schedule;
     if (schedule is! WeeklySchedule || schedule.zone != zone || nextAt == null) continue;
     final here = DateTime.tryParse(nextAt.value)?.toLocal();
     if (here == null) continue;
-    final ahead = here.hour * 60 + here.minute - schedule.hour * 60 - schedule.minute;
-    // The nearest way around the clock.
-    return (ahead + 720) % 1440 - 720;
+    final apart = here.hour * 60 + here.minute - schedule.hour * 60 - schedule.minute;
+    final days = daysOf(schedule);
+    final fits = [
+      for (final day in const [-1, 0, 1])
+        // There it is that many days before the day it is here, which has to be one of the plan's.
+        if (days == null || days.contains(DateTime.utc(here.year, here.month, here.day - day).weekday))
+          if (here.timeZoneOffset.inMinutes - apart - day * _day case >= _west && <= _east) apart + day * _day,
+    ];
+    if (fits.length == 1) return fits.single;
+    mayBeOurs |= fits.contains(0);
   }
-  return null;
+  return mayBeOurs ? 0 : null;
 }
+
+const _day = 24 * 60;
+
+/// No clock that people live by is further from the universal one, in minutes.
+const _west = -11 * 60;
+const _east = 14 * 60;
 
 /// The zone in plain words, and the hour on this device's clock when that is another.
 String zoneOf(WeeklySchedule schedule, int? ahead) {
   final zone = zoneSays(schedule.zone);
   if (ahead == null || ahead == 0) return zone;
-  final here = (schedule.hour * 60 + schedule.minute + ahead) % 1440;
-  return '$zone · ${routineWords.here(here ~/ 60, here % 60)}';
+  final whole = schedule.hour * 60 + schedule.minute + ahead;
+  final here = whole % _day;
+  return '$zone · ${routineWords.here(here ~/ 60, here % 60, (whole / _day).floor())}';
+}
+
+/// Whether [routine] began by its schedule today, by a clock that this device's is [ahead] of, and so begins no more until
+/// tomorrow. [history]: what is held of its runs. Null: what is known does not tell.
+bool? beganToday(Routine routine, HeldRuns? history, {required int ahead, required DateTime now, ZoneName? zone}) {
+  DateTime there(DateTime at) => at.toLocal().subtract(Duration(minutes: ahead));
+  DateTime dayOf(DateTime at) => DateTime.utc(there(at).year, there(at).month, there(at).day);
+  final today = dayOf(now);
+  // When it began, or was to begin. Null: it waits, or nothing is known of it.
+  DateTime? whenOf(RoutineRun run) => switch (run.progress) {
+    RunWork(:final startedAt) => DateTime.tryParse(startedAt.value),
+    MissedRun() => DateTime.tryParse(run.dueAt.value),
+    _ => null,
+  };
+  // Those due before one that began had begun too. One that did not run tells nothing of those before it.
+  bool endsBefore(RoutineRun run) =>
+      run.progress is RunWork &&
+      switch (whenOf(run)) {
+        null => false,
+        final at => dayOf(at).isBefore(today),
+      };
+  final runs = history?.runs ?? const <RoutineRun>[];
+  for (final run in [?routine.lastRun, ?routine.openRun, ...runs]) {
+    if (run.progress is RunWork && run.cause == RunCauseKnown.schedule && whenOf(run) != null) {
+      if (dayOf(whenOf(run)!) == today) return true;
+    }
+  }
+  // Its next time passes over a day that is used up.
+  final nextAt = DateTime.tryParse(routine.nextAt?.value ?? '');
+  if (routine.plan.schedule case final WeeklySchedule plan when nextAt != null && plan.zone == zone) {
+    final time = there(now);
+    final isAhead = plan.hour * 60 + plan.minute > time.hour * 60 + time.minute;
+    if (dayOf(nextAt) == today) return false;
+    if (isAhead && (daysOf(plan)?.contains(today.weekday) ?? false)) return true;
+  }
+  final last = routine.lastRun;
+  if (routine.openRun == null && (last == null || endsBefore(last))) return false;
+  final hasAll = history != null && history.isRead && (!history.hasOlder || runs.any(endsBefore));
+  return hasAll && runs.every((run) => whenOf(run) != null && run.cause is RunCauseKnown) ? false : null;
 }
 
 /// The next time of a schedule that was not saved, by this device's clock. [ranToday]: it began today already, and

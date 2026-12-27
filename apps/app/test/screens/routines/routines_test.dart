@@ -360,6 +360,27 @@ void main() {
     });
   });
 
+  testWidgets('one in pause that runs says so in the list, and what its bot asks', (tester) async {
+    for (final (progress, says) in [
+      (asking('Nilo', dayAt(0, 8)), 'Espera sua resposta'),
+      (work('Nilo', dayAt(0, 8), state: const TaskStateRunning()), 'Rodando agora'),
+    ]) {
+      await show(
+        tester,
+        withRoutines([
+          planned('manha', 'Nilo', 'Resumo', 'x', weekly(workdays, 8), state: paused, openRun: openRun(progress)),
+        ]),
+      );
+      sees(tester, says);
+    }
+  });
+
+  testWidgets('one with times of an unknown kind does not offer to be changed', (tester) async {
+    await one(tester, schedule: const RoutineScheduleUnknown({'kind': 'moon'}));
+    expect(button('Editar'), findsNothing);
+    expect(button('Pausar'), findsOneWidget);
+  });
+
   group('the last times', () {
     testWidgets('say how each went, and join those that did not happen for one reason', (tester) async {
       await one(tester, runs: morningRuns(), last: morningRuns().last);
@@ -434,6 +455,13 @@ void main() {
       expect(tester.router.value, const RoutinesRoute());
       expect(find.text('Rotina removida.'), findsOneWidget);
       await tester.hushed();
+    });
+
+    testWidgets('of one that only waits does not say that the work goes on', (tester) async {
+      await one(tester, open: openRun(const RunProgressWaiting()));
+      await tester.does(button('Remover a rotina'));
+      sees(tester, 'Remover “Resumo da manhã”?');
+      seesNot(tester, 'O trabalho de agora vai até o fim.');
     });
 
     testWidgets('of one that runs says that the work goes on', (tester) async {

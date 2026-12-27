@@ -185,8 +185,15 @@ class RoutineWords {
   String inChannel(String name) => 'Em $name';
   String get placeGone => 'Em um lugar que não existe mais';
 
-  /// The hour of the plan, by the clock of this device.
-  String here(int hour, int minute) => '${hourSays(hour, minute)} neste aparelho';
+  /// The hour of the plan, by the clock of this device, where it is [days] later than there.
+  String here(int hour, int minute, [int days = 0]) {
+    final day = switch (days) {
+      0 => '',
+      < 0 => ' do dia anterior',
+      _ => ' do dia seguinte',
+    };
+    return '${hourSays(hour, minute)}$day neste aparelho';
+  }
 
   String get pauseIt => 'Pausar';
   String get resume => 'Retomar';
@@ -197,6 +204,8 @@ class RoutineWords {
   String get runningHint => 'Espere terminar para rodar de novo.';
   String get turnHint => 'Começa assim que o bot puder.';
   String get awaitsHint => 'O bot fez uma pergunta na conversa. A rotina só roda de novo depois da resposta.';
+  String get stepsLeftHint =>
+      'O bot parou com passos por fazer e pode ter perguntado algo na conversa. A rotina só roda de novo depois da resposta.';
   String get asking => 'Um momento…';
   String get notKnownYet => 'O serviço ainda não respondeu.';
   String get last => 'Últimas vezes';
@@ -322,6 +331,7 @@ class RoutineWords {
   String get changedSays => 'O que você escreveu continua aqui. O que foi salvo lá é isto:';
   String get useTheirs => 'Usar o que foi salvo lá';
   String get keepMine => 'Ficar com o que escrevi';
+  String get restIsTheirs => 'O resto ficou como foi salvo lá. Confira antes de salvar.';
   String get choose => 'Escolha antes com qual das duas ficar.';
   String get goneSays => 'Esta rotina foi removida em outro aparelho. Se quiser, crie de novo com o que está aqui.';
 
