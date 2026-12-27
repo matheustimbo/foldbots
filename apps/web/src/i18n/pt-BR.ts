@@ -833,6 +833,8 @@ export const ptBR = {
     older: "Ver mensagens anteriores",
     notRead: (reason: string) => `As mensagens não vieram. ${reason}`,
     notSent: (reason: string) => `Não enviada. ${reason}`,
+    /** Why, of a message: its text stays in the conversation. */
+    noRoom: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
     retry: "Tentar de novo",
     dismiss: "Descartar",
     writing: "Escrevendo…",
@@ -979,7 +981,7 @@ export const ptBR = {
     idReused: "O serviço confundiu essa ação com outra.",
     invalid: "O serviço não aceitou o conteúdo.",
     busy: "O serviço está ocupado agora.",
-    spaceFull: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
+    spaceFull: "O espaço está cheio. Tente de novo quando houver lugar.",
     tooManyDevices: "Já há 32 aparelhos autorizados. Remova um para autorizar outro.",
     nameTaken: "Esse nome já está em uso. Escolha outro.",
     folderRefused: "Essa pasta não serve para um bot. Escolha outra.",
@@ -990,7 +992,7 @@ export const ptBR = {
     madeInFile: "Esse bot foi escrito num arquivo do computador e só muda lá.",
     tooMany: "Você chegou ao limite.",
     waitingFull: "Já há mensagens demais esperando esse bot.",
-    noticesFull: "Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.",
+    noticesFull: "Há avisos demais esperando. Dispense alguns antes.",
     spaceNotEmpty: "Só depois de remover os bots e os canais.",
     offerGone: "Essa atualização não está mais disponível. Procure de novo.",
     updateOpen: "O FoldBots já está se atualizando.",
@@ -1004,7 +1006,7 @@ export const ptBR = {
     tooManyRoutines: "Você chegou ao limite de rotinas.",
     unknownZone: "O serviço não conhece esse fuso horário.",
     noDays: "Escolha pelo menos um dia.",
-    botNotInChannel: "O bot não está mais nessa conversa.",
+    botNotInChannel: "O bot não está nessa conversa, ou ela não existe mais.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,
@@ -1022,6 +1024,8 @@ export const ptBR = {
   profile: { close: "Fechar perfil", folder: "Pasta", state: "Estado", favorite: "Favorito", yes: "Sim", no: "Não" },
   /** The page that edits a bot. A `name` arrives isolated. */
   editBot: {
+    /** Of the notices of its folder. This device cannot dismiss its own. */
+    noticesFull: "Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.",
     title: (bot: string) => `Editar ${bot}`,
     /** The pencil of a conversation. */
     open: (bot: string) => `Editar ${bot}`,

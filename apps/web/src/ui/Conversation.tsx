@@ -34,7 +34,7 @@ import { scrollTo, scrolledByOwner, scrolledPerhapsByOwner } from "./scroll.ts";
 import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { clockTime, dayLabel, onDay, sameDay, since, useNow, useOnceAfter } from "./time.ts";
 import { useToast } from "./toast.ts";
-import { endedText, failedText, refusalText, situationText } from "./words.ts";
+import { endedText, failedText, notSentText, refusalText, situationText } from "./words.ts";
 
 /** What is new is read out after this long with nothing newer, so a burst is read once, at its end. */
 export const ANNOUNCE_QUIET_MS = 1000;
@@ -1037,7 +1037,7 @@ function OutgoingMessage({
       {outgoing.status === "failed" && (
         <div className="message-failed-actions">
           <p className="fb-text-note danger" role="status">
-            {t.conversation.notSent(refusalText(outgoing.refusal))}
+            {notSentText(outgoing.refusal)}
           </p>
           {onRetry !== null && retryable(outgoing.refusal) && (
             <button type="button" className="link fb-text-note" onClick={() => onRetry(outgoing.id)}>
