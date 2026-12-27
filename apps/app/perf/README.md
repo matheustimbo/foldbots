@@ -63,6 +63,20 @@ the first part, from the source maps of `main.dart.wasm`:
 Tried: `SelectionContainer.disabled` around the whole conversation gives the same bytes to the last one, so a narrower
 region saves nothing: what counts is that the program has one. The conversation is the only place that has it.
 
+With the tasks of the bots, on 27/12/2026: 2,554,594 with WebAssembly, of which the app 902,534, and 2,947,044 with the
+JavaScript fallback. The app was at 895,943 before them, so 1,057 bytes were left of its limit. The limit of the app rose by
+7,000, to 904,000: what the tasks brought, and about the room there was. The other two stayed. What came into the first
+part:
+
+| What came in | Bytes after gzip | Why it cannot be late |
+|---|---|---|
+| The contract and the client: reading, holding and cancelling tasks. Measured as the app before, over the new client | 2,900 | The client takes every event from the first one on, whatever page is open |
+| The rest: the routes, the place in the menu and beside the list, the cleaning of the titles, `TaskWatch`, and the types and names that the late parts share | 3,700 | The first screen has the menu and the routes, and the state is cleaned before any page reads it |
+
+The page of a task, the list and the strip are late already: the source maps show none of their code in the first part.
+Tried, and not kept: the app without `TaskWatch`, which says what came of a cancelling on whatever page is open, is 360 bytes
+smaller; the list and the page of a task as one part instead of two, 170 bytes.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.
