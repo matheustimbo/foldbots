@@ -23,6 +23,11 @@ async fn steps_within_their_bounds_are_noted_and_nothing_else_is() {
     let good = [
         steps("Links", json!([step("Read")])),
         steps(&long, json!(vec![step(&long); 12])),
+        // What an emoji is made of hides nothing.
+        steps(
+            "Links \u{2764}\u{fe0f}",
+            json!([step("\u{1f469}\u{200d}\u{1f4bb}")]),
+        ),
     ];
     for args in good {
         let answer = bot.tool("task_steps", args).await.allowed();
@@ -44,6 +49,14 @@ async fn steps_within_their_bounds_are_noted_and_nothing_else_is() {
         steps("Links", json!([step(&over)])),
         steps("Links", json!([step(" ")])),
         steps("Links", json!([step("a\u{1b}b")])),
+        // The service takes no such line, so the bot hears of it here.
+        steps("Links", json!([step("a\u{2028}b")])),
+        steps("a\u{2029}b", json!([step("Read")])),
+        steps("Links", json!([step("\u{feff}")])),
+        // What hides in a line, or turns it around.
+        steps("Links", json!([step("a\u{202e}b")])),
+        steps("Links", json!([step("a\u{2066}b")])),
+        steps("Links", json!([step("a\u{200b}b")])),
         steps("Links", json!([{ "text": "Read" }])),
         steps("Links", json!([{ "text": "Read", "done": "yes" }])),
         steps(

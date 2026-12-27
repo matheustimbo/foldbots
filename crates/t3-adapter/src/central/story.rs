@@ -101,6 +101,8 @@ pub(super) struct Story {
     /// What the bot does while no turn is under way.
     rests: BotActivity,
     failures: HashMap<RunId, FailureClass>,
+    /// When the usage limit is over that a turn met.
+    resets: HashMap<RunId, String>,
     /// The turns whose failure and whose hold were noted.
     noted: HashSet<RunId>,
     /// The messages whose turn begins where the thread is by then.
@@ -141,6 +143,7 @@ impl Story {
             at: HashMap::new(),
             rests: BotActivity::Idle,
             failures: HashMap::new(),
+            resets: HashMap::new(),
             noted: HashSet::new(),
             follow: HashSet::new(),
             unconfirmed: Vec::new(),
@@ -194,6 +197,9 @@ impl Story {
             }
             TurnChange::Failure(failure) => {
                 if let Some(run) = failure.run_id.clone() {
+                    if let Some(at) = failure.resets_at {
+                        self.resets.insert(run.clone(), at);
+                    }
                     self.failures.insert(run, failure.class);
                 }
             }
@@ -463,6 +469,12 @@ impl Story {
 
     pub fn failure(&self, run: &RunId) -> Option<&FailureClass> {
         self.failures.get(run)
+    }
+
+    /// When the usage limit is over that this turn met, if T3 Code knows. Without that it never goes on by itself.
+    pub fn limited_until(&self, run: &RunId) -> Option<&str> {
+        let limited = self.failure(run) == Some(&FailureClass::UsageLimit);
+        self.resets.get(run).filter(|_| limited).map(String::as_str)
     }
 
     pub fn given(&self, run: &RunId) -> Option<&Given> {

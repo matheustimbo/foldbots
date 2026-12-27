@@ -284,3 +284,59 @@ async fn a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn() {
     })
     .await;
 }
+
+/// With T3 Code set to go on by itself after a usage limit: the owner stops a turn that waits for it in one
+/// channel, and the bot leaves another channel where one waits. Neither goes on when the limit is over.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn what_was_stopped_or_left_at_the_limit_does_not_go_on() {
+    each_binary(|bin| async move {
+        let stopped = stays_failed(&bin, |channel, turn| Body::Stop { channel, turn });
+        let left = stays_failed(&bin, |channel, _| Body::Left { channel });
+        let (stopped, left) = tokio::join!(stopped, left);
+        let stands = [("after a stop", stopped), ("after the bot left", left)];
+        assert_eq!(
+            stands.map(|(what, stand)| (what, stand.join(" "))),
+            [
+                ("after a stop", "failed".to_owned()),
+                ("after the bot left", "failed".to_owned()),
+            ]
+        );
+    })
+    .await;
+}
+
+/// How the turns stand once the limit is long over, when this is handed over during it.
+async fn stays_failed(bin: &Binary, body: impl Fn(ChannelId, Turn) -> Body) -> Vec<String> {
+    let mut tasks = Tasks::start(bin).await;
+    let admin = [Scope::OrchestrationRead, Scope::SettingsWrite];
+    let admin = tasks.talk.lab.client(&admin).await;
+    let patch = json!({ "patch": { "autoResumeLimitedThreads": true } });
+    admin.call(RawSettings(patch)).await.expect("the setting");
+    let steps = [
+        says("m", "Working."),
+        on_cue("meets"),
+        super::super::turn::steps::limit_for(25),
+        ends(Some("limit")),
+    ];
+    let turn = tasks.play("limit", &steps).await;
+    tasks.hears("a turn", &[began(&turn)]).await;
+    tasks.talk.cue("meets");
+    let waits = [ended(&turn, TurnEnd::LimitHeld)];
+    tasks.hears("at the limit", &waits).await;
+    let thread = tasks.talk.thread(&mut tasks.owner).await;
+    let channel = owner::ch(&tasks.owner.channel(BOT).await);
+    let body = body(channel, turn.clone());
+    let stops = matches!(body, Body::Stop { .. });
+    tasks.deliver(body).await;
+    if stops {
+        let end = [ended(&turn, TurnEnd::Stopped)];
+        tasks.hears("the stop", &end).await;
+    }
+    // T3 Code goes on in the first seconds after the limit, as
+    // `a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn` shows.
+    tokio::time::sleep(Duration::from_secs(45)).await;
+    let stand = tasks.talk.stand(&thread).await;
+    tasks.finish().await;
+    stand
+}

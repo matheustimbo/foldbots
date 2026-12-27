@@ -190,6 +190,8 @@ pub(super) struct Stands<'a> {
     pub ended: HashSet<RunId>,
     /// This program had T3 Code hold what waits, and lets it go on in a moment.
     pub unsettled: bool,
+    /// The turns that are to end and are over, while T3 Code may still go on with them by itself.
+    pub loose: HashSet<RunId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +218,14 @@ impl Stands<'_> {
             return Now::Over(TurnEnd::Completed);
         }
         if stopped {
-            return Now::Over(TurnEnd::Stopped);
+            return match run.status {
+                _ if self.loose.contains(id) => Now::Open,
+                // It may have met the usage limit.
+                RunStatus::Failed if self.story.failure(id).is_none() => {
+                    Now::Unless(TurnEnd::Stopped, REASON)
+                }
+                _ => Now::Over(TurnEnd::Stopped),
+            };
         }
         if self.story.was_stopped(id) {
             let goes_again = self.story.asked(id).is_some() && self.story.unbegun().contains(id);
@@ -271,6 +280,8 @@ pub(super) struct Turns {
     told: HashMap<Turn, Told>,
     /// Since when a run stands as one that T3 Code may still go on with.
     since: HashMap<RunId, Instant>,
+    /// Those that T3 Code did not have when it was asked, while the bot has no thread.
+    unsent: HashSet<Turn>,
 }
 
 /// What became of a report.
@@ -291,6 +302,51 @@ async fn say(hears: &dyn Hears, bot: &BotId, report: Report) -> Went {
 }
 
 impl Turns {
+    /// T3 Code is there again. While it was not, it could go on with nothing.
+    pub fn connected(&mut self) {
+        self.since.clear();
+    }
+
+    /// The bot has a thread, which says of each turn how it stands.
+    pub fn has_thread(&mut self) {
+        self.unsent.clear();
+    }
+
+    /// Whether it is known what became of this turn, while the bot has no thread.
+    pub fn is_settled(&self, turn: &Turn) -> bool {
+        let over = self.told.get(turn).is_some_and(|told| told.over.is_some());
+        over || self.unsent.contains(turn)
+    }
+
+    /// T3 Code never had this one. It is still to come.
+    pub fn is_unsent(&mut self, turn: Turn) {
+        self.unsent.insert(turn);
+    }
+
+    /// Tells of a turn that was in a thread that was deleted.
+    pub async fn is_lost(
+        &mut self,
+        hears: &dyn Hears,
+        bot: &BotId,
+        names: &std::sync::Mutex<Names>,
+        turn: Turn,
+    ) {
+        let how = TurnEnd::Cut;
+        let cut = Report::Ended {
+            turn: turn.clone(),
+            how,
+        };
+        match say(hears, bot, cut).await {
+            Went::Later => {}
+            Went::Taken => {
+                let told = self.told.entry(turn).or_default();
+                // No run is left to name.
+                told.over = Some(RunId::new(""));
+            }
+            Went::Over => self.forget(&turn, names),
+        }
+    }
+
     /// Tells of the turns that began. This comes before what the bot wrote in them.
     pub async fn begin(
         &mut self,
@@ -353,13 +409,14 @@ impl Turns {
             }
             let given = runs.iter().rev().find_map(|run| stands.story.given(run));
             if let Some(given) = given.filter(|given| told.steps.as_ref() != Some(given)) {
-                match say(hears, bot, given.report(turn.clone())).await {
-                    Went::Taken => told.steps = Some(given.clone()),
-                    Went::Later => return,
-                    Went::Over => {
+                match hears.report(bot, given.report(turn.clone())).await {
+                    Err(Refused::Unavailable | Refused::TooMany) => return,
+                    Err(Refused::Unknown) => {
                         self.forget(&turn, names);
                         continue;
                     }
+                    // Whatever else it has against them, it is about them alone.
+                    Ok(()) | Err(_) => told.steps = Some(given.clone()),
                 }
             }
             let stopped = lock(names).is_stopped(&turn);
@@ -483,6 +540,7 @@ mod tests {
         asking: HashSet<RunId>,
         goes_on: Option<RunId>,
         owes: bool,
+        loose: Option<RunId>,
     }
 
     impl Lab {
@@ -496,6 +554,7 @@ mod tests {
                 asking: HashSet::new(),
                 goes_on: None,
                 owes: false,
+                loose: None,
             };
             lab.names.lock().expect("a lock").add(&turn(1), &bot());
             lab
@@ -551,6 +610,7 @@ mod tests {
                 goes_on_after_limit: self.goes_on.as_ref(),
                 ended: HashSet::new(),
                 unsettled: false,
+                loose: self.loose.iter().cloned().collect(),
             };
             let (turns, ear, names) = (&mut self.turns, &self.ear, &self.names);
             turns.begin(ear, &bot(), names, &stands).await;
@@ -840,5 +900,62 @@ mod tests {
         lab.run("r", "running", started());
         lab.story.end();
         assert_eq!(lab.heard().await, [began(), ended(TurnEnd::Cut)]);
+    }
+
+    /// Steps that the service cannot take are lost alone. What it does not know, it hears no more of.
+    #[tokio::test(start_paused = true)]
+    async fn steps_the_service_refuses_leave_the_turn_its_end() {
+        for (refused, end) in [
+            (Refused::Invalid, vec![ended(TurnEnd::Completed)]),
+            (Refused::Full, vec![ended(TurnEnd::Completed)]),
+            (Refused::Unknown, vec![]),
+        ] {
+            let mut lab = Lab::new();
+            lab.run("r", "running", started());
+            assert_eq!(lab.heard().await, [began()]);
+            let given = json!({ "title": "Links", "steps": [{ "text": "Read", "done": true }] });
+            lab.steps("r", "a", "completed", given);
+            *lab.ear.deaf.lock().expect("a lock") = Some(refused);
+            assert_eq!(lab.heard().await, []);
+            *lab.ear.deaf.lock().expect("a lock") = None;
+            // They are not told again and again.
+            assert_eq!(lab.heard().await, []);
+            lab.run("r", "completed", started());
+            assert_eq!(lab.heard().await, end, "{refused:?}");
+        }
+    }
+
+    /// While T3 Code is away it cannot go on with anything, so that time does not count.
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_gives_t3_code_its_time_again() {
+        let mut lab = Lab::new();
+        lab.run("r", "cancelled", started());
+        assert_eq!(lab.heard().await, [began()]);
+        tokio::time::advance(GOES_ON * 2).await;
+        lab.turns.connected();
+        assert_eq!(lab.heard().await, []);
+        tokio::time::advance(GOES_ON).await;
+        assert_eq!(lab.heard().await, [ended(TurnEnd::Cut)]);
+    }
+
+    /// Said to be stopped, a turn goes on no more. So it is not said while T3 Code may still go on with it, nor
+    /// before it is known why the turn failed.
+    #[tokio::test(start_paused = true)]
+    async fn a_turn_that_may_go_on_is_not_told_as_stopped() {
+        for class in ["usage_limit", "provider_error"] {
+            let mut lab = Lab::new();
+            lab.run("r", "running", started());
+            assert_eq!(lab.heard().await, [began()]);
+            lab.names.lock().expect("a lock").stop(&turn(1), &bot());
+            lab.run("r", "failed", started());
+            assert_eq!(lab.heard().await, []);
+            lab.fails("r", class);
+            lab.loose = (class == "usage_limit").then(|| RunId::new("r"));
+            if lab.loose.is_some() {
+                assert_eq!(lab.heard().await, []);
+                lab.loose = None;
+            }
+            assert_eq!(lab.heard().await, [ended(TurnEnd::Stopped)]);
+        }
     }
 }

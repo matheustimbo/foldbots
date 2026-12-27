@@ -17,6 +17,7 @@
 //! | A message that goes again since its turn never began, and the command that sends it | T3 Code's id of the message |
 //! | The stop of a thread whose bot is paused or was removed, or for a turn in a mode in which the bot does not ask | the thread, and the moment: once more does no harm |
 //! | The stop of a thread whose bot left the channel, and the end of a session | the thread or the session, and the moment, as above |
+//! | What keeps T3 Code from going on with a turn after the usage limit | T3 Code's id of the turn |
 //! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
@@ -80,12 +81,22 @@ pub(super) fn new_try(turn: &Turn, bot: &BotId) -> OwnerMessage {
 /// Every message that can have begun this turn of the bot's. In a channel that others are in too, the owner's
 /// goes to each as another.
 pub(super) fn of_turn(turn: &Turn, bot: &BotId) -> Vec<MessageId> {
-    let sent = match turn.attempt {
-        1 => vec![turn.message.clone(), to_one(&turn.message, bot)],
-        _ => vec![new_try(turn, bot)],
-    };
+    let sent = sent_as(turn, bot);
     let sent = sent.iter().map(message);
     sent.flat_map(|id| [again(&id), id]).collect()
+}
+
+/// What this program can have sent to begin it.
+pub(super) fn sent_as(turn: &Turn, bot: &BotId) -> Vec<OwnerMessage> {
+    match turn.attempt {
+        1 => vec![turn.message.clone(), to_one(&turn.message, bot)],
+        _ => vec![new_try(turn, bot)],
+    }
+}
+
+/// A thread that nothing ever makes.
+pub(super) fn no_thread() -> ThreadId {
+    ThreadId::new("foldbots-none")
 }
 
 /// The message that goes in place of this one, whose turn was stopped before it began.
@@ -117,6 +128,7 @@ pub(super) enum Does {
     GoOn,
     Again,
     Detach,
+    StayAfterLimit,
 }
 
 /// The command that does this for the thing `of`, which is one of the ids above or T3 Code's own.
@@ -185,6 +197,7 @@ mod tests {
             Does::GoOn,
             Does::Again,
             Does::Detach,
+            Does::StayAfterLimit,
         ]
         .map(|does| command(does, of));
         let distinct: std::collections::BTreeSet<_> = ids.iter().collect();

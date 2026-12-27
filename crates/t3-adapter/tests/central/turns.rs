@@ -15,6 +15,8 @@ use super::*;
 const SEND: &str = "message.dispatch";
 const INTERRUPT: &str = "run.interrupt";
 const TAKE_BACK: &str = "queued-run.cancel";
+const STOP: &str = "thread.stop";
+const KEEP: &str = "thread.metadata.update";
 
 /// What was told of the turns, and those it did not hear the end of.
 #[derive(Debug, Default)]
@@ -414,6 +416,172 @@ async fn a_turn_in_a_deleted_thread_is_cut() {
     with.hears(&[began(&turn)]).await;
     let thread = with.lab.t3.thread();
     with.lab.t3.delete(&thread);
+    with.hears(&[ended(&turn, TurnEnd::Cut)]).await;
+    with.end().await;
+}
+
+/// What T3 Code says of the first turn when it meets the usage limit.
+fn meets_the_limit(t3: &T3) {
+    let why = json!({
+        "type": "error", "id": "why", "threadId": t3.thread(), "runId": "run-1", "status": "failed",
+        "failure": { "class": "usage_limit", "message": "words", "resetAt": RESETS }
+    });
+    t3.tell("turn-item.updated", why);
+    t3.run(1, "failed");
+}
+
+const RESETS: &str = "2026-12-22T05:00:00.000Z";
+
+/// T3 Code is to go on with the first turn once the limit is over.
+fn plans_to_go_on(t3: &T3) {
+    let plan = json!({ "runId": "run-1", "resetAt": RESETS, "autoResume": true });
+    t3.set("limitRecovery", plan);
+}
+
+/// The owner stops a turn that waits for the usage limit. T3 Code would go on with it by itself, now or once it
+/// planned to, so it is told not to before the turn is said to be stopped.
+#[tokio::test]
+async fn a_turn_stopped_at_the_limit_is_not_gone_on_with() {
+    for planned in [true, false] {
+        let mut with = With::new().await;
+        let turn = with.write("go").await;
+        with.lab.t3.run(1, "running");
+        with.hears(&[began(&turn)]).await;
+        if planned {
+            plans_to_go_on(&with.lab.t3);
+        }
+        meets_the_limit(&with.lab.t3);
+        if planned {
+            with.hears(&[ended(&turn, TurnEnd::LimitHeld)]).await;
+        } else {
+            with.owner.until_it("lia", BotActivity::Error).await;
+        }
+        let channel = ch(&with.owner.channel("lia").await);
+        let refusals = vec!["not now".to_owned()];
+        with.lab.t3.state().refuse.insert(KEEP.into(), refusals);
+        let stop = Body::Stop {
+            channel,
+            turn: turn.clone(),
+        };
+        // Where T3 Code has no plan yet and takes none, it makes none either.
+        assert_eq!(with.deliver(stop).await.is_err(), planned);
+        if planned {
+            with.hears(&[]).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            with.stop(&turn).await;
+            let told = with.lab.t3.done(KEEP);
+            let plan = json!({ "runId": "run-1", "resetAt": RESETS, "autoResume": false });
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert_eq!(told[0]["limitRecovery"], plan);
+        } else {
+            assert_eq!(with.lab.t3.refused(KEEP), 1);
+        }
+        with.hears(&[ended(&turn, TurnEnd::Stopped)]).await;
+        with.end().await;
+    }
+}
+
+/// The owner stops a turn that a restart of T3 Code cut, before T3 Code goes on with it by itself.
+#[tokio::test]
+async fn a_turn_stopped_after_a_restart_is_not_gone_on_with() {
+    let mut with = With::new().await;
+    let turn = with.write("go").await;
+    with.lab.t3.run(1, "running");
+    with.hears(&[began(&turn)]).await;
+    with.restart(|t3| t3.cut("cancelled")).await;
+    with.owner.until_it("lia", BotActivity::Idle).await;
+    assert_eq!(with.lab.t3.done(STOP).len(), 0);
+    with.stop(&turn).await;
+    assert_eq!(with.lab.t3.done(STOP).len(), 1);
+    with.hears(&[ended(&turn, TurnEnd::Stopped)]).await;
+    with.end().await;
+}
+
+/// A bot leaves a channel where nothing runs, and T3 Code is to go on there by itself.
+#[tokio::test]
+async fn a_bot_that_left_is_not_gone_on_with() {
+    for limit in [true, false] {
+        let mut with = With::new().await;
+        let turn = with.write("go").await;
+        with.lab.t3.run(1, "running");
+        with.hears(&[began(&turn)]).await;
+        if limit {
+            plans_to_go_on(&with.lab.t3);
+            meets_the_limit(&with.lab.t3);
+            with.hears(&[ended(&turn, TurnEnd::LimitHeld)]).await;
+        } else {
+            with.restart(|t3| t3.cut("cancelled")).await;
+            with.owner.until_it("lia", BotActivity::Idle).await;
+        }
+        let channel = ch(&with.owner.channel("lia").await);
+        assert_eq!(with.deliver(Body::Left { channel }).await, Ok(()));
+        assert_eq!(with.lab.t3.done(STOP).len(), 1);
+        with.end().await;
+    }
+}
+
+/// A new try is on its way when the connection goes, and T3 Code never gets it. While it may still get it, its
+/// stop is not taken. Then it is.
+#[tokio::test]
+async fn a_stop_is_taken_of_a_try_that_never_arrived_and_of_no_other() {
+    let mut with = With::new().await;
+    let first = with.write("go").await;
+    with.lab.t3.run(1, "completed");
+    with.hears(&[began(&first), ended(&first, TurnEnd::Completed)])
+        .await;
+    let turn = Turn {
+        message: first.message.clone(),
+        attempt: 2,
+    };
+    let channel = ch(&with.owner.channel("lia").await);
+    let task = GoOn {
+        channel: channel.clone(),
+        turn: turn.clone(),
+        request: "go".into(),
+        steps: vec![],
+    };
+    with.lab.t3.hold(SEND, false);
+    let engine = with.inside.engine.clone();
+    let (bot, body) = (id("lia"), Body::GoOn(task));
+    let sending = tokio::spawn(async move { engine.deliver(Delivery { id: 9, bot, body }).await });
+    with.lab.t3.until(|state| state.is_held()).await;
+    let stop = Body::Stop {
+        channel,
+        turn: turn.clone(),
+    };
+    assert!(with.deliver(stop).await.is_err());
+    with.restart(|_| {}).await;
+    assert!(sending.await.expect("no panic").is_err());
+    with.stop(&turn).await;
+    // It comes after all, and ends.
+    with.lab.t3.does_held();
+    let taken_back = |state: &t3::State| state.done.iter().any(|c| c["type"] == TAKE_BACK);
+    with.lab.t3.until(taken_back).await;
+    with.end().await;
+}
+
+/// The thread is deleted while there is no connection to T3 Code. What it had is cut, what it did not get yet is
+/// left to come, and a stop is taken.
+#[tokio::test]
+async fn a_thread_deleted_while_away_cuts_the_turns_it_had() {
+    let mut with = With::new().await;
+    let turn = with.write("go").await;
+    with.lab.t3.run(1, "running");
+    with.hears(&[began(&turn)]).await;
+    let waits = Turn::first(MessageId("not handed over".into()));
+    *with.ear.open.lock().expect("a lock") = vec![turn.clone(), waits];
+    let thread = with.lab.t3.thread();
+    with.restart(|t3| t3.delete(&thread)).await;
+    with.hears(&[ended(&turn, TurnEnd::Cut)]).await;
+    // The next look says it no second time.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    with.hears(&[]).await;
+    with.stop(&turn).await;
+    // After a start of this program too.
+    *with.inside.engine.0.write().await = None;
+    with.inside
+        .engine_heard(&with.lab, Some(with.ear.clone()))
+        .await;
     with.hears(&[ended(&turn, TurnEnd::Cut)]).await;
     with.end().await;
 }

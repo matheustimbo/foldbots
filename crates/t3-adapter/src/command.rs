@@ -51,6 +51,14 @@ pub enum Command {
     /// [`ThreadCreate::title_renamed`].
     #[serde(rename = "thread.metadata.update", rename_all = "camelCase")]
     ThreadRename { thread_id: ThreadId, title: String },
+    /// Whether T3 Code goes on by itself with the thread's last turn once the usage limit is over that it met. T3
+    /// Code refuses it for any other turn, and for another time than the one it has for the limit. Where it said
+    /// no once, its setting for all threads changes nothing.
+    #[serde(rename = "thread.metadata.update", rename_all = "camelCase")]
+    ThreadAfterLimit {
+        thread_id: ThreadId,
+        limit_recovery: AfterLimit,
+    },
     /// Takes a message back that waits its turn.
     #[serde(rename = "queued-run.cancel", rename_all = "camelCase")]
     QueuedRunCancel { thread_id: ThreadId, run_id: RunId },
@@ -65,6 +73,15 @@ pub enum Command {
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]
     ThreadArchive { thread_id: ThreadId },
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AfterLimit {
+    pub run_id: RunId,
+    /// As T3 Code wrote it.
+    pub reset_at: String,
+    pub auto_resume: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

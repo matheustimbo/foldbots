@@ -720,6 +720,10 @@ impl Shared {
                 let selection = command["modelSelection"].clone();
                 self.set(state, &thread, |about| about["modelSelection"] = selection);
             }
+            "thread.metadata.update" if !command["limitRecovery"].is_null() => {
+                let plan = command["limitRecovery"].clone();
+                self.set(state, &thread, |about| about["limitRecovery"] = plan);
+            }
             "thread.metadata.update" => {
                 let title = command["title"].clone();
                 self.set(state, &thread, |about| {
@@ -770,6 +774,11 @@ impl Shared {
                 self.tell(state, &thread, "message.updated", message);
             }
             "thread.stop" => {
+                if !state.threads[&thread].about["limitRecovery"].is_null() {
+                    self.set(state, &thread, |about| {
+                        about["limitRecovery"]["autoResume"] = json!(false);
+                    });
+                }
                 if state.threads[&thread].under_way().is_none() {
                     self.stopped_late(state, &thread, &command["reason"]);
                 }

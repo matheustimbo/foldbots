@@ -266,11 +266,9 @@ const TOOLS: [Tool; 7] = [
         },
         parse: |args| {
             let StepsArgs { title, steps } = strict(args)?;
-            let line = |text: &str| {
-                text.chars().count() <= MAX_STEP
-                    && !text.trim().is_empty()
-                    && !text.contains(char::is_control)
-            };
+            // The central service has the same rule, and would drop what it refuses unheard.
+            let line =
+                |text: &str| text.chars().count() <= MAX_STEP && client_contract::is_label(text);
             let fine = line(&title)
                 && (1..=MAX_STEPS).contains(&steps.len())
                 && steps.iter().all(|step| line(&step.text));

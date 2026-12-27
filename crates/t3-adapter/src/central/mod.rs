@@ -648,6 +648,8 @@ impl Connector {
         message: &MessageId,
         text: &str,
     ) -> Result<(), EngineError> {
+        // Until T3 Code answered, or this is given up.
+        let _sending = at.place.sends(ids::message(message));
         // Before it goes: its run may be read before T3 Code answered.
         at.place.turns().add(&turn, &at.place.bot);
         if self.send(at, message, text).await? {

@@ -818,11 +818,7 @@ pub(crate) fn summary(request: &BotRequest, place: RequestPlace) -> RequestSumma
     }
 }
 
-/// One line that says something: no character Unicode breaks a line at, and not blank.
-pub(crate) fn is_one_line(text: &str) -> bool {
-    let breaks = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
-    !text.contains(breaks) && !is_blank(text)
-}
+pub(crate) use client_contract::is_one_line;
 
 // ---------- values in the store ----------
 

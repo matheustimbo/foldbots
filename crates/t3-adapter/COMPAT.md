@@ -491,6 +491,15 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   the limit is over, and `autoResume`. T3 Code goes on only with the last run of a thread, and only when it knows
   when the limit is over (read in the source). The connector says meanwhile that the turn waits for the limit, and
   then that the same turn went on, so the service sends no try of its own beside it. (`a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn`)
+- `thread.metadata.update` with `limitRecovery: { runId, resetAt, autoResume: false }` keeps T3 Code from going on
+  with that run, also before it planned to: it plans nothing for a run and a reset time that the thread already
+  names. `limitRecovery: null` only takes a plan away, and T3 Code can make another. It refuses the command for any
+  run but the last, and for another time than the failure's `resetAt`, and it makes no plan by itself in those cases
+  either. `thread.stop` does the same, and holds what waits. `queue.resume` is then refused for as long as the turn
+  that met the limit is the last one, so the connector stops the thread only where the bot leaves the channel. (all
+  of it read in the source, and `what_was_stopped_or_left_at_the_limit_does_not_go_on`)
+- `thread.stop` after a restart keeps T3 Code from going on with the turn that the restart cut: it looks for a stop
+  of that run before it goes on, and once more as it begins the new one. (read in the source)
 - After a crash, a turn that ran goes on in a new run, one that waited is held, and one whose permission was open is
   `cancelled` and does not go on. The connector tells them as completed, held and cut, one end each, and has the
   last go on with a message of its own. (`a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end`,
@@ -544,6 +553,9 @@ Claude Code (`talk` in `tests/contract.rs`).
   the id of a message from the owner's message, so that answer means that T3 Code took the message in
   a thread that is gone. Whether the bot ever got it, or it only waited there, the answer does not say.
   The connector tells the owner so and goes on with the next message.
+  That holds for another command under the id too, and for a thread that never was. So the connector asks, once a
+  thread is gone, which of the turns whose end nobody heard were in it. An id that T3 Code did not have is refused
+  for good by that, and the message then goes under the next of its chain.
   (`a_command_id_is_of_the_thread_it_was_used_in`,
   `a_message_t3_code_took_in_a_deleted_thread_stops_no_other`)
 
