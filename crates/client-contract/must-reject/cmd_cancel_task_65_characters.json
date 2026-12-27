@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_1",
+  "command": {
+    "type": "cancelTask",
+    "taskId": "ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+  }
+}

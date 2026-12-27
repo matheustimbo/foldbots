@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "Generated from crates/client-contract by `mise run client-contract-gen`. Do not edit.",
   "title": "FoldBots client contract",
-  "x-contract-version": 6,
+  "x-contract-version": 7,
   "x-roots": [
     "CommandEnvelope",
     "ServiceFrame",
@@ -578,6 +578,45 @@
           ]
         },
         {
+          "$ref": "#/$defs/ReadTasks",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readTasks"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/ReadTask",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "readTask"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/CancelTask",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "cancelTask"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer client. Keeps every field that arrived.",
@@ -625,7 +664,10 @@
                   "lookForUpdate",
                   "startUpdate",
                   "leaveUpdate",
-                  "dismissUpdateNotice"
+                  "dismissUpdateNotice",
+                  "readTasks",
+                  "readTask",
+                  "cancelTask"
                 ]
               }
             }
@@ -1985,6 +2027,70 @@
       ],
       "description": "The owner saw this [notice](crate::UpdateNotice) of an update. The service dismisses it for every\nclient, and `updateChanged` brings the next that waits, or none.\n\nThe service dismisses it only while it is the one this device is shown: the oldest that another device\nleft. Any other gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what\nthe owner did not see. A device that names one it left gets `invalid`: a client never shows it, and so\nnever sends it."
     },
+    "TaskId": {
+      "type": "string",
+      "maxLength": 64,
+      "description": "A [Task](crate#glossary)."
+    },
+    "ReadTasks": {
+      "type": "object",
+      "properties": {
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the tasks of this bot. Absent for those of all."
+        },
+        "ended": {
+          "type": "boolean",
+          "description": "Those that ended, or those that did not."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent for the newest page."
+        }
+      },
+      "required": [
+        "ended"
+      ],
+      "description": "Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with\n`tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.\n\nThose that did not end come in the order they were created, and those that did in the order they ended. Without\n`before`, it is the newest page. With `before`, it holds the ones just before that task, which is\nthe first of the page the client read last, also when that task has ended since. A task the service does not have\ngets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.\n\nA client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a\ntask that ends moves from one list to the other by itself. It orders each list by itself too. It drops\nthem all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state."
+    },
+    "ReadTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "description": "Read one [task](crate::Task), with the text of the message that began it. The service answers with\n`taskRead`, or `taskNotFound`."
+    },
+    "CancelTask": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        }
+      },
+      "required": [
+        "taskId"
+      ],
+      "description": "Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,\nand a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer\nneed not be in reach.\n\nThe service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets\n`commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service\ndoes not have `taskNotFound`."
+    },
     "ServiceFrame": {
       "description": "One frame from the service: an event of the space's history, which has a `seq`, or the reply\nto a command, which has a `commandId`. A frame with both or neither is refused.",
       "oneOf": [
@@ -2335,6 +2441,19 @@
           ]
         },
         {
+          "$ref": "#/$defs/TaskChanged",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskChanged"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe client ignores it.",
@@ -2369,7 +2488,8 @@
                   "botRemoved",
                   "spacesChanged",
                   "computerChanged",
-                  "updateChanged"
+                  "updateChanged",
+                  "taskChanged"
                 ]
               }
             }
@@ -2560,11 +2680,6 @@
       ],
       "description": "More text for a message that a bot is still writing. Append `delta` to what came before.\n\nVersion 1. From version 2 the service sends [`MessageAppended`], which says where the text\ngoes."
     },
-    "TaskId": {
-      "type": "string",
-      "maxLength": 64,
-      "description": "A [Task](crate#glossary)."
-    },
     "TaskState": {
       "anyOf": [
         {
@@ -2577,7 +2692,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "The bot did not begin it: it is at work elsewhere, or a new try is about to begin."
         },
         {
           "type": "object",
@@ -2589,7 +2705,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "The bot is at it."
         },
         {
           "$ref": "#/$defs/Suspension",
@@ -2602,7 +2719,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "It cannot go on by itself now, and the reason says what it waits for."
         },
         {
           "type": "object",
@@ -2614,7 +2732,8 @@
           },
           "required": [
             "state"
-          ]
+          ],
+          "description": "It ended, and never changes again. The `outcome` of the [`Task`] says how."
         },
         {
           "type": "object",
@@ -2652,7 +2771,7 @@
         {
           "type": "string",
           "const": "awaitingAuthorization",
-          "description": "The task needs an answer to an authorization."
+          "description": "The task needs the owner's answer to what the bot asked: an authorization, and from version 2 a\n[`BotRequest`](crate::BotRequest), a permission or questions. The request is among the open\nones, with the bot and the channel of the task."
         },
         {
           "type": "string",
@@ -2661,10 +2780,21 @@
         },
         {
           "type": "string",
+          "const": "botPaused",
+          "description": "The owner paused the bot. The task goes on once they resume it. From version 7."
+        },
+        {
+          "type": "string",
+          "const": "stepsLeft",
+          "description": "The bot stopped with steps undone, and asked for nothing in a request. It may have asked in\nits message: the owner answers in the conversation, and the task goes on. From version 7."
+        },
+        {
+          "type": "string",
           "maxLength": 64,
           "description": "A value this build does not know, sent by a newer one. Keeps the value."
         }
-      ]
+      ],
+      "description": "What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client\nsays of one it does not know only that the task is stopped, and not that it waits for the owner."
     },
     "Suspension": {
       "type": "object",
@@ -2695,7 +2825,7 @@
         "botId",
         "state"
       ],
-      "description": "A task moved to another state."
+      "description": "A task moved to another state.\n\nVersion 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task."
     },
     "AuthorizationPending": {
       "type": "object",
@@ -4479,6 +4609,267 @@
       ],
       "description": "Anything the state says of an [`Update`] changed: a look began or ended, an offer came, an update\nmoved on, was left, or ended, or a notice came or went. Replaces what the client held, whole."
     },
+    "Task": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "$ref": "#/$defs/TaskId"
+        },
+        "botId": {
+          "$ref": "#/$defs/BotId",
+          "description": "The bot that does it, which may have been removed since."
+        },
+        "channelId": {
+          "$ref": "#/$defs/ChannelId",
+          "description": "The conversation it runs in. A bot has at most one task there that did not end."
+        },
+        "messageId": {
+          "$ref": "#/$defs/MessageId",
+          "description": "The message that began it. `taskRead` has its text."
+        },
+        "origin": {
+          "$ref": "#/$defs/TaskOrigin"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "One line, and not [blank](crate::is_blank), which the service sees to. It can change while the\ntask has not ended."
+        },
+        "state": {
+          "$ref": "#/$defs/TaskState"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TaskStep"
+          },
+          "maxItems": 12,
+          "description": "In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave\nnone. The step the bot is at is the first without a `doneAt`."
+        },
+        "attempt": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut."
+        },
+        "createdAt": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When the message that began it was sent."
+        },
+        "since": {
+          "$ref": "#/$defs/Timestamp",
+          "description": "When it came into its `state`: of one that is `finished`, when it ended."
+        },
+        "resumedAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the bot last went on with it after it was cut. Absent when it never was. The `attempt` need not have\ngrown: a wait for the computer or for the usage limit is no new try."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TaskOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How it ended. There when the `state` is `finished`, and absent otherwise."
+        }
+      },
+      "required": [
+        "taskId",
+        "botId",
+        "channelId",
+        "messageId",
+        "origin",
+        "title",
+        "state",
+        "steps",
+        "attempt",
+        "createdAt",
+        "since"
+      ],
+      "description": "A [Task](crate#glossary): a request the service holds until it has an end. A message becomes one when\nthe bot that answers it says the steps it will take.\n\nIt runs in the conversation it came from. What the bot answers, and what it asks, are there, as\nfor every other message.\n\nThe title and the steps are the bot's own words, and a client shows them as text. That a step is done is the bot's\nword too. How the task ended is not: the service knows it by itself."
+    },
+    "TaskOrigin": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "message"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "description": "A message of the owner's."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An origin this build does not know. Keeps every field that arrived.",
+          "required": [
+            "kind"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "message"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "What a [`Task`] came from. A client shows one it does not know as a task, and says nothing of where it came from."
+    },
+    "TaskStep": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "doneAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the bot said that it was done. Absent until then."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "description": "One step of a [`Task`], in the bot's own words."
+    },
+    "TaskOutcome": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "done"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "The bot finished its work, and left no step undone."
+        },
+        {
+          "$ref": "#/$defs/FailedTask",
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "failed"
+            }
+          },
+          "required": [
+            "how"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "how": {
+              "type": "string",
+              "const": "cancelled"
+            }
+          },
+          "required": [
+            "how"
+          ],
+          "description": "The owner cancelled it, or removed the bot, or took it out of the channel. What was done in\nthe bot's folder until then stays."
+        },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "An outcome this build does not know. Keeps every field that arrived.",
+          "required": [
+            "how"
+          ],
+          "properties": {
+            "how": {
+              "type": "string",
+              "not": {
+                "enum": [
+                  "done",
+                  "failed",
+                  "cancelled"
+                ]
+              }
+            }
+          },
+          "x-maxDepth": 4,
+          "x-maxWeight": 256
+        }
+      ],
+      "description": "How a [`Task`] ended. A client says of one it does not know only that the task ended."
+    },
+    "TaskFailure": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "botFailed",
+          "description": "The bot's own work failed."
+        },
+        {
+          "type": "string",
+          "const": "interrupted",
+          "description": "Something outside the bot cut its work."
+        },
+        {
+          "type": "string",
+          "maxLength": 64,
+          "description": "A value this build does not know, sent by a newer one. Keeps the value."
+        }
+      ],
+      "description": "What ended the last try of a [`Task`] that failed. A client says of one it does not know only that\nthe task failed."
+    },
+    "FailedTask": {
+      "type": "object",
+      "properties": {
+        "why": {
+          "$ref": "#/$defs/TaskFailure"
+        }
+      },
+      "required": [
+        "why"
+      ],
+      "description": "The service had the bot try as many times as it does, and the last one did not end well either."
+    },
+    "TaskChanged": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "$ref": "#/$defs/Task"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "description": "A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has\nwith that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.\n\nWhen the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before\n`botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of\ntheir own: the client drops them at `channelRemoved`."
+    },
     "ReplyEnvelope": {
       "type": "object",
       "properties": {
@@ -4724,6 +5115,32 @@
           ]
         },
         {
+          "$ref": "#/$defs/TasksRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "tasksRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "$ref": "#/$defs/TaskRead",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "taskRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
           "type": "object",
           "additionalProperties": true,
           "description": "A kind this build does not know, sent by a newer service. Keeps every field that arrived.\nThe command it answers is answered, and was not rejected.",
@@ -4751,7 +5168,9 @@
                   "removedBotsRead",
                   "removedBotNoticesRead",
                   "channelMade",
-                  "spaceMade"
+                  "spaceMade",
+                  "tasksRead",
+                  "taskRead"
                 ]
               }
             }
@@ -4976,6 +5395,11 @@
           "type": "string",
           "const": "updates",
           "description": "`lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it\nanswers. From version 6."
+        },
+        {
+          "type": "string",
+          "const": "tasks",
+          "description": "`readTasks`, `readTask`, and `cancelTask`. From version 7."
         },
         {
           "type": "string",
@@ -5890,6 +6314,16 @@
         },
         {
           "type": "string",
+          "const": "taskNotFound",
+          "description": "The service has no such task: there never was one, or it went with its channel."
+        },
+        {
+          "type": "string",
+          "const": "taskEnded",
+          "description": "The task ended before it could be cancelled."
+        },
+        {
+          "type": "string",
           "const": "busy",
           "description": "The service cannot take it now, and recorded nothing. Send the same envelope again\nlater, with the same `commandId`. The only reason to retry."
         },
@@ -6336,6 +6770,56 @@
         "spaceId"
       ],
       "description": "The space that `makeSpace` made. Its `spacesChanged` came before. A resend gets this again."
+    },
+    "TasksRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Task"
+          },
+          "maxItems": 10,
+          "description": "The one created first comes first, or among those that ended the one that ended first."
+        },
+        "hasOlder": {
+          "type": "boolean",
+          "description": "There are more before the first one here. A page that says so is not empty."
+        }
+      },
+      "required": [
+        "position",
+        "tasks",
+        "hasOlder"
+      ],
+      "description": "A page of tasks, in answer to `readTasks`. It holds them as they are at `position`, and `taskChanged`\napplies on top. A client takes them in place of those it holds with the same ids."
+    },
+    "TaskRead": {
+      "type": "object",
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/Uint64",
+          "description": "As in [`MessagesRead`]: it does not set the last `seq` applied."
+        },
+        "task": {
+          "$ref": "#/$defs/Task"
+        },
+        "request": {
+          "type": "string",
+          "maxLength": 16384,
+          "description": "The whole text of the message that began it, which never changes. The client may hold no page with\nthat message."
+        }
+      },
+      "required": [
+        "position",
+        "task",
+        "request"
+      ],
+      "description": "One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top."
     },
     "CloseReason": {
       "anyOf": [

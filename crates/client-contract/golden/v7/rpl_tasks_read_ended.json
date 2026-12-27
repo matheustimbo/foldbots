@@ -1,0 +1,86 @@
+{
+  "commandId": "cmd_read_tasks_ended_of_a_bot-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "tasksRead",
+    "position": "170",
+    "tasks": [
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          },
+          {
+            "text": "Testar os links",
+            "doneAt": "2026-12-28T10:09:00Z"
+          },
+          {
+            "text": "Trocar os quebrados"
+          },
+          {
+            "text": "Conferir de novo"
+          }
+        ],
+        "attempt": 3,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "resumedAt": "2026-12-28T10:22:00Z",
+        "outcome": {
+          "how": "failed",
+          "why": "botFailed"
+        }
+      },
+      {
+        "taskId": "task_1",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "messageId": "m_40",
+        "origin": {
+          "kind": "message"
+        },
+        "title": "Links dos documentos",
+        "state": {
+          "state": "finished"
+        },
+        "steps": [
+          {
+            "text": "Ler os documentos",
+            "doneAt": "2026-12-28T10:02:00Z"
+          },
+          {
+            "text": "Testar os links",
+            "doneAt": "2026-12-28T10:09:00Z"
+          },
+          {
+            "text": "Trocar os quebrados",
+            "doneAt": "2026-12-28T10:24:00Z"
+          },
+          {
+            "text": "Conferir de novo",
+            "doneAt": "2026-12-28T10:29:00Z"
+          }
+        ],
+        "attempt": 2,
+        "createdAt": "2026-12-28T10:00:00Z",
+        "since": "2026-12-28T10:30:00Z",
+        "resumedAt": "2026-12-28T10:17:00Z",
+        "outcome": {
+          "how": "done"
+        }
+      }
+    ],
+    "hasOlder": true
+  }
+}

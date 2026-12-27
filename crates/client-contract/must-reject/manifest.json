@@ -52,6 +52,14 @@
       "envelope": "command",
       "why": "A frame starts with JSON, never with a byte order mark. Dart's UTF-8 decoder dropped it."
     },
+    "cmd_cancel_task_65_characters": {
+      "envelope": "command",
+      "why": "An id holds at most 64 characters."
+    },
+    "cmd_cancel_task_without_task": {
+      "envelope": "command",
+      "why": "To cancel a task names it."
+    },
     "cmd_command_id_twice": {
       "envelope": "command",
       "why": "A key appears once in an object. TypeScript and Dart kept the last command id, which made the answer depend on the parser."
@@ -279,6 +287,14 @@
     "cmd_read_folders_real_path": {
       "envelope": "command",
       "why": "A folder's path starts at the owner's home, and never at the computer's root."
+    },
+    "cmd_read_task_without_task": {
+      "envelope": "command",
+      "why": "A read of one task names it."
+    },
+    "cmd_read_tasks_without_ended": {
+      "envelope": "command",
+      "why": "A read of tasks says which of the two lists it asks for."
     },
     "cmd_remove_device_without_client": {
       "envelope": "command",
@@ -751,6 +767,90 @@
     "evt_suspended_without_reason": {
       "envelope": "event",
       "why": "A known nested member with a missing field is malformed."
+    },
+    "evt_task_13_steps": {
+      "envelope": "event",
+      "why": "A task has at most 12 steps."
+    },
+    "evt_task_failed_without_why": {
+      "envelope": "event",
+      "why": "A task that failed says why."
+    },
+    "evt_task_origin_without_kind": {
+      "envelope": "event",
+      "why": "An origin has its tag."
+    },
+    "evt_task_outcome_as_string": {
+      "envelope": "event",
+      "why": "How a task ended is an object with its tag."
+    },
+    "evt_task_step_121_characters": {
+      "envelope": "event",
+      "why": "A step holds at most 120 characters."
+    },
+    "evt_task_step_done_as_true": {
+      "envelope": "event",
+      "why": "A step that is done says when."
+    },
+    "evt_task_step_without_text": {
+      "envelope": "event",
+      "why": "A step says what it is."
+    },
+    "evt_task_title_121_characters": {
+      "envelope": "event",
+      "why": "A title holds at most 120 characters."
+    },
+    "evt_task_unknown_origin_weight_257": {
+      "envelope": "event",
+      "why": "An unknown origin weighs at most 256."
+    },
+    "evt_task_unknown_outcome_5_levels": {
+      "envelope": "event",
+      "why": "An unknown outcome nests at most 4 levels."
+    },
+    "evt_task_without_attempt": {
+      "envelope": "event",
+      "why": "A task says which try it is at."
+    },
+    "evt_task_without_bot": {
+      "envelope": "event",
+      "why": "A task is of one bot."
+    },
+    "evt_task_without_channel": {
+      "envelope": "event",
+      "why": "A task runs in one conversation."
+    },
+    "evt_task_without_created_at": {
+      "envelope": "event",
+      "why": "A task says when it began."
+    },
+    "evt_task_without_id": {
+      "envelope": "event",
+      "why": "A client holds each task by its id."
+    },
+    "evt_task_without_message": {
+      "envelope": "event",
+      "why": "A task has the message that began it."
+    },
+    "evt_task_without_origin": {
+      "envelope": "event",
+      "why": "A task says what it came from."
+    },
+    "evt_task_without_since": {
+      "envelope": "event",
+      "why": "A task says since when it is in its state."
+    },
+    "evt_task_without_state": {
+      "envelope": "event",
+      "why": "A task has a state."
+    },
+    "evt_task_without_steps": {
+      "envelope": "event",
+      "why": "A task without steps has an empty list."
+    },
+    "evt_task_without_title": {
+      "envelope": "event",
+      "why": "A task has a title."
     },
     "evt_two_high_surrogates": {
       "envelope": "event",
@@ -1311,6 +1411,26 @@
     "rpl_state_update_without_phase": {
       "envelope": "reply",
       "why": "What a state says of an update is held to the same rules as the event."
+    },
+    "rpl_task_request_16385_characters": {
+      "envelope": "reply",
+      "why": "The text that began a task is that of a message."
+    },
+    "rpl_task_without_request": {
+      "envelope": "reply",
+      "why": "One task comes with the text that began it."
+    },
+    "rpl_tasks_11": {
+      "envelope": "reply",
+      "why": "A page holds at most 10 tasks."
+    },
+    "rpl_tasks_without_has_older": {
+      "envelope": "reply",
+      "why": "A page of tasks says whether there are more."
+    },
+    "rpl_tasks_without_position": {
+      "envelope": "reply",
+      "why": "A page of tasks says which events it holds."
     },
     "rpl_type_twice": {
       "envelope": "reply",

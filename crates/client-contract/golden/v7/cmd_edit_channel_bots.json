@@ -1,0 +1,11 @@
+{
+  "commandId": "cmd_edit_channel_bots-0f3a9c2e7b5d",
+  "command": {
+    "type": "editChannel",
+    "channelId": "ch_team",
+    "botIds": [
+      "bot_bento",
+      "bot_lola"
+    ]
+  }
+}

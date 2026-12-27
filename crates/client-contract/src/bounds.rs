@@ -86,7 +86,7 @@ pub const REMOVED_BOT_NOTICES_PAGE_MAX: usize = 20;
 /// with a full page of history at its worst, 9 of them. This leaves room for a small field that a later
 /// version adds to each message.
 pub const PAGE_REMOVED_BOTS_MAX: usize = 4;
-/// Parts of the contract a service says it does. There are 11 now, and a reader refuses a longer
+/// Parts of the contract a service says it does. There are 12 now, and a reader refuses a longer
 /// list, so this leaves room for those of later versions.
 pub const ABILITIES_MAX: usize = 32;
 /// A folder's path, from the owner's home on.
@@ -155,6 +155,16 @@ pub const UPDATE_BYTES_MAX: usize = 16_000;
 /// Notices of updates in a state: with the oldest of two devices, each device finds the one it is shown.
 pub const UPDATE_NOTICES_MAX: usize = 2;
 
+/// A task's title.
+pub const TASK_TITLE_MAX: usize = 120;
+/// Steps of one task.
+pub const TASK_STEPS_MAX: usize = 12;
+/// One of those steps.
+pub const TASK_STEP_MAX: usize = 120;
+/// Tasks in one page. As an older reader keeps a reply it does not know, a page at its worst weighs less
+/// than [`UNKNOWN_REPLY`], and this leaves room for what a later version adds to a task.
+pub const TASKS_PAGE_MAX: usize = 10;
+
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;
 
@@ -204,6 +214,15 @@ pub const UNKNOWN_TASK_STATE: UnknownBound = UnknownBound {
     weight: 256,
 };
 pub const UNKNOWN_RESOLUTION: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+/// What a task came from, and how it ended, of a kind the reader does not know.
+pub const UNKNOWN_TASK_ORIGIN: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+pub const UNKNOWN_TASK_OUTCOME: UnknownBound = UnknownBound {
     depth: 4,
     weight: 256,
 };

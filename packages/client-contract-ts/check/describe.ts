@@ -53,6 +53,9 @@ import {
   type Shape,
   type Strength,
   type SuspendReason,
+  type Task,
+  type TaskFailure,
+  type TaskOutcome,
   type TaskState,
   type Temperament,
   type Update,
@@ -111,6 +114,9 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
+    case "readTasks":
+    case "readTask":
+    case "cancelTask":
       return command.type;
     case "makeBot":
       return `makeBot ${look(command.look)} ${folderChoice(command.folder)} ${settings(command)}`;
@@ -159,6 +165,8 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `computerChanged ${computer(event.computer)}`;
     case "updateChanged":
       return `updateChanged ${update(event.update)}`;
+    case "taskChanged":
+      return `taskChanged ${task(event.task)}`;
     case "deviceLinkEnded":
       return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
@@ -191,6 +199,10 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "channelMade":
     case "spaceMade":
       return reply.type;
+    case "tasksRead":
+      return ["tasksRead", ...reply.tasks.map(task)].join(" ");
+    case "taskRead":
+      return `taskRead ${task(reply.task)}`;
     case "stateRead":
       return [
         "stateRead",
@@ -279,6 +291,47 @@ function author(value: Author): string {
       return unknown(value.raw, "kind");
     default:
       return exhaustive(value);
+  }
+}
+
+/** What it came from, its state, and how it ended when it did. */
+function task({ origin, state, outcome }: Task): string {
+  return ["task", taskOrigin(origin), taskState(state), ...(outcome === undefined ? [] : [taskOutcome(outcome)])].join(" ");
+}
+
+function taskOrigin(origin: Task["origin"]): string {
+  switch (origin.kind) {
+    case "message":
+      return origin.kind;
+    case "$unknown":
+      return unknown(origin.raw, "kind");
+    default:
+      return exhaustive(origin);
+  }
+}
+
+function taskOutcome(outcome: TaskOutcome): string {
+  switch (outcome.how) {
+    case "done":
+    case "cancelled":
+      return outcome.how;
+    case "failed":
+      return `failed ${taskFailure(outcome.why)}`;
+    case "$unknown":
+      return unknown(outcome.raw, "how");
+    default:
+      return exhaustive(outcome);
+  }
+}
+
+function taskFailure(why: TaskFailure): string {
+  if (typeof why !== "string") return `?${why.raw}`;
+  switch (why) {
+    case "botFailed":
+    case "interrupted":
+      return why;
+    default:
+      return exhaustive(why);
   }
 }
 
@@ -437,6 +490,7 @@ function ability(value: Ability): string {
     case "asksFirst":
     case "publishOnItsOwn":
     case "updates":
+    case "tasks":
       return value;
     default:
       return exhaustive(value);
@@ -802,6 +856,8 @@ function rejection(value: CommandRejection): string {
     case "updateOpen":
     case "updateChanging":
     case "needsComputer":
+    case "taskNotFound":
+    case "taskEnded":
       return value;
     default:
       return exhaustive(value);
@@ -868,6 +924,8 @@ function reason(value: SuspendReason): string {
     case "awaitingAuthorization":
     case "rateLimited":
     case "serverOffline":
+    case "botPaused":
+    case "stepsLeft":
       return value;
     default:
       return exhaustive(value);

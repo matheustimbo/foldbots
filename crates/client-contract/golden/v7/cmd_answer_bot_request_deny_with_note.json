@@ -1,0 +1,11 @@
+{
+  "commandId": "cmd_answer_bot_request_deny_with_note-0f3a9c2e7b5d",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "denyWithNote",
+      "note": "Not before the release, please"
+    }
+  }
+}
