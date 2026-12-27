@@ -5,7 +5,6 @@ use crate::support;
 
 use central::engine::Report;
 use client_contract::*;
-use futures_util::StreamExt;
 use support::client::*;
 use support::*;
 
@@ -67,15 +66,11 @@ fn same_place(a: &Client, b: &Client, at: &str) {
     assert_eq!(view(a), view(b), "{at}");
 }
 
-#[tokio::test]
-async fn a_client_that_drops_at_any_point_comes_back_to_the_same_state() {
-    let points = script().len() + 1;
-    let runs = (0..points).map(drop_at);
-    futures_util::stream::iter(runs)
-        .buffer_unordered(8)
-        .collect::<()>()
-        .await;
-    println!("dropped at {points} points");
+#[test]
+fn a_client_that_drops_at_any_point_comes_back_to_the_same_state() {
+    let points: Vec<usize> = (0..=script().len()).collect();
+    side_by_side(&points, async |point: &usize| drop_at(*point).await);
+    println!("dropped at {} points", points.len());
 }
 
 async fn drop_at(point: usize) {
