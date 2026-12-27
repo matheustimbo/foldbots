@@ -323,7 +323,14 @@
     { "about": "The same, to leave one.", "version": 6, "abilities": ["makeBots"], "command": { "type": "leaveUpdate", "runId": "update_run_1" }, "offered": false },
     { "about": "A service of version 5, whatever its list says.", "version": 5, "abilities": ["updates"], "command": { "type": "startUpdate", "offerId": "offer_28" }, "offered": false },
     { "about": "To dismiss the notice of an update takes no ability: the updater may be gone.", "version": 6, "abilities": [], "command": { "type": "dismissUpdateNotice", "noticeId": "update_notice_1" }, "offered": true },
-    { "about": "A service of version 5 knows of no such notice.", "version": 5, "abilities": [], "command": { "type": "dismissUpdateNotice", "noticeId": "update_notice_1" }, "offered": false }
+    { "about": "A service of version 5 knows of no such notice.", "version": 5, "abilities": [], "command": { "type": "dismissUpdateNotice", "noticeId": "update_notice_1" }, "offered": false },
+    { "about": "The tasks, to a service that has them.", "version": 7, "abilities": ["tasks"], "command": { "type": "readTasks", "ended": false }, "offered": true },
+    { "about": "One of them.", "version": 7, "abilities": ["tasks"], "command": { "type": "readTask", "taskId": "task_1" }, "offered": true },
+    { "about": "To cancel one.", "version": 7, "abilities": ["tasks"], "command": { "type": "cancelTask", "taskId": "task_1" }, "offered": true },
+    { "about": "A service of version 7 that does nothing of it yet.", "version": 7, "abilities": ["makeBots", "updates"], "command": { "type": "readTasks", "ended": false }, "offered": false },
+    { "about": "The same, to cancel one.", "version": 7, "abilities": [], "command": { "type": "cancelTask", "taskId": "task_1" }, "offered": false },
+    { "about": "A service of version 6, whatever its list says.", "version": 6, "abilities": ["tasks"], "command": { "type": "readTasks", "ended": true }, "offered": false },
+    { "about": "The same, for one task.", "version": 6, "abilities": ["tasks"], "command": { "type": "readTask", "taskId": "task_1" }, "offered": false }
   ],
   "hearers": [
     { "about": "Nobody named: all answer.", "botIds": ["bot_1", "bot_2", "bot_3"], "then": ["bot_1", "bot_2", "bot_3"] },

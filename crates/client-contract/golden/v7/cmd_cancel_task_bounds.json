@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_cancel_task_bounds-0f3a9c2e7b5d",
+  "command": {
+    "type": "cancelTask",
+    "taskId": "task_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+}

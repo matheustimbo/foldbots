@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_dismiss_update_notice-0f3a9c2e7b5d",
+  "command": {
+    "type": "dismissUpdateNotice",
+    "noticeId": "update_notice_1"
+  }
+}

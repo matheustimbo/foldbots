@@ -132,6 +132,10 @@ const takes = (command) => {
     case "startUpdate":
     case "leaveUpdate":
       return ["updates"];
+    case "readTasks":
+    case "readTask":
+    case "cancelTask":
+      return ["tasks"];
     case "postMessage":
       return command.to?.length > 0 ? [] : null;
     default:
@@ -139,7 +143,7 @@ const takes = (command) => {
   }
 };
 // The version that brought a command that takes something.
-const since = ({ type }) => (/Update/.test(type) ? 6 : 5);
+const since = ({ type }) => (/Task/.test(type) ? 7 : /Update/.test(type) ? 6 : 5);
 const hearing = (botIds, to = []) => {
   if (botIds.length === 0) return "notFound";
   if (new Set(to).size < to.length || to.some((b) => !botIds.includes(b))) return "invalid";

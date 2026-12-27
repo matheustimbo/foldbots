@@ -163,6 +163,9 @@ ClientState sent(
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        ReadTasks() ||
+        ReadTask() ||
+        CancelTask() ||
         CommandUnknown():
       return next;
   }
@@ -196,7 +199,9 @@ bool isRead(Command command) => switch (command) {
   ReadBotSettings() ||
   ReadRemovedBots() ||
   ReadFolderNotices() ||
-  ReadRemovedBotNotices() => true,
+  ReadRemovedBotNotices() ||
+  ReadTasks() ||
+  ReadTask() => true,
   _ => false,
 };
 
@@ -446,6 +451,9 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        ReadTasks() ||
+        ReadTask() ||
+        CancelTask() ||
         CommandUnknown():
       return next;
   }
@@ -573,7 +581,9 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         ReadFolders() ||
         ReadBotSettings() ||
         ReadRemovedBots() ||
-        ReadRemovedBotNotices():
+        ReadRemovedBotNotices() ||
+        ReadTasks() ||
+        ReadTask():
       return refused(state, commandId, const Failed(Unheard.unknownReply));
     case EditBot(:final botId):
       final saving = state.savings[botId];
@@ -650,6 +660,7 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        CancelTask() ||
         CommandUnknown():
       return next;
   }
@@ -898,6 +909,9 @@ ClientState _withReply(
                 hasOlder ? notices.firstOrNull?.bot.botId : null,
               ),
             );
+    // This build asks for no task, so it holds none.
+    case (ReadTasks(), TasksRead()) || (ReadTask(), TaskRead()):
+      return answered();
     default: // answered, and not rejected
       return _applied(state, commandId, command);
   }
@@ -1597,9 +1611,10 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
         computerAway: isAway,
         waitingFull: isAway ? null : const {},
       );
-    // An update, which `_receivedFrame` takes. Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
+    // An update, which `_receivedFrame` takes. A task, of which this build shows none. Version 1 kinds, which a service from version 2 on does not send, and kinds this build does
     // not know.
     case UpdateChanged() ||
+        TaskChanged() ||
         MessageAdded() ||
         MessageDelta() ||
         TaskStateChanged() ||

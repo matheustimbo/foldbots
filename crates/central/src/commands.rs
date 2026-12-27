@@ -137,6 +137,8 @@ pub(crate) fn answer(
             | Command::ReadRemovedBots(_)
             | Command::ReadFolderNotices(_)
             | Command::ReadRemovedBotNotices(_)
+            | Command::ReadTasks(_)
+            | Command::ReadTask(_)
     );
     let of_the_update = matches!(
         command,
@@ -454,7 +456,10 @@ fn apply(
         | Command::RemoveChannel(_)
         | Command::MakeSpace(_)
         | Command::RenameSpace(_)
-        | Command::RemoveSpace(_) => Ok(rejected(CommandRejection::NotOffered)),
+        | Command::RemoveSpace(_)
+        | Command::ReadTasks(_)
+        | Command::ReadTask(_)
+        | Command::CancelTask(_) => Ok(rejected(CommandRejection::NotOffered)),
         Command::LookForUpdate if tx.facts.updater.is_some() => updates::look(tx, timing),
         Command::StartUpdate(start) if tx.facts.updater.is_some() => {
             updates::start(tx, device, limits, start)

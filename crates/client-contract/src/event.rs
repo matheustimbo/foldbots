@@ -15,6 +15,7 @@ use crate::scalar::{
     AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, TaskId,
     Timestamp, Uint64,
 };
+use crate::task::Task;
 use crate::update::Update;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -77,6 +78,7 @@ pub enum Event {
     SpacesChanged(SpacesChanged),
     ComputerChanged(ComputerChanged),
     UpdateChanged(UpdateChanged),
+    TaskChanged(TaskChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -149,6 +151,8 @@ pub struct MessageDelta {
 }
 
 /// A task moved to another state.
+///
+/// Version 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskStateChanged {
@@ -160,9 +164,13 @@ pub struct TaskStateChanged {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum TaskState {
+    /// The bot did not begin it: it is at work elsewhere, or a new try is about to begin.
     Waiting,
+    /// The bot is at it.
     Running,
+    /// It cannot go on by itself now, and the reason says what it waits for.
     Suspended(Suspension),
+    /// It ended, and never changes again. The `outcome` of the [`Task`] says how.
     Finished,
     /// A state this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
@@ -176,12 +184,21 @@ pub struct Suspension {
 }
 
 open_enum!(
+    /// What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client
+    /// says of one it does not know only that the task is stopped, and not that it waits for the owner.
     SuspendReason {
-        /// The task needs an answer to an authorization.
+        /// The task needs the owner's answer to what the bot asked: an authorization, and from version 2 a
+        /// [`BotRequest`](crate::BotRequest), a permission or questions. The request is among the open
+        /// ones, with the bot and the channel of the task.
         AwaitingAuthorization = "awaitingAuthorization",
         RateLimited = "rateLimited",
         /// The engine that runs the task cannot be reached.
         ServerOffline = "serverOffline",
+        /// The owner paused the bot. The task goes on once they resume it. From version 7.
+        BotPaused = "botPaused",
+        /// The bot stopped with steps undone, and asked for nothing in a request. It may have asked in
+        /// its message: the owner answers in the conversation, and the task goes on. From version 7.
+        StepsLeft = "stepsLeft",
     }
 );
 
@@ -455,6 +472,18 @@ pub struct UpdateChanged {
     pub update: Box<Update>,
 }
 
+/// A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has
+/// with that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.
+///
+/// When the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before
+/// `botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of
+/// their own: the client drops them at `channelRemoved`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskChanged {
+    pub task: Box<Task>,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -504,6 +533,7 @@ impl<'de> Deserialize<'de> for Event {
             "spacesChanged" => Self::SpacesChanged(member.known()?),
             "computerChanged" => Self::ComputerChanged(member.known()?),
             "updateChanged" => Self::UpdateChanged(member.known()?),
+            "taskChanged" => Self::TaskChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }

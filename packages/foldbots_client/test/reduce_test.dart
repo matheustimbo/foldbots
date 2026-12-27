@@ -274,6 +274,41 @@ void main() {
       }
     });
 
+    test('changes nothing but the position for a task, whatever it holds', () {
+      final before = _page(_live(), [_message('m-1')]);
+      final tasks = frames(7, 'evt_task_changed');
+      expect(tasks, contains('evt_task_changed_unknown.json'));
+      for (final MapEntry(key: name, value: text) in tasks.entries) {
+        final frame = ServiceFrame.fromText(text) as EventEnvelope;
+        expect(frame.event, isA<TaskChanged>(), reason: name);
+        final after = _event(before, frame.event);
+        expect(recorded(after), {
+          ...recorded(before),
+          'position': '11',
+        }, reason: name);
+        expect(after.owed, same(before.owed), reason: name);
+      }
+    });
+
+    test('a read of tasks is answered, and holds nothing', () {
+      final before = _page(_live(), [_message('m-1')]);
+      for (final MapEntry(key: name, value: text) in {
+        ...frames(7, 'rpl_tasks_read'),
+        ...frames(7, 'rpl_task_read'),
+      }.entries) {
+        final reply = (ServiceFrame.fromText(text) as ReplyEnvelope).reply;
+        final after = _asks(
+          before,
+          reply is TaskRead
+              ? const ReadTask(taskId: TaskId('t-1'))
+              : const ReadTasks(ended: false),
+          reply,
+        );
+        expect(after.pending, isEmpty, reason: name);
+        expect(recorded(after), recorded(before), reason: name);
+      }
+    });
+
     test('owes the state for a bot, a channel or a request it should hold and '
         'does not', () {
       const ghost = BotId('bot-ghost');

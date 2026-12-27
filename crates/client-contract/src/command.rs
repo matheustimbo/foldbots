@@ -11,8 +11,8 @@ use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::RequestReply;
 use crate::scalar::{
     AttachmentId, AuthorizationId, BotId, BotRequestId, ChannelId, ClientId, CommandId,
-    DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, Timestamp, Uint64, UpdateNoticeId,
-    UpdateOfferId, UpdateRunId,
+    DeviceLinkId, FolderName, FolderPath, MessageId, SpaceId, TaskId, Timestamp, Uint64,
+    UpdateNoticeId, UpdateOfferId, UpdateRunId,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -117,6 +117,9 @@ pub enum Command {
     StartUpdate(StartUpdate),
     LeaveUpdate(LeaveUpdate),
     DismissUpdateNotice(DismissUpdateNotice),
+    ReadTasks(ReadTasks),
+    ReadTask(ReadTask),
+    CancelTask(CancelTask),
     /// A kind this build does not know, sent by a newer client. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -620,6 +623,51 @@ pub struct DismissUpdateNotice {
     pub notice_id: UpdateNoticeId,
 }
 
+/// Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with
+/// `tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.
+///
+/// Those that did not end come in the order they were created, and those that did in the order they ended. Without
+/// `before`, it is the newest page. With `before`, it holds the ones just before that task, which is
+/// the first of the page the client read last, also when that task has ended since. A task the service does not have
+/// gets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.
+///
+/// A client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a
+/// task that ends moves from one list to the other by itself. It orders each list by itself too. It drops
+/// them all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTasks {
+    /// Only the tasks of this bot. Absent for those of all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<BotId>,
+    /// Those that ended, or those that did not.
+    pub ended: bool,
+    /// Absent for the newest page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<TaskId>,
+}
+
+/// Read one [task](crate::Task), with the text of the message that began it. The service answers with
+/// `taskRead`, or `taskNotFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadTask {
+    pub task_id: TaskId,
+}
+
+/// Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,
+/// and a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer
+/// need not be in reach.
+///
+/// The service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets
+/// `commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service
+/// does not have `taskNotFound`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelTask {
+    pub task_id: TaskId,
+}
+
 impl CommandEnvelope {
     /// Reads a command from its text, as the service reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -687,6 +735,9 @@ impl<'de> Deserialize<'de> for Command {
             "startUpdate" => Self::StartUpdate(member.known()?),
             "leaveUpdate" => Self::LeaveUpdate(member.known()?),
             "dismissUpdateNotice" => Self::DismissUpdateNotice(member.known()?),
+            "readTasks" => Self::ReadTasks(member.known()?),
+            "readTask" => Self::ReadTask(member.known()?),
+            "cancelTask" => Self::CancelTask(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_COMMAND)?),
         })
     }

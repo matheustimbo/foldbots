@@ -196,6 +196,7 @@
 //!
 //! - `publishOnItsOwn`: the rule has no effect on the computer yet.
 //! - `changeFolder`: an `editBot` with a `folder` is `notOffered`.
+//! - `tasks`: this service keeps none, and the three commands of version 7 are `notOffered`.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The

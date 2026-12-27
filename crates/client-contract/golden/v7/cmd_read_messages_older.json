@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_read_messages_older-0f3a9c2e7b5d",
+  "command": {
+    "type": "readMessages",
+    "channelId": "ch_bento",
+    "before": "m_0"
+  }
+}

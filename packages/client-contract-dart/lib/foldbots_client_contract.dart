@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 6;
+const contractVersion = 7;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -483,6 +483,9 @@ sealed class Command {
       'startUpdate' => StartUpdate.fromJson(o, at),
       'leaveUpdate' => LeaveUpdate.fromJson(o, at),
       'dismissUpdateNotice' => DismissUpdateNotice.fromJson(o, at),
+      'readTasks' => ReadTasks.fromJson(o, at),
+      'readTask' => ReadTask.fromJson(o, at),
+      'cancelTask' => CancelTask.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1667,6 +1670,98 @@ final class DismissUpdateNotice extends Command {
   };
 }
 
+/// Read a page of the [tasks](crate::Task) that did not end, or of those that did. The service answers with
+/// `tasksRead`, at most [`TASKS_PAGE_MAX`](crate::bounds::TASKS_PAGE_MAX) of them.
+///
+/// Those that did not end come in the order they were created, and those that did in the order they ended. Without
+/// `before`, it is the newest page. With `before`, it holds the ones just before that task, which is
+/// the first of the page the client read last, also when that task has ended since. A task the service does not have
+/// gets `taskNotFound`, and a bot that never was `notFound`. A removed bot keeps its tasks.
+///
+/// A client holds each task once, by its `taskId`, and `taskChanged` applies on top of the pages, so a
+/// task that ends moves from one list to the other by itself. It orders each list by itself too. It drops
+/// them all at a `stateRead`, reads the newest pages again, and drops a page it asked for before that state.
+final class ReadTasks extends Command {
+  const ReadTasks({this.botId, required this.ended, this.before});
+
+  /// Only the tasks of this bot. Absent for those of all.
+  final BotId? botId;
+
+  /// Those that ended, or those that did not.
+  final bool ended;
+
+  /// Absent for the newest page.
+  final TaskId? before;
+  factory ReadTasks.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readTasks') {
+      _fail('$at.type', 'expected readTasks');
+    }
+    return ReadTasks(
+      botId: switch (o['botId']) {
+        null => null,
+        final v => BotId(_text(v, '$at.botId', 64)),
+      },
+      ended: _bool(_need(o, 'ended', at), '$at.ended'),
+      before: switch (o['before']) {
+        null => null,
+        final v => TaskId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readTasks',
+    if (botId case final v?) 'botId': v.value,
+    'ended': ended,
+    if (before case final v?) 'before': v.value,
+  };
+}
+
+/// Read one [task](crate::Task), with the text of the message that began it. The service answers with
+/// `taskRead`, or `taskNotFound`.
+final class ReadTask extends Command {
+  const ReadTask({required this.taskId});
+  final TaskId taskId;
+  factory ReadTask.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readTask') {
+      _fail('$at.type', 'expected readTask');
+    }
+    return ReadTask(
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'type': 'readTask', 'taskId': taskId.value};
+}
+
+/// Cancel a [task](crate::Task). What the bot was doing for it stops now, what waited for it is dropped,
+/// and a request it had open ends with `taskCancelled`. What it did in its folder stays. The computer
+/// need not be in reach.
+///
+/// The service sends `taskChanged`, and answers `commandAccepted`. A task that was cancelled already gets
+/// `commandAccepted` with `alreadyApplied`, one that ended another way `taskEnded`, and one the service
+/// does not have `taskNotFound`.
+final class CancelTask extends Command {
+  const CancelTask({required this.taskId});
+  final TaskId taskId;
+  factory CancelTask.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'cancelTask') {
+      _fail('$at.type', 'expected cancelTask');
+    }
+    return CancelTask(
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'cancelTask',
+    'taskId': taskId.value,
+  };
+}
+
 /// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
@@ -2537,6 +2632,9 @@ extension type const UpdateRunId(String value) {}
 /// same twice.
 extension type const UpdateNoticeId(String value) {}
 
+/// A [Task](crate#glossary).
+extension type const TaskId(String value) {}
+
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
 sealed class ServiceFrame {
@@ -2647,6 +2745,7 @@ sealed class Event {
       'spacesChanged' => SpacesChanged.fromJson(o, at),
       'computerChanged' => ComputerChanged.fromJson(o, at),
       'updateChanged' => UpdateChanged.fromJson(o, at),
+      'taskChanged' => TaskChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -2784,6 +2883,8 @@ final class MessageDelta extends Event {
 }
 
 /// A task moved to another state.
+///
+/// Version 1. No service sends it: from version 7 [`TaskChanged`] says it, with the rest of the task.
 final class TaskStateChanged extends Event {
   const TaskStateChanged({
     required this.taskId,
@@ -3426,6 +3527,29 @@ final class UpdateChanged extends Event {
   };
 }
 
+/// A task began, or anything it holds changed. Holds the whole task, and replaces the one the client has
+/// with that `taskId`. One the client does not hold is new, or of a page it did not read: never an event it lost.
+///
+/// When the owner removes a bot, or takes it out of a channel, this ends each task it had open there, as `cancelled`, before
+/// `botRemoved` or `channelChanged`. When they remove a channel its tasks go with it, with no event of
+/// their own: the client drops them at `channelRemoved`.
+final class TaskChanged extends Event {
+  const TaskChanged({required this.task});
+  final Task task;
+  factory TaskChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'taskChanged') {
+      _fail('$at.type', 'expected taskChanged');
+    }
+    return TaskChanged(task: Task.fromJson(_need(o, 'task', at), '$at.task'));
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'taskChanged',
+    'task': task.toJson(),
+  };
+}
+
 /// Who wrote a message.
 sealed class Author {
   const Author();
@@ -3500,9 +3624,6 @@ final class Reaction {
   Map<String, Object?> toJson() => {'count': count, 'byMe': byMe};
 }
 
-/// A [Task](crate#glossary).
-extension type const TaskId(String value) {}
-
 sealed class TaskState {
   const TaskState();
   factory TaskState.fromJson(Object? j, [String at = r'$']) {
@@ -3526,6 +3647,7 @@ final class TaskStateUnknown extends TaskState {
   Map<String, Object?> toJson() => raw;
 }
 
+/// The bot did not begin it: it is at work elsewhere, or a new try is about to begin.
 final class TaskStateWaiting extends TaskState {
   const TaskStateWaiting();
   factory TaskStateWaiting.fromJson(Object? j, [String at = r'$']) {
@@ -3539,6 +3661,7 @@ final class TaskStateWaiting extends TaskState {
   Map<String, Object?> toJson() => {'state': 'waiting'};
 }
 
+/// The bot is at it.
 final class TaskStateRunning extends TaskState {
   const TaskStateRunning();
   factory TaskStateRunning.fromJson(Object? j, [String at = r'$']) {
@@ -3552,6 +3675,7 @@ final class TaskStateRunning extends TaskState {
   Map<String, Object?> toJson() => {'state': 'running'};
 }
 
+/// It cannot go on by itself now, and the reason says what it waits for.
 final class Suspension extends TaskState {
   const Suspension({required this.reason});
   final SuspendReason reason;
@@ -3571,6 +3695,7 @@ final class Suspension extends TaskState {
   };
 }
 
+/// It ended, and never changes again. The `outcome` of the [`Task`] says how.
 final class TaskStateFinished extends TaskState {
   const TaskStateFinished();
   factory TaskStateFinished.fromJson(Object? j, [String at = r'$']) {
@@ -3584,6 +3709,8 @@ final class TaskStateFinished extends TaskState {
   Map<String, Object?> toJson() => {'state': 'finished'};
 }
 
+/// What a task waits for. With `awaitingAuthorization` and `stepsLeft` it is the owner's answer. A client
+/// says of one it does not know only that the task is stopped, and not that it waits for the owner.
 sealed class SuspendReason {
   static SuspendReason fromJson(Object? j, [String at = r'$']) {
     final s = _text(j, at, 64);
@@ -3599,11 +3726,20 @@ sealed class SuspendReason {
 enum SuspendReasonKnown implements SuspendReason {
   rateLimited('rateLimited'),
 
-  /// The task needs an answer to an authorization.
+  /// The task needs the owner's answer to what the bot asked: an authorization, and from version 2 a
+  /// [`BotRequest`](crate::BotRequest), a permission or questions. The request is among the open
+  /// ones, with the bot and the channel of the task.
   awaitingAuthorization('awaitingAuthorization'),
 
   /// The engine that runs the task cannot be reached.
-  serverOffline('serverOffline');
+  serverOffline('serverOffline'),
+
+  /// The owner paused the bot. The task goes on once they resume it. From version 7.
+  botPaused('botPaused'),
+
+  /// The bot stopped with steps undone, and asked for nothing in a request. It may have asked in
+  /// its message: the owner answers in the conversation, and the task goes on. From version 7.
+  stepsLeft('stepsLeft');
 
   const SuspendReasonKnown(this.wire);
   final String wire;
@@ -5427,6 +5563,292 @@ final class UpdateNotice {
   };
 }
 
+/// A [Task](crate#glossary): a request the service holds until it has an end. A message becomes one when
+/// the bot that answers it says the steps it will take.
+///
+/// It runs in the conversation it came from. What the bot answers, and what it asks, are there, as
+/// for every other message.
+///
+/// The title and the steps are the bot's own words, and a client shows them as text. That a step is done is the bot's
+/// word too. How the task ended is not: the service knows it by itself.
+final class Task {
+  const Task({
+    required this.taskId,
+    required this.botId,
+    required this.channelId,
+    required this.messageId,
+    required this.origin,
+    required this.title,
+    required this.state,
+    required this.steps,
+    required this.attempt,
+    required this.createdAt,
+    required this.since,
+    this.resumedAt,
+    this.outcome,
+  });
+  final TaskId taskId;
+
+  /// The bot that does it, which may have been removed since.
+  final BotId botId;
+
+  /// The conversation it runs in. A bot has at most one task there that did not end.
+  final ChannelId channelId;
+
+  /// The message that began it. `taskRead` has its text.
+  final MessageId messageId;
+  final TaskOrigin origin;
+
+  /// One line, and not [blank](crate::is_blank), which the service sees to. It can change while the
+  /// task has not ended.
+  final String title;
+  final TaskState state;
+
+  /// In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave
+  /// none. The step the bot is at is the first without a `doneAt`.
+  final List<TaskStep> steps;
+
+  /// Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut.
+  final int attempt;
+
+  /// When the message that began it was sent.
+  final Timestamp createdAt;
+
+  /// When it came into its `state`: of one that is `finished`, when it ended.
+  final Timestamp since;
+
+  /// When the bot last went on with it after it was cut. Absent when it never was. The `attempt` need not have
+  /// grown: a wait for the computer or for the usage limit is no new try.
+  final Timestamp? resumedAt;
+
+  /// How it ended. There when the `state` is `finished`, and absent otherwise.
+  final TaskOutcome? outcome;
+  factory Task.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Task(
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      origin: TaskOrigin.fromJson(_need(o, 'origin', at), '$at.origin'),
+      title: _text(_need(o, 'title', at), '$at.title', 120),
+      state: TaskState.fromJson(_need(o, 'state', at), '$at.state'),
+      steps: [
+        for (final (i0, x0) in _list(
+          _need(o, 'steps', at),
+          '$at.steps',
+          12,
+        ).indexed)
+          TaskStep.fromJson(x0, '$at.steps[$i0]'),
+      ],
+      attempt: _int(_need(o, 'attempt', at), '$at.attempt', 0, 4294967295),
+      createdAt: Timestamp(
+        _shaped(
+          _need(o, 'createdAt', at),
+          '$at.createdAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
+      since: Timestamp(
+        _shaped(_need(o, 'since', at), '$at.since', 0, 40, Timestamp.shape),
+      ),
+      resumedAt: switch (o['resumedAt']) {
+        null => null,
+        final v => Timestamp(
+          _shaped(v, '$at.resumedAt', 0, 40, Timestamp.shape),
+        ),
+      },
+      outcome: switch (o['outcome']) {
+        null => null,
+        final v => TaskOutcome.fromJson(v, '$at.outcome'),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'taskId': taskId.value,
+    'botId': botId.value,
+    'channelId': channelId.value,
+    'messageId': messageId.value,
+    'origin': origin.toJson(),
+    'title': title,
+    'state': state.toJson(),
+    'steps': [for (final x0 in steps) x0.toJson()],
+    'attempt': attempt,
+    'createdAt': createdAt.value,
+    'since': since.value,
+    if (resumedAt case final v?) 'resumedAt': v.value,
+    if (outcome case final v?) 'outcome': v.toJson(),
+  };
+}
+
+/// What a [`Task`] came from. A client shows one it does not know as a task, and says nothing of where it came from.
+sealed class TaskOrigin {
+  const TaskOrigin();
+  factory TaskOrigin.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'kind', at)) {
+      'message' => TaskOriginMessage.fromJson(o, at),
+      _ => TaskOriginUnknown(_unknown(o, at, 4, 256)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// An origin this build does not know. Keeps every field that arrived.
+final class TaskOriginUnknown extends TaskOrigin {
+  const TaskOriginUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// A message of the owner's.
+final class TaskOriginMessage extends TaskOrigin {
+  const TaskOriginMessage();
+  factory TaskOriginMessage.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'message') {
+      _fail('$at.kind', 'expected message');
+    }
+    return TaskOriginMessage();
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'message'};
+}
+
+/// One step of a [`Task`], in the bot's own words.
+final class TaskStep {
+  const TaskStep({required this.text, this.doneAt});
+  final String text;
+
+  /// When the bot said that it was done. Absent until then.
+  final Timestamp? doneAt;
+  factory TaskStep.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return TaskStep(
+      text: _text(_need(o, 'text', at), '$at.text', 120),
+      doneAt: switch (o['doneAt']) {
+        null => null,
+        final v => Timestamp(_shaped(v, '$at.doneAt', 0, 40, Timestamp.shape)),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'text': text,
+    if (doneAt case final v?) 'doneAt': v.value,
+  };
+}
+
+/// How a [`Task`] ended. A client says of one it does not know only that the task ended.
+sealed class TaskOutcome {
+  const TaskOutcome();
+  factory TaskOutcome.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'how', at)) {
+      'done' => TaskOutcomeDone.fromJson(o, at),
+      'failed' => FailedTask.fromJson(o, at),
+      'cancelled' => TaskOutcomeCancelled.fromJson(o, at),
+      _ => TaskOutcomeUnknown(_unknown(o, at, 4, 256)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// An outcome this build does not know. Keeps every field that arrived.
+final class TaskOutcomeUnknown extends TaskOutcome {
+  const TaskOutcomeUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// The bot finished its work, and left no step undone.
+final class TaskOutcomeDone extends TaskOutcome {
+  const TaskOutcomeDone();
+  factory TaskOutcomeDone.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'done') {
+      _fail('$at.how', 'expected done');
+    }
+    return TaskOutcomeDone();
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'done'};
+}
+
+/// The service had the bot try as many times as it does, and the last one did not end well either.
+final class FailedTask extends TaskOutcome {
+  const FailedTask({required this.why});
+  final TaskFailure why;
+  factory FailedTask.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'failed') {
+      _fail('$at.how', 'expected failed');
+    }
+    return FailedTask(
+      why: TaskFailure.fromJson(_need(o, 'why', at), '$at.why'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'failed', 'why': why.toJson()};
+}
+
+/// The owner cancelled it, or removed the bot, or took it out of the channel. What was done in
+/// the bot's folder until then stays.
+final class TaskOutcomeCancelled extends TaskOutcome {
+  const TaskOutcomeCancelled();
+  factory TaskOutcomeCancelled.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'how', at) != 'cancelled') {
+      _fail('$at.how', 'expected cancelled');
+    }
+    return TaskOutcomeCancelled();
+  }
+  @override
+  Map<String, Object?> toJson() => {'how': 'cancelled'};
+}
+
+/// What ended the last try of a [`Task`] that failed. A client says of one it does not know only that
+/// the task failed.
+sealed class TaskFailure {
+  static TaskFailure fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in TaskFailureKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return TaskFailureUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum TaskFailureKnown implements TaskFailure {
+  /// The bot's own work failed.
+  botFailed('botFailed'),
+
+  /// Something outside the bot cut its work.
+  interrupted('interrupted');
+
+  const TaskFailureKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class TaskFailureUnknown implements TaskFailure {
+  const TaskFailureUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
 /// The one reply to a command, sent only to the connection that sent it. It has no `seq`: it is
 /// not part of the space's history. See [`EventEnvelope`](crate::EventEnvelope) for how a reply
 /// that reads the state or a page sits among the events.
@@ -5489,6 +5911,8 @@ sealed class Reply {
       'removedBotNoticesRead' => RemovedBotNoticesRead.fromJson(o, at),
       'channelMade' => ChannelMade.fromJson(o, at),
       'spaceMade' => SpaceMade.fromJson(o, at),
+      'tasksRead' => TasksRead.fromJson(o, at),
+      'taskRead' => TaskRead.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -6403,6 +6827,85 @@ final class SpaceMade extends Reply {
   };
 }
 
+/// A page of tasks, in answer to `readTasks`. It holds them as they are at `position`, and `taskChanged`
+/// applies on top. A client takes them in place of those it holds with the same ids.
+final class TasksRead extends Reply {
+  const TasksRead({
+    required this.position,
+    required this.tasks,
+    required this.hasOlder,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+
+  /// The one created first comes first, or among those that ended the one that ended first.
+  final List<Task> tasks;
+
+  /// There are more before the first one here. A page that says so is not empty.
+  final bool hasOlder;
+  factory TasksRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'tasksRead') {
+      _fail('$at.type', 'expected tasksRead');
+    }
+    return TasksRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      tasks: [
+        for (final (i0, x0) in _list(
+          _need(o, 'tasks', at),
+          '$at.tasks',
+          10,
+        ).indexed)
+          Task.fromJson(x0, '$at.tasks[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'tasksRead',
+    'position': position.toString(),
+    'tasks': [for (final x0 in tasks) x0.toJson()],
+    'hasOlder': hasOlder,
+  };
+}
+
+/// One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top.
+final class TaskRead extends Reply {
+  const TaskRead({
+    required this.position,
+    required this.task,
+    required this.request,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+  final Task task;
+
+  /// The whole text of the message that began it, which never changes. The client may hold no page with
+  /// that message.
+  final String request;
+  factory TaskRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'taskRead') {
+      _fail('$at.type', 'expected taskRead');
+    }
+    return TaskRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      task: Task.fromJson(_need(o, 'task', at), '$at.task'),
+      request: _text(_need(o, 'request', at), '$at.request', 16384),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'taskRead',
+    'position': position.toString(),
+    'task': task.toJson(),
+    'request': request,
+  };
+}
+
 /// The [Space](crate#glossary) as its owner sees it.
 final class SpaceProfile {
   const SpaceProfile({required this.name});
@@ -6619,7 +7122,10 @@ enum AbilityKnown implements Ability {
 
   /// `lookForUpdate`, `startUpdate`, and `leaveUpdate`: the computer has an updater, and it
   /// answers. From version 6.
-  updates('updates');
+  updates('updates'),
+
+  /// `readTasks`, `readTask`, and `cancelTask`. From version 7.
+  tasks('tasks');
 
   const AbilityKnown(this.wire);
   final String wire;
@@ -7348,6 +7854,12 @@ enum CommandRejectionKnown implements CommandRejection {
 
   /// This version is brought at the computer, and not from a client.
   needsComputer('needsComputer'),
+
+  /// The service has no such task: there never was one, or it went with its channel.
+  taskNotFound('taskNotFound'),
+
+  /// The task ended before it could be cancelled.
+  taskEnded('taskEnded'),
 
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.
