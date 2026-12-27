@@ -2,6 +2,7 @@
 # Runs the adapter's contract tests against real T3 Code servers.
 # T3_BINS is a comma-separated list of label=path. By default it is the pinned stable binary from
 # .cache/ alone; see scripts/contract-bins.sh.
+# FOLDBOTS_CONTRACT_AT_ONCE says how many tests run at once, each with its own server: one if it is not set.
 # Every lab lives under one fresh directory. When the script ends, by success, failure, Ctrl-C,
 # or SIGTERM, it stops every process that names that directory, unmounts what is mounted under it,
 # and removes it. A run that ended on its own and still left something fails.
@@ -11,6 +12,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 # The lab signals process groups with /usr/bin/kill, its provider stand-in runs /usr/bin/tail, this
 # script calls pkill from PATH, and the guard and cleanup read /proc. Without them cleanup fails
@@ -39,6 +42,8 @@ unshare -Urm true 2>/dev/null || {
 T3_BINS="$(scripts/contract-bins.sh)"
 export T3_BINS
 
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn contract
 # Short and outside any profile: the AppImage mounts itself under the lab's TMPDIR.
 LAB="$(mktemp -d /tmp/foldbots-lab.XXXXXX)"
 export T3_LAB_ROOT="$LAB"
@@ -62,7 +67,7 @@ for entry in "${entries[@]}"; do
   label="${entry%%=*}"
   echo "=== contract tests against ${label}: ${entry#*=}"
   # In the background, so `wait` returns as soon as a signal arrives and the trap runs at once.
-  T3_BINS="$entry" cargo test -p t3-adapter --test contract -- --ignored --test-threads=1 "$@" &
+  T3_BINS="$entry" cargo test -p t3-adapter --test contract -- --ignored --test-threads="${FOLDBOTS_CONTRACT_AT_ONCE:-1}" "$@" &
   cargo_pid=$!
   bin_status=0
   wait "$cargo_pid" || bin_status=$?
