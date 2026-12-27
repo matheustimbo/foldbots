@@ -784,6 +784,10 @@
       "envelope": "event",
       "why": "How a task ended is an object with its tag."
     },
+    "evt_task_said_why_as_text": {
+      "envelope": "event",
+      "why": "Whether the bot wrote in its last try is a boolean, not a text."
+    },
     "evt_task_step_121_characters": {
       "envelope": "event",
       "why": "A step holds at most 120 characters."
@@ -1412,6 +1416,10 @@
       "envelope": "reply",
       "why": "What a state says of an update is held to the same rules as the event."
     },
+    "rpl_task_5_removed_bots": {
+      "envelope": "reply",
+      "why": "One task names at most as many removed bots as a page."
+    },
     "rpl_task_request_16385_characters": {
       "envelope": "reply",
       "why": "The text that began a task is that of a message."
@@ -1423,6 +1431,10 @@
     "rpl_tasks_11": {
       "envelope": "reply",
       "why": "A page holds at most 10 tasks."
+    },
+    "rpl_tasks_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page of tasks names at most 4 removed bots."
     },
     "rpl_tasks_without_has_older": {
       "envelope": "reply",

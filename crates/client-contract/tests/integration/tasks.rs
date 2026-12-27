@@ -47,6 +47,19 @@ fn task() -> Value {
     })
 }
 
+/// As many removed bots as a page names, each field at its bound.
+fn faces() -> Value {
+    let face = json!({
+        "botId": id(), "name": "n".repeat(BOT_NAME_MAX), "job": "j".repeat(BOT_JOB_MAX),
+        "look": {
+            "shape": "x".repeat(UNKNOWN_VALUE_MAX), "color": "x".repeat(UNKNOWN_VALUE_MAX),
+            "eyes": "x".repeat(UNKNOWN_VALUE_MAX), "mouth": "x".repeat(UNKNOWN_VALUE_MAX),
+            "cheek": "x".repeat(UNKNOWN_VALUE_MAX), "temperament": "x".repeat(UNKNOWN_VALUE_MAX),
+        },
+    });
+    json!(vec![face; PAGE_REMOVED_BOTS_MAX])
+}
+
 /// The same member under a kind that this build does not know, which is what it is to an older reader.
 fn as_unknown(member: &Value) -> Value {
     let mut member = member.clone();
@@ -70,14 +83,22 @@ fn a_full_page_and_a_whole_task_weigh_what_a_reader_keeps() {
     let page = json!({
         "type": "tasksRead", "position": u64::MAX.to_string(),
         "tasks": vec![task(); TASKS_PAGE_MAX], "hasOlder": true,
+        "removedBots": faces(),
     });
-    assert!(matches!(reply(&page), Ok(Reply::TasksRead(_))));
+    let Ok(Reply::TasksRead(read)) = reply(&page) else {
+        panic!("not a page");
+    };
+    let named = read.removed_bots.map(|bots| bots.len());
+    assert_eq!(named, Some(PAGE_REMOVED_BOTS_MAX));
     reply(&as_unknown(&page)).expect("a page an older reader would keep");
     let one = json!({
         "type": "taskRead", "position": u64::MAX.to_string(), "task": task(),
-        "request": "r".repeat(MESSAGE_TEXT_MAX),
+        "request": "r".repeat(MESSAGE_TEXT_MAX), "removedBots": faces(),
     });
-    assert!(matches!(reply(&one), Ok(Reply::TaskRead(_))));
+    let Ok(Reply::TaskRead(read)) = reply(&one) else {
+        panic!("not a task");
+    };
+    assert!(read.removed_bots.is_some());
     reply(&as_unknown(&one)).expect("a task an older reader would keep");
 }
 
@@ -111,6 +132,29 @@ fn a_task_of_a_later_version_is_read_with_what_it_does_not_name_unknown() {
         changed.task.outcome,
         Some(TaskOutcome::Unknown(_))
     ));
+}
+
+/// Whether the bot said why is known, or not known: never taken for a no.
+#[test]
+fn a_failed_task_says_whether_the_bot_wrote_or_that_it_is_not_known() {
+    for (written, said) in [
+        (json!({ "how": "failed", "why": "botFailed" }), None),
+        (
+            json!({ "how": "failed", "why": "botFailed", "saidWhy": true }),
+            Some(true),
+        ),
+        (
+            json!({ "how": "failed", "why": "botFailed", "saidWhy": false }),
+            Some(false),
+        ),
+    ] {
+        let outcome: TaskOutcome = serde_json::from_value(written.clone()).expect("an outcome");
+        let TaskOutcome::Failed(failed) = &outcome else {
+            panic!("{written}: not a failure");
+        };
+        assert_eq!(failed.said_why, said);
+        assert_eq!(serde_json::to_value(&outcome).expect("JSON"), written);
+    }
 }
 
 /// Every task in the frames recorded for version 7, with the file it is in.
@@ -162,7 +206,8 @@ fn every_recorded_task_agrees_with_itself() {
             assert!(!ended || done.0 <= task.since.0, "{name}: a step after it");
         }
         let left = task.steps.iter().any(|step| step.done_at.is_none());
-        if task.outcome == Some(TaskOutcome::Done) {
+        // One of another origin can be done with steps left.
+        if task.outcome == Some(TaskOutcome::Done) && task.origin == TaskOrigin::Message {
             assert!(!left, "{name}: done with steps left");
         }
         if let TaskState::Suspended(of) = &task.state

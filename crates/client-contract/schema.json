@@ -4644,13 +4644,13 @@
             "$ref": "#/$defs/TaskStep"
           },
           "maxItems": 12,
-          "description": "In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave\nnone. The step the bot is at is the first without a `doneAt`."
+          "description": "In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave\nnone. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,\nnever by the `outcome`: a task can be done with steps left."
         },
         "attempt": {
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "description": "Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut."
+          "description": "Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,\nand not for a wait on the usage limit or on the computer."
         },
         "createdAt": {
           "$ref": "#/$defs/Timestamp",
@@ -4773,7 +4773,7 @@
           "required": [
             "how"
           ],
-          "description": "The bot finished its work, and left no step undone."
+          "description": "The bot finished its work. A task that came from a message left no step undone. One of another\norigin may have, because nobody is there to go on with it."
         },
         {
           "$ref": "#/$defs/FailedTask",
@@ -4799,7 +4799,7 @@
           "required": [
             "how"
           ],
-          "description": "The owner cancelled it, or removed the bot, or took it out of the channel. What was done in\nthe bot's folder until then stays."
+          "description": "The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in\nthe engine's own app. What was done in the bot's folder until then stays."
         },
         {
           "type": "object",
@@ -4851,6 +4851,13 @@
       "properties": {
         "why": {
           "$ref": "#/$defs/TaskFailure"
+        },
+        "saidWhy": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.\nAbsent when that is not known, and a client then promises no message."
         }
       },
       "required": [
@@ -6789,6 +6796,17 @@
         "hasOlder": {
           "type": "boolean",
           "description": "There are more before the first one here. A page that says so is not empty."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page\nhas tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and\n`hasOlder`. Absent when there is none."
         }
       },
       "required": [
@@ -6812,6 +6830,17 @@
           "type": "string",
           "maxLength": 16384,
           "description": "The whole text of the message that began it, which never changes. The client may hold no page with\nthat message."
+        },
+        "removedBots": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BotFace"
+          },
+          "maxItems": 4,
+          "description": "The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not."
         }
       },
       "required": [

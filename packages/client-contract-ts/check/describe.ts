@@ -200,9 +200,9 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "spaceMade":
       return reply.type;
     case "tasksRead":
-      return ["tasksRead", ...reply.tasks.map(task)].join(" ");
+      return ["tasksRead", ...reply.tasks.map(task), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "taskRead":
-      return `taskRead ${task(reply.task)}`;
+      return ["taskRead", task(reply.task), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "stateRead":
       return [
         "stateRead",

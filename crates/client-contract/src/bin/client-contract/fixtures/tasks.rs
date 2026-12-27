@@ -1,8 +1,10 @@
 //! Fixtures for tasks: every state, reason, and end, the two pages, and the commands with their refusals.
 
-use super::bots::{empty_state, longest, longest_id, longest_time, rejected};
+use super::bots::{
+    empty_state, face, gota, longest, longest_id, longest_removed, longest_time, rejected,
+};
 use super::{Case, Fixture, command, event, list, raw, reply, text};
-use client_contract::bounds::{TASK_STEPS_MAX, TASKS_PAGE_MAX};
+use client_contract::bounds::{PAGE_REMOVED_BOTS_MAX, TASK_STEPS_MAX, TASKS_PAGE_MAX};
 use client_contract::*;
 use serde_json::json;
 
@@ -73,11 +75,11 @@ fn done() -> Task {
     }
 }
 
-fn failed(why: TaskFailure) -> Task {
+fn failed(why: TaskFailure, said_why: Option<bool>) -> Task {
     Task {
         attempt: 3,
         resumed_at: Some(time("10:22")),
-        ..ended(TaskOutcome::Failed(FailedTask { why }))
+        ..ended(TaskOutcome::Failed(FailedTask { why, said_why }))
     }
 }
 
@@ -114,6 +116,7 @@ fn longest_task(n: usize) -> Task {
         resumed_at: Some(longest_time()),
         outcome: Some(TaskOutcome::Failed(FailedTask {
             why: TaskFailure::Interrupted,
+            said_why: Some(false),
         })),
     }
 }
@@ -220,19 +223,27 @@ fn events() -> Vec<Fixture> {
         ),
         changed("evt_task_changed_done", &[Case::NestedUnion], done()),
         changed(
+            "evt_task_changed_done_with_a_step_left_of_an_unknown_origin",
+            &[Case::UnknownUnionMember],
+            Task {
+                origin: unknown().origin,
+                ..ended(TaskOutcome::Done)
+            },
+        ),
+        changed(
             "evt_task_changed_failed",
             &[Case::NestedUnion, Case::Enum],
-            failed(TaskFailure::BotFailed),
+            failed(TaskFailure::BotFailed, Some(true)),
         ),
         changed(
             "evt_task_changed_failed_interrupted",
             &[Case::NestedUnion, Case::Enum],
-            failed(TaskFailure::Interrupted),
+            failed(TaskFailure::Interrupted, Some(false)),
         ),
         changed(
             "evt_task_changed_failed_unknown_why",
             &[Case::UnknownEnumValue],
-            failed(TaskFailure::Unknown(text("x-unknown-why"))),
+            failed(TaskFailure::Unknown(text("x-unknown-why")), None),
         ),
         changed(
             "evt_task_changed_cancelled",
@@ -272,7 +283,12 @@ fn replies() -> Vec<Fixture> {
             position: Uint64(170),
             tasks: list(tasks),
             has_older,
+            removed_bots: None,
         })
+    };
+    let of_removed = |task| Task {
+        bot_id: gota().bot_id,
+        ..task
     };
     let other = Task {
         task_id: TaskId("task_2".into()),
@@ -301,7 +317,7 @@ fn replies() -> Vec<Fixture> {
             "rpl_tasks_read_ended",
             &[],
             "cmd_read_tasks_ended_of_a_bot",
-            page(vec![failed(TaskFailure::BotFailed), done()], true),
+            page(vec![failed(TaskFailure::BotFailed, None), done()], true),
         ),
         reply(
             "rpl_tasks_read_empty",
@@ -313,7 +329,38 @@ fn replies() -> Vec<Fixture> {
             "rpl_tasks_read_bounds",
             &[Case::LengthBounds],
             "cmd_read_tasks_bounds",
-            page((0..TASKS_PAGE_MAX).map(longest_task).collect(), true),
+            Reply::TasksRead(TasksRead {
+                position: Uint64(u64::MAX),
+                tasks: list((0..TASKS_PAGE_MAX).map(longest_task).collect()),
+                has_older: true,
+                removed_bots: Some(list(
+                    (0..PAGE_REMOVED_BOTS_MAX)
+                        .map(|n| face(&longest_removed(n)))
+                        .collect(),
+                )),
+            }),
+        ),
+        reply(
+            "rpl_tasks_read_removed_bot",
+            &[],
+            "cmd_read_tasks",
+            Reply::TasksRead(TasksRead {
+                position: Uint64(170),
+                tasks: list(vec![of_removed(ended(TaskOutcome::Cancelled)), done()]),
+                has_older: false,
+                removed_bots: Some(list(vec![face(&gota())])),
+            }),
+        ),
+        reply(
+            "rpl_task_read_removed_bot",
+            &[],
+            "cmd_read_task",
+            Reply::TaskRead(TaskRead {
+                position: Uint64(170),
+                task: of_removed(ended(TaskOutcome::Cancelled)),
+                request: text("Arrume os links quebrados dos documentos."),
+                removed_bots: Some(list(vec![face(&gota())])),
+            }),
         ),
         reply(
             "rpl_task_read",
@@ -323,6 +370,7 @@ fn replies() -> Vec<Fixture> {
                 position: Uint64(170),
                 task: running(),
                 request: text("Arrume os links quebrados dos documentos."),
+                removed_bots: None,
             }),
         ),
         reply(
@@ -333,6 +381,7 @@ fn replies() -> Vec<Fixture> {
                 position: Uint64(u64::MAX),
                 task: longest_task(0),
                 request: longest(),
+                removed_bots: Some(list(vec![face(&longest_removed(0))])),
             }),
         ),
         rejected("rpl_rejected_task_not_found", "cmd_read_task", TaskNotFound),
