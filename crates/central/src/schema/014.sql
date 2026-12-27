@@ -22,11 +22,10 @@ CREATE TABLE routines (
   -- What the clock said when that was reckoned: no time until then is still to come. A clock that says less was set
   -- back.
   looked     INTEGER NOT NULL,
-  -- The latest `looked` that a clock set back left ahead of it. Once the clock is there again, no time until then is
-  -- still to come: either the clock was behind for a moment, or each of those days had its time since.
-  ahead      INTEGER,
-  -- When it last began by its schedule, which uses up that day.
-  begun      INTEGER,
+  -- Each `looked` that a clock set back left ahead of it, as a list, the nearest one last. Once the clock is there
+  -- again, no time until then is still to come: either the clock was behind for a moment, or each of those days had
+  -- its time since.
+  ahead      TEXT    NOT NULL DEFAULT '[]',
   CHECK (next IS NULL OR (paused IS NULL AND lost IS NULL))
 ) STRICT;
 CREATE INDEX routines_by_bot ON routines (bot_id);
@@ -78,6 +77,16 @@ CREATE TABLE routine_runs (
 -- Never beside itself.
 CREATE UNIQUE INDEX routine_runs_open ON routine_runs (routine_id) WHERE state IN ('waiting', 'began');
 CREATE INDEX routine_runs_waiting ON routine_runs (due) WHERE state = 'waiting';
+
+-- When it began by its schedule, each of which uses up that day. Apart from the runs, or the days that a clock far
+-- ahead goes over would push these out of the history, and the real day would have a second run.
+CREATE TABLE routine_starts (
+  ord        INTEGER PRIMARY KEY AUTOINCREMENT,
+  routine_id TEXT    NOT NULL REFERENCES routines (routine_id) ON DELETE CASCADE,
+  due        INTEGER NOT NULL,
+  started    INTEGER NOT NULL,
+  UNIQUE (routine_id, due)
+) STRICT;
 
 -- The routine that wrote the message, with its mark, as `[id, mark]`. Null in one of the owner's or of a bot's.
 ALTER TABLE messages ADD COLUMN routine TEXT;

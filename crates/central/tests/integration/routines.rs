@@ -341,6 +341,19 @@ impl Lab {
         self.all().await;
     }
 
+    /// Waits until its next time is this one.
+    async fn until_next(&mut self, id: &RoutineId, next: Option<Timestamp>) {
+        let ends = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = self.routine(id).await.next_at;
+            if now == next {
+                return;
+            }
+            assert!(std::time::Instant::now() < ends, "{now:?} is not {next:?}");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    }
+
     fn handed(&self) -> usize {
         self.world.hand.taken().len()
     }
@@ -855,6 +868,66 @@ async fn a_clock_that_was_far_ahead_leaves_the_next_real_day_to_run() {
     let runs = lab.runs(&id).await;
     // Its day, and the one it ran on then. What it said of those between is no history.
     assert_eq!((runs.len(), word(&runs[0])), (2, "at it".into()));
+}
+
+/// More days that did not run than the history keeps, and the day it did run on is still used up.
+#[tokio::test]
+async fn a_clock_that_was_far_ahead_repeats_no_day_that_had_its_run() {
+    for short in [Duration::ZERO, MINUTE * 30] {
+        let mut lab = Lab::new().await;
+        let id = lab.creates(plan("bento", 8, 0)).await;
+        lab.world.pass(MINUTE * 16);
+        lab.until(&id, &["21 08:00 at it"]).await;
+        lab.ends(&id, TurnEnd::Completed).await;
+        lab.world.set_ahead(DAY * 400);
+        lab.until_len(&id, 100).await;
+        lab.ends(&id, TurnEnd::Completed).await;
+        let before = lab.handed();
+        // Right again at 8:01, or half an hour short of it.
+        lab.world.set_back(DAY * 400 + short);
+        let tomorrow = Some(time("2026-12-22T08:00:00Z"));
+        lab.until_next(&id, tomorrow).await;
+        if short.is_zero() {
+            let routine = lab.routine(&id).await;
+            lab.does(change(&routine, plan("bento", 9, 0))).await;
+        }
+        lab.world.pass(HOUR + MINUTE * 15);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(lab.handed(), before, "a second run on the 21st, {short:?}");
+        lab.world.pass(DAY);
+        lab.world.hand.wait(before + 1).await;
+    }
+}
+
+/// Far ahead for a moment, and later back for a moment: each has its own time until which nothing is to come.
+#[tokio::test]
+async fn a_clock_that_moves_twice_brings_back_no_time_from_within_a_pause() {
+    let mut lab = Lab::new().await;
+    let id = lab.creates(plan("bento", 8, 0)).await;
+    lab.world.set_ahead(DAY * 60);
+    lab.until_len(&id, 60).await;
+    lab.ends(&id, TurnEnd::Completed).await;
+    lab.world.set_back(DAY * 60);
+    lab.until_next(&id, Some(time("2026-12-21T08:00:00Z")))
+        .await;
+    lab.does(pause(&id)).await;
+    lab.world.pass(DAY * 4);
+    lab.does(resume(&id)).await;
+    let story = lab.story(&id).await;
+    let story: Vec<_> = story.iter().map(String::as_str).collect();
+    let before = lab.handed();
+    for _ in 0..2 {
+        lab.world.set_back(DAY * 3);
+        lab.until_next(&id, Some(time("2026-12-22T08:00:00Z")))
+            .await;
+        lab.world.set_ahead(DAY * 3);
+        lab.until_next(&id, Some(time("2026-12-25T08:00:00Z")))
+            .await;
+        lab.stays(&id, &story).await;
+    }
+    assert_eq!(lab.handed(), before);
+    lab.world.pass(MINUTE * 16);
+    lab.world.hand.wait(before + 1).await;
 }
 
 // ---------- what keeps a run ----------
@@ -1875,8 +1948,8 @@ async fn a_kill_at_any_step_of_a_command_applies_it_once() {
 /// The clock goes back, and is put right: each is one unit of work, and none of it is lost or done twice.
 #[tokio::test]
 async fn a_kill_at_any_step_of_a_clock_that_moves_leaves_the_day_as_it_was() {
-    let behind = "SELECT count(*) FROM routines WHERE ahead IS NOT NULL";
-    let right = "SELECT count(*) = 0 FROM routines WHERE ahead IS NOT NULL";
+    let behind = "SELECT count(*) FROM routines WHERE ahead <> '[]'";
+    let right = "SELECT count(*) = 0 FROM routines WHERE ahead <> '[]'";
     // The clock's own work tells no one of the step after the commit.
     for step in [Step::Begun, Step::Applied, Step::Committed] {
         let mut lab = Lab::new().await;

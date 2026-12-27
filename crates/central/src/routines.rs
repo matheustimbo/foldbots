@@ -49,9 +49,8 @@ struct Held {
     next: Option<i64>,
     /// No time until then is still to come.
     looked: i64,
-    /// The same, once the clock is there again.
-    ahead: Option<i64>,
-    begun: Option<i64>,
+    /// The same, each once the clock is there again. The nearest one is the last.
+    ahead: Vec<i64>,
 }
 
 /// A run, as the store has it.
@@ -91,8 +90,7 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
         failures: r.get("failures")?,
         next: r.get("next")?,
         looked: r.get("looked")?,
-        ahead: r.get("ahead")?,
-        begun: r.get("begun")?,
+        ahead: parse(&r.get::<_, String>("ahead")?)?,
     })
 }
 
@@ -227,7 +225,7 @@ fn write(tx: &Tx<'_>, held: &Held) -> Sql<()> {
     tx.sql
         .execute(
             "UPDATE routines SET revision = ?2, name = ?3, text = ?4, bot_id = ?5, channel_id = ?6, schedule = ?7,
-               paused = ?8, lost = ?9, failures = ?10, next = ?11, looked = ?12, begun = ?13, ahead = ?14
+               paused = ?8, lost = ?9, failures = ?10, next = ?11, looked = ?12, ahead = ?13
              WHERE routine_id = ?1",
             params![
                 held.id.0,
@@ -242,8 +240,7 @@ fn write(tx: &Tx<'_>, held: &Held) -> Sql<()> {
                 held.failures,
                 held.next,
                 held.looked,
-                held.begun,
-                held.ahead
+                json(&held.ahead)?
             ],
         )
         .map(drop)
@@ -360,20 +357,33 @@ fn give_up(tx: &mut Tx<'_>, mut run: Run, why: RunObstacle) -> Sql<()> {
 // ---------- the clock ----------
 
 /// The moments the routine has a run for that began or waits, each with when it began by the schedule, if it did.
+/// Those by the schedule are known by themselves, whatever the history let go.
 fn had(tx: &Tx<'_>, held: &Held) -> Sql<Vec<(i64, Option<i64>)>> {
     tx.sql
         .prepare(
-            "SELECT due, iif(cause = 'schedule', started, NULL) FROM routine_runs
-             WHERE routine_id = ?1 AND (started IS NOT NULL OR state = 'waiting')",
+            "SELECT due, NULL FROM routine_runs
+             WHERE routine_id = ?1 AND (started IS NOT NULL OR state = 'waiting')
+             UNION ALL SELECT due, started FROM routine_starts WHERE routine_id = ?1",
         )?
         .query_map([&held.id.0], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
 }
 
+/// Writes that a run of the schedule began, which uses up the day. As many are kept as runs in the history.
+fn use_up(tx: &Tx<'_>, held: &Held, due: i64) -> Sql<()> {
+    let began = "INSERT INTO routine_starts (routine_id, due, started) VALUES (?1, ?2, ?3)";
+    tx.sql.execute(began, params![held.id.0, due, tx.now.0])?;
+    let old = "DELETE FROM routine_starts WHERE routine_id = ?1 AND ord <=
+                 (SELECT ord FROM routine_starts WHERE routine_id = ?1 ORDER BY ord DESC LIMIT 1 OFFSET ?2)";
+    tx.sql
+        .execute(old, params![held.id.0, ROUTINE_RUNS_MAX as i64])
+        .map(drop)
+}
+
 /// The planned times after `after`, one after the other: none that has a run, and none on a day it began on.
 fn planned(tx: &Tx<'_>, held: &Held, after: i64) -> Sql<impl Iterator<Item = i64> + use<>> {
     let (week, had) = (held.week(), had(tx, held)?);
-    let began = had.iter().filter_map(|(_, began)| *began).chain(held.begun);
+    let began = had.iter().filter_map(|(_, began)| *began);
     let day = |at| week.as_ref().map(|week| week.day(at));
     let used: Vec<_> = began.filter_map(day).collect();
     let mut at = after;
@@ -390,7 +400,7 @@ fn is_used_up(tx: &Tx<'_>, held: &Held) -> Sql<bool> {
         return Ok(false);
     };
     let had = had(tx, held)?;
-    let mut began = had.iter().filter_map(|(_, began)| *began).chain(held.begun);
+    let mut began = had.iter().filter_map(|(_, began)| *began);
     Ok(began.any(|began| week.day(began) == week.day(tx.now.0)))
 }
 
@@ -403,16 +413,19 @@ fn look(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
         let aside = "UPDATE routine_runs SET state = 'aside'
                      WHERE routine_id = ?1 AND state = 'over' AND started IS NULL AND cause = 'schedule' AND due > ?2";
         tx.sql.execute(aside, params![held.id.0, now])?;
-        held.ahead = held.ahead.max(Some(held.looked));
+        held.ahead.push(held.looked);
         held.looked = now;
     }
-    if let Some(ahead) = held.ahead.filter(|ahead| *ahead <= now) {
-        let again = "UPDATE routine_runs SET state = 'over' WHERE routine_id = ?1 AND state = 'aside' AND due > ?2";
-        tx.sql.execute(again, params![held.id.0, held.looked])?;
-        let had = "DELETE FROM routine_runs WHERE routine_id = ?1 AND state = 'aside'";
-        tx.sql.execute(had, [&held.id.0])?;
-        held.looked = held.looked.max(ahead);
-        held.ahead = None;
+    let mut there = None;
+    while let Some(ahead) = held.ahead.pop_if(|ahead| *ahead <= now) {
+        there = Some(ahead);
+    }
+    if let Some(there) = there {
+        let again = "UPDATE routine_runs SET state = 'over'
+                     WHERE routine_id = ?1 AND state = 'aside' AND due > ?2 AND due <= ?3";
+        tx.sql
+            .execute(again, params![held.id.0, held.looked, there])?;
+        held.looked = held.looked.max(there);
     }
     prune(tx, &held.id)
 }
@@ -421,6 +434,9 @@ fn look(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
 fn plan(tx: &Tx<'_>, held: &mut Held) -> Sql<()> {
     look(tx, held)?;
     held.looked = tx.now.0;
+    // Their time is over, and what came of it is written.
+    let had = "DELETE FROM routine_runs WHERE routine_id = ?1 AND state = 'aside' AND due <= ?2";
+    tx.sql.execute(had, params![held.id.0, held.looked])?;
     held.next = match held.is_active() {
         true => planned(tx, held, tx.now.0)?.next(),
         false => None,
@@ -625,7 +641,7 @@ fn begin(tx: &mut Tx<'_>, limits: &Limits, mut held: Held, mut run: Run) -> Sql<
     run.started = Some(now.0);
     tell(tx, &run)?;
     if run.run.cause == RunCause::Schedule {
-        held.begun = Some(now.0);
+        use_up(tx, &held, run.due)?;
         plan(tx, &mut held)?;
         save(tx, &was, &held)?;
     }
@@ -934,8 +950,7 @@ pub(crate) fn create(tx: &mut Tx<'_>, device: &Authorised, create: &CreateRoutin
         failures: 0,
         next: None,
         looked: tx.now.0,
-        ahead: None,
-        begun: None,
+        ahead: vec![],
     };
     tx.sql.execute(
         "INSERT INTO routines (routine_id, revision, name, text, bot_id, channel_id, schedule, looked)

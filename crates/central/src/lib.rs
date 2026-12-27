@@ -438,10 +438,11 @@
 //! | The time happens twice | The first |
 //! | It is set back | The days from there on are to come once more. What did not run on them is no history for now. What ran stays, and neither its moment nor its day gets another run of the schedule |
 //! | It is where it was again | The times until there are over, and what did not run is history again |
+//! | It was N days ahead for N days, or stays N days behind | Each of those days had its run, so the routine rests for about N days. Then it goes on by itself, and `nextAt` says the true date meanwhile |
 //!
 //! Nothing says whether a clock that was set back was ahead before or is behind now, so both hold. One that was ahead for
 //! a moment leaves every real day to run. One that is behind for a moment repeats none, and brings back no time from
-//! before the routine was made or from within a pause. When the clock was ahead and the service sees it right only days
+//! before the routine was made or from within a pause, also when it moves more than once. When the clock was ahead and the service sees it right only days
 //! later, the times until then did not run.
 //!
 //! **What keeps a run**, the first that holds: the bot is paused, the space is full, the computer is out of reach, a
@@ -477,7 +478,8 @@
 //! work, and takes another place. The routines of a bot go before it when it is removed. A removed routine goes with its
 //! history, and a run of it that began goes on as a task.
 //!
-//! The history keeps the last 100 runs of each routine. Nothing removes a routine but the owner.
+//! The history keeps the last 100 runs of each routine. The days of its last 100 runs by the schedule are known apart from
+//! it, so a clock that goes over more days than that has no day run twice. Nothing removes a routine but the owner.
 //!
 //! # The order of a start
 //!
