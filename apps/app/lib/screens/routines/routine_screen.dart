@@ -493,7 +493,10 @@ class _LastTimes extends StatelessWidget {
           Trouble(w.runsNotRead(whyNot(refusal))),
           Center(heightFactor: 1, child: BoxAct(t.conversation.retry, onPress: client.readRoutinesAgain)),
         ] else if (!runs.isRead && runs.runs.isEmpty)
-          Semantics(container: true, liveRegion: true, child: Text(w.loadingRuns, style: hint))
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Semantics(container: true, liveRegion: true, child: Text(w.loadingRuns, style: hint)),
+          )
         else if (runs.runs.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
