@@ -54,6 +54,10 @@ raw!(RawCommand, "orchestration.dispatchCommand");
 raw!(RawProject, "projects.mutate");
 raw!(RawThread, "orchestration.getThreadProjection");
 
+// Behind the macro, which it uses.
+#[path = "threads.rs"]
+mod threads;
+
 fn outside() -> Value {
     json!({ "instanceId": OUTSIDE, "model": MODEL })
 }

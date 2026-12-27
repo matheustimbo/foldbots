@@ -743,3 +743,35 @@ text it quotes, and puts it after the slash.
 Between the connector's look at the settings and the start of the turn, someone with `settings:write`
 can change what the bot's instance starts. For a message that waits behind another turn that time is
 as long as that turn. T3 Code has no command that sends only if the instance is still the same.
+
+## What a client can do with a bot's threads
+
+- **A client cannot say who a thread's parent is.** T3 Code takes `delegatedFrom`, `linkOrigin`,
+  `initialMessage` and `workflowRun` on a client's `thread.create` and drops them without a word: they
+  are for its own tools. `launchThread` has no field for a parent.
+  (`a_client_cannot_name_a_threads_parent_or_its_first_message`)
+- **A `group`** holds threads together across projects, only while the owner's setting
+  `threadGroupsEnabled` is on. It is off by default, and then the group is dropped without a word.
+  (`a_group_is_kept_only_while_the_owner_has_groups_on`)
+- **`launchThread`** makes the copy of the project, the thread and its first message under one command
+  id and a thread id of the caller's. Sent again, also after a crash, it makes nothing twice. Without a
+  message it makes no copy.
+  (`a_launch_sent_again_after_a_crash_makes_one_copy_one_thread_and_one_message`)
+- **The author of a client's message is always `user`**, whatever `createdBy` says, and the provider is
+  told nothing else. `senderThreadId` is kept. (`a_client_cannot_say_that_a_bot_wrote_a_message`)
+- **A thread's `worktreePath`** may be any folder, and its turns run there. Neither its deletion, with
+  every cleaning rule on, nor `vcs.removeWorktree` with `force` took a folder T3 Code did not make.
+  (`a_thread_works_in_its_bots_folder_and_no_deletion_takes_the_folder`)
+- **A message brings a settled thread back.** In an archived or a deleted one it is refused.
+  (`a_message_brings_back_a_settled_thread_and_no_archived_one`)
+- **`importedNativeThread`** goes on with a Claude session T3 Code never saw, if the provider's own
+  record of it is in the instance's home, under the folder the thread works in. Without the record a
+  new session begins, and nothing says so. (`a_new_thread_goes_on_with_a_session_from_elsewhere`)
+- **A message's `context`** reaches the provider, also a kind T3 Code does not know, only where the
+  words name the record by a link, `[label](t3-context://v1/<kind>/<contextId>)`.
+  (`the_context_of_a_message_reaches_the_provider_where_the_words_name_it`)
+- **`orchestration.subscribeShell`** begins with every thread of every project. Two thousand came in one
+  item. Taking a session back closes its open connections.
+  (`a_revoked_session_loses_its_streams_and_a_listing_holds_two_thousand_threads`)
+- **`displayName`** on a provider instance is the name shown for it.
+  (`an_instance_shows_under_the_name_written_on_it`)
