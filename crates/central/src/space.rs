@@ -51,6 +51,10 @@ pub(crate) struct Facts {
     pub updater: Option<Watch>,
     /// The engine tells of turns, so the service keeps [tasks](crate::tasks).
     pub tasks: bool,
+    /// The service keeps [routines](crate::routines), which it does only with tasks.
+    pub routines: bool,
+    /// The space's age from which an engine has said what became of the turns while nobody heard it.
+    pub heard: i64,
     /// The computer is within reach.
     pub near: bool,
     /// Where another device opens a link.
@@ -392,11 +396,16 @@ impl<'a> Tx<'a> {
     }
 
     pub fn message(&self, r: &Row<'_>) -> Sql<Message> {
-        let author = match r.get::<_, Option<String>>("bot_id")? {
-            Some(bot_id) => Author::Bot(BotAuthor {
+        let routine: Option<String> = r.get("routine")?;
+        let routine: Option<(RoutineId, RoutineMark)> =
+            routine.map(|routine| parse(&routine)).transpose()?;
+        let (routine_id, routine) = routine.unzip();
+        let author = match (r.get::<_, Option<String>>("bot_id")?, routine_id) {
+            (Some(bot_id), _) => Author::Bot(BotAuthor {
                 bot_id: BotId(bot_id),
             }),
-            None => Author::Person(PersonAuthor {
+            (None, Some(routine_id)) => Author::Routine(RoutineAuthor { routine_id }),
+            (None, None) => Author::Person(PersonAuthor {
                 person_id: self.facts.owner.clone(),
             }),
         };
@@ -414,7 +423,7 @@ impl<'a> Tx<'a> {
                 "complete" => MessageState::Complete,
                 _ => MessageState::Failed,
             },
-            routine: None,
+            routine,
             failure: r
                 .get::<_, Option<String>>("failure")?
                 .map(|reason| named(&reason))
@@ -509,6 +518,9 @@ impl<'a> Tx<'a> {
         }
         if self.facts.tasks {
             abilities.push(Ability::Tasks);
+        }
+        if self.facts.routines {
+            abilities.push(Ability::Routines);
         }
         let state = StateRead {
             position: Uint64(position),
@@ -1059,6 +1071,8 @@ impl Store {
                     abilities: vec![],
                     updater: None,
                     tasks: false,
+                    routines: false,
+                    heard: 0,
                     near: false,
                     owner: PersonId(r.get(0)?),
                     machine: r.get(1)?,

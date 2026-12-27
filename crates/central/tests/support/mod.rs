@@ -418,6 +418,8 @@ pub struct World {
     pub tower: Option<Tower>,
     /// Whether the engine tells of turns, so that the service keeps tasks.
     pub tasks: bool,
+    /// Whether it keeps routines, at each start.
+    pub routines: bool,
     central: Option<Central>,
 }
 
@@ -477,6 +479,7 @@ impl World {
             update_folder: None,
             tower: None,
             tasks: false,
+            routines: false,
             central: None,
         };
         world.store().seed(&seed).expect("seeded");
@@ -485,6 +488,15 @@ impl World {
 
     /// One whose engine tells of turns, over the space of [`seed`]. With a computer when there is a tower.
     pub async fn with_tasks(tower: Option<&Tower>) -> Self {
+        Self::of_turns(seed(), tower, false).await
+    }
+
+    /// One that keeps routines too, over this space.
+    pub async fn with_routines(seed: Seed, tower: Option<&Tower>) -> Self {
+        Self::of_turns(seed, tower, true).await
+    }
+
+    async fn of_turns(seed: Seed, tower: Option<&Tower>, routines: bool) -> Self {
         let limits = Limits {
             hello_within: HANG,
             ..Limits::default()
@@ -497,10 +509,11 @@ impl World {
             silence: Duration::from_secs(1 << 30),
             ..Timing::default()
         };
-        let mut world = Self::over(seed(), limits, timing);
+        let mut world = Self::over(seed, limits, timing);
         device::authorise(&world.path(), &GUESTS);
         world.tower = tower.cloned();
         world.tasks = true;
+        world.routines = routines;
         world.start().await;
         world
     }
@@ -617,6 +630,10 @@ impl World {
         new.timing = self.timing.clone();
         new.tower = self.tower.clone();
         new.tasks = self.tasks;
+        new.routines = self.routines;
+        for (new, now) in [(&new.now, &self.now), (&new.set_by, &self.set_by)] {
+            new.store(now.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
         new
     }
 
@@ -662,6 +679,12 @@ impl World {
             .fetch_add(by.as_millis() as i64, Ordering::SeqCst);
     }
 
+    /// Someone sets the wall clock this far back. No time passes.
+    pub fn set_back(&self, by: Duration) {
+        self.set_by
+            .fetch_sub(by.as_millis() as i64, Ordering::SeqCst);
+    }
+
     /// Waits until the service noticed that its last client left.
     pub async fn gone(&self) {
         soon(async {
@@ -693,6 +716,7 @@ impl World {
             options.updater = Some(Box::new(central::UpdateFiles::new(folder.clone())));
         }
         options.tasks = self.tasks;
+        options.routines = self.routines;
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();

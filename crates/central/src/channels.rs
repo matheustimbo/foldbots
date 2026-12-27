@@ -8,6 +8,7 @@ use crate::engine::{Body, Said, Shared};
 use crate::making;
 use crate::names;
 use crate::reports;
+use crate::routines;
 use crate::space::{OF_CHANNEL, Tx, new_id};
 use crate::spaces;
 use crate::tasks;
@@ -134,6 +135,7 @@ pub(crate) fn edit(tx: &mut Tx<'_>, edit: &EditChannel) -> Sql<Reply> {
     let came: Vec<_> = after.iter().filter(|bot| !before.contains(bot)).collect();
     for bot in &left {
         leave(tx, bot, channel)?;
+        routines::lose(tx, channel, Some(bot), &PauseReason::BotLeftChannel)?;
     }
     if *after != before {
         seat(tx, channel, after)?;
@@ -158,6 +160,7 @@ pub(crate) fn remove(tx: &mut Tx<'_>, remove: &RemoveChannel) -> Sql<Reply> {
     for bot in &bots {
         leave(tx, bot, channel)?;
     }
+    routines::lose(tx, channel, None, &PauseReason::ChannelRemoved)?;
     let gone = "UPDATE channels SET gone = TRUE WHERE channel_id = ?1";
     tx.sql.execute(gone, [&channel.0])?;
     tx.emit(Event::ChannelRemoved(ChannelRemoved {

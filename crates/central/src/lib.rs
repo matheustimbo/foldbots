@@ -1073,13 +1073,13 @@ mod queue;
 mod removed;
 mod reports;
 mod roll;
+mod routines;
 mod running;
 mod server;
 mod space;
 mod spaces;
 mod store;
 mod tasks;
-#[cfg_attr(not(test), expect(dead_code))]
 mod times;
 mod update_files;
 pub mod updater;
@@ -1089,7 +1089,9 @@ mod web;
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::{OLDEST_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION};
+pub use commands::{
+    OLDEST_VERSION, ROUTINES_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION,
+};
 pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};

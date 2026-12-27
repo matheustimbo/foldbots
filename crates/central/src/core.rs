@@ -24,6 +24,7 @@ use crate::queue::Queue;
 use crate::removed;
 use crate::reports;
 use crate::roll::{Authorised, Roll};
+use crate::routines;
 use crate::server::Seat;
 use crate::space::{Done, Facts, OF_CHANNEL, Tx, fits, is_full, json, parse};
 use crate::store::{Store, StoreError};
@@ -306,7 +307,7 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
-        (abilities, updater, tasks): (Vec<Ability>, Option<Box<dyn Updater>>, bool),
+        (abilities, updater, tasks, routines): (Vec<Ability>, Option<Box<dyn Updater>>, bool, bool),
         address: Option<Address>,
         (limits, timing): (Limits, Timing),
         around: Around,
@@ -317,6 +318,8 @@ impl Core {
         facts.address.clone_from(&address);
         facts.abilities = abilities;
         facts.tasks = tasks;
+        facts.routines = tasks && routines;
+        facts.heard = facts.age(&store).saturating_add(millis(timing.task_heard));
         let mut full = false;
         let started = unit(
             &mut store,
@@ -643,6 +646,10 @@ impl Core {
             return;
         }
         self.facts.near = near;
+        if near {
+            let heard = millis(self.shared.timing.task_heard);
+            self.facts.heard = self.facts.age(&self.store).saturating_add(heard);
+        }
         let computer = if near {
             ComputerState::Reachable
         } else {
@@ -828,6 +835,11 @@ impl Core {
             true => tasks::is_due(&self.store.sql, age, near),
             false => Ok(false),
         };
+        let routine = match self.facts.routines {
+            true => Tx::begin(&mut self.store, &self.facts, self.full)
+                .and_then(|tx| routines::is_due(&tx)),
+            false => Ok(false),
+        };
         // Nothing to do costs no write.
         if !here
             && !link
@@ -835,6 +847,7 @@ impl Core {
             && matches!(notice, Ok(false))
             && matches!(channel, Ok(false))
             && matches!(task, Ok(false))
+            && matches!(routine, Ok(false))
             && matches!(due, Ok(false))
             && matches!(full, Ok(full) if full == self.full)
         {
@@ -854,6 +867,7 @@ impl Core {
                 updates::tick(tx, limits)?;
             }
             tx.tell_full(limits.stored_bytes)?;
+            routines::tick(tx, limits)?;
             if here {
                 tx.here()?;
             }
