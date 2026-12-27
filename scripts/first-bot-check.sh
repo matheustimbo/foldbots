@@ -47,6 +47,7 @@ lab() {
   mkdir "$at/path/system"
   printf '#!/bin/bash\nexport A=1\nexec %s/path/the-program "$@"\n' "$at" >"$at/path/system/claude"
   chmod 755 "$at/path/claude" "$at/path/system/claude"
+  made_up_systemd
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
@@ -96,6 +97,42 @@ int main(void) {
   printf("; home: %s; network: %s.\n", getenv("HOME"), network);
 }
 END
+}
+
+# `systemctl` and `loginctl` for every case, so that none reaches those of who runs this check. They keep what
+# was enabled as systemd does, by a link, and write down what they were asked. An order `no-systemd` is a
+# computer where no manager of the user answers, `linger` one where the user's services start at the boot.
+made_up_systemd() {
+  cat >"$at/path/systemctl" <<SYSTEMCTL
+#!/bin/bash
+orders=$(printf %q "$at/orders") units=$(printf %q "$at/home/.config/systemd/user")
+SYSTEMCTL
+  cat >>"$at/path/systemctl" <<'SYSTEMCTL'
+[ ! -e "$orders/no-systemd" ] || { echo "Failed to connect to bus: No such file or directory" >&2; exit 1; }
+[ "$1" = --user ] || exit 1
+shift
+echo "$*" >>"$orders/systemctl"
+unit="${!#}" link="$units/default.target.wants/${!#}"
+case "$1" in
+  show | daemon-reload) ;;
+  enable) [ -f "$units/$unit" ] && mkdir -p "${link%/*}" && ln -sfn "$units/$unit" "$link" ;;
+  disable) rm -f -- "$link" ;;
+  is-enabled) [ -L "$link" ] ;;
+  is-failed) [ -e "$orders/unit-failed" ] ;;
+  reset-failed) rm -f -- "$orders/unit-failed" ;;
+  *) exit 1 ;;
+esac
+SYSTEMCTL
+  cat >"$at/path/loginctl" <<LOGINCTL
+#!/bin/bash
+orders=$(printf %q "$at/orders")
+LOGINCTL
+  cat >>"$at/path/loginctl" <<'LOGINCTL'
+echo "$*" >>"$orders/loginctl"
+[ "$1" = show-user ] || exit 1
+if [ -e "$orders/linger" ]; then echo yes; else echo no; fi
+LOGINCTL
+  chmod 755 "$at/path/systemctl" "$at/path/loginctl"
 }
 
 stand_in() {
@@ -3611,11 +3648,232 @@ an_address_for_a_version_from_before_it_says_what_to_do() {
   has_address 1 none
 }
 
+# --- Starting with the computer ----------------------------------------------------------------------
+
+unit() { say_path="$at/home/.config/systemd/user/foldbots-first-bot.service"; printf '%s\n' "$say_path"; }
+enabled() { [ -L "$at/home/.config/systemd/user/default.target.wants/foldbots-first-bot.service" ]; }
+
+# What the user's systemd does when it starts: it runs what was enabled, with the unit's own words and an
+# environment with nothing of a terminal's in it. What the unit says goes to $said, as to the journal.
+boot() {
+  local line environment=() command=()
+  enabled || return 0
+  line="$(sed -n 's/^Environment=//p' "$(unit)")"
+  eval "environment=($line)"
+  line="$(sed -n 's/^ExecStart=//p' "$(unit)")"
+  eval "command=($line)"
+  code=0
+  said="$(env -i --default-signal HOME="$at/home" PATH=/usr/bin:/bin "${environment[@]}" "${command[@]}" 2>&1 </dev/null)" || code=$?
+  [ "$code" = 0 ] || touch "$at/orders/unit-failed"
+  printf '$ boot (%s)\n%s\n' "$code" "$said"
+}
+
+# The power goes, and comes back: nothing runs, and the kernel has another number for this boot.
+restart_computer() {
+  all_gone
+  [ ! -e "$test/stopped" ] || echo "the boot before" >"$test/stopped"
+}
+
+autostart_is_off_until_asked_for_and_can_be_undone() {
+  run setup
+  is 0
+  run status
+  says "Start with the computer: off."
+  [ ! -e "$(unit)" ] || die "there is a unit that nobody asked for"
+  run autostart
+  is 0
+  says "when you log in"
+  says "loginctl enable-linger"
+  enabled || die "it is not enabled"
+  [ -z "$(pieces)" ] || die "it started something"
+  grep -qxF 'Restart=no' "$(unit)" || die "a start that fails would go round"
+  ! grep -rqF -e MADE-UP -e "$(cat "$at/orders/code")" "$(unit)" || die "a secret is in the unit"
+  ! grep -q enable-linger "$at/orders/loginctl" || die "it ran enable-linger by itself"
+  run status
+  says "Start with the computer: on."
+  says "loginctl enable-linger"
+  touch "$at/orders/linger"
+  run status
+  says "Start with the computer: on."
+  says "when this computer starts"
+  hides enable-linger
+  run autostart
+  is 0
+  says "when this computer starts"
+  rm "$test/v/1/version"
+  run autostart off
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+  echo number=1 >"$test/v/1/version"
+  run status
+  says "Start with the computer: off."
+}
+
+autostart_starts_the_version_in_use_after_a_restart() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  restart_computer
+  boot
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  hides "pair#"
+  ! grep -qF -e "pair#" -e "$(cat "$at/orders/code")" "$test/logs/boot.log" || die "a link is in the log"
+  all_run
+  updater_runs || die "no updater"
+  # The button of the app, with what the computer started.
+  publish 3
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+autostart_respects_a_stop_until_a_restart_or_a_start() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run start
+  is 0
+  run stop
+  is 0
+  # A second login, with the computer on all along.
+  boot
+  is 0
+  [ -z "$(pieces)" ] || die "it started what was stopped"
+  restart_computer
+  boot
+  is 0
+  all_run
+  run stop
+  is 0
+  run start
+  is 0
+  all_gone
+  boot
+  is 0
+  all_run
+  run stop
+  is 0
+}
+
+autostart_never_starts_two() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run start
+  is 0
+  local before
+  before="$(pids)"
+  boot
+  is 0
+  [ "$(pids)" = "$before" ] || die "it started another"
+  run stop
+  is 0
+}
+
+autostart_that_fails_is_seen_in_status() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  hides "$(cat "$at/orders/pairing")"
+  says "logs/boot.log"
+  [ -z "$(pieces)" ] || die "something is left"
+  run status
+  says "the computer started it, it did not start"
+  says "Did not start: T3 Code."
+  hides "$(cat "$at/orders/pairing")"
+}
+
+autostart_on_a_computer_without_systemd_says_so() {
+  run setup
+  is 0
+  touch "$at/orders/no-systemd"
+  run autostart
+  is 1
+  [ "$said" = "This computer has no systemd for your user, so FoldBots cannot start by itself with it. Nothing was changed." ] || die "it says: $said"
+  [ ! -e "$(unit)" ] || die "it wrote a unit"
+  run status
+  is 0
+  says "no systemd for your user"
+  run clean --yes
+  is 0
+}
+
+clean_takes_away_the_unit_of_its_own_test_alone() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  local first="$test"
+  test="$at/other"
+  run setup
+  is 0
+  run status
+  says "Start with the computer: off."
+  says "$first"
+  run autostart
+  is 1
+  says "$first"
+  run autostart off
+  run clean --yes
+  is 0
+  enabled || die "it took away the unit of another test"
+  grep -qF "$first" "$(unit)" || die "the unit is not the first one's"
+  test="$first"
+  run clean --yes
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+}
+
+# The checkout can be newer than what runs, whose own script neither writes down a stop nor says if it is on.
+autostart_for_a_version_from_before_it_says_what_to_do() {
+  versions
+  run setup
+  is 0
+  sed -i 's/^autostart()/of_a_later_version()/' "$test/v/1/first-bot.sh"
+  run autostart
+  is 1
+  says "first-bot.sh update"
+  [ ! -e "$(unit)" ] || die "it wrote a unit"
+}
+
+# The unit takes each character of a path as it is.
+autostart_takes_a_folder_with_signs_in_its_name() {
+  test="$at/a b%h\$c"
+  run setup
+  is 0
+  run autostart
+  is 0
+  # shellcheck disable=SC2016 # They are the unit's own signs.
+  grep -q '^Environment=.*/a b%%h\$c' "$(unit)" || die "systemd would read the folder of the test as another"
+  # shellcheck disable=SC2016
+  grep -q '^ExecStart=.*/a b%%h\$\$c/boot/' "$(unit)" || die "systemd would run another program"
+  run status
+  says "Start with the computer: on."
+  run clean --yes
+  is 0
+  [ ! -e "$(unit)" ] || die "the unit stayed"
+}
+
 # --- All of them, many at once ---------------------------------------------------------------------
 
 # shellcheck source=scripts/first-bot-updater-cases.sh
 source scripts/first-bot-updater-cases.sh
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|autostart|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
 # All the cases, or those that are named.
 wanted="$*"
 hold_ports "$LAB/ports" &

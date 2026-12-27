@@ -95,7 +95,7 @@ scripts/first-bot.sh start
 
 After some seconds the last line is `ready: http://127.0.0.1:5180/pair#...`. That link lets in **one** device, **once**, in the next 5 minutes. Treat it like a password.
 
-It keeps running when you close the terminal or the SSH connection. It does not come back by itself after the computer restarts.
+It keeps running when you close the terminal or the SSH connection. It does not come back by itself after the computer restarts, unless you [ask for that](#start-by-itself-with-the-computer).
 
 If the connection drops before you see the link, connect again and run `start` again. One of two things happened:
 
@@ -191,6 +191,37 @@ scripts/first-bot.sh restart-server
 The page loses its connection and comes back by itself. The half story stays, with `Parou antes de terminar esta mensagem. O serviço parou e começou de novo.` under it. After it the whole story appears, because the bot never stopped writing.
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
+
+### Start by itself with the computer
+
+This is off until you turn it on:
+
+```sh
+scripts/first-bot.sh autostart
+```
+
+It writes one unit of your own systemd, `~/.config/systemd/user/foldbots-first-bot.service`, and nothing as root. Nothing starts at that moment. `status` says in one line whether it is on. To undo it:
+
+```sh
+scripts/first-bot.sh autostart off
+```
+
+What runs goes on. `clean` takes the unit away too.
+
+**By itself, the unit starts FoldBots when you log in, not when the computer starts**, and when you log out of your last session, an SSH one too, systemd stops what the unit started. For it to start with the computer and stay, run this yourself. The script never does:
+
+```sh
+loginctl enable-linger
+```
+
+From then on your user's systemd starts when the computer does, and runs all the services of your user with nobody logged in, not only this one. `loginctl disable-linger` undoes it. `status` says which of the two you have.
+
+- It starts the version that runs, after an update and after a `back` too.
+- It prints no link. A device that is in connects by itself, and for another one run `scripts/first-bot.sh link`.
+- After `stop`, it stays stopped until the computer starts again, or you type `start`.
+- If it does not start, it does not try again. `status` says so, and why, which is also in `logs/boot.log` in the test's folder.
+- A computer without systemd hears that it cannot, and nothing changes.
+- If `autostart` says that the version that runs is from before it, run `update` first.
 
 ### From your other devices, through Tailscale
 
@@ -347,7 +378,7 @@ You see `Stopped: no process and no mount of the test is left.` If something is 
 scripts/first-bot.sh clean
 ```
 
-It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test` and nothing else: what the bots made in the app did stays in `~/FoldBots`, and in the folders of yours that you gave them. If you want something the bot made, copy it first.
+It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test`, and the unit of [`autostart`](#start-by-itself-with-the-computer) if you turned it on, and nothing else: what the bots made in the app did stays in `~/FoldBots`, and in the folders of yours that you gave them. If you want something the bot made, copy it first.
 
 What the build made stays in this repository's folder: `target`, `node_modules` and `.cache`.
 
