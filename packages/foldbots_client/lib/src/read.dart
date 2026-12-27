@@ -269,9 +269,13 @@ final class OutgoingText {
     required this.id,
     required this.text,
     required this.status,
+    this.to,
   });
   final CommandId id;
   final String text;
+
+  /// The bots it is for. Null: all of the channel.
+  final List<BotId>? to;
   final Delivery status;
 
   @override
@@ -279,7 +283,8 @@ final class OutgoingText {
       other is OutgoingText &&
       other.id == id &&
       other.text == text &&
-      other.status == status;
+      other.status == status &&
+      sameList(other.to, to);
   @override
   int get hashCode => Object.hash(id, text, status);
 }
@@ -300,6 +305,7 @@ List<OutgoingText> outgoingTexts(ClientState state, ChannelId channelId) {
     texts[part.textId] = OutgoingText(
       id: part.textId,
       text: '${before?.text ?? ''}${part.text}',
+      to: part.to,
       status: status,
     );
   }
