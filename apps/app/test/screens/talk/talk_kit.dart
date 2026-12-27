@@ -8,6 +8,7 @@ import 'package:app/screens/talk/talk_watch.dart';
 import 'package:app/store/select.dart';
 import 'package:app/ui/press.dart';
 import 'package:app/ui/reactions.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -229,8 +230,14 @@ Future<void> write(WidgetTester tester, String text, {Finder? into}) async {
   await tester.pumpAndSettle();
 }
 
+/// The key that sends: that of a phone's keyboard, or Enter of a computer's.
 Future<void> send(WidgetTester tester) async {
-  await tester.testTextInput.receiveAction(TextInputAction.send);
+  switch (defaultTargetPlatform) {
+    case TargetPlatform.android || TargetPlatform.iOS:
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+    default:
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  }
   await tester.pumpAndSettle();
 }
 

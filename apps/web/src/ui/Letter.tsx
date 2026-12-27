@@ -104,6 +104,7 @@ export function Letter({
   field,
   opened,
   onNotTaken,
+  onWillAnswer,
 }: {
   bot: Bot;
   request: RequestSummary;
@@ -115,6 +116,8 @@ export function Letter({
   opened: boolean;
   /** The client did not take an answer: another request was answered a moment ago. */
   onNotTaken: () => void;
+  /** Runs right after an answer is dispatched while the open card is still mounted. */
+  onWillAnswer?: (card: HTMLElement | null) => void;
 }) {
   const id = useId();
   const ref = useRef<HTMLElement>(null);
@@ -160,7 +163,17 @@ export function Letter({
             >
               {from(bot, stopped, inChannel)}
             </Head>
-            <Ask id={id} request={request} bot={bot} state={state} field={field} filled={filled} onFill={setFilled} onNotTaken={onNotTaken} />
+            <Ask
+              id={id}
+              request={request}
+              bot={bot}
+              state={state}
+              field={field}
+              filled={filled}
+              onFill={setFilled}
+              onNotTaken={onNotTaken}
+              onWillAnswer={() => onWillAnswer?.(ref.current)}
+            />
           </>
         )}
       </section>
@@ -299,6 +312,7 @@ function Ask({
   filled: { drafts, tried, note, noting },
   onFill,
   onNotTaken,
+  onWillAnswer,
 }: {
   id: string;
   request: RequestSummary;
@@ -308,6 +322,7 @@ function Ask({
   filled: Filled;
   onFill: Dispatch<SetStateAction<Filled>>;
   onNotTaken: () => void;
+  onWillAnswer?: () => void;
 }) {
   const client = useClient();
   const { given } = useContext(MemoryContext);
@@ -340,11 +355,12 @@ function Ask({
         onNotTaken();
         return false;
       }
+      onWillAnswer?.();
       const reply = client.getState().answers.get(requestId)?.reply;
       given.set(requestId, { question, words: reply === undefined ? null : replyText(reply), at: timeNow() });
       return true;
     },
-    [client, requestId, given, question, onNotTaken, say],
+    [client, requestId, given, question, onNotTaken, onWillAnswer, say],
   );
 
   const fill = useCallback((index: number, draft: Draft) => onFill((was) => ({ ...was, drafts: questions.map((_, i) => (i === index ? draft : (was.drafts[i] ?? emptyDraft))) })), [questions, onFill]);

@@ -19,6 +19,9 @@ enum PressKind {
   /// What is checked or not. See [CheckPress].
   check,
 
+  /// What is on or off, and does what it says at once. See [SwitchPress].
+  onOff,
+
   /// What shows one part of a page. Around its tabs goes a `Semantics` with the role of a tab bar.
   tab,
 }
@@ -132,6 +135,7 @@ class _PressState extends State<Press> {
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS);
 
   bool get _isChecked => widget.kind == PressKind.radio || widget.kind == PressKind.check;
+  bool get _isSwitch => widget.kind == PressKind.onOff;
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     // Who pressed it with a mouse goes on by the keyboard.
@@ -208,10 +212,15 @@ class _PressState extends State<Press> {
       role: widget.kind == PressKind.tab ? SemanticsRole.tab : null,
       inMutuallyExclusiveGroup: radio ? true : null,
       checked: _isChecked ? widget.selected ?? false : null,
+      toggled: _isSwitch ? widget.selected ?? false : null,
       enabled: !widget.dim,
       label: widget.label,
       hint: widget.hint,
-      selected: _isChecked ? (radio && _saysSelected ? widget.selected ?? false : null) : widget.selected,
+      selected: _isChecked
+          ? (radio && _saysSelected ? widget.selected ?? false : null)
+          : _isSwitch
+          ? null
+          : widget.selected,
       expanded: widget.expanded,
       excludeSemantics: widget.label != null,
       onTap: _tapAloud,
@@ -455,4 +464,60 @@ class CheckPress extends StatelessWidget {
     radius: radius,
     child: child,
   );
+}
+
+/// What is on or off, with its words and the switch at their end.
+class SwitchPress extends StatelessWidget {
+  const SwitchPress({required this.on, required this.onToggle, required this.child, super.key});
+  final bool on;
+
+  /// With what it is to be from now on.
+  final ValueChanged<bool> onToggle;
+  final Widget child;
+
+  static const _width = 46.0;
+  static const _thumb = 22.0;
+  static const _onGround = Color(0xFF387BC1);
+
+  @override
+  Widget build(BuildContext context) {
+    final time = Motion.of(context, Motion.grow);
+    return Press(
+      kind: PressKind.onOff,
+      selected: on,
+      onPress: () => onToggle(!on),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+        child: Row(
+          children: [
+            Expanded(child: child),
+            const SizedBox(width: 12),
+            AnimatedContainer(
+              duration: time,
+              width: _width,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                color: on ? _onGround : context.fold.color.edge,
+                borderRadius: const BorderRadius.all(Radius.circular(20)),
+              ),
+              child: AnimatedAlign(
+                duration: time,
+                curve: Curves.ease,
+                heightFactor: 1,
+                alignment: on ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
+                child: const DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Color(0xFFFFFFFF),
+                    boxShadow: [BoxShadow(color: Color(0x22000000), offset: Offset(0, 1), blurRadius: 5)],
+                  ),
+                  child: SizedBox.square(dimension: _thumb),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }

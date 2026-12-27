@@ -11,30 +11,32 @@ import '../../routes/allowed.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
+import '../../shell/places.dart';
 import '../../store/groups.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
+import '../../ui/carry.dart';
 import '../../ui/icon.dart';
+import '../../ui/moved.dart';
 import '../../ui/notice.dart';
 import '../../ui/press.dart';
 import '../../words/words.dart';
 import '../edit_bot/bot_pages.dart';
 import '../table.dart';
 import 'away.dart';
+import 'favorites.dart';
 import 'row_words.dart';
+import 'rows_motion.dart';
 import 'talk_row.dart';
-
-/// Below the start of a group by more than this, the owner is past it.
-const _pastSlack = 4.0;
 
 /// The conversations, grouped by what each needs of the owner. A closed group still shows the one that is open beside
 /// the list.
 class HomeList extends StatefulWidget {
   const HomeList({required this.query, required this.onLost, super.key});
 
-  /// What the owner looks for. Null: they do not.
-  final String? query;
+  /// What the owner looks for. Empty: they do not.
+  final String query;
 
   /// What had the focus is gone, and nothing in the list can take it.
   final VoidCallback onLost;
@@ -45,20 +47,33 @@ class HomeList extends StatefulWidget {
 
 typedef _Shows = ({HomeRows rows, bool noneWaiting, bool older, bool noBots, bool? hadBots});
 
-class HomeListState extends State<HomeList> {
+class HomeListState extends State<HomeList> with TickerProviderStateMixin {
   late final AppRouter _router = RouterScope.of(context);
   late final _client = ClientScope.of(context);
   final _scroll = ScrollController();
   final _focus = FocusNode(debugLabel: 'the list', canRequestFocus: false, skipTraversal: true);
   final _heads = {for (final group in RowGroup.values) group: GlobalKey()};
   final _bodies = {for (final group in RowGroup.values) group: GlobalKey()};
-  final _openGroups = {RowGroup.waiting, RowGroup.talks};
+  final _openGroups = {...RowGroup.values};
   final _nodes = <HomeRowId, FocusNode>{};
   final _made = <(RowGroup, HomeRowId), TalkRow>{};
   final _openBeside = ValueNotifier<ChannelId?>(null);
 
   /// The conversation the owner went to from here, on a phone.
   ChannelId? _from;
+
+  /// What moves in the list while a page opens over it, or a row goes to another place.
+  late final RowsMotion moves = RowsMotion(this);
+
+  /// Where the finger was on what was pressed last, for its page to open out of there: a row, or a favorite.
+  ({ChannelId channelId, Rect from, FacePlace place})? _pressed;
+
+  /// That, once: if it was to go to [channelId].
+  ({Rect from, FacePlace place})? takePressed(ChannelId channelId) {
+    final pressed = _pressed;
+    _pressed = null;
+    return pressed == null || pressed.channelId != channelId ? null : (from: pressed.from, place: pressed.place);
+  }
 
   /// The conversation that is open beside the list.
   ValueListenable<ChannelId?> get openBeside => _openBeside;
@@ -82,6 +97,7 @@ class HomeListState extends State<HomeList> {
     _router.removeListener(_moved);
     _client.removeListener(_findOpen);
     _openBeside.dispose();
+    moves.dispose();
     _scroll.dispose();
     _focus.dispose();
     super.dispose();
@@ -117,8 +133,18 @@ class HomeListState extends State<HomeList> {
     }
   }
 
-  void open(ChannelId channelId) {
+  /// [from]: what was pressed, of the kind [place].
+  void open(ChannelId channelId, {BuildContext? from, FacePlace place = FacePlace.row}) {
     _from = channelId;
+    _pressed = switch (from?.findRenderObject()) {
+      final RenderBox box when box.hasSize => (
+        channelId: channelId,
+        from: box.localToGlobal(Offset.zero) & box.size,
+        place: place,
+      ),
+      _ => null,
+    };
+    if (context.shellWidth.beside) moves.nod(channelId);
     _router.go(TalkRoute(channelId), beside: context.shellWidth.beside);
   }
 
@@ -192,60 +218,47 @@ class HomeListState extends State<HomeList> {
     return KeyEventResult.handled;
   }
 
-  /// The buttons that are there, in the order of the list, and where each would be if no name were pinned. A row that
-  /// has the focus and is scrolled away has no place.
-  List<(FocusNode, double)> _buttons() {
-    final top = _scroll.position.context.storageContext.findRenderObject()! as RenderBox;
-    final start = top.localToGlobal(Offset.zero).dy - _scroll.offset;
-    return [
-      for (final node in _focus.traversalDescendants)
-        if (node.context?.findAncestorWidgetOfExactType<_Head>()?.group case final group?)
-          (node, start + _sliver(_heads[group]!)!.constraints.precedingScrollExtent)
-        else if (node.context != null && !node.rect.hasNaN && !node.rect.isEmpty)
-          (node, node.rect.top),
-    ]..sort((a, b) => a.$2.compareTo(b.$2));
-  }
+  /// The buttons that are there, in the order of the list. A row that has the focus and is scrolled away has no place.
+  List<FocusNode> _buttons() =>
+      [
+        for (final node in _focus.traversalDescendants)
+          if (node.context != null && !node.rect.hasNaN && !node.rect.isEmpty) node,
+      ]..sort((a, b) {
+        final (one, other) = (a.rect, b.rect);
+        // Favorites stand side by side.
+        return (one.top - other.top).abs() < 1 ? one.left.compareTo(other.left) : one.top.compareTo(other.top);
+      });
 
   void _step(int by) {
     final now = FocusManager.instance.primaryFocus;
     if (now?.context == null) return;
     final buttons = _buttons();
-    final at = buttons.indexWhere((button) => button.$1 == now);
+    final at = buttons.indexOf(now!);
     if (at < 0) {
-      unawaited(Scrollable.ensureVisible(now!.context!));
+      unawaited(Scrollable.ensureVisible(now.context!));
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _buttons().any((button) => button.$1 == now)) _step(by);
+        if (mounted && _buttons().contains(now)) _step(by);
       });
       return;
     }
     final to = at + by;
     if (to < 0 || to >= buttons.length) return;
-    final node = buttons[to].$1..requestFocus();
-    if (node.context!.findAncestorWidgetOfExactType<_Head>() == null) _reveal(node.rect);
+    _reveal((buttons[to]..requestFocus()).rect);
   }
 
-  /// Scrolls as little as shows what is at [rect], under the names that are pinned over it.
+  /// Scrolls as little as shows what is at [rect], between the title and the search that float over the list.
   void _reveal(Rect rect) {
     final box = _scroll.position.context.storageContext.findRenderObject()! as RenderBox;
-    final view = box.localToGlobal(Offset.zero) & box.size;
-    var pinned = view.top;
-    for (final key in _heads.values) {
-      final head = _sliver(key);
-      if (head == null) continue;
-      final name = head.geometry!.scrollExtent;
-      // One of a group further down is not over it.
-      if (head.constraints.precedingScrollExtent - _scroll.offset + view.top >= rect.top) continue;
-      pinned = min(view.top + 2 * name, pinned + name);
-    }
-    final off = rect.top < pinned ? rect.top - pinned : max(0.0, rect.bottom - view.bottom);
+    final view = MediaQuery.paddingOf(context).deflateRect(box.localToGlobal(Offset.zero) & box.size);
+    final off = rect.top < view.top ? rect.top - view.top : max(0.0, rect.bottom - view.bottom);
     if (off != 0) _scroll.jumpTo((_scroll.offset + off).clamp(0, _scroll.position.maxScrollExtent));
   }
 
-  void _end(double offset, (FocusNode, double) Function(List<(FocusNode, double)> buttons) pick) {
+  void _end(double offset, FocusNode Function(List<FocusNode> buttons) pick) {
     _scroll.jumpTo(offset);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final buttons = mounted ? _buttons() : const <(FocusNode, double)>[];
-      if (buttons.isNotEmpty) pick(buttons).$1.requestFocus();
+      final buttons = mounted ? _buttons() : const <FocusNode>[];
+      if (buttons.isNotEmpty) pick(buttons).requestFocus();
     });
     WidgetsBinding.instance.scheduleFrame();
   }
@@ -253,34 +266,23 @@ class HomeListState extends State<HomeList> {
   // The groups
 
   void _toggle(RowGroup group) {
-    if (_openGroups.contains(group)) {
-      // Its name is pinned while its rows pass under it: the first tap goes back to its start.
-      final start = _startOf(group);
-      if (_scroll.offset > start + _pastSlack) {
-        _scrollTo(start);
-      } else {
-        setState(() => _openGroups.remove(group));
-      }
-      return;
-    }
+    if (_openGroups.contains(group)) return setState(() => _openGroups.remove(group));
     setState(() => _openGroups.add(group));
+    moves.unfold(groupsOf(_client.state).of(group));
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final rows = _sliver(_bodies[group]!);
       if (rows == null) return;
       final end = rows.constraints.precedingScrollExtent + rows.geometry!.scrollExtent;
-      if (end > _scroll.offset + _scroll.position.viewportDimension) _scrollTo(_startOf(group));
+      final foot = MediaQuery.paddingOf(context).bottom;
+      if (end > _scroll.offset + _scroll.position.viewportDimension - foot) _scrollTo(_startOf(group));
     });
   }
 
   RenderSliver? _sliver(GlobalKey key) => key.currentContext?.findRenderObject() as RenderSliver?;
 
-  /// Where a group starts under the names that are pinned over it.
-  double _startOf(RowGroup group) {
-    final head = _sliver(_heads[group]!);
-    if (head == null) return 0;
-    final above = group == RowGroup.waiting ? null : _sliver(_heads[RowGroup.waiting]!);
-    return max(0, head.constraints.precedingScrollExtent - (above?.geometry?.scrollExtent ?? 0));
-  }
+  /// Where a group starts right under the title.
+  double _startOf(RowGroup group) =>
+      max(0, (_sliver(_heads[group]!)?.constraints.precedingScrollExtent ?? 0) - MediaQuery.paddingOf(context).top);
 
   void _scrollTo(double offset) {
     final to = min(offset, _scroll.position.maxScrollExtent);
@@ -316,21 +318,29 @@ class HomeListState extends State<HomeList> {
     ),
   );
 
+  /// The rows as the list had them last, to move those that are elsewhere now.
+  HomeRows? _shown;
+
   Widget _slivers(BuildContext context, _Shows shows) {
     final (:rows, :noneWaiting, :older, :noBots, :hadBots) = shows;
     final wanted = wantedIn(widget.query);
+    if (_shown != null && _shown != rows && wanted.isEmpty && context.shellWidth.beside) moves.settle(_nodes);
+    _shown = rows;
     final none = rows.waiting.isEmpty && rows.working.isEmpty && rows.talks.isEmpty;
+    final room = MediaQuery.paddingOf(context);
+    final side = context.shellWidth.placesAside ? 12.0 : Sizes.sheetMargin;
     return CustomScrollView(
       controller: _scroll,
       slivers: [
         SliverPadding(
-          padding: const EdgeInsets.only(top: 4),
+          padding: EdgeInsets.only(top: room.top),
           sliver: SliverToBoxAdapter(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (_openBeside.value == null) const _SpaceFull(),
                 AwayStrip(onDismissed: widget.onLost),
+                if (wanted.isEmpty) Favorites(this),
                 if (noBots && !context.shellWidth.beside)
                   noBotYet()
                 else if (noBots)
@@ -341,20 +351,21 @@ class HomeListState extends State<HomeList> {
             ),
           ),
         ),
-        // Its name stays over those of the others, so it is not in a group of slivers, which would take it away.
-        ..._group(context, RowGroup.waiting, rows.waiting),
-        for (final group in [RowGroup.working, RowGroup.talks])
-          SliverMainAxisGroup(
+        for (final group in RowGroup.values)
+          SliverPadding(
             key: ValueKey(group),
-            slivers: _group(
-              context,
-              group,
-              rows.of(group),
-              older: older && group == RowGroup.talks && wanted.isEmpty && _openGroups.contains(group),
+            padding: EdgeInsets.symmetric(horizontal: side),
+            sliver: SliverMainAxisGroup(
+              slivers: _group(
+                context,
+                group,
+                rows.of(group),
+                older: older && group == RowGroup.talks && wanted.isEmpty && _openGroups.contains(group),
+              ),
             ),
           ),
-        if (none && wanted.isNotEmpty) SliverToBoxAdapter(child: _Says(t.home.noMatch(isolate(widget.query!)))),
-        const SliverPadding(padding: EdgeInsets.only(bottom: 16)),
+        if (none && wanted.isNotEmpty) SliverToBoxAdapter(child: _Says(t.home.noMatch(isolate(widget.query)))),
+        SliverPadding(padding: EdgeInsets.only(bottom: room.bottom)),
       ],
     );
   }
@@ -369,45 +380,31 @@ class HomeListState extends State<HomeList> {
               if (row.channelId == _openBeside.value) row,
           ];
     return [
-      PinnedHeaderSliver(
+      SliverToBoxAdapter(
         key: _heads[group],
-        child: _Head(
-          group,
-          count: group == RowGroup.talks ? null : rows.length,
-          closed: isOpen ? null : rows,
-          onToggle: () => _toggle(group),
+        child: Moved(
+          listens: moves,
+          away: moves.ofHead,
+          veil: context.fold.color.listBackground,
+          child: _Head(group, count: rows.length, closed: isOpen ? null : rows, onToggle: () => _toggle(group)),
         ),
       ),
       if (shown.isNotEmpty)
         SliverPadding(
           key: _bodies[group],
-          padding: const EdgeInsets.fromLTRB(Sizes.sheetMargin, 0, Sizes.sheetMargin, 10),
-          sliver: DecoratedSliver(
-            decoration: BoxDecoration(
-              color: context.fold.color.sheet,
-              borderRadius: const BorderRadius.all(Radius.circular(Sizes.sheetRadius)),
-            ),
-            sliver: SliverMainAxisGroup(
-              slivers: [
-                _Rows(
-                  count: shown.length,
-                  indexOf: shown.indexOf,
-                  row: (i) => _row(group, shown[i], first: i == 0, last: i == shown.length - 1 && !older),
-                ),
-                if (older) SliverToBoxAdapter(child: _Older(_client.client.readOlderRemoved)),
-              ],
-            ),
+          padding: const EdgeInsets.only(bottom: 11),
+          sliver: SliverMainAxisGroup(
+            slivers: [
+              _Rows(count: shown.length, indexOf: shown.indexOf, row: (i) => _row(group, shown[i])),
+              if (older) SliverToBoxAdapter(child: _Older(_client.client.readOlderRemoved)),
+            ],
           ),
         ),
     ];
   }
 
   /// The same widget while the row is where it was, so that a list that changes builds again only what moved.
-  TalkRow _row(RowGroup group, HomeRowId id, {required bool first, required bool last}) {
-    final made = _made[(group, id)];
-    if (made != null && made.first == first && made.last == last) return made;
-    return _made[(group, id)] = TalkRow(group, id, first: first, last: last, key: ValueKey(id));
-  }
+  TalkRow _row(RowGroup group, HomeRowId id) => _made[(group, id)] ??= TalkRow(group, id, key: ValueKey(id));
 }
 
 /// Gives the list to its rows.
@@ -452,7 +449,7 @@ class _Rows extends StatelessWidget {
 class _Head extends StatelessWidget {
   const _Head(this.group, {required this.count, required this.closed, required this.onToggle});
   final RowGroup group;
-  final int? count;
+  final int count;
 
   /// The rows of a group that is closed. It says what is in it.
   final List<HomeRowId>? closed;
@@ -461,67 +458,58 @@ class _Head extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
-    final faint = TextStyle(color: color.faint);
     final narrow = HomeListScope.of(context).narrow;
-    final name = Text.rich(
-      TextSpan(
-        text: switch (group) {
-          RowGroup.waiting => t.home.waiting,
-          RowGroup.working => t.home.working,
-          RowGroup.talks => t.home.talks,
-        },
-        children: [
-          if (count != null) ...[const WidgetSpan(child: SizedBox(width: 7)), TextSpan(text: '$count', style: faint)],
-        ],
-      ),
-      style: TextStyles.group,
-    );
+    final name = Text(switch (group) {
+      RowGroup.waiting => t.home.waiting,
+      RowGroup.working => t.home.working,
+      RowGroup.talks => t.home.talks,
+    });
     final inside = closed == null
         ? null
         : Select(
             (state) => insideOf(state, group, closed!),
             builder: (context, inside, _) => Text(
               inside,
-              style: TextStyles.situation.merge(faint),
+              style: TextStyles.situation,
               textAlign: narrow ? TextAlign.start : TextAlign.end,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
           );
-    return ColoredBox(
-      color: color.listBackground,
-      child: MergeSemantics(
-        child: Semantics(
-          header: true,
-          child: Press(
-            onPress: onToggle,
-            expanded: closed == null,
-            hoverColor: color.hover,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: max(Sizes.groupHead, MediaQuery.textScalerOf(context).scale(16) * 2.5),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Sizes.groupHeadMargin),
-                child: Row(
-                  spacing: 7,
-                  children: [
-                    if (narrow)
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [name, ?inside]),
-                      )
-                    else ...[
-                      name,
-                      Expanded(child: inside ?? const SizedBox.shrink()),
-                    ],
-                    PicIcon(
-                      closed == null ? Pic.chevronDown : Pic.chevronRight,
-                      size: 16,
-                      stroke: 2.4,
-                      color: color.faint,
-                    ),
+    return MergeSemantics(
+      child: Semantics(
+        header: true,
+        child: Press(
+          onPress: onToggle,
+          expanded: closed == null,
+          radius: const BorderRadius.all(Radius.circular(12)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: Sizes.groupHead),
+            child: DefaultTextStyle.merge(
+              style: TextStyles.group.copyWith(color: color.hint),
+              child: Row(
+                spacing: 7,
+                children: [
+                  if (narrow)
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Wrap(spacing: 7, children: [name, Count(count)]),
+                          ?inside,
+                        ],
+                      ),
+                    )
+                  else ...[
+                    name,
+                    Count(count),
+                    Expanded(child: inside ?? const SizedBox.shrink()),
                   ],
-                ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 1),
+                    child: PicIcon(closed == null ? Pic.chevronDown : Pic.chevronRight, size: 16, stroke: 1.75),
+                  ),
+                ],
               ),
             ),
           ),
@@ -538,7 +526,7 @@ class _Says extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(Sizes.groupHeadMargin, 14, Sizes.groupHeadMargin, 8),
+    padding: const EdgeInsets.fromLTRB(Sizes.groupHeadMargin, 6, Sizes.groupHeadMargin, 8),
     child: Text(text, style: TextStyles.hint.copyWith(color: context.fold.color.hint)),
   );
 }

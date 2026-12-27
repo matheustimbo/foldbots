@@ -49,9 +49,9 @@ const elsewhere = (key: string, value: string) => {
   localStorage.setItem(key, value);
   window.dispatchEvent(new StorageEvent("storage", { key }));
 };
-const DARK = ["dark", "only dark", "#F3EFE6"];
-const BLUE = ["blue", "only dark", "#161D2B"];
-const LIGHT = ["light", "only light", "#EAEBEE"];
+const DARK = ["dark", "only dark", "#101012"];
+const BLUE = ["blue", "only dark", "#0E1621"];
+const LIGHT = ["light", "only light", "#F0F3F7"];
 
 it("follows the device from the first visit on, and changes with it while the page is open", () => {
   start();

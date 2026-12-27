@@ -10,5 +10,5 @@ export 'src/foldie_stack.dart';
 export 'src/foldie_still.dart';
 export 'src/generated/keys.g.dart' show FoldieModifier, FoldieReaction, FoldieState;
 export 'src/generated/look.g.dart' hide lookV1;
-export 'src/painter.dart' show colorOf;
+export 'src/painter.dart' show colorOf, foldieSheetPath, paintFoldieMorph;
 export 'src/strings_pt_br.dart';

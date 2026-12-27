@@ -381,7 +381,7 @@ void main() {
   group('bot faces', () {
     testWidgets('names an activity it does not know as an activity, never as idle', (tester) async {
       await openTalk(tester, bento(activity: const BotActivityUnknown('dancing')));
-      expect(find.text('Em atividade'), findsOneWidget);
+      expect(hears(tester, 'Em atividade'), isNotNull);
     });
 
     testWidgets(

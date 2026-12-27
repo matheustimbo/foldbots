@@ -22,7 +22,7 @@ export interface Memory {
   readonly drafts: Map<ChannelId, Draft>;
   readonly filled: Map<BotRequestId, Filled>;
   /** What the owner typed in a form that keeps it for itself alone, by field, while that form is on screen. */
-  readonly typed: Map<string, string>;
+  readonly typed: Map<string, string | null>;
   readonly given: Map<BotRequestId, Given>;
   /** The folder that each bot made in this page got: a bot in the state does not say its own. */
   readonly arrived: Map<BotId, FolderPath>;
@@ -39,7 +39,7 @@ export function hasUnsent({ drafts, filled, typed }: Memory, client: FoldClient)
   const state = client.getState();
   return (
     [...drafts.values()].some(({ text }) => !isBlank(text)) ||
-    [...typed.values()].some((text) => !isBlank(text)) ||
+    [...typed.values()].some((text) => text === null || !isBlank(text)) ||
     hasUnsentText(state) ||
     client.losesDraft() ||
     state.requests.some(({ requestId }) => {
@@ -69,7 +69,7 @@ export function unsentText({ drafts, filled, typed }: Memory, state: ClientState
     ...(channelDraft !== null && isRenamed(channelDraft) ? [channelDraft.name] : []),
     edited.name ?? "",
     edited.job ?? "",
-    ...typed.values(),
+    ...[...typed.values()].filter((text) => text !== null),
   ]
     .map((text) => text.trim())
     .filter((text) => text !== "")
@@ -78,8 +78,8 @@ export function unsentText({ drafts, filled, typed }: Memory, state: ClientState
 
 export const MemoryContext = createContext<Memory>(newMemory());
 
-/** Tells of what the owner typed in a field that nothing else keeps. `text`: empty once it is used or given up. */
-export function useTyped(field: string, text: string): void {
+/** Tells of what the owner typed in a field that nothing else keeps. Null marks a non-text choice, empty means used or given up. */
+export function useTyped(field: string, text: string | null): void {
   const { typed } = useContext(MemoryContext);
   useEffect(() => {
     typed.set(field, text);

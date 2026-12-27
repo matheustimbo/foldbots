@@ -117,6 +117,20 @@ void main() {
       expect(s.state.settings[iris]?.isStale, isFalse);
     });
 
+    test('is read for as long as a screen shows how it works, once, and with '
+        'no page that edits it', () async {
+      final s = await _setup();
+      expect(s.state.settings[iris]?.settings, isNull);
+      final release = s.client.showSettings(iris);
+      await s.clock.settle();
+      expect(s.state.settings[iris]?.settings?.folder, isNotNull);
+      expect(s.state.edit, isNull);
+      release();
+      s.client.showSettings(iris)();
+      await s.clock.settle();
+      expect(s.service.received<ReadBotSettings>(), hasLength(1));
+    });
+
     test('is not at work while it waits for the limit of the account to '
         'pass', () {
       Bot at(BotActivity activity) => aBot('x', activity: activity);

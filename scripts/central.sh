@@ -21,6 +21,11 @@ command -v node >/dev/null || fail "the central service's tests need Node. Run t
 # The suite must not pass by running nothing: it lists at least this many tests.
 MIN_TESTS=597
 
+# SQLite counts the memory of its whole process under one lock, which every allocation of every store
+# takes. The program holds one store. The tests hold dozens at once in one process, and on many cores
+# they did little but wait for that lock: 234 s with failures by time, and 65 s without the count.
+export LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:-} -DSQLITE_DEFAULT_MEMSTATUS=0"
+
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/foldbots-central-out.XXXXXX")"

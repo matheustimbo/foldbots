@@ -3,9 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart' hide Cubic;
 
 import 'engine/drawing.dart';
+import 'engine/engine.dart';
 import 'engine/geometry_types.dart';
+import 'engine/look.dart';
 import 'engine/outline.dart';
 import 'generated/geometry.g.dart';
+import 'generated/keys.g.dart';
 import 'generated/look.g.dart';
 
 /// The bot's colour.
@@ -109,7 +112,6 @@ void _turn(Canvas canvas, double degrees, double x, double y) {
 /// around the body, for faces that overlap.
 void paintFoldie(Canvas canvas, double size, Drawing d, {Color? separation}) {
   final look = d.look;
-  final ink = geometry.ink;
   canvas
     ..save()
     ..scale(size / 100);
@@ -135,7 +137,64 @@ void paintFoldie(Canvas canvas, double size, Drawing d, {Color? separation}) {
     canvas.drawPath(_bands[look.shape] ??= _join(bandOf(look.shape)), _filled(d.trim));
   }
   if (d.foldedTo > 0) canvas.drawPath(flap, _filled(d.fold));
+  _paintFace(canvas, d);
+  canvas.restore();
 
+  if (d.sleepOpacity > 0) {
+    canvas.translate(0, d.sleepY);
+    final color = Color(geometry.paints[look.paint.index]).withValues(alpha: d.sleepOpacity);
+    for (final (path, width) in geometry.sleep) {
+      canvas.drawPath(_svg(path), _stroke(0, width)..color = color);
+    }
+  }
+  canvas.restore();
+}
+
+/// The body outline of [look] in the 100×100 drawing box at rest in [state].
+Path foldieSheetPath(FoldieLook look, {FoldieState state = FoldieState.idle, double size = 100}) {
+  final d = Drawing(look, small: mouthless(size))..draw(stillFrame(state, look.temperament, size));
+  return _foldedPaths(look.shape, d.foldedTo).$1;
+}
+
+/// Draws a face with a transitional [sheet] outline (in 100×100 box units) and [skin] colour while
+/// morphing between shapes or paints, keeping the target features and fading the folded corner in.
+void paintFoldieMorph(
+  Canvas canvas,
+  double size,
+  FoldieLook look, {
+  required Path sheet,
+  required Color skin,
+  required double flapOpacity,
+  FoldieState state = FoldieState.idle,
+}) {
+  final d = Drawing(look, small: mouthless(size))..draw(stillFrame(state, look.temperament, size));
+  canvas
+    ..save()
+    ..scale(size / 100);
+
+  canvas
+    ..save()
+    ..translate(d.bodyX, d.bodyY);
+  _turn(canvas, d.spin, 50, 55);
+  _turn(canvas, d.tilt, 50, 91);
+  canvas
+    ..translate(50, 91)
+    ..scale(d.scaleX, d.scaleY)
+    ..translate(-50, -91);
+
+  canvas.drawPath(sheet, _fill..color = skin);
+  if (flapOpacity > 0 && d.foldedTo > 0) {
+    final (_, flap) = _foldedPaths(look.shape, d.foldedTo);
+    canvas.drawPath(flap, _fill..color = Color(d.fold).withValues(alpha: flapOpacity.clamp(0, 1)));
+  }
+  _paintFace(canvas, d);
+  canvas.restore();
+  canvas.restore();
+}
+
+void _paintFace(Canvas canvas, Drawing d) {
+  final look = d.look;
+  final ink = geometry.ink;
   canvas
     ..save()
     ..translate(d.faceX, d.faceY);
@@ -166,16 +225,6 @@ void paintFoldie(Canvas canvas, double size, Drawing d, {Color? separation}) {
     final (dx, dy) = geometry.spot;
     canvas.drawCircle(Offset(x - gap + dx, y + dy), geometry.spotR, _filled(ink));
   }
-  canvas.restore();
-
-  if (d.sleepOpacity > 0) {
-    canvas.translate(0, d.sleepY);
-    final color = Color(geometry.paints[look.paint.index]).withValues(alpha: d.sleepOpacity);
-    for (final (path, width) in geometry.sleep) {
-      canvas.drawPath(_svg(path), _stroke(0, width)..color = color);
-    }
-  }
-  canvas.restore();
 }
 
 void _eye(Canvas canvas, Drawing d, double x, String? drawn) {

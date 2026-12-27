@@ -69,8 +69,7 @@ class _WideCardState extends State<WideCard> {
         constraints: BoxConstraints(maxWidth: widget.maxWidth),
         child: Folded(
           color: talk.balloon,
-          line: talk.border,
-          flap: widget.wrong ? SignColors.stopped : talk.fold,
+          flap: widget.wrong ? SignColors.stopped : null,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(WideCard.around, 16, WideCard.around, WideCard.around),
             child: Column(

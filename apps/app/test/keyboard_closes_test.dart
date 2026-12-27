@@ -16,7 +16,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import 'app_kit.dart';
 import 'screens/bots_kit.dart';
 import 'screens/talk/talk_kit.dart'
-    show bento, composerField, inField, isInField, openTalk, postedIn, press, push, selectedInField, t;
+    show bento, composerField, inField, isInField, openTalk, postedIn, press, push, selectedInField;
 
 /// A tap outside a field closes the keyboard of a phone, on every page, and does what it does.
 void main() {
@@ -156,11 +156,11 @@ void main() {
 
     testWidgets('the line under the search leaves the keyboard', (tester) async {
       await showApp(tester, client: bento());
-      await tester.tap(find.bySemanticsLabel(t.home.openSearch));
+      await tester.tap(find.byType(SearchField));
       await tester.pumpAndSettle();
       expect(isWriting(), isTrue);
       final ground = find.descendant(of: find.byType(SearchField), matching: find.byType(FieldGround));
-      await tester.tapAt(tester.getRect(ground).bottomCenter - const Offset(0, 2));
+      await tester.tapAt(tester.getRect(ground).bottomCenter - const Offset(0, 3));
       await tester.pumpAndSettle();
       expect(isWriting(), isTrue);
     }, variant: phones);

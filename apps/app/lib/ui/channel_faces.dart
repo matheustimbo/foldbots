@@ -10,6 +10,11 @@ import 'avatar.dart';
 /// Up to this many faces fit. Past them, one less and how many more.
 const _fit = 4;
 
+/// Four in the box, with a little between them; and two, one over the other.
+const _gap = 2.0;
+const _small = (Sizes.rowFace - _gap) / 2;
+const _pair = 24.0;
+
 /// A channel by the faces of its bots, in the box of one face. `ChannelFaces.tsx`.
 class ChannelFaces extends StatelessWidget {
   const ChannelFaces(this.botIds, {required this.around, super.key});
@@ -43,28 +48,35 @@ class ChannelFaces extends StatelessWidget {
       case [final under, final over]:
         return Stack(
           children: [
-            Positioned(left: 0, top: 0, child: _face(under, 28)),
-            Positioned(left: 16, top: 16, child: _face(over, 28, outline: around)),
+            Positioned(left: 0, top: 0, child: _face(under, _pair)),
+            Positioned(
+              left: Sizes.rowFace - _pair,
+              top: Sizes.rowFace - _pair,
+              child: _face(over, _pair, outline: around),
+            ),
           ],
         );
       case [final first, final second, final third] when bots.length == 3:
         return Column(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            _face(first, 22),
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [_face(second, 22), _face(third, 22)]),
+            _face(first, _small),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [_face(second, _small), _face(third, _small)],
+            ),
           ],
         );
       default:
         return Wrap(
-          spacing: 2,
-          runSpacing: 2,
+          spacing: _gap,
+          runSpacing: _gap,
           children: [
-            for (final bot in shown) _face(bot, 22),
+            for (final bot in shown) _face(bot, _small),
             if (bots.length > shown.length)
               Container(
-                width: 22,
-                height: 22,
+                width: _small,
+                height: _small,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: color.hover, shape: BoxShape.circle),
                 child: Text(

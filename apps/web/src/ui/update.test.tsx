@@ -952,6 +952,19 @@ describe("the service back on another version", () => {
     expect(reloaded).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for an unconfirmed face before reloading", async () => {
+    const opened = await open("building", { at: "#/novo-bot/rosto" });
+    await pass(1000);
+    fireEvent.click(screen.getByRole("tab", { name: "Jeito" }));
+    const [other] = screen.getAllByRole("radio", { checked: false });
+    if (!other) throw new Error("No other temperament");
+    fireEvent.click(other);
+    await change(opened);
+    await looksPass();
+    expect(reloaded).not.toHaveBeenCalled();
+    expect(bandSays()).toBe("O FoldBots foi atualizado");
+  });
+
   it("does not take a folder that the owner named and did not choose yet, and lets go of a path they gave up", async () => {
     const opened = await open("building", { at: "#/novo-bot/pasta" });
     await pass(1_000);

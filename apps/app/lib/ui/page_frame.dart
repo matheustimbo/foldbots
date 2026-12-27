@@ -1,35 +1,47 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 
+import '../routes/router.dart';
 import '../shell/layout.dart';
 import '../theme/theme.dart';
+import 'back_arrow.dart';
+import 'covered.dart';
+import 'glass.dart';
 import 'icon.dart';
+import 'moved.dart';
 import 'notice.dart';
 import 'peek.dart';
 import 'press.dart';
-import 'stays_beside.dart';
 
-/// A page over the list, or beside it: its header, what scrolls, and what stays at its foot.
+export 'back_arrow.dart';
+
+/// A page over the list, or beside it: one column that scrolls under its header, and under what stands at its foot.
 class PageFrame extends StatefulWidget {
   const PageFrame({
     required this.title,
     required this.back,
     required this.onBack,
     required this.child,
+    this.face,
+    this.stay,
     this.under,
-    this.aside,
     this.foot,
     this.notice,
     this.scroll,
     this.scrollFocus,
     this.focused = true,
-    this.top,
-    this.topStays = false,
     super.key,
   });
 
   final String title;
+
+  /// Before the title: the bot that the page is about.
+  final Widget? face;
+
+  /// Stays in sight over what scrolls, when there is room for both.
+  final Widget? stay;
 
   /// Under the title, while something goes on.
   final String? under;
@@ -40,8 +52,7 @@ class PageFrame extends StatefulWidget {
   /// Null: what is above is beside it, and there is no arrow.
   final VoidCallback? onBack;
 
-  /// At the end of the header, in three fifths of it at most. It brings the space before it.
-  final Widget? aside;
+  /// Over the foot of the page: what the page is for. It is as wide as it needs, in the middle.
   final Widget? foot;
 
   /// What the app says above everything else, under what it says of the connection.
@@ -54,42 +65,37 @@ class PageFrame extends StatefulWidget {
   /// The focus goes to the title as the page opens, unless something in it takes the focus.
   final bool focused;
 
-  /// What the page is about, such as the bot that it makes: over [child], or beside it with [hasTwoColumns], where it
-  /// stays in sight while [child] scrolls.
-  final Widget? top;
-
-  /// [top] stays in sight also when it is over [child], on the ground of the page.
-  final bool topStays;
-
-  /// In a column of 680 at most, or of 560 beside [top]. A page that has a list of its own does without this frame.
+  /// In a column of [Sizes.form] at most. A page that has a list of its own does without this frame.
   final Widget child;
-
-  /// Whether the page that this is in has room for its [top] beside its [child].
-  static bool hasTwoColumns(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<_Columns>()?.two ?? false;
 
   @override
   State<PageFrame> createState() => _PageFrameState();
 }
 
-class _PageFrameState extends State<PageFrame> {
-  static const _column = 680.0;
+class _PageFrameState extends State<PageFrame> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  /// A window with less height than this gives the page more of it.
+  static const _low = 660.0;
 
-  /// The two columns, from this width of the page on.
-  static const _twoFrom = 800.0;
-  static const _topColumn = 290.0;
-  static const _childColumn = 560.0;
-  static const _between = 24.0;
+  /// With less than this over a phone's keyboard, the foot leaves its room to the field.
+  static const _lowest = 330.0;
+
+  /// The least room at the sides, up to this width.
+  static const _narrow = 360.0;
+  static const _narrowSide = 14.0;
+
+  /// How much of the header, under its button, only fades.
+  static const _headFade = 26.0;
 
   final _title = FocusNode(debugLabel: 'the title of the page', skipTraversal: true);
+  late final _comes = AnimationController(vsync: this, duration: Motion.inner, value: 1);
 
-  /// They keep what is in them as the page goes from one column to two, or gets a top.
-  final _topKey = GlobalKey();
-  final _childKey = GlobalKey();
+  /// 1: from the end side, as a page under another. -1: back from there.
+  double _from = 1;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     onceHere(
       () => WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && widget.focused) _title.requestFocus();
@@ -97,108 +103,235 @@ class _PageFrameState extends State<PageFrame> {
     );
   }
 
+  bool _isHere = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_isHere) return;
+    _isHere = true;
+    _begin();
+  }
+
+  /// Beside the list a page does not come from the side whole, as on a phone: what it has does, a little.
+  void _begin() {
+    final router = context.getInheritedWidgetOfExactType<RouterScope>()?.router;
+    if (router == null || router.last == null || Motion.isReduced(context) || !context.shellWidth.beside) return;
+    if (router.last!.parent == router.value) _from = -1;
+    unawaited(_comes.forward(from: 0));
+  }
+
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(() => _comes.value = 1);
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _comes.dispose();
     _title.dispose();
     super.dispose();
   }
 
+  Drawn? _coming(double x, double y) {
+    if (!_comes.isAnimating) return null;
+    final left = 1 - Motion.reveal.transform(_comes.value);
+    return (at: Matrix4.translationValues(x * _from * left, y * left, 0), alpha: 1 - 0.75 * left);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final color = context.fold.color;
-    final talk = context.talk;
     final beside = context.shellWidth.beside;
-    final safe = MediaQuery.paddingOf(context);
-    final line = BorderSide(color: color.border, width: Sizes.border);
+    final low = MediaQuery.heightOf(context) <= _low;
+    final ground = context.talk.background;
+    final foot = widget.foot;
     return Semantics(
       container: true,
       explicitChildNodes: true,
       label: widget.title,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: talk.background,
-          border: beside ? Border(left: line) : null,
+          color: ground,
+          border: beside
+              ? Border(
+                  left: BorderSide(color: context.fold.color.border, width: Sizes.border),
+                )
+              : null,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: talk.top,
-                border: Border(bottom: line),
+        child: LayoutBuilder(
+          builder: (context, room) => _WhileWriting(
+            when: room.maxHeight <= _lowest,
+            builder: (context, gives) => CoveredPage(
+              head: _head(context, beside: beside, low: low, width: room.maxWidth),
+              headFade: Fades.form(color: ground),
+              body: CoveredBy(
+                builder: (context, covered) => _body(
+                  context,
+                  beside: beside,
+                  head: covered.top - _headFade + 8,
+                  // The header has its own room at the top, and the design more or less than its fade under it.
+                  top:
+                      covered.top -
+                      _headFade +
+                      (low
+                          ? 15
+                          : beside
+                          ? 38
+                          : 23),
+                  foot: covered.foot,
+                  width: room.maxWidth,
+                  pinsStay: room.maxHeight > _lowest,
+                ),
               ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(minHeight: (beside ? Sizes.talkTopWide : Sizes.talkTop) + safe.top),
-                child: LayoutBuilder(
-                  builder: (context, room) => Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      beside ? 16 : (widget.onBack == null ? 16 : 2),
-                      4 + safe.top,
-                      beside ? 16 : 12,
-                      4,
-                    ),
-                    child: Row(
+              foot: foot == null || gives ? null : _foot(context, foot, beside: beside, low: low),
+              footFade: Fades.formFoot(color: ground),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _head(BuildContext context, {required bool beside, required bool low, required double width}) {
+    final color = context.fold.color;
+    final style = width <= _narrow ? TextStyles.title.copyWith(fontSize: 16) : TextStyles.title;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        beside ? 24 : Sizes.headSide,
+        MediaQuery.paddingOf(context).top + (low ? 6 : Sizes.headTop),
+        beside ? 24 : Sizes.headSide,
+        _headFade,
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: Sizes.touch),
+        child: Row(
+          children: [
+            SizedBox(
+              width: Sizes.touch,
+              child: switch (widget.onBack) {
+                null => null,
+                final onBack => BackArrow.round(label: widget.back, onPress: onBack),
+              },
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      spacing: 6,
                       children: [
-                        if (widget.onBack case final onBack?)
-                          Transform.translate(
-                            offset: Offset(beside ? -12 : 0, 0),
-                            child: BackArrow(label: widget.back, onPress: onBack, width: 46),
-                          ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Focus(
-                                focusNode: _title,
-                                child: Semantics(
-                                  header: true,
-                                  child: Text(widget.title, style: TextStyles.title.copyWith(color: color.text)),
-                                ),
+                        ?widget.face,
+                        Flexible(
+                          child: Focus(
+                            focusNode: _title,
+                            child: Semantics(
+                              header: true,
+                              child: Text(
+                                widget.title,
+                                textAlign: TextAlign.center,
+                                style: style.copyWith(color: color.text),
                               ),
-                              if (widget.under case final under?)
-                                Semantics(
-                                  liveRegion: true,
-                                  child: Text(under, style: TextStyles.situation.copyWith(color: talk.support)),
-                                ),
-                            ],
+                            ),
                           ),
                         ),
-                        if (widget.aside case final aside?)
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: room.maxWidth * 0.6),
-                            child: aside,
-                          ),
                       ],
                     ),
-                  ),
+                    if (widget.under case final under?)
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          under,
+                          textAlign: TextAlign.center,
+                          style: TextStyles.situation.copyWith(color: context.talk.support),
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ),
-            Expanded(
-              child: widget.top == null
-                  ? _scrolls(beside, safe)
-                  : LayoutBuilder(
-                      builder: (context, room) {
-                        final two = room.maxWidth >= _twoFrom;
-                        return _Columns(
-                          two: two,
-                          child: _withTop(room.maxWidth, beside, safe, two: two),
-                        );
-                      },
-                    ),
-            ),
-            if (widget.foot case final foot?)
-              DecoratedBox(
-                decoration: BoxDecoration(border: Border(top: line)),
-                child: Padding(padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + safe.bottom), child: foot),
-              ),
+            const SizedBox(width: Sizes.touch),
           ],
         ),
       ),
     );
   }
 
-  double _under(EdgeInsets safe) => 20 + (widget.foot == null ? safe.bottom : 0);
+  Widget _body(
+    BuildContext context, {
+    required bool beside,
+    required double head,
+    required double top,
+    required double foot,
+    required double width,
+    required bool pinsStay,
+  }) {
+    final side = beside
+        ? Sizes.formSideWide
+        : width <= _narrow
+        ? _narrowSide
+        : Sizes.formSide;
+    final safe = MediaQuery.paddingOf(context).bottom;
+    final bottom = foot == 0 ? 40 + safe : max(Sizes.formFoot + safe, foot + 10);
+    final coveredFoot = foot == 0 ? safe + 8 : foot;
+    Widget column(Widget child) => Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Sizes.form),
+        child: Drawing(listens: _comes, as: (_) => _coming(21, 0), child: child),
+      ),
+    );
+    final page = KeyedSubtree(key: const ValueKey('what the page has'), child: widget.child);
+    if (widget.stay case final stay? when pinsStay) {
+      return FocusTraversalGroup(
+        policy: ReadingOrderTraversalPolicy(requestFocusCallback: ClearOf.focus),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(side, top, side, 0),
+              child: column(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [if (!beside) const ConnectionBanner(), ?widget.notice, stay],
+                ),
+              ),
+            ),
+            Expanded(
+              child: CoveredScrollView(
+                controller: widget.scroll,
+                coveredTop: 0,
+                coveredFoot: coveredFoot,
+                padding: EdgeInsets.fromLTRB(side, 0, side, bottom),
+                child: column(_focusable(page)),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Beside the list, the list says it.
+        if (!beside) const ConnectionBanner(),
+        ?widget.notice,
+        ?widget.stay,
+        page,
+      ],
+    );
+    return FocusTraversalGroup(
+      policy: ReadingOrderTraversalPolicy(requestFocusCallback: ClearOf.focus),
+      child: CoveredScrollView(
+        controller: widget.scroll,
+        coveredTop: head,
+        coveredFoot: coveredFoot,
+        padding: EdgeInsets.fromLTRB(side, top, side, bottom),
+        child: column(_focusable(content)),
+      ),
+    );
+  }
 
   /// The focus of the page itself is in what scrolls, so that the keys scroll it.
   Widget _focusable(Widget child) => switch (widget.scrollFocus) {
@@ -206,103 +339,44 @@ class _PageFrameState extends State<PageFrame> {
     final node => Focus(focusNode: node, skipTraversal: true, includeSemantics: false, child: child),
   };
 
-  Widget _scrolls(bool beside, EdgeInsets safe) => SingleChildScrollView(
-    controller: widget.scroll,
-    padding: EdgeInsets.only(top: beside ? 18 : 12, bottom: _under(safe)),
-    child: _focusable(
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Beside the list, the list says it.
-          if (!beside) const ConnectionBanner(),
-          ?widget.notice,
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: _column),
-              child: KeyedSubtree(key: _childKey, child: widget.child),
-            ),
-          ),
-        ],
+  Widget _foot(BuildContext context, Widget foot, {required bool beside, required bool low}) => Padding(
+    padding: EdgeInsets.fromLTRB(
+      19,
+      25,
+      19,
+      MediaQuery.paddingOf(context).bottom +
+          (low
+              ? 7
+              : beside
+              ? 24
+              : 16),
+    ),
+    child: Center(
+      heightFactor: 1,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: Sizes.form),
+        child: Drawing(listens: _comes, as: (_) => _coming(0, 9), child: foot),
       ),
     ),
   );
+}
 
-  Widget _withTop(double width, bool beside, EdgeInsets safe, {required bool two}) {
-    final top = KeyedSubtree(key: _topKey, child: widget.top!);
-    final child = _focusable(KeyedSubtree(key: _childKey, child: widget.child));
-    Widget centered(Widget child) => Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: _column),
-        child: SizedBox(width: double.infinity, child: child),
-      ),
-    );
-    final childWidth = min(_childColumn, width - _topColumn - _between);
-    return CustomScrollView(
-      controller: widget.scroll,
-      slivers: [
-        // What stays goes up to the header, and brings its own space.
-        if (two || !widget.topStays) SliverPadding(padding: EdgeInsets.only(top: beside ? 18 : 12)),
-        SliverToBoxAdapter(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [if (!beside) const ConnectionBanner(), ?widget.notice],
+/// Whether the owner writes in a field of the page, asked only [when] that matters.
+class _WhileWriting extends StatelessWidget {
+  const _WhileWriting({required this.when, required this.builder});
+  final bool when;
+  final Widget Function(BuildContext context, bool writes) builder;
+
+  @override
+  Widget build(BuildContext context) => when
+      ? ListenableBuilder(
+          listenable: FocusManager.instance,
+          builder: (context, _) => builder(
+            context,
+            FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>() != null,
           ),
-        ),
-        if (two)
-          SliverPadding(
-            padding: EdgeInsets.symmetric(horizontal: (width - _topColumn - _between - childWidth) / 2),
-            sliver: StaysBeside(stays: top, width: _topColumn, gap: _between, child: child),
-          )
-        else ...[
-          if (widget.topStays)
-            PinnedHeaderSliver(
-              child: ColoredBox(color: context.talk.background, child: centered(top)),
-            )
-          else
-            SliverToBoxAdapter(child: centered(top)),
-          SliverToBoxAdapter(child: centered(child)),
-        ],
-        SliverPadding(padding: EdgeInsets.only(bottom: _under(safe))),
-      ],
-    );
-  }
-}
-
-/// Whether the page has two columns, for what is in it.
-class _Columns extends InheritedWidget {
-  const _Columns({required this.two, required super.child});
-  final bool two;
-
-  @override
-  bool updateShouldNotify(_Columns old) => old.two != two;
-}
-
-/// The way back of a page, in its header. On iOS a drag of the page does the same, and finds it here.
-class BackArrow extends StatelessWidget {
-  const BackArrow({required this.label, required this.onPress, this.width = Sizes.touch, super.key});
-  final String label;
-  final VoidCallback onPress;
-  final double width;
-
-  /// What the arrow of the page in [context] does now. Null: it has none.
-  static VoidCallback? under(BuildContext context) {
-    VoidCallback? found;
-    void look(Element element) {
-      if (found != null) return;
-      if (element.widget case final BackArrow arrow) {
-        found = arrow.onPress;
-      } else {
-        element.visitChildren(look);
-      }
-    }
-
-    context.visitChildElements(look);
-    return found;
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      IconButtonOf(Pic.arrowLeft, label: label, onPress: onPress, size: 23, width: width);
+        )
+      : builder(context, false);
 }
 
 /// A button that is only a picture, in the room of a finger. [label] is what it says aloud.

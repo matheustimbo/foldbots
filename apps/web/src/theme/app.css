@@ -1,4 +1,4 @@
-/* The web app's layout. Every colour, type style and measure of the design comes from tokens.css
+/* The web app's Lume + Motion+ layout. Every colour, type style and measure comes from tokens.css
    (design/tokens.json). The layouts by width are named by `data-width`, which ui/App.tsx sets. */
 
 *,
@@ -24,7 +24,8 @@ body {
   overscroll-behavior: none;
   background: var(--fb-color-list-background);
   color: var(--fb-color-text);
-  font: 400 1rem/1.375rem var(--fb-font-sans);
+  font: 400 0.9375rem/1.42 var(--fb-font-sans);
+  letter-spacing: -0.22px;
   /* At 200% zoom a word of the app's own can be wider than its box: break it rather than overflow. */
   overflow-wrap: break-word;
   -webkit-tap-highlight-color: transparent;
@@ -61,6 +62,7 @@ input,
 textarea {
   color: inherit;
   font: inherit;
+  letter-spacing: inherit;
 }
 
 button {
@@ -81,8 +83,7 @@ button:disabled {
   outline-offset: -2.5px;
 }
 
-.top :focus-visible,
-.places :focus-visible {
+.top :focus-visible {
   outline-color: var(--fb-color-focus-top);
 }
 
@@ -99,8 +100,7 @@ button:disabled {
   white-space: nowrap;
 }
 
-/* Text a bot or the service chose: its own direction, isolated from the app's text around it, and
-   it wraps anywhere rather than overflow its box. */
+/* Text a bot or the service chose: its own direction, isolated from the app's text around it. */
 .said {
   min-width: 0;
   unicode-bidi: isolate;
@@ -155,7 +155,70 @@ button:disabled {
   place-items: center;
   width: var(--fb-size-touch);
   height: var(--fb-size-touch);
-  border-radius: 12px;
+  border-radius: 50%;
+}
+
+/* ---- Lume glass, circular controls, pills, and wash groups */
+
+.glass {
+  background: var(--fb-color-glass);
+  border: 1px solid var(--fb-color-edge);
+  box-shadow:
+    inset 0 1px 0 #ffffff0b,
+    0 3px 10px #00000012;
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+}
+
+.round {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--fb-size-touch);
+  height: var(--fb-size-touch);
+  border-radius: 50%;
+}
+
+.round:focus-visible {
+  outline-offset: 2px;
+}
+
+.space {
+  flex: none;
+  width: var(--fb-size-touch);
+  height: var(--fb-size-touch);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--fb-size-touch);
+  padding: 0 15px;
+  border: 1px solid var(--fb-color-edge);
+  border-radius: 28px;
+  background: var(--fb-color-wash);
+  color: var(--fb-color-text);
+  font-weight: 520;
+}
+
+.box {
+  overflow: hidden;
+  border-radius: var(--fb-size-sheet-radius);
+  background: var(--fb-color-wash);
+}
+
+.count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--fb-color-wash);
+  color: var(--fb-color-brand);
+  font-size: 11px;
+  line-height: 16px;
 }
 
 /* A bot's face: packages/foldies draws it in this box. */
@@ -166,12 +229,12 @@ button:disabled {
   height: var(--avatar-size);
 }
 
-/* A channel: the faces of its bots in the box of one. Where two overlap, the ground shows between them. */
+/* A channel: the faces of its bots in Lume's 39×39 box. */
 .channel-faces {
   position: relative;
   flex: none;
   display: grid;
-  grid-template-columns: repeat(2, 22px);
+  grid-template-columns: repeat(2, 18px);
   align-content: space-between;
   justify-content: space-between;
   width: var(--fb-size-row-face);
@@ -195,8 +258,8 @@ button:disabled {
 }
 
 .channel-faces[data-faces="2"] .channel-face:last-child {
-  top: 16px;
-  left: 16px;
+  top: 15px;
+  left: 15px;
   filter: drop-shadow(1.5px 0 0 var(--around)) drop-shadow(-1.5px 0 0 var(--around)) drop-shadow(0 1.5px 0 var(--around)) drop-shadow(0 -1.5px 0 var(--around));
 }
 
@@ -208,12 +271,12 @@ button:disabled {
 .channel-more {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: var(--fb-color-hover);
   color: var(--fb-color-text);
-  font-size: 13px; /* drawn with the faces, so it keeps their scale; the words beside them say how many */
+  font-size: 10px;
   font-weight: 600;
 }
 
@@ -234,6 +297,8 @@ button:disabled {
 .app {
   position: relative;
   height: 100dvh;
+  overflow: hidden;
+  isolation: isolate;
 }
 
 .home,
@@ -244,10 +309,19 @@ button:disabled {
   min-width: 0;
   min-height: 0;
   height: 100%;
+  overflow: hidden;
 }
 
 .home {
   container: home / inline-size;
+  background: var(--fb-color-list-background);
+}
+
+.app[data-width="phone"] > .home[inert] {
+  position: absolute;
+  inset: 0;
+  transform: translateX(calc(-19% * (1 - var(--back-progress, 1))));
+  opacity: calc(0.48 + 0.52 * var(--back-progress, 1));
 }
 
 /* Two equal halves, with nothing across the fold of the device between them. */
@@ -257,373 +331,191 @@ button:disabled {
   grid-template-rows: minmax(0, 1fr);
 }
 
+.app:not([data-width="phone"]) .home {
+  border-right: var(--fb-size-border) solid var(--fb-color-edge);
+}
+
 .app[data-width="side"],
 .app[data-width="three"] {
-  grid-template-columns: calc(var(--fb-size-menu-side) + var(--fb-size-list)) minmax(0, 1fr);
+  grid-template-columns: clamp(var(--fb-size-list-least), 32%, var(--fb-size-list)) minmax(0, 1fr);
 }
 
 .app[data-width="three"]:has(> .panel) {
-  grid-template-columns: calc(var(--fb-size-menu-side) + var(--fb-size-list)) minmax(0, 1fr) var(--fb-size-panel);
+  grid-template-columns: clamp(var(--fb-size-list-least), 32%, var(--fb-size-list)) minmax(0, 1fr) var(--fb-size-panel);
 }
 
-.app:is([data-width="side"], [data-width="three"]) .home {
-  display: grid;
-  grid-template: auto minmax(0, 1fr) / var(--fb-size-menu-side) minmax(0, 1fr);
-}
-
-/* ---- Top */
+/* ---- Floating headers & bottom bars */
 
 .top {
-  flex: none;
+  --base: var(--fb-color-list-background);
+  position: absolute;
   z-index: 3;
+  top: 0;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
-  min-height: calc(var(--fb-size-top-bar) + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 8px 0 calc(16px + env(safe-area-inset-left));
-  border-bottom: var(--fb-size-border) solid var(--fb-color-top-border);
-  background: var(--fb-color-top);
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(var(--fb-size-head-top) + env(safe-area-inset-top)) var(--fb-size-head-side) 24px;
   color: var(--fb-color-top-text);
+  background: linear-gradient(var(--base) 0%, color-mix(in srgb, var(--base) 83%, transparent) 32%, transparent);
+  pointer-events: none;
 }
 
-.app:not([data-width="phone"]) .top {
-  min-height: calc(var(--fb-size-top-bar-wide) + env(safe-area-inset-top));
-}
-
-.app:is([data-width="side"], [data-width="three"]) .top {
-  grid-area: 1 / 1 / 2 / 3;
+.top > * {
+  pointer-events: auto;
 }
 
 .top-name {
   flex: 1;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.7px;
 }
 
-.search {
+.bottom {
+  --base: var(--fb-color-list-background);
+  position: absolute;
+  z-index: 3;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+  padding: 26px 13px calc(13px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, color-mix(in srgb, var(--base) 80%, transparent) 63%, var(--base));
+  pointer-events: none;
+}
+
+.bottom > * {
+  pointer-events: auto;
+}
+
+/* ---- Home search bar */
+
+.search-field {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  min-height: 46px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--fb-size-field-radius);
+  background: color-mix(in srgb, var(--fb-color-glass) 88%, transparent);
+  color: var(--fb-color-hint);
+  transition: border-color 0.2s;
 }
 
-.search input {
+.search-field:focus-within {
+  border-color: var(--fb-color-focus);
+  box-shadow: inset 0 0 0 2px var(--fb-color-focus);
+}
+
+.search-field input {
   flex: 1;
   min-width: 0;
-  min-height: var(--fb-size-touch);
+  width: 100%;
+  height: 44px;
   padding: 0;
   border: 0;
   background: none;
+  color: var(--fb-color-text);
+  font-size: 1rem;
   -webkit-appearance: none;
   appearance: none;
 }
 
-.search input::-webkit-search-cancel-button {
+.search-field input::-webkit-search-cancel-button {
   display: none;
 }
 
-.search input::placeholder {
-  color: var(--fb-color-place);
+.search-field input::placeholder {
+  color: var(--fb-color-hint);
   opacity: 1;
 }
 
-/* The field says it has the focus with the line under it, not a box around half the bar. */
-.search input:focus-visible {
+.search-field input:focus-visible {
   outline: none;
-  box-shadow: 0 2px 0 -0.5px currentColor;
 }
 
-.new-request {
+.search-clear {
   flex: none;
   display: grid;
   place-items: center;
-  width: var(--fb-size-new-width-top);
-  height: var(--fb-size-new-height-top);
-  margin: 0 22px 0 4px;
-  border-radius: 12px;
-  background: var(--fb-color-new-background);
-  color: var(--fb-color-new-sign);
+  width: var(--fb-size-touch);
+  height: var(--fb-size-touch);
+  border-radius: 50%;
+  color: var(--fb-color-hint);
 }
 
-.places .new-request {
-  width: var(--fb-size-new-width);
-  height: var(--fb-size-new-height);
-  margin: 0;
-}
-
-.new-request:focus-visible {
-  outline-offset: 2px;
-}
-
-/* ---- Places */
-
-.places {
-  flex: none;
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: calc(var(--fb-size-menu) + env(safe-area-inset-bottom));
-  padding: 0 12px env(safe-area-inset-bottom) 6px;
-  border-top: var(--fb-size-border) solid var(--fb-color-menu-border);
-  background: var(--fb-color-menu-bottom);
-}
-
-.places ul {
-  flex: 1;
-  align-self: flex-start;
-  display: flex;
-}
-
-/* Equal, and none narrower than its name. */
-.places li {
-  flex: 1 1 0;
-}
-
-.place {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  width: 100%;
-  padding: 8px 1px 3px;
-  border-radius: var(--fb-size-place-radius);
-  color: var(--fb-color-place);
-  text-align: center;
-}
-
-.place[aria-current] {
-  color: var(--fb-color-top-text);
-}
-
-.place-figure {
-  position: relative;
-  display: block;
-}
-
-.place[aria-current] .place-figure::before {
-  content: "";
-  position: absolute;
-  inset: -3px -15px;
-  border-radius: var(--fb-size-place-radius);
-  background: var(--fb-color-place-mark-bottom);
-}
-
-.place-icon {
-  position: relative;
-  display: block;
-  width: var(--fb-size-menu-icon);
-  height: var(--fb-size-menu-icon);
-}
-
-[data-place="bots"] {
-  --paper: var(--fb-bot-peach);
-}
-
-[data-place="tasks"] {
-  --paper: var(--fb-bot-sun);
-}
-
-[data-place="routines"] {
-  --paper: var(--fb-bot-iris);
-}
-
-[data-place="library"] {
-  --paper: var(--fb-bot-mint);
-}
-
-[data-place="settings"] {
-  --paper: var(--fb-bot-grape);
-}
-
-.paper-edge {
-  stroke-width: 2;
-  stroke-linejoin: round;
-}
-
-.paper.paper-edge {
-  stroke: var(--paper);
-}
-
-.paper-dark.paper-edge {
-  stroke: color-mix(in srgb, var(--paper) 72%, var(--fb-sign-ink));
-}
-
-.place-name {
-  white-space: nowrap;
-}
-
-.paper {
-  fill: var(--paper);
-}
-
-.paper-light {
-  fill: color-mix(in srgb, var(--paper) 45%, white);
-}
-
-.paper-dark {
-  fill: color-mix(in srgb, var(--paper) 72%, var(--fb-sign-ink));
-}
-
-.ink-fill {
-  fill: var(--fb-sign-ink);
-}
-
-.ink {
-  fill: none;
-  stroke: var(--fb-sign-ink);
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.place-count {
-  position: absolute;
-  top: -6px;
-  left: calc(100% - 4px);
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--fb-color-count-background);
-  color: var(--fb-color-count-text);
-  text-align: center;
-}
-
-.app:is([data-width="side"], [data-width="three"]) .places {
-  grid-area: 2 / 1;
-  align-items: flex-start;
-  padding: 6px 8px 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  border-top: 0;
-  border-right: var(--fb-size-border) solid var(--fb-color-menu-border);
-  background: var(--fb-color-menu-side);
-}
-
-.app:is([data-width="side"], [data-width="three"]) .places ul {
-  flex-direction: column;
-  gap: 4px;
-}
-
-.app:is([data-width="side"], [data-width="three"]) .place {
-  height: var(--fb-size-place-height);
-  padding-bottom: 0;
-}
-
-.app:is([data-width="side"], [data-width="three"]) .place-icon {
-  width: var(--fb-size-menu-side-icon);
-  height: var(--fb-size-menu-side-icon);
-}
-
-.app:is([data-width="side"], [data-width="three"]) .place[aria-current] {
-  background: var(--fb-color-place-mark-side);
-}
-
-.app:is([data-width="side"], [data-width="three"]) .place[aria-current] .place-figure::before {
-  content: none;
-}
-
-/* Five places in half of a device that opened, or on the smallest phones. */
-.app[data-width="halves"] .place {
-  padding-inline: 0;
-}
-
-.app[data-width="halves"] .place[aria-current] .place-figure::before {
-  inset-inline: -8px;
-}
-
-@media (600px <= width < 720px) {
-  .places {
-    gap: 4px;
-    padding-right: 8px;
-    padding-left: 2px;
-  }
-
-  .places .new-request {
-    width: 46px;
-  }
-}
-
-@media (width < 360px) {
-  .app[data-width="phone"] .places {
-    gap: 4px;
-    padding-right: 8px;
-    padding-left: 2px;
-  }
-
-  .app[data-width="phone"] .place[aria-current] .place-figure::before {
-    inset-inline: -9px;
-  }
-
-  .places .new-request {
-    width: 46px;
-  }
-}
-
-/* The same little room at the foot: the places keep their pictures, and their names for a screen reader. */
-@container home (width < 18rem) {
-  .app:is([data-width="phone"], [data-width="halves"]) .fb-text-place {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .place {
-    padding-block: 8px;
-  }
-
-  .places ul,
-  .places li {
-    min-width: 0;
-  }
-
-  .place[aria-current] .place-figure::before {
-    inset-inline: -5px;
-  }
-
-  .place-count {
-    right: -8px;
-    left: auto;
-  }
-}
-
-/* ---- The list */
+/* ---- The home list, favorites, groups, and rows */
 
 .list {
-  --head: max(var(--fb-size-group-head), 2.5rem);
   position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 4px 0 16px env(safe-area-inset-left);
+  padding: calc(var(--fb-size-list-top) + env(safe-area-inset-top)) var(--fb-size-sheet-margin) calc(var(--fb-size-list-foot) + env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
-  scroll-padding: calc(2 * var(--head)) 0 16px;
+  scroll-padding: 84px 0 96px;
   scrollbar-width: none;
 }
 
-.app:is([data-width="side"], [data-width="three"]) .list {
-  grid-area: 2 / 2;
-  padding-left: 0;
+.list::-webkit-scrollbar {
+  display: none;
 }
 
-/* The names of the groups stay in view while their rows pass: the first above the others. */
+.app:not([data-width="phone"]) .list {
+  padding-inline: 12px;
+}
+
+.pins {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-around;
+  gap: 10px;
+  margin: 0 2px 22px;
+}
+
+.app:not([data-width="phone"]) .pins {
+  gap: 4px;
+}
+
+.pins button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 25%;
+  max-width: 33%;
+  min-height: var(--fb-size-touch);
+  padding: 2px;
+  border-radius: 16px;
+  text-align: center;
+  font-weight: 540;
+}
+
+.pin-label {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.25;
+  color: var(--fb-color-text);
+}
+
 .group {
-  display: contents;
+  display: block;
+  margin-bottom: 11px;
 }
 
+/* Non-sticky group headings scroll freely under the floating fade. */
 .group-head {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--fb-color-list-background);
-}
-
-.group-head[data-head="waiting"] {
-  z-index: 2;
-}
-
-.group:has([data-head="waiting"]) ~ .group .group-head {
-  top: var(--head);
+  position: static;
 }
 
 .group-button {
@@ -631,17 +523,14 @@ button:disabled {
   align-items: center;
   gap: 7px;
   width: 100%;
-  min-height: var(--head);
-  padding: 0 var(--fb-size-group-head-margin);
+  min-height: var(--fb-size-group-head);
+  padding: 0 2px;
+  color: var(--fb-color-hint);
 }
 
 .group-name,
 .group-count {
   flex: none;
-}
-
-.group-count {
-  color: var(--fb-color-faint);
 }
 
 .group-inside {
@@ -652,86 +541,152 @@ button:disabled {
 
 .group-arrow {
   margin-left: auto;
-  color: var(--fb-color-faint);
+  color: var(--fb-color-hint);
+  transition: transform 0.2s;
 }
 
+.group-button[aria-expanded="false"] .group-arrow {
+  transform: rotate(-90deg);
+}
+
+/* Form/settings grouped surface (.rows); home list rows sit directly on the quiet list background. */
 .rows {
-  margin: 0 var(--fb-size-sheet-margin) 10px;
   overflow: hidden;
   border-radius: var(--fb-size-sheet-radius);
-  background: var(--fb-color-sheet);
+  background: var(--fb-color-wash);
+}
+
+.home .group .rows {
+  overflow: visible;
+  border-radius: 0;
+  background: none;
 }
 
 .row {
-  --around: var(--fb-color-sheet);
+  --around: var(--fb-color-list-background);
   position: relative;
-  display: grid;
-  grid-template-columns: 57px minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
+  gap: 11px;
   width: 100%;
   min-height: var(--fb-size-row);
-  padding: 3px 12px 3px 10px;
+  padding: 5px;
+  border-radius: var(--fb-size-row-radius);
 }
 
-.rows li + li .row::before {
+.app:not([data-width="phone"]) .home .group .row {
+  gap: 8px;
+}
+
+/* Dividers only inside grouped boxes (settings, forms, channels, devices), not between home rows. */
+.rows:not([data-rows]) li + li .row::before {
   content: "";
   position: absolute;
   top: 0;
-  right: 12px;
-  left: var(--fb-size-row-text-start);
+  right: 14px;
+  left: 60px;
   height: var(--fb-size-border);
-  background: var(--fb-color-divider);
+  background: var(--fb-color-edge);
 }
 
 .row[aria-current] {
-  --around: var(--fb-row-selected);
-  background: var(--fb-row-selected);
+  background: var(--fb-color-wash);
 }
 
 .row-face {
+  flex: none;
   display: grid;
   place-items: center;
   width: var(--fb-size-row-face);
   height: var(--fb-size-row-face);
-  margin-left: -2px;
 }
 
 .row-text {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.row-hint {
-  color: var(--fb-color-hint-strong);
+.row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
 
-.row-quiet .row-hint {
+.row-head .row-name {
+  min-width: 0;
+  color: var(--fb-color-text);
+}
+
+.row-head .beside {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
   color: var(--fb-color-hint);
+}
+
+.row-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--fb-color-faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.unread-dot {
+  flex: none;
+  display: inline-block;
+  width: var(--fb-size-unread-dot);
+  height: var(--fb-size-unread-dot);
+  border-radius: 50%;
+  background: var(--fb-color-brand);
+}
+
+.row-badge {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--fb-color-hint);
+}
+
+.row-finished {
+  color: var(--fb-color-finished);
+}
+
+.row-stopped-badge {
+  color: var(--fb-color-stopped);
+}
+
+.row-hint {
+  margin-top: 2px;
+  color: var(--fb-color-hint);
+}
+
+.row-waiting .row-hint {
+  color: var(--fb-color-text);
+}
+
+.row-stopped .row-hint {
+  color: var(--fb-color-stopped);
 }
 
 .row-end {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  min-height: 2.625rem;
+  min-height: 2.5rem;
   padding-left: 10px;
   color: var(--fb-color-faint);
   white-space: nowrap;
 }
 
-.row-under {
-  display: flex;
-  gap: 8px;
-}
-
-.row[aria-current] :is(.beside, .row-end) {
-  color: var(--fb-color-faint-selected);
-}
-
-.unread {
-  color: var(--fb-color-text);
-  font-weight: 600;
+.none-waiting {
+  padding: 14px 4px 8px;
+  color: var(--fb-color-hint);
 }
 
 .sign {
@@ -793,38 +748,26 @@ button:disabled {
   stroke: var(--fb-color-ring-track);
 }
 
-.none-waiting {
-  padding: 14px var(--fb-size-group-head-margin) 8px;
-  color: var(--fb-color-hint);
-}
-
-/* Little room for the text, as at 200% zoom or in a large font: what a row says of its bot goes under it. */
+/* Narrow container (200% zoom) */
 @container home (width < 18rem) {
-  .row {
-    grid-template-columns: 57px minmax(0, 1fr);
-    padding-block: 8px;
-  }
-
-  .row-end {
-    flex-flow: row wrap;
-    grid-column: 2;
-    gap: 0 10px;
-    min-height: 0;
-    padding-left: 0;
-  }
-
-  .row-under {
+  .row-head {
     flex-wrap: wrap;
-    gap: 0 8px;
+    row-gap: 2px;
+  }
+
+  .row-meta {
+    margin-left: 0;
   }
 }
 
-/* What the app has to say above the list, or above a conversation that stands alone. */
+/* ---- Notices & Toast */
+
 .notice {
-  margin: 8px var(--fb-size-sheet-margin);
-  padding: 10px 12px;
-  border-radius: var(--fb-size-sheet-radius);
-  background: var(--fb-color-sheet);
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--fb-color-wash);
+  border: 1px solid var(--fb-color-edge);
   color: var(--fb-color-hint-strong);
 }
 
@@ -836,20 +779,12 @@ button:disabled {
   gap: 0 12px;
 }
 
-/* In a conversation it has the room of the line under the name. */
-.conversation-title > .notice {
-  margin: 0;
-  padding: 0;
-  background: none;
-}
-
 .away {
   display: flex;
   align-items: center;
-  padding: 2px 0 2px 12px;
+  padding: 2px 4px 2px 14px;
 }
 
-/* What it asks stands where its text was, and both have their room from the start: nothing moves when it asks. */
 .away-text {
   flex: 1;
   display: grid;
@@ -870,11 +805,11 @@ button:disabled {
   position: fixed;
   bottom: calc(84px + env(safe-area-inset-bottom));
   left: 50%;
-  z-index: 9;
+  z-index: 12;
   width: max-content;
   max-width: calc(100vw - 32px);
   padding: 11px 16px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-color-toast);
   color: var(--fb-color-toast-text);
   text-align: center;
@@ -884,8 +819,18 @@ button:disabled {
 
 /* ---- Settings */
 
-.settings > .rows:first-child {
-  margin-top: 8px;
+.list.settings {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
+}
+
+.settings .setting {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 60px;
+  padding: 9px 14px;
+  border-radius: 0;
 }
 
 .plate {
@@ -902,73 +847,132 @@ button:disabled {
   color: var(--fb-talk-answer-text);
 }
 
-.row[aria-current] .plate {
-  background: var(--fb-color-sheet);
-}
-
 .setting-arrow {
-  margin-left: 10px;
+  margin-left: 8px;
   color: var(--fb-color-faint);
 }
 
-/* ---- A page over the settings, or beside them */
+/* ---- Secondary pages (Settings subpages, NewBot, EditBot, Face, Folder, Channel) */
 
 .page {
+  --base: var(--fb-talk-background);
   position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   background: var(--fb-talk-background);
 }
 
-.app[data-width="phone"] .page {
-  animation: page-in 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
+.page-header.top {
+  --base: var(--fb-talk-background);
+  padding-bottom: 26px;
+  background: linear-gradient(var(--base) 0%, color-mix(in srgb, var(--base) 96%, transparent) 55%, transparent 100%);
+  isolation: isolate;
 }
 
-@keyframes page-in {
-  from {
-    transform: translateX(100%);
+.page-header.top::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  backdrop-filter: blur(15px);
+  -webkit-backdrop-filter: blur(15px);
+  mask-image: linear-gradient(black 60%, transparent);
+  -webkit-mask-image: linear-gradient(black 60%, transparent);
+}
+
+.app:not([data-width="phone"]) .page-header.top {
+  padding-inline: 24px;
+}
+
+.page-title {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  text-align: center;
+}
+
+.page-title h1 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+  font-size: 17px;
+  font-weight: 570;
+  line-height: 1.2;
+  letter-spacing: -0.48px;
+}
+
+@media (max-width: 360px) {
+  .page-title h1 {
+    font-size: 16px;
   }
 }
 
-.app:not([data-width="phone"]) .page {
-  border-left: var(--fb-size-border) solid var(--fb-color-border);
-}
-
-.page-header {
-  border-bottom-color: var(--fb-color-border);
-}
-
-.app:not([data-width="phone"]) .page-header {
-  padding-right: 16px;
-}
-
-.app:not([data-width="phone"]) .page-header > .icon-button {
-  margin-left: -12px;
-}
-
-.page-header > .icon-button {
-  width: 46px;
+.page-face {
+  flex: none;
 }
 
 .page-under {
+  margin-top: 2px;
   color: var(--fb-talk-support);
 }
 
-/* What is only for a screen reader is placed in it, and scrolls with it. */
 .page-scroll {
   position: relative;
   flex: 1;
   min-height: 0;
-  padding: 12px 0 20px;
+  padding: calc(var(--fb-size-form-start) + env(safe-area-inset-top)) var(--fb-size-form-side) calc(28px + env(safe-area-inset-bottom));
   overflow-y: auto;
+  overflow-x: hidden;
   overscroll-behavior: contain;
+  scroll-padding: 84px 0 28px;
   scrollbar-width: none;
 }
 
+.page-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.page:has(.page-under:not(.visually-hidden)) .page-scroll {
+  padding-top: calc(var(--fb-size-form-start) + 20px + env(safe-area-inset-top));
+  scroll-padding-top: 100px;
+}
+
+.page.has-foot .page-scroll {
+  padding-bottom: calc(var(--fb-size-form-foot) + 28px + env(safe-area-inset-bottom));
+  scroll-padding-bottom: 130px;
+}
+
 .app:not([data-width="phone"]) .page-scroll {
-  padding-top: 18px;
+  padding-top: calc(var(--fb-size-form-start-wide) + env(safe-area-inset-top));
+  padding-inline: var(--fb-size-form-side-wide);
+}
+
+.app:not([data-width="phone"]) .page:has(.page-under:not(.visually-hidden)) .page-scroll {
+  padding-top: calc(var(--fb-size-form-start-wide) + 20px + env(safe-area-inset-top));
+}
+
+@media (max-width: 360px) {
+  .page-scroll {
+    padding-inline: 14px;
+  }
+}
+
+@media (max-height: 660px) {
+  .page-header.top {
+    padding-top: calc(6px + env(safe-area-inset-top));
+  }
+
+  .page-scroll {
+    padding-top: calc(65px + env(safe-area-inset-top));
+  }
 }
 
 .page-column {
@@ -978,68 +982,61 @@ button:disabled {
 }
 
 .page-hint {
-  padding: 0 22px 11px;
+  padding: 0 4px 12px;
   color: var(--fb-talk-support);
 }
 
-.page-foot {
-  flex: none;
-  padding: 10px 16px calc(12px + env(safe-area-inset-bottom));
-  border-top: var(--fb-size-border) solid var(--fb-color-border);
+.page-foot.bottom {
+  --base: var(--fb-talk-background);
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 25px 19px calc(16px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--base) 50%);
+}
+
+.app:not([data-width="phone"]) .page-foot.bottom {
+  padding-bottom: calc(24px + env(safe-area-inset-bottom));
 }
 
 .add-device {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 9px;
-  width: 100%;
-  min-height: 50px;
-  padding: 0 18px;
-  border-radius: 12px;
-  background: var(--fb-talk-strong);
-  color: var(--fb-talk-strong-text);
-  text-align: center;
-}
-
-.page-header .add-device {
-  flex: none;
-  width: auto;
-  min-height: var(--fb-size-touch);
 }
 
 :is(.add-device, .enter, .page-foot button):focus-visible {
   outline-offset: 2px;
 }
 
-/* A number that counts keeps its place. */
 .ticks {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- The devices */
+/* ---- Devices */
 
 .choice {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 3px;
-  margin: 2px 10px 10px;
+  margin: 0 0 12px;
   padding: 3px;
-  border-radius: 14px;
-  background: var(--fb-color-sheet);
+  border-radius: 16px;
+  background: var(--fb-color-wash);
 }
 
 .choice button {
   min-height: var(--fb-size-touch);
-  padding: 0 4px;
-  border-radius: 11px;
+  padding: 0 8px;
+  border-radius: 13px;
   color: var(--fb-talk-support);
   text-align: center;
 }
 
 .choice [aria-pressed="true"] {
   background: var(--fb-talk-answer);
-  box-shadow: inset 0 0 0 1.5px var(--fb-color-line);
   color: var(--fb-talk-answer-text);
 }
 
@@ -1054,17 +1051,21 @@ button:disabled {
 }
 
 .device-row {
-  grid-template-columns: 54px minmax(0, 1fr) auto;
-  padding: 7px 12px 7px calc(8px + var(--in));
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding: 9px 14px 9px calc(10px + var(--in));
+  border-radius: 0;
 }
 
 .rows .device + .device .device-row::before {
-  left: calc(62px + var(--in));
+  left: calc(60px + var(--in));
 }
 
 .device-row .row-face {
   align-self: start;
-  width: 42px;
+  width: 38px;
+  height: 38px;
   margin: 0;
 }
 
@@ -1122,13 +1123,13 @@ button:disabled {
   z-index: 2;
   margin: 0 10px 12px;
   padding: 12px 14px 14px;
-  border-radius: 12px;
-  background: var(--fb-color-hover);
+  border-radius: 14px;
+  background: var(--fb-talk-background);
 }
 
 .app:is([data-width="side"], [data-width="three"]) .device-detail {
   margin-right: 12px;
-  margin-left: calc(62px + var(--in));
+  margin-left: calc(60px + var(--in));
 }
 
 .device-detail dl > div {
@@ -1155,7 +1156,7 @@ button:disabled {
 
 .device-actions {
   display: grid;
-  gap: 4px;
+  gap: 6px;
   margin-top: 13px;
 }
 
@@ -1166,7 +1167,7 @@ button:disabled {
   gap: 10px;
   min-height: 46px;
   padding: 0 14px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-color-remove-button);
   color: var(--fb-talk-answer-text);
   text-align: center;
@@ -1197,10 +1198,9 @@ button:disabled {
   margin-top: 11px;
 }
 
-/* Little room beside the name: when it was last seen goes under it, so no word is broken. */
 @container page (width <= 340px) {
   .device-row {
-    grid-template-columns: 54px minmax(0, 1fr);
+    grid-template-columns: 48px minmax(0, 1fr);
   }
 
   .device-row .row-end {
@@ -1216,10 +1216,10 @@ button:disabled {
   }
 }
 
-/* ---- A card: a letter of the app's own */
+/* ---- Cards (link, aftermath, entry, update) */
 
 .page-cards {
-  padding: 4px 16px 0;
+  padding: 0;
 }
 
 .page-cards > .notice {
@@ -1284,12 +1284,10 @@ button:disabled {
   height: 5px;
 }
 
-/* After a removal: who had come in by the one that left. */
 .after ul {
   margin-top: 10px;
 }
 
-/* With little room beside the name, as in a large font, its buttons go under it. */
 .after li {
   display: flex;
   flex-wrap: wrap;
@@ -1344,10 +1342,9 @@ button:disabled {
 }
 
 .others {
-  padding: 18px 22px 10px;
+  padding: 18px 4px 10px;
 }
 
-/* The link for another device. */
 .lasts {
   display: inline-flex;
   align-items: center;
@@ -1360,7 +1357,7 @@ button:disabled {
   height: 216px;
   margin: 16px auto 0;
   border-radius: 14px;
-  background: #fff; /* a camera reads it in every theme */
+  background: #fff;
 }
 
 :root[data-theme="light"] .qr {
@@ -1394,7 +1391,6 @@ button:disabled {
   max-width: 660px;
 }
 
-/* The code beside what it is for. Without one the card is a card like the others. */
 .app:is([data-width="side"], [data-width="three"]) .link-card:has(.qr) {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr);
@@ -1433,7 +1429,7 @@ button:disabled {
   gap: 10px;
   margin-top: 10px;
   padding: 4px 4px 4px 14px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-talk-background);
 }
 
@@ -1446,13 +1442,13 @@ button:disabled {
   min-width: 86px;
   min-height: var(--fb-size-touch);
   padding: 0 12px;
-  border-radius: 9px;
+  border-radius: 10px;
   background: var(--fb-talk-answer);
   color: var(--fb-talk-answer-text);
   text-align: center;
 }
 
-/* ---- The door: this device is not in */
+/* ---- Entry door */
 
 .door {
   height: 100%;
@@ -1476,17 +1472,30 @@ button:disabled {
   }
 }
 
-@media (width >= 840px) {
-  .door {
-    padding-top: 18px;
-  }
-}
-
 .door-mark {
   display: flex;
   align-items: center;
   gap: 11px;
   margin: 0 2px 20px;
+}
+
+.paper {
+  fill: var(--fb-bot-peach);
+}
+
+.paper-light {
+  fill: color-mix(in srgb, var(--fb-bot-peach) 45%, white);
+}
+
+.ink-fill {
+  fill: var(--fb-sign-ink);
+}
+
+.ink {
+  fill: none;
+  stroke: var(--fb-sign-ink);
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .name-field {
@@ -1495,21 +1504,22 @@ button:disabled {
   height: 54px;
   margin-top: 16px;
   padding: 0 16px;
-  border: 0;
-  border-radius: 12px;
+  border: 1px solid var(--fb-color-edge);
+  border-radius: 16px;
   outline: 0;
   background: var(--fb-talk-background);
-  box-shadow: inset 0 0 0 1px var(--fb-color-line);
   -webkit-appearance: none;
   appearance: none;
 }
 
 .name-field:focus {
-  box-shadow: inset 0 0 0 2px var(--fb-talk-strong);
+  border-color: var(--fb-color-focus);
+  box-shadow: inset 0 0 0 2px var(--fb-color-focus);
 }
 
 .name-field[aria-invalid] {
-  box-shadow: inset 0 0 0 2px var(--fb-color-stopped-talk);
+  border-color: var(--fb-color-stopped-talk);
+  box-shadow: inset 0 0 0 1px var(--fb-color-stopped-talk);
 }
 
 .name-field:read-only {
@@ -1526,10 +1536,10 @@ button:disabled {
   justify-content: center;
   gap: 10px;
   width: 100%;
-  min-height: 50px;
+  min-height: var(--fb-size-action);
   margin-top: 12px;
-  padding: 10px 16px;
-  border-radius: 12px;
+  padding: 10px 18px;
+  border-radius: var(--fb-size-action-radius);
   background: var(--fb-talk-strong);
   color: var(--fb-talk-strong-text);
   text-align: center;
@@ -1542,7 +1552,7 @@ button:disabled {
 .way {
   margin-top: 15px;
   padding: 12px 14px 13px;
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--fb-talk-background);
 }
 
@@ -1598,7 +1608,7 @@ button:disabled {
   margin: 4px 2px 0;
 }
 
-/* ---- A device that came in */
+/* ---- Notice strip (newcomer / folder / update) */
 
 .strip {
   position: relative;
@@ -1608,12 +1618,11 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 10px;
-  margin: 10px 10px 2px;
-  padding: 9px 10px 9px 14px;
-  border-radius: 14px 0 14px 5px;
-  background: var(--fb-talk-balloon);
-  box-shadow: inset 0 0 0 1px var(--fb-talk-border);
-  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+  margin: 0 0 14px;
+  padding: 10px 12px 10px 14px;
+  border-radius: 16px 0 16px 16px;
+  background: var(--fb-color-wash);
+  clip-path: polygon(0 0, calc(100% - 15px) 0, 100% 15px, 100% 100%, 0 100%);
 }
 
 .strip::after {
@@ -1621,14 +1630,10 @@ button:disabled {
   position: absolute;
   top: 0;
   right: 0;
-  width: 14px;
-  height: 14px;
-  border-radius: 0 0 0 4px;
-  background: var(--fb-sign-question);
-}
-
-.conversation > .strip {
-  margin: 8px 10px 0;
+  width: 15px;
+  height: 15px;
+  border-radius: 0 0 0 5px;
+  background: linear-gradient(45deg, var(--fb-sign-fold-from), var(--fb-sign-fold-to));
 }
 
 .strip-text {
@@ -1653,8 +1658,8 @@ button:disabled {
 .strip-answers button {
   flex: 1 0 auto;
   min-height: var(--fb-size-touch);
-  padding: 0 12px;
-  border-radius: 12px;
+  padding: 0 14px;
+  border-radius: 14px;
   background: var(--fb-color-plate);
   color: var(--fb-talk-answer-text);
   text-align: center;
@@ -1672,23 +1677,7 @@ button:disabled {
   }
 }
 
-.app:is([data-width="side"], [data-width="three"]) .home:has(> .strip) {
-  grid-template-rows: auto auto minmax(0, 1fr);
-
-  & > .strip {
-    grid-area: 2 / 2;
-  }
-
-  & > .list {
-    grid-area: 3 / 2;
-  }
-
-  & > .places {
-    grid-area: 2 / 1 / 4 / 2;
-  }
-}
-
-/* ---- Beside the list, nothing open */
+/* ---- Empty side pane */
 
 .empty-side {
   flex: 1;
@@ -1764,52 +1753,124 @@ button:disabled {
 /* ---- Conversation */
 
 .conversation {
-  --around: var(--fb-talk-top);
+  --around: var(--fb-talk-background);
+  --base: var(--fb-talk-background);
   position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
   background: var(--fb-talk-background);
 }
 
-.app:not([data-width="phone"]) .conversation {
-  border-left: var(--fb-size-border) solid var(--fb-color-border);
-}
-
-.conversation-header {
+.conversation-body {
   position: relative;
-  flex: none;
+  flex: 1;
   display: flex;
-  align-items: center;
-  min-height: calc(var(--fb-size-talk-top) + env(safe-area-inset-top));
-  padding: calc(4px + env(safe-area-inset-top)) 12px 4px 2px;
-  border-bottom: var(--fb-size-border) solid var(--fb-color-border);
-  background: var(--fb-talk-top);
+  flex-direction: column;
+  min-height: 0;
 }
 
-.app:not([data-width="phone"]) .conversation-header {
-  min-height: calc(var(--fb-size-talk-top-wide) + env(safe-area-inset-top));
-  padding-left: 16px;
+.conversation-header.top {
+  --base: var(--fb-talk-background);
+  align-items: flex-start;
+  padding-bottom: 32px;
+  background: linear-gradient(var(--base), color-mix(in srgb, var(--base) 84%, transparent) 34%, transparent);
+  isolation: isolate;
+}
+
+.conversation-header.top::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
+  mask-image: linear-gradient(black 4%, #0007 45%, transparent 95%);
+  -webkit-mask-image: linear-gradient(black 4%, #0007 45%, transparent 95%);
+}
+
+.app:not([data-width="phone"]) .conversation-header.top {
+  padding: 20px 25px 32px;
+}
+
+.identity {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+  margin-top: -5px;
+  border-radius: 22px;
+}
+
+button.identity {
+  min-height: var(--fb-size-touch);
 }
 
 .conversation-face {
   flex: none;
   display: grid;
   place-items: center;
-  width: var(--fb-size-row-face);
-  height: var(--fb-size-row-face);
-  margin-right: 9px;
+  width: var(--fb-size-talk-bot);
+  height: var(--fb-size-talk-bot);
+}
+
+.identity .tag {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin-top: -3px;
+  padding: 4px 10px;
+  overflow: hidden;
+  border-radius: var(--fb-size-tag-radius);
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.app:not([data-width="phone"]) .identity .tag {
+  max-width: min(100%, 320px);
+}
+
+@media (max-width: 260px) {
+  .conversation-header.top {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+
+  .identity .tag {
+    gap: 2px;
+    padding: 3px 6px;
+  }
+
+  .identity .tag .icon {
+    display: none;
+  }
+}
+
+.identity .tag .beside {
+  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fb-talk-support);
 }
 
 .refused-press {
   position: absolute;
   inset: 0;
+  z-index: 4;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0 16px;
-  background: var(--fb-talk-top);
+  background: color-mix(in srgb, var(--fb-talk-background) 92%, transparent);
   text-align: center;
   pointer-events: none;
 }
@@ -1826,6 +1887,33 @@ button:disabled {
   color: var(--fb-talk-support);
 }
 
+.conversation-notices {
+  position: absolute;
+  top: calc(var(--fb-size-talk-start) + env(safe-area-inset-top) - 6px);
+  left: 0;
+  right: 0;
+  z-index: 3;
+  padding: 0 var(--fb-size-column-margin);
+  pointer-events: none;
+}
+
+.app:not([data-width="phone"]) .conversation-notices {
+  top: calc(var(--fb-size-talk-start-wide) + env(safe-area-inset-top) - 10px);
+}
+
+.conversation-notices > * {
+  max-width: var(--fb-size-column);
+  margin-inline: auto;
+  background: var(--fb-color-sheet);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  pointer-events: auto;
+}
+
+.conversation-notices > :last-child {
+  margin-bottom: 0;
+}
+
 .log {
   flex: 1;
   display: flex;
@@ -1834,9 +1922,23 @@ button:disabled {
   min-height: 0;
   padding: 0 max(var(--fb-size-column-margin), calc((100% - var(--fb-size-column)) / 2));
   overflow-y: auto;
-  overflow-anchor: none; /* useLog keeps the place */
+  overflow-anchor: none;
   overscroll-behavior: contain;
+  scroll-padding: 104px 0 116px;
   scrollbar-width: none;
+}
+
+.log::-webkit-scrollbar {
+  display: none;
+}
+
+.app:not([data-width="phone"]) .log {
+  padding: 0 max(var(--fb-size-column-margin-wide), calc((100% - var(--fb-size-column)) / 2));
+  font-size: 1rem;
+}
+
+.app[data-width="three"] .log {
+  padding: 0 max(var(--fb-size-column-margin), calc((100% - var(--fb-size-column)) / 2));
 }
 
 .column,
@@ -1851,7 +1953,12 @@ button:disabled {
 .column {
   position: relative;
   margin-top: auto;
-  padding: 18px 0 14px;
+  padding: calc(var(--fb-size-talk-start) + env(safe-area-inset-top) + var(--notices-h, 0px)) 0 calc(var(--writing-h, 88px) + 12px);
+  line-height: 1.49;
+}
+
+.app:not([data-width="phone"]) .column {
+  padding-top: calc(var(--fb-size-talk-start-wide) + env(safe-area-inset-top) + var(--notices-h, 0px));
 }
 
 .log-note {
@@ -1865,6 +1972,7 @@ button:disabled {
 }
 
 .day-divider {
+  margin: 6px 0;
   color: var(--fb-talk-dates);
   text-align: center;
 }
@@ -1881,20 +1989,19 @@ button:disabled {
   min-width: 0;
 }
 
+/* Bot messages sit directly on the quiet page without a bubble box. */
 .balloon {
-  width: fit-content;
-  max-width: min(85%, var(--fb-size-balloon-max));
-  padding: 10px 14px;
-  border-radius: var(--fb-size-balloon-corner) var(--fb-size-balloon-radius) var(--fb-size-balloon-radius);
-  background: var(--fb-talk-balloon);
+  width: 100%;
+  max-width: 100%;
+  padding: 2px 2px;
+  border-radius: 0;
+  background: none;
 }
 
-/* A message keeps the lines its author wrote. */
 .message-text {
-  white-space: pre-wrap;
+  white-space: break-spaces;
 }
 
-/* What a bot formatted. Between two paragraphs there is the blank line it wrote, as in a text with no marks. */
 :where(.formatted) :is(ul, ol, pre, blockquote, hr) {
   margin: 0;
 }
@@ -1912,7 +2019,6 @@ button:disabled {
   margin-bottom: 4px;
 }
 
-/* The time goes on after the last word. */
 .ends-in-line,
 .ends-in-line > p:last-child {
   display: inline;
@@ -1940,10 +2046,9 @@ button:disabled {
   border-inline-start: 3px solid var(--fb-talk-border);
 }
 
-/* In a narrow conversation, as on a phone at 200% zoom, a list in a list would leave its text no room. The number goes on the line of its text. */
-@container (width < 22rem) {
+@container (width < 26rem) {
   .formatted ul {
-    padding-inline-start: 1em;
+    padding-inline-start: 0.85em;
   }
 
   .formatted ol {
@@ -1960,6 +2065,24 @@ button:disabled {
   }
 }
 
+@container (width < 16rem) {
+  .formatted ul {
+    padding-inline-start: 0.5em;
+    list-style-position: inside;
+  }
+
+  .formatted ul > li > p:first-child {
+    display: inline;
+  }
+}
+
+.formatted,
+.formatted li,
+.formatted p {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .formatted hr {
   width: 100%;
   border: 0;
@@ -1972,14 +2095,14 @@ button:disabled {
 }
 
 .formatted :not(pre) > code {
-  padding: 1px 4px;
-  border-radius: var(--fb-size-balloon-corner);
-  background: var(--fb-talk-background);
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: var(--fb-color-wash);
+  color: var(--fb-color-brand);
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
 
-/* A long line of code and a wide table scroll by themselves: the message is never wider than its balloon. */
 .code-box,
 .table-box {
   max-width: 100%;
@@ -1988,20 +2111,94 @@ button:disabled {
 }
 
 .code-box {
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--fb-talk-background);
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--fb-color-wash);
+  color: var(--fb-talk-support);
   overflow-wrap: normal;
   white-space: pre;
 }
 
 .formatted .code-box > code {
-  font-size: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  color: inherit;
+  background: none;
+  padding: 0;
+}
+
+/* Collapsible unified diff patch */
+.patch {
+  width: 100%;
+  max-width: 100%;
+  margin: 4px 0;
+  padding-bottom: 6px;
+  overflow: hidden;
+  border-radius: var(--fb-size-patch-radius);
+  background: var(--fb-color-wash);
+}
+
+.patch:not([open]) {
+  padding-bottom: 0;
+}
+
+.patch summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--fb-size-touch);
+  padding: 0 12px;
+  color: var(--fb-talk-support);
+  font: 400 12px/1.4 var(--fb-font-mono);
+  cursor: pointer;
+  list-style: none;
+}
+
+.patch summary::-webkit-details-marker {
+  display: none;
+}
+
+.patch summary .patch-arrow {
+  margin-left: auto;
+  transition: transform 0.2s;
+}
+
+.patch:not([open]) summary .patch-arrow {
+  transform: rotate(-90deg);
+}
+
+.patch pre,
+.patch-body {
+  margin: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.patch code {
+  display: block;
+  padding: 3px 11px;
+  font: 400 12px/1.6 var(--fb-font-mono);
+  white-space: pre;
+  color: var(--fb-color-text);
+  background: none;
+}
+
+.patch code:empty::before {
+  content: "\00a0";
+}
+
+.patch .remove {
+  background: var(--fb-sign-removed);
+  color: var(--fb-color-stopped-talk);
+}
+
+.patch .add {
+  background: var(--fb-sign-added);
+  color: var(--fb-color-finished);
 }
 
 .table-box table {
   border-collapse: collapse;
-  /* A word stays whole, and the table scrolls. */
   overflow-wrap: normal;
 }
 
@@ -2032,7 +2229,6 @@ button:disabled {
   text-align: end;
 }
 
-/* A table with a link: as many cells in a line as fit, and the others under them. */
 .table-still {
   width: var(--fb-size-balloon-max);
 }
@@ -2101,9 +2297,12 @@ button:disabled {
   gap: 4px;
 }
 
+/* Owner bubble hugs its text up to 86% with Lume corners 20 20 5 20. */
 .balloon-own {
-  max-width: min(76%, var(--fb-size-own-max));
-  border-radius: var(--fb-size-balloon-radius) var(--fb-size-balloon-corner) var(--fb-size-balloon-radius) var(--fb-size-balloon-radius);
+  width: fit-content;
+  max-width: min(86%, var(--fb-size-own-max));
+  padding: 11px 14px;
+  border-radius: var(--fb-size-balloon-radius) var(--fb-size-balloon-radius) var(--fb-size-balloon-corner) var(--fb-size-balloon-radius);
   background: var(--fb-talk-own);
   color: var(--fb-talk-own-text);
 }
@@ -2123,14 +2322,13 @@ button:disabled {
   text-align: right;
 }
 
-/* A line of a channel: who says it, small, and beside them what they do, their name and the time. */
 .message-in-channel {
   display: grid;
   grid-template-columns: var(--fb-size-channel-column) minmax(0, 1fr);
 }
 
 .message-in-channel .balloon {
-  max-width: min(100%, var(--fb-size-balloon-max));
+  max-width: 100%;
 }
 
 .message-head {
@@ -2151,7 +2349,7 @@ button:disabled {
   width: var(--fb-size-channel-bot);
   height: var(--fb-size-channel-bot);
   border-radius: 12px;
-  background: var(--fb-talk-balloon);
+  background: var(--fb-color-wash);
   color: var(--fb-talk-support);
 }
 
@@ -2190,7 +2388,7 @@ button:disabled {
   }
 }
 
-/* ---- The letter: a sheet with its top corner folded */
+/* ---- Open request letter with 17 px 45° gradient corner fold */
 
 .letter {
   position: relative;
@@ -2199,14 +2397,13 @@ button:disabled {
   flex-direction: column;
   width: 100%;
   max-width: var(--fb-size-letter-max);
-  max-height: calc(100cqh - 36px); /* the log, less the space of its column */
+  max-height: calc(100cqh - 170px);
   margin-top: 4px;
   overflow-y: auto;
   scrollbar-width: none;
-  padding: 16px 18px 18px;
-  border-radius: var(--fb-size-letter-radius) 0 var(--fb-size-letter-radius) var(--fb-size-letter-corner);
-  background: var(--fb-talk-balloon);
-  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  padding: 14px 15px 16px;
+  border-radius: var(--fb-size-letter-radius) 0 var(--fb-size-letter-radius) var(--fb-size-letter-radius);
+  background: var(--fb-color-wash);
   clip-path: polygon(0 0, calc(100% - var(--fb-size-letter-fold)) 0, 100% var(--fb-size-letter-fold), 100% 100%, 0 100%);
 }
 
@@ -2222,15 +2419,15 @@ button:disabled {
   width: var(--fb-size-letter-fold);
   height: var(--fb-size-letter-fold);
   border-radius: 0 0 0 5px;
-  background: var(--fb-talk-fold);
+  background: linear-gradient(45deg, var(--fb-sign-fold-from), var(--fb-sign-fold-to));
 }
 
 .letter-head {
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-right: 8px;
-  padding-bottom: 11px;
+  margin-right: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px dashed var(--fb-talk-border);
   color: var(--fb-talk-letter-title);
 }
@@ -2262,7 +2459,7 @@ button:disabled {
 
 .letter-stopped > .letter-question,
 .letter > .letter-question {
-  margin-top: 13px;
+  margin-top: 12px;
 }
 
 .letter > .letter-question + p {
@@ -2270,14 +2467,13 @@ button:disabled {
 }
 
 .letter-answered {
-  padding-bottom: 15px;
+  padding-bottom: 14px;
 }
 
 .letter-answered .letter-question {
-  margin-top: 11px;
+  margin-top: 10px;
 }
 
-/* It came while the conversation was open: a line, and what opens it. */
 .letter-closed {
   padding: 0;
 }
@@ -2287,7 +2483,7 @@ button:disabled {
   align-items: center;
   gap: 7px;
   min-height: var(--fb-size-answer);
-  padding: 12px 22px 12px 18px;
+  padding: 12px 22px 12px 16px;
   color: var(--fb-talk-letter-title);
   text-align: start;
 }
@@ -2312,8 +2508,6 @@ button:disabled {
   color: var(--fb-color-stopped-talk);
 }
 
-/* The whole of a request. Longer than its room, it scrolls here, by touch or keyboard, and the
-   answers stay in view under it. With text so large that not even they fit, the letter scrolls as well. */
 .letter > .request-detail {
   position: relative;
   flex: 0 1 auto;
@@ -2321,8 +2515,8 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin: 0 -8px;
-  padding: 13px 8px 0;
+  margin: 0 -6px;
+  padding: 12px 6px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -2331,8 +2525,7 @@ button:disabled {
   flex: none;
 }
 
-/* Little height, as at 200% zoom or on a phone on its side: the letter scrolls with the conversation. */
-@container (height < 360px) {
+@container (height < 520px) {
   .letter {
     max-height: none;
     overflow-y: visible;
@@ -2372,7 +2565,7 @@ button:disabled {
 .fact-box {
   display: block;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--fb-talk-background);
 }
 
@@ -2397,7 +2590,6 @@ button:disabled {
   margin-left: auto;
 }
 
-/* The parts are separate elements, so a name cannot pass for two of them. */
 .destination {
   display: flex;
   flex-wrap: wrap;
@@ -2494,7 +2686,7 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .letter-status {
@@ -2505,13 +2697,12 @@ button:disabled {
   color: var(--fb-talk-support);
 }
 
-/* Answers weigh the same. They share the width, and go to the next line where they do not fit. */
 .answers {
   display: flex;
   flex: none;
   flex-wrap: wrap;
   gap: var(--fb-size-answer-gap);
-  margin-top: 16px;
+  margin-top: 14px;
 }
 
 .note .answers {
@@ -2543,14 +2734,12 @@ button:disabled {
   color: var(--fb-talk-strong-text);
 }
 
-/* Not to be chosen yet, and still to be read. */
 .answer:disabled {
   background: none;
   box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
   color: inherit;
 }
 
-/* What cannot be taken back (Confirm.tsx). It has room for both of its texts, so nothing moves when it asks. */
 .confirm:not(.icon-button) {
   display: grid;
   align-content: center;
@@ -2574,18 +2763,15 @@ button:disabled {
   box-shadow: inset 0 0 0 var(--fb-size-border) currentColor;
 }
 
-/* Too soon after the first press: another does nothing yet. */
 .confirm[data-asking="early"] {
   opacity: 0.6;
 }
 
-/* A press on one of these did nothing: it does not count yet (still.ts). */
 button[data-early],
 [data-early] button {
   opacity: 0.6;
 }
 
-/* The letters just moved: their buttons do nothing for a moment (lock.ts). */
 .log[data-moved] .answers button,
 .log[data-moved] .letter .option,
 .log[data-moved] .letter-closed > button,
@@ -2604,18 +2790,28 @@ button[data-early],
   text-underline-offset: 3px;
 }
 
-/* ---- The field */
+/* ---- Floating glass composer */
 
-.writing {
-  flex: none;
-  display: flex;
+.writing.bottom {
+  --base: var(--fb-talk-background);
   flex-direction: column;
-  gap: 8px;
-  padding: 0 max(16px, calc((100% - 668px) / 2)) calc(10px + env(safe-area-inset-bottom));
+  align-items: stretch;
+  gap: 6px;
+  max-width: var(--fb-size-composer);
+  margin: 0 auto;
+  padding: 22px 13px calc(13px + env(safe-area-inset-bottom));
 }
 
-.app:not([data-width="phone"]) .writing {
-  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+.app:not([data-width="phone"]) .writing.bottom {
+  padding-inline: 24px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+}
+
+.to-end {
+  position: absolute;
+  right: 16px;
+  bottom: calc(100% - 10px);
+  z-index: 4;
 }
 
 .composer-note {
@@ -2623,34 +2819,31 @@ button[data-early],
   padding: 10px 14px;
   overflow-y: auto;
   border-radius: var(--fb-size-answer-radius);
-  background: var(--fb-talk-balloon);
-  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  background: var(--fb-color-sheet);
+  border: 1px solid var(--fb-color-edge);
 }
 
-/* Where the text of the field goes, when it may go to a request. */
 .going-to {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end; /* what is said over the buttons does not move them */
+  align-items: flex-end;
   gap: 0 12px;
-  padding: 0 6px 0 18px;
+  padding: 0 6px 0 14px;
   color: var(--fb-talk-support);
 }
 
-/* Inside the field, over what is written, in the room there is. */
 .goes-as {
   position: absolute;
-  top: 7px;
-  left: 18px;
+  top: 6px;
+  left: 16px;
   padding: 0;
   pointer-events: none;
 }
 
-.goes-as ~ input {
-  padding-top: 17px;
+.goes-as ~ textarea {
+  padding-top: 20px;
 }
 
-/* The first is at the end of the last line, and stays there when another comes beside it or over it. */
 .going-to-ways {
   flex: 0 1 auto;
   display: flex;
@@ -2671,7 +2864,6 @@ button[data-early],
   color: var(--fb-color-text);
 }
 
-/* Its start is enough to know it by. All of it is in the letter, and in the field's name. */
 .going-to-text > span:first-child {
   display: -webkit-box;
   overflow: hidden;
@@ -2683,10 +2875,10 @@ button[data-early],
   flex: 0 1 auto;
 }
 
-/* A short window, or a zoomed one: what the line takes, the request loses, and it must still be read. */
 @media (max-height: 420px) {
-  .conversation .writing {
+  .writing.bottom {
     gap: 4px;
+    padding-top: 10px;
     padding-bottom: calc(4px + env(safe-area-inset-bottom));
   }
 
@@ -2707,7 +2899,6 @@ button[data-early],
   }
 }
 
-/* What arrived below. It stands under the log and not over it: it must hide nothing of a request. */
 .news {
   display: flex;
   align-items: center;
@@ -2716,42 +2907,57 @@ button[data-early],
   min-height: 36px;
   padding: 4px 14px;
   border-radius: 18px;
-  background: var(--fb-talk-balloon);
-  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  color: var(--fb-color-text);
 }
 
 .composer {
   position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-end;
+  gap: 4px;
   min-height: var(--fb-size-field);
-  padding: 0 5px 0 18px;
+  padding: 2px 4px 2px 16px;
   border-radius: var(--fb-size-field-radius);
-  background: var(--fb-talk-balloon);
-  box-shadow: inset 0 0 0 var(--fb-size-border) var(--fb-talk-border);
+  background: color-mix(in srgb, var(--fb-color-glass) 88%, transparent);
+  transition: border-color 0.2s;
 }
 
 .composer:focus-within {
-  box-shadow: inset 0 0 0 2px var(--fb-talk-strong);
+  border-color: var(--fb-color-focus);
+  box-shadow: inset 0 0 0 2px var(--fb-color-focus);
 }
 
-.composer input {
+.composer textarea {
   flex: 1;
   min-width: 0;
-  align-self: stretch;
-  padding: 0;
+  height: 44px;
+  min-height: 44px;
+  max-height: 110px;
+  padding: 11px 0;
   border: 0;
   background: none;
-  text-overflow: ellipsis;
+  color: var(--fb-color-text);
+  font-size: 1rem;
+  line-height: 22px;
+  resize: none;
+  overflow-y: auto;
 }
 
-.composer input::placeholder {
+.composer textarea::placeholder {
   color: var(--fb-talk-support);
   opacity: 1;
 }
 
-.composer input:focus-visible {
+.composer textarea:focus-visible {
   outline: none;
+}
+
+.send-wrap {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--fb-size-touch);
+  height: var(--fb-size-touch);
 }
 
 .send {
@@ -2761,12 +2967,21 @@ button[data-early],
   width: var(--fb-size-send);
   height: var(--fb-size-send);
   border-radius: 50%;
-  background: var(--fb-talk-strong);
-  color: var(--fb-talk-strong-text);
+  background: var(--fb-talk-send);
+  color: var(--fb-talk-send-text);
+  transition: background 0.18s, transform 0.16s;
+}
+
+.composer:focus-within .send:enabled {
+  transform: scale(1.045);
+}
+
+.send:active {
+  transform: scale(0.88);
 }
 
 .send:disabled {
-  background: var(--fb-talk-answer);
+  background: var(--fb-color-plate);
   color: var(--fb-talk-answer-text);
 }
 
@@ -2774,26 +2989,108 @@ button[data-early],
   outline-offset: 2px;
 }
 
-/* ---- The third column */
+/* ---- Profile: overlay below 1200 px, third column from 1200 px */
 
 .panel {
   --around: var(--fb-talk-panel);
+  --base: var(--fb-talk-panel);
   position: relative;
   min-width: 0;
-  padding: calc(20px + env(safe-area-inset-top)) 0 20px;
+  padding: calc(20px + env(safe-area-inset-top)) 14px 20px;
   overflow-y: auto;
   scrollbar-width: none;
-  border-left: var(--fb-size-border) solid var(--fb-color-border);
+  border-left: var(--fb-size-border) solid var(--fb-color-edge);
   background: var(--fb-talk-panel);
+}
+
+.panel::-webkit-scrollbar {
+  display: none;
+}
+
+.profile-over {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-left: 0;
+  background: var(--fb-talk-background);
+  padding: calc(64px + env(safe-area-inset-top)) 17px calc(24px + env(safe-area-inset-bottom));
+}
+
+.profile-top {
+  --base: var(--fb-talk-background);
+  justify-content: flex-start;
+}
+
+.profile-center {
+  max-width: 520px;
+  margin: 0 auto;
+  overflow-wrap: anywhere;
 }
 
 .panel-bot {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 0 24px 6px;
+  gap: 6px;
+  padding: 4px 12px 16px;
   text-align: center;
+}
+
+.profile-role {
+  margin-top: 6px;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.8px;
+}
+
+.profile-name {
+  color: var(--fb-talk-support);
+}
+
+.profile-edit {
+  margin-top: 10px;
+}
+
+.panel .box + .box {
+  margin-top: 10px;
+}
+
+.profile-groups {
+  margin-top: 6px;
+}
+
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: var(--fb-size-panel-row);
+  padding: 10px 14px;
+  text-align: left;
+}
+
+.profile-row + .profile-row {
+  border-top: 1px solid var(--fb-color-edge);
+}
+
+.profile-row > .icon:first-child {
+  color: var(--fb-talk-support);
+}
+
+.profile-row-label {
+  flex: none;
+}
+
+.profile-row-value {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
+  color: var(--fb-talk-support);
+}
+
+.profile-row-arrow {
+  color: var(--fb-talk-support);
 }
 
 .panel section {
@@ -2801,25 +3098,30 @@ button[data-early],
 }
 
 .panel-heading {
-  padding: 0 20px 5px;
+  padding: 0 4px 6px;
   color: var(--fb-talk-support);
 }
 
 .panel-item {
-  padding: 5px 20px 6px;
+  padding: 10px 14px;
+}
+
+.panel-item + .panel-item {
+  border-top: 1px solid var(--fb-color-edge);
 }
 
 .panel-row {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   width: 100%;
   min-height: var(--fb-size-panel-row);
-  padding: 2px 20px 2px 16px;
+  padding: 6px 14px;
 }
 
-.panel-row > .avatar {
-  margin: 0 5px;
+.panel-row + .panel-row,
+.box li + li .panel-row {
+  border-top: 1px solid var(--fb-color-edge);
 }
 
 .panel-row-text {
@@ -2833,12 +3135,123 @@ button[data-early],
   color: var(--fb-talk-support);
 }
 
+/* ---- Motion+ transient layers and ambient motion */
+
+.traveller {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  transform-origin: center;
+  will-change: transform;
+}
+
+.traveller svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.leaving,
+.leaving * {
+  pointer-events: none !important;
+}
+
+.leaving .menu,
+.leaving .drawer {
+  animation: none !important;
+}
+
+.plus-old {
+  position: absolute;
+  z-index: 7;
+  pointer-events: none !important;
+  overflow: hidden;
+}
+
+.plus-old * {
+  pointer-events: none !important;
+  animation: none !important;
+  transition: none !important;
+}
+
+.receipt {
+  pointer-events: none;
+  perspective: 650px;
+}
+
+.receipt-flap {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(45deg, var(--fb-sign-fold-from), var(--fb-sign-fold-to));
+  pointer-events: none;
+}
+
+.receipt-tick {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #111c28;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pins .avatar {
+    animation: lume-breathe 8s ease-in-out infinite;
+    animation-delay: var(--lag, 0s);
+  }
+
+  @keyframes lume-breathe {
+    0%,
+    80%,
+    100% {
+      transform: none;
+    }
+
+    88% {
+      transform: translateY(-2px) rotate(-3deg);
+    }
+  }
+
+  .rows.unfold > li {
+    animation: lume-reveal-row 230ms ease-out backwards;
+  }
+
+  .rows.unfold > li:nth-child(2) {
+    animation-delay: 25ms;
+  }
+
+  .rows.unfold > li:nth-child(3) {
+    animation-delay: 50ms;
+  }
+
+  .patch[open] code {
+    animation: lume-reveal-row 240ms ease-out backwards;
+  }
+
+  .patch[open] .add {
+    animation-delay: 60ms;
+  }
+
+  @keyframes lume-reveal-row {
+    from {
+      opacity: 0.1;
+      transform: translateY(-6px);
+    }
+  }
+
+  .conversation:has(.composer textarea:focus) .identity .conversation-face {
+    transform: translate(var(--gaze, 0px), 2px);
+    transition: transform 240ms cubic-bezier(0.3, 1.35, 0.5, 1);
+  }
+}
+
 /* ---- Under the pointer */
 
 .row:not([aria-current]):active,
 .group-button:active,
-button.panel-row:active {
-  --around: var(--fb-color-hover);
+button.panel-row:active,
+button.profile-row:active {
   background: var(--fb-color-hover);
 }
 
@@ -2847,26 +3260,12 @@ button.panel-row:active {
   filter: brightness(1.08);
 }
 
-.rows li:has(.row:is([aria-current], :active)) + li .row::before,
-.row:is([aria-current], :active)::before {
-  opacity: 0;
-}
-
 @media (hover: hover) {
   .row:not([aria-current]):hover,
   .group-button:hover,
-  button.panel-row:hover {
-    --around: var(--fb-color-hover);
+  button.panel-row:hover,
+  button.profile-row:hover {
     background: var(--fb-color-hover);
-  }
-
-  .rows li:has(.row:hover) + li .row::before,
-  .row:hover::before {
-    opacity: 0;
-  }
-
-  .place:hover {
-    color: var(--fb-color-top-text);
   }
 
   .answer:enabled:hover,
@@ -2875,7 +3274,7 @@ button.panel-row:active {
   }
 
   :is(.add-device, .enter, .copy, .device-actions button, .strip-answers button):hover {
-    filter: brightness(1.1);
+    filter: brightness(1.08);
   }
 
   :root[data-theme="light"] :is(.answer:enabled, .send:enabled, .copy, .device-actions button, .strip-answers button):hover {

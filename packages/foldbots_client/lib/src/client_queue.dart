@@ -250,7 +250,7 @@ extension _Queue on FoldClient {
             in _state.savings.entries)
           if (saving.status is Unsure) botId,
         for (final bot in _state.bots)
-          if (isLost(bot)) bot.botId,
+          if (isLost(bot) || _shownSettings.containsKey(bot.botId)) bot.botId,
       ])
         if (isUnread(botId)) botId,
     };

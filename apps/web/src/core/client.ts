@@ -215,6 +215,7 @@ export class FoldClient {
   readonly #waiting = new Map<CommandId, Cancel>();
 
   // What the screen shows, counted, because two views can show the same thing.
+  readonly #shownSettings = new Map<BotId, number>();
   readonly #shownChannels = new Map<ChannelId, number>();
   readonly #shownRequests = new Map<BotRequestId, number>();
   readonly #shownFolders = new Map<FolderKey, number>();
@@ -343,6 +344,10 @@ export class FoldClient {
   /** Keeps a channel's history read while it is on screen. Returns the release. */
   show(channelId: ChannelId): () => void {
     return this.#hold(this.#shownChannels, channelId);
+  }
+
+  showSettings(botId: BotId): () => void {
+    return this.#hold(this.#shownSettings, botId);
   }
 
   /** Keeps a request's detail read while it is on screen. Returns the release. */
@@ -1091,7 +1096,7 @@ export class FoldClient {
     };
     // The conversation of a bot whose folder is gone says which one it was.
     const lost = this.#state.bots.filter((bot) => isWithoutFolder(bot) && hasEditPage(this.#state, bot) && this.#state.channels.some((c) => c.name === null && c.botIds[0] === bot.botId && this.#shownChannels.has(c.channelId)));
-    const shown = [edit?.botId, ...[...savings].map(([botId, { status }]) => (status === "unsure" ? botId : undefined)), ...lost.map((bot) => bot.botId)].filter((id) => id !== undefined && isUnread(id));
+    const shown = [edit?.botId, ...this.#shownSettings.keys(), ...[...savings].map(([botId, { status }]) => (status === "unsure" ? botId : undefined)), ...lost.map((bot) => bot.botId)].filter((id) => id !== undefined && isUnread(id));
     for (const botId of new Set([follows, ...shown])) {
       if (botId == null || commands.some((c) => c.type === "readBotSettings" && c.botId === botId)) continue;
       wanted.push({ type: "readBotSettings", botId });
@@ -1268,7 +1273,7 @@ export class FoldClient {
     const lostText = hasUnsentText(this.#state) || [...this.#unsent].some((check) => check());
     this.stop();
     if (!canPass(why)) this.#link = null;
-    for (const held of [this.#texts, this.#askedOf, this.#busyTries, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
+    for (const held of [this.#texts, this.#askedOf, this.#busyTries, this.#shownSettings, this.#shownChannels, this.#shownRequests, this.#shownFolders, this.#shownNotices, this.#marked, this.#toMark]) held.clear();
     this.#spaceOf = null;
     this.#newBot.force(null);
     this.#newChannel.force(null);

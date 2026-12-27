@@ -75,7 +75,6 @@ describe("the menu of a bot's row", () => {
 
   it("says that a bot at work stops now, and that nothing changed when the service refuses", async () => {
     const { user, service } = await open({ seed: {}, px: 1440 });
-    await user.click(button(/^Trabalhando/));
     fireEvent.contextMenu(row(IRIS));
     expect(menuRows()).toContain("PausarPara agora. O que já foi feito fica na pasta.");
     service.refuseNext("busy", "pauseBot");
@@ -218,9 +217,16 @@ describe("the page that edits a bot", () => {
     expect(document.querySelector(".toast")).toBeNull();
   });
 
-  it("changes the face on its own page", async () => {
+  it("changes the face on its own page, and cancels uncommitted edits on back", async () => {
     const { user, service } = await open({ at: page(IRIS) });
     await user.click(button("Mudar o rosto"));
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
+    await user.click(screen.getByRole("radio", { name: /^Calmo/ }).closest("label") ?? document.body);
+    await user.click(button("Voltar"));
+    await vi.waitFor(() => expect(document.activeElement).toBe(button("Mudar o rosto")));
+    noButton("Salvar");
+    await user.click(button("Mudar o rosto"));
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
     await user.click(screen.getByRole("radio", { name: /^Calmo/ }).closest("label") ?? document.body);
     await user.click(button("Pronto"));
     await vi.waitFor(() => expect(document.activeElement).toBe(button("Mudar o rosto")));
@@ -396,6 +402,28 @@ describe("an answer that was lost with the connection", () => {
   });
 });
 
+it.each(["face", "folder"])("guards Save on return from the %s", async (part) => {
+  const { user, service } = await open({ at: page(IRIS), guard: ARM_MS });
+  if (part === "face") {
+    await user.click(await screen.findByRole("button", { name: "Mudar o rosto" }));
+    await user.click(screen.getByRole("tab", { name: "Jeito" }));
+    await user.click(screen.getByRole("radio", { name: /^Calmo/ }));
+    await user.click(button("Pronto"));
+  } else {
+    await user.click(await screen.findByRole("button", { name: /^Pasta no computador/ }));
+    await moves(user, false);
+  }
+  button("Salvar").focus();
+  await user.keyboard("{Enter}");
+  await settled();
+  expect(service.received("editBot")).toEqual([]);
+  expect(button("Salvar")).toBeDefined();
+  await armed();
+  await user.click(button("Salvar"));
+  if (part === "face") await toast("Salvo.");
+  else expect(button("Confirmar: trocar a pasta")).toBeDefined();
+});
+
 describe("another folder", () => {
   it("is not thrown away, with the rest, by a double tap on Cancelar", async () => {
     const { user, service } = await open({ at: page(IRIS), guard: ARM_MS });
@@ -535,7 +563,8 @@ describe("a bot that is removed", () => {
     await vi.waitFor(() => expect(panel()).toMatch(/Este pedido.*Nos canais/));
     act(() => service.removeBot(VEGA));
     await sees("Vega saiu do app hoje.");
-    expect(panel()).toBe("");
+    expect(panel()).not.toMatch(/Este pedido|Nos canais/);
+    expect(panel()).toContain("Removido hoje");
   });
 
   it.each([
@@ -710,10 +739,18 @@ describe("bots that another device put in folders of the owner's", () => {
 });
 
 /** From the page of the folder, the bot goes to one of the owner's. */
-async function moves(user: ReturnType<typeof userEvent.setup>) {
+async function moves(user: ReturnType<typeof userEvent.setup>, wait = true) {
   await user.click(button("Trocar a pasta"));
   await user.clear(await screen.findByRole("textbox"));
   await user.type(screen.getByRole("textbox"), "Projetos/cartazes");
   await user.click(await screen.findByRole("button", { name: /^Usar/ }, { timeout: 3000 }));
   await vi.waitFor(() => expect(button("Manter a pasta de antes")).toBeDefined());
+  if (wait) await armed();
 }
+
+it("reads the folder on the first visit to the profile", async () => {
+  const { user, service } = await open({ at: talk(IRIS), px: 390 });
+  await user.click(await screen.findByRole("button", { name: /^Sobre Alertas, Íris/ }));
+  await vi.waitFor(() => expect(service.received("readBotSettings")).toHaveLength(1));
+  expect(await screen.findByText("Pasta")).toBeDefined();
+});

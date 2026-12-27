@@ -21,7 +21,7 @@ use central::{
 use client_contract::*;
 use computer::{Question, Tower};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -43,6 +43,26 @@ pub async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
     let ended = tokio::time::timeout(HANG, what).await;
     ended.unwrap_or_else(|_| panic!("nothing came for {HANG:?}"))
 }
+
+/// Runs `each` for every item, at most [`SIDE_BY_SIDE`] at once, each on a thread and a runtime of its own.
+/// A test opens its stores on its own thread, and waits there for the disk. On one thread, what one run
+/// waits for in time would wait for the disk of all the others too.
+pub fn side_by_side<T: Sync>(items: &[T], each: impl AsyncFn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..SIDE_BY_SIDE.min(items.len()) {
+            threads.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut runtime = tokio::runtime::Builder::new_current_thread();
+                    let runtime = runtime.enable_all().build().expect("a runtime");
+                    runtime.block_on(each(item));
+                }
+            });
+        }
+    });
+}
+
+const SIDE_BY_SIDE: usize = 8;
 
 pub fn text<const N: usize>(s: &str) -> Text<N> {
     Text::new(s).expect("within its bound")

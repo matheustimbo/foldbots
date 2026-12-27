@@ -1,6 +1,3 @@
-import "@fontsource/bricolage-grotesque/800.css";
-import "@fontsource/figtree/400.css";
-import "@fontsource/figtree/600.css";
 import "@fontsource-variable/geist-mono";
 import "./theme/tokens.css";
 import "./theme/app.css";

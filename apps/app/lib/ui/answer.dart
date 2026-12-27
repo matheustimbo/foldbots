@@ -66,7 +66,7 @@ class AnswerFace extends StatelessWidget {
   const AnswerFace({required this.child, this.strong = false, this.disabled = false, this.ring, super.key});
 
   static const radius = BorderRadius.all(Radius.circular(Sizes.answerRadius));
-  static const text = TextStyles.strong;
+  static const text = TextStyles.choice;
 
   final Widget child;
   final bool strong;

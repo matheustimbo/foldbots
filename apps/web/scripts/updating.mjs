@@ -28,7 +28,7 @@ const pressUntilDone = async (page, name, wait) => {
 };
 const updater = (page, does) => page.evaluate((what) => void window.mock.service.updater[what](), does);
 const toast = (page, text) => page.locator(".toast", { hasText: text }).waitFor();
-const field = (page) => page.locator(".composer input");
+const field = (page) => page.locator(".composer textarea");
 /** So many bots work, and so many wait for an answer. */
 const bots = async (page, working, waiting = 0) => {
   await page.evaluate(

@@ -89,7 +89,7 @@ export const designed = [
     query: "scenario=busy",
     hash: "#/c/channel-bot-musgo",
     ready: async (page) => {
-      await page.locator(".composer input").fill("Um texto que não saiu");
+      await page.locator(".composer textarea").fill("Um texto que não saiu");
       await service(page, () => window.mock.service.removeDevice(window.mock.service.devices.find((d) => d.clientId === "client-this-browser").clientId));
       await page.getByText("A mensagem que você ainda não tinha enviado se perdeu.").waitFor();
     },

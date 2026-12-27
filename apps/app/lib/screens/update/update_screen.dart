@@ -122,14 +122,11 @@ class _UpdateScreenState extends State<UpdateScreen> {
       back: t.devices.back,
       onBack: context.shellWidth.beside ? null : RouterScope.of(context).up,
       scrollFocus: _scrolls,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-        child: Stack(
-          children: [
-            KeyedSubtree(key: const ValueKey('the card'), child: card),
-            Positioned(left: 0, top: 0, child: Aloud(card.says)),
-          ],
-        ),
+      child: Stack(
+        children: [
+          KeyedSubtree(key: const ValueKey('the card'), child: card),
+          Positioned(left: 0, top: 0, child: Aloud(card.says)),
+        ],
       ),
     );
   }

@@ -181,6 +181,7 @@ class AskPress extends StatelessWidget {
     required this.asking,
     required this.onConfirm,
     required this.child,
+    this.guard,
     this.onAsk,
     this.loses,
     this.label,
@@ -191,6 +192,7 @@ class AskPress extends StatelessWidget {
   });
 
   final Asking asking;
+  final ReturnGuard? guard;
   final VoidCallback onConfirm;
   final VoidCallback? onAsk;
 
@@ -217,8 +219,13 @@ class AskPress extends StatelessWidget {
           color: color,
           hoverColor: hoverColor,
           radius: radius,
-          onBegan: asking._still.began,
-          onPress: () => asking._press(context, onConfirm: onConfirm, onAsk: onAsk, loses: loses),
+          onBegan: (stamp) {
+            guard?.began(stamp);
+            asking._still.began(stamp);
+          },
+          onPress: () {
+            if (guard?.allows ?? true) asking._press(context, onConfirm: onConfirm, onAsk: onAsk, loses: loses);
+          },
           child: child,
         ),
       ),
