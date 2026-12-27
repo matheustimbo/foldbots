@@ -261,7 +261,8 @@ async fn a_group_is_kept_only_while_the_owner_has_groups_on() {
 
 /// `launchThread` makes a copy of the project, the thread and its first message under one command id
 /// and a thread id of the caller's. Sent again, also after a crash in the middle, it makes nothing
-/// twice.
+/// twice. A crash before the turn began leaves it undone, and one before the copy leaves the thread
+/// with no copy for good.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_launch_sent_again_after_a_crash_makes_one_copy_one_thread_and_one_message() {
@@ -297,13 +298,33 @@ async fn a_launch_sent_again_after_a_crash_makes_one_copy_one_thread_and_one_mes
             }
             let again = within("launch again", stage.client.call(Launch(launch))).await;
             assert!(again.is_ok(), "refused after {wait:?}: {}", outcome(&again));
-            let read = until(
-                &stage.client,
-                &thread,
-                "the order's turn",
-                last_run_completed,
-            )
-            .await;
+            let over = |thread: &Value| {
+                let last = thread["runs"].as_array().and_then(|runs| runs.last());
+                last.is_some_and(|run| run["status"] == "cancelled") || last_run_completed(thread)
+            };
+            let read = until(&stage.client, &thread, "the order's turn", over).await;
+            if !last_run_completed(&read) {
+                // The crash came after the launch was taken and before its turn began. T3 Code gives that
+                // turn up, and the launch sent again does not begin it: only another message has an answer.
+                assert!(wait.is_some(), "with no crash");
+                assert_eq!(read["runs"][0]["startedAt"], Value::Null, "{wait:?}");
+                if read["thread"]["worktreePath"].is_null() {
+                    // It came before the copy too. No copy is made later, so what is said next runs in
+                    // the project's own folder.
+                    said_in(&stage.client, &thread, "go on", json!({})).await;
+                    let copies = git(&folder, &["worktree", "list"]);
+                    assert_eq!(copies.lines().count(), 1, "{wait:?}");
+                    let ran = noted(&stage, "folders");
+                    assert!(
+                        ran.iter().any(|noted| Path::new(noted) == folder),
+                        "{wait:?}"
+                    );
+                    assert_eq!(shell(&stage.client).await.len(), 1, "{wait:?}");
+                    stage.finish().await;
+                    continue;
+                }
+                said_in(&stage.client, &thread, "go on", json!({})).await;
+            }
             let messages = read["messages"].as_array().expect("messages").iter();
             assert_eq!(
                 messages.filter(|m| m["text"] == "the order").count(),

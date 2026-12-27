@@ -761,7 +761,10 @@ as long as that turn. T3 Code has no command that sends only if the instance is 
   (`a_group_is_kept_only_while_the_owner_has_groups_on`)
 - **`launchThread`** makes the copy of the project, the thread and its first message under one command
   id and a thread id of the caller's. Sent again, also after a crash, it makes nothing twice. Without a
-  message it makes no copy.
+  message it makes no copy. **After a crash the message can stay without an answer**: a turn that had not begun
+  ends as `cancelled`, without a `startedAt`, and the launch sent again does not begin it. **The thread can
+  also stay without its copy**: `worktreePath` is null, the launch sent again makes none, and the next
+  message runs in the project's own folder. Say nothing more in such a thread.
   (`a_launch_sent_again_after_a_crash_makes_one_copy_one_thread_and_one_message`)
 - **The author of a client's message is always `user`**, whatever `createdBy` says, and the provider is
   told nothing else. `senderThreadId` is kept. (`a_client_cannot_say_that_a_bot_wrote_a_message`)
