@@ -2,7 +2,7 @@
 
 This page takes you from nothing to a conversation with one bot, and back to nothing. You can do all of it from a phone, over SSH. Every command runs on the computer, in the folder of this repository, unless the page says "on the other device".
 
-Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools and builds the programs. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
+Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools, Flutter among them, and builds the programs and the page. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
 
 ## What this test is
 
@@ -395,7 +395,9 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 **If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
 
-`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 2.5 GB on the disk, and each version some 700 MB. It asks for 6 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+
+The page is made with Flutter, which mise brings by itself the first time, for your user alone: a download of 1.5 GB, and some 4 GB on the disk when it is done, with 1.5 GB more while it unpacks. On a loaded computer that alone took four minutes. The first build also downloads the letters of other alphabets and the emoji, 36 MB, from Google's font servers, and checks each. Later builds use what is there. When one of these cannot be downloaded, the update says so, and nothing changed. The page itself asks nothing of anyone but your computer.
 
 The other commands act on the version that runs, whatever is in this folder.
 

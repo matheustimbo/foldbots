@@ -10,6 +10,11 @@ find_flutter() {
   local in_path sdk
   in_path="$(command -v flutter || true)"
   [ -z "$in_path" ] || in_path="$(cd "$(dirname "$(readlink -f "$in_path")")/.." && pwd)"
+  # Flutter deletes the file with its version when it sets itself up, and writes it at the end. One that was cut in
+  # between, by a power cut or a lost network, does it again here: mise takes it for installed.
+  if [ -x "${in_path:-/nowhere}/bin/flutter" ] && [ ! -e "$in_path/bin/cache/flutter.version.json" ]; then
+    "$in_path/bin/flutter" --version >&2 || echo "Flutter in $in_path could not set itself up. The reason is above." >&2
+  fi
   for sdk in "${FOLDBOTS_FLUTTER:-}" "$in_path" "${FVM_CACHE_PATH:-$HOME/fvm}/versions/$pinned"; do
     if [ -n "$sdk" ] && [ "$(version_of "$sdk")" = "$pinned" ]; then
       echo "$sdk"
@@ -23,5 +28,5 @@ find_flutter() {
 }
 
 flutter_sdk="$(find_flutter)"
-export PATH="$flutter_sdk/bin:$PATH"
+export PATH="$flutter_sdk/bin:$PATH" FOLDBOTS_FLUTTER="$flutter_sdk"
 echo "== flutter $pinned"

@@ -761,7 +761,7 @@ class UpdateFailedWords {
     .networkLost => (says: 'A internet do computador caiu no meio.', then: 'Quando ela voltar, tente de novo.'),
     .cannotBuild => (
       says: 'A versão nova não pôde ser montada.',
-      then: 'Tente mais uma vez. Se falhar de novo, espere a próxima versão.',
+      then: 'Confira a internet do computador e tente de novo. Se falhar outra vez, espere a próxima versão.',
     ),
     .interrupted => (says: 'O computador desligou no meio.', then: 'Agora que ele voltou, tente de novo.'),
   };

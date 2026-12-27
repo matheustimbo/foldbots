@@ -5,6 +5,7 @@ Numbers are of release or profile builds, never of debug. Each says where it was
 | Budget | File | Held by |
 |---|---|---|
 | Bytes of the web's first load, after gzip | `web.json` | `mise run app-web`, in CI |
+| Files and bytes of the whole page, as the service takes it | `web_files` and `web_bytes` in `crates/central/src/limits.rs` | `mise run app-web`, in CI |
 | Start and frames of a long list in the browser | `frames.json` | `mise run app-perf`, by hand: the numbers are of the computer |
 
 **A limit rises only with a measure of what is in the first part and of what was tried to take out, never to make a gate
