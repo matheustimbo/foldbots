@@ -820,7 +820,9 @@ describe("a press on what the owner did not see there", () => {
     const { service, user } = await open({ wait: LEAST });
     await armed(user);
     place.low = 62;
-    await user.click(button("Confirmar: remover"));
+    // In the same task as the move, so that no look of the page's own comes between: the press has to find it.
+    fireEvent.click(button("Confirmar: remover"));
+    await act(async () => {}); // what a press that counted would send leaves in a microtask
     expect(service.received("removeDevice"), "no frame was drawn since").toEqual([]);
     expect([screen.queryByRole("button", { name: "Cancelar" }), document.activeElement], "it asks no more").toEqual([null, button("Remover")]);
     expect(screen.getByText("Sem a confirmação, nada foi feito.").getAttribute("role")).toBe("status");
