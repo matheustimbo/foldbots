@@ -248,6 +248,23 @@ A service that does not offer the ability `tasks` shows none of it: no route, no
   send it.
 - `scene=tasks` and `scene=tasks-ended` of `test/demo/main.dart` have every state.
 
+## Routines
+
+The React app has no routines either. They follow the same rules as the tasks: a drawing of their own, words in
+`words/routines_pt_br.dart`, and nothing of them with a service that does not offer the ability `routines`.
+
+- `screens/routines/` has the list (`#/rotinas`), one routine (`#/rotinas/<id>`), and the form of a new one
+  (`#/nova-rotina`) and of one that is there (`#/rotinas/<id>/editar`). `routine_facts.dart` is the one place that reads
+  a state, a reason or a run. One that this build does not know gets no reason, and never the word "active".
+- The open run is `openRunOf(routine)`, never `lastRun` alone. While there is one the page does not offer to run it.
+- `RoutineDrafts` holds what the owner wrote, by routine, and the revision they saw. When another device writes
+  meanwhile, the form shows both and saves nothing until the owner chooses. It says so to `UnsavedPage`, which any page
+  with changes of its own may use: `AsksBeforeLeaving` then asks before the owner goes.
+- The app has no table of time zones. How far this device's clock is from a zone comes from a `nextAt` read here
+  against the hour of its plan (`aheadOf`). Without one, the form says no next time.
+- `RoutineWatch` stands beside the pages. It says what came of what was asked, and leads to a routine that was made.
+- `scene=routines` and `scene=routines-first` of `test/demo/main.dart` have every state.
+
 ## How to add a screen
 
 1. Give it a folder, `lib/screens/<name>/`, with `<name>_screen.dart`. Its route takes a line in `routes/route.dart`,

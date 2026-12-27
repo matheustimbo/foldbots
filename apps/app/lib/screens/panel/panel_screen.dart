@@ -23,6 +23,7 @@ import '../../ui/press.dart';
 import '../../ui/round_button.dart';
 import '../../ui/said.dart';
 import '../../ui/sign.dart';
+import '../../words/routines_pt_br.dart';
 import '../../words/sentences.dart';
 import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
@@ -517,6 +518,13 @@ class _AboutBotState extends State<_AboutBot> {
           taskWords.open(open),
           onPress: _opens(context, TasksRoute(of: facts.bot.botId)),
         ),
+      if (facts.routines case (:final all, :final paused))
+        _Fact(
+          Pic.clock,
+          routineWords.all,
+          routineWords.count(all, paused),
+          onPress: _opens(context, RoutinesRoute(of: facts.bot.botId)),
+        ),
       _Fact(Pic.star, t.profile.favorite, facts.bot.pinned ? t.profile.yes : t.profile.no),
     ],
   );
@@ -539,6 +547,7 @@ class _AboutBotState extends State<_AboutBot> {
             waitsSince: state.requests.where((request) => request.channelId == widget.channelId).firstOrNull?.openedAt,
             canEdit: removed == null && hasEditPage(state, bot),
             tasks: hasTasks(state) ? state.tasks.openList.tasks.where((task) => task.botId == bot.botId).length : null,
+            routines: _routinesOf(state, bot.botId),
           );
         },
         same: _sameFacts,
@@ -647,6 +656,13 @@ class _AboutBotState extends State<_AboutBot> {
     ],
   );
 
+  /// Null: the service has none, or they were not read yet.
+  static ({int all, int paused})? _routinesOf(ClientState state, BotId bot) {
+    if (!hasRoutines(state) || !state.routines.list.isRead) return null;
+    final its = state.routines.list.routines.where((routine) => routine.plan.botId == bot);
+    return (all: its.length, paused: its.where((routine) => routine.state is RoutinePause).length);
+  }
+
   static bool _sameFacts(_Facts? a, _Facts? b) => a == null || b == null
       ? a == b
       : identical(a.bot, b.bot) &&
@@ -654,7 +670,8 @@ class _AboutBotState extends State<_AboutBot> {
             a.folder == b.folder &&
             a.waitsSince == b.waitsSince &&
             a.canEdit == b.canEdit &&
-            a.tasks == b.tasks;
+            a.tasks == b.tasks &&
+            a.routines == b.routines;
 
   /// A message that came to one changes nothing here.
   static bool _sameChannels(List<Channel> a, List<Channel> b) =>
@@ -673,6 +690,7 @@ typedef _Facts = ({
   Timestamp? waitsSince,
   bool canEdit,
   int? tasks,
+  ({int all, int paused})? routines,
 });
 
 class _Edit extends StatelessWidget {

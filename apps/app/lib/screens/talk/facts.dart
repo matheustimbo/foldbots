@@ -3,6 +3,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../text/names.dart';
 import '../../words/sentences.dart';
 import '../../words/words.dart';
+import '../routines/routine_facts.dart' show calledRoutine;
 import 'draft.dart';
 import 'filled.dart';
 
@@ -144,6 +145,31 @@ final class OtherWrote extends Writer {
   final String label;
 }
 
+/// A routine of the owner's wrote it, at the time they chose. The name is as it was then.
+final class RoutineWrote extends Writer {
+  const RoutineWrote(this.mark, {required this.name, required this.opens, required this.bot});
+  final RoutineMark? mark;
+
+  /// Isolated.
+  final String name;
+
+  /// Null: it is not there any more, or not known here.
+  final RoutineId? opens;
+
+  /// The name of the bot it ran, for why it was late.
+  final String? bot;
+
+  @override
+  bool operator ==(Object other) =>
+      other is RoutineWrote &&
+      identical(other.mark, mark) &&
+      other.name == name &&
+      other.opens == opens &&
+      other.bot == bot;
+  @override
+  int get hashCode => Object.hash(mark, name, opens, bot);
+}
+
 Writer writerOf(ClientState state, Message message) => switch (message.author) {
   PersonAuthor(:final personId) =>
     personId == state.owner ? const OwnerWrote() : OtherWrote(t.conversation.otherPerson),
@@ -151,12 +177,27 @@ Writer writerOf(ClientState state, Message message) => switch (message.author) {
     null => OtherWrote(t.conversation.unknownBot),
     final bot => BotWrote(bot),
   },
+  RoutineAuthor(:final routineId) => _routineWriter(state, message, routineId),
   _ => OtherWrote(t.conversation.unknownAuthor),
 };
+
+Writer _routineWriter(ClientState state, Message message, RoutineId id) {
+  final routine = state.routines[id];
+  // A channel has more than one, and the routine may be of another now.
+  final only = channelById(state, message.channelId)?.botIds;
+  final bot = only?.length == 1 ? botById(state, only!.single)?.name : null;
+  return RoutineWrote(
+    message.routine,
+    name: calledRoutine(message.routine?.name ?? routine?.plan.name ?? ''),
+    opens: hasRoutines(state) && routine != null ? id : null,
+    bot: bot == null ? null : isolate(bot),
+  );
+}
 
 bool sameWriter(Writer a, Writer b, {required bool withFace}) => switch ((a, b)) {
   (OwnerWrote(), OwnerWrote()) => true,
   (final BotWrote a, final BotWrote b) => a.drawsAs(b, withFace: withFace),
   (OtherWrote(label: final a), OtherWrote(label: final b)) => a == b,
+  (final RoutineWrote a, final RoutineWrote b) => a == b,
   _ => false,
 };

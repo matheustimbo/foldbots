@@ -23,6 +23,13 @@ void main() {
       );
   ClientState without(AbilityKnown ability) => full.copyWith(abilities: AbilityKnown.values.toSet()..remove(ability));
 
+  const routines = [
+    RoutinesRoute(),
+    RoutineRoute(RoutineId('r1')),
+    EditRoutineRoute(RoutineId('r1')),
+    NewRoutineRoute(),
+  ];
+
   test('goes where it is asked to when the service has it', () {
     for (final route in [
       ...FixedRoute.values.where((route) => route != FixedRoute.notMine),
@@ -31,6 +38,7 @@ void main() {
       for (final part in EditPart.values) EditBotRoute(part, bento),
       const TasksRoute(),
       const TaskRoute(TaskId('t1')),
+      ...routines,
     ]) {
       expect(allowed(full, route), route, reason: route.hash);
     }
@@ -46,6 +54,14 @@ void main() {
     for (final older in [without(AbilityKnown.tasks), full.copyWith(serviceVersion: (6,))]) {
       expect(allowed(older, const TasksRoute()), home);
       expect(allowed(older, const TaskRoute(TaskId('t1'))), home);
+    }
+  });
+
+  test('has no routines with a service that does not offer them', () {
+    for (final older in [without(AbilityKnown.routines), full.copyWith(serviceVersion: (7,))]) {
+      for (final route in routines) {
+        expect(allowed(older, route), home, reason: route.hash);
+      }
     }
   });
 

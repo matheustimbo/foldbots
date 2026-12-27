@@ -13,6 +13,10 @@ int _daysAhead(DateTime at, DateTime now) =>
 String _date(DateTime at, DateTime now) =>
     [at.day, _months[at.month - 1], if (at.year != now.year) at.year].join('\u00A0');
 
+/// Of a day from Monday, 1 to 7, in full, and as the letter of its button.
+String dayName(int day) => _days[day - 1];
+String dayLetter(int day) => 'STQQSSD'[day - 1];
+
 /// The first letter as at the start of a sentence.
 String capital(String text) => text.isEmpty ? text : '${text[0].toUpperCase()}${text.substring(1)}';
 
@@ -50,9 +54,13 @@ String? scheduleSays(RoutineSchedule schedule) => switch (schedule) {
 };
 
 /// When a routine runs next, by the clock of this device: "hoje às 8h", "segunda às 8h", "quinta que vem às 8h".
-String nextSays(Timestamp at, DateTime now) {
-  final date = _local(at);
-  if (date == null) return '';
+String nextSays(Timestamp at, DateTime now) => switch (_local(at)) {
+  null => '',
+  final date => nextOn(date, now),
+};
+
+/// As [nextSays], of a time of this device's clock.
+String nextOn(DateTime date, DateTime now) {
   final day = switch (_daysAhead(date, now.toLocal())) {
     <= 0 => 'hoje',
     1 => 'amanhã',
@@ -218,8 +226,9 @@ class RoutineWords {
       'Rodou atrasada. Era para ${_the(due)}.${why == null ? '' : ' ${capital(why)}.'}';
   String missed(String? why) => why == null ? 'Não rodou.' : 'Não rodou: $why.';
   String stoppedAt(int step, int of) => 'Rodou, mas parou no passo $step de $of';
-  String get done => 'Resumo na conversa';
-  String get failed => 'Não deu certo';
+  String get doneInTalk => 'Resultado na conversa';
+  String doneIn(String channel) => 'Resultado em $channel';
+  String failed(String? words) => 'Não deu certo${words == null ? '' : ': $words'}';
   String get cancelled => 'Cancelada antes do fim';
   String get endedUnknown => 'Terminada';
   String get running => 'Rodando';
@@ -248,12 +257,20 @@ class RoutineWords {
   /// Of a run that began late: the bot was at work for a while, and not all day.
   String lateBusy(String name) => '$name estava em outro trabalho';
 
-  static String _the(String due) => due.replaceFirst('às ', 'as ').replaceFirst('à 1h', 'a 1h');
+  /// "as 8h", after "para". With a day before it, it stays as it is.
+  static String _the(String due) => switch (due) {
+    _ when due.startsWith('às ') => 'as ${due.substring(3)}',
+    _ when due.startsWith('à ') => 'a ${due.substring(2)}',
+    _ => due,
+  };
 
   // In the conversation
 
   /// Under the words of a routine. [due] is "às 8h".
   String wasDue(String due, String? why) => 'Era para ${_the(due)}.${why == null ? '' : ' ${capital(why)}.'}';
+
+  /// Whose name is not sure.
+  String get theBot => 'o bot';
   String writtenBy(String name) => 'Rotina $name';
   String open(String name) => 'Abrir a rotina $name';
 
@@ -264,11 +281,11 @@ class RoutineWords {
   String get whatHint => 'Ex.: Resuma o que mudou no projeto desde ontem';
   String get who => 'Quem faz';
   String get changeBot => 'Trocar o bot';
+  String get weekdays => 'Dias da semana';
   String get workdays => 'Dias úteis';
   String get everyDay => 'Todo dia';
   String get hour => 'Hora';
-  String get hourAloud => 'Hora, de 0 a 23';
-  String get minuteAloud => 'Minutos, de 0 a 59';
+  String get hourHint => 'Por exemplo, 8:30';
   String get zone => 'Fuso horário';
   String get computers => 'O do computador';
   String get routines => 'O desta rotina';
@@ -302,9 +319,11 @@ class RoutineWords {
   String notSaved(String reason) => 'A rotina não foi salva. $reason';
   String get kept => 'O que você escreveu continua aqui.';
   String get changedHead => 'Esta rotina mudou em outro aparelho';
-  String get changedSays => 'O que você escreveu continua aqui. Se salvar, ele fica no lugar disto:';
-  String get useTheirs => 'Usar o que está salvo';
-  String get asSaved => 'Como está salvo';
+  String get changedSays => 'O que você escreveu continua aqui. O que foi salvo lá é isto:';
+  String get useTheirs => 'Usar o que foi salvo lá';
+  String get keepMine => 'Ficar com o que escrevi';
+  String get choose => 'Escolha antes com qual das duas ficar.';
+  String get goneSays => 'Esta rotina foi removida em outro aparelho. Se quiser, crie de novo com o que está aqui.';
 
   // Leaving the form
 
@@ -332,7 +351,8 @@ class RoutineWords {
   String wasSaved(String? next) => next == null ? 'Salvo.' : 'Salvo. Próxima vez: $next.';
   String get wasRemoved => 'Rotina removida.';
   String notRemoved(String reason) => 'A rotina não foi removida. $reason';
-  String get begins => 'A rotina vai rodar agora.';
+  String ended(String name) => '$name: terminou.';
+  String endedBadly(String name) => '$name: não deu certo.';
 
   // On the profile of a bot
 

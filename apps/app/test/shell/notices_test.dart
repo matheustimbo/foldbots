@@ -323,6 +323,12 @@ void main() {
       expect(find.text('Dispensar'), findsNothing);
     });
 
+    testWidgets('leads to the routine', (tester) async {
+      await show(tester, written(RoutineWritingKnown.created));
+      await press(tester, 'Ver a rotina');
+      expect(tester.router.value, const RoutineRoute(RoutineId('r1')));
+    });
+
     testWidgets('that was changed is not called new, and unknown times are not told', (tester) async {
       await show(
         tester,

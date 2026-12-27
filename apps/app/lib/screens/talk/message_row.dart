@@ -19,6 +19,7 @@ import '../../words/time.dart';
 import '../../words/words.dart';
 import 'boxes.dart';
 import 'facts.dart';
+import 'routine_balloon.dart';
 import 'talk_motion.dart';
 import 'who_answers.dart';
 
@@ -213,12 +214,13 @@ class MessageView extends StatelessWidget {
         under: [if (attached != null) Text(attached, style: TextStyles.note.copyWith(color: talk.dates))],
       );
     }
+    if (writer is RoutineWrote) return RoutineBalloon(message, writer: writer);
     // In a bot's own conversation its name is at the top; a screen reader still hears who speaks. Anyone else is named.
     final headed = writer is! BotWrote || writer.bot.botId != own;
     final name = switch (writer) {
       BotWrote(:final bot) => spokenName(bot),
       OtherWrote(:final label) => label,
-      OwnerWrote() => '',
+      OwnerWrote() || RoutineWrote() => '',
     };
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,7 +304,7 @@ class _MessageHead extends StatelessWidget {
             beside: TextStyles.situation.copyWith(color: talk.support),
           ),
           OtherWrote(:final label) => Text(label, style: TextStyles.strong.copyWith(color: text)),
-          OwnerWrote() => const SizedBox.shrink(),
+          OwnerWrote() || RoutineWrote() => const SizedBox.shrink(),
         },
         Padding(
           padding: const EdgeInsets.only(bottom: 1),

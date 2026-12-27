@@ -233,6 +233,13 @@ class NoticesStrip extends StatelessWidget {
                     says: t.update.notice.why,
                     onPress: () => RouterScope.of(context).go(FixedRoute.update, beside: context.shellWidth.beside),
                   ),
+                if (notice is RoutineWrittenNotice)
+                  (
+                    says: routineWords.see,
+                    onPress: () =>
+                        RouterScope.of(context)
+                            .go(RoutineRoute(notice.routine.routineId), beside: context.shellWidth.beside),
+                  ),
                 if (switch (notice) {
                       DeviceNotice() => t.newcomer.mine,
                       UpdateBegunNotice() => t.update.notice.mine,
