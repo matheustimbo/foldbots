@@ -12,6 +12,7 @@ import 'edit_bot.dart';
 import 'history.dart';
 import 'notices.dart';
 import 'read.dart';
+import 'routines.dart';
 import 'state.dart';
 import 'status.dart';
 import 'tasks.dart';
@@ -161,6 +162,25 @@ ClientState sent(
       return next.copyWith(
         tasks: withCancelOf(state.tasks, taskId, const Sending()),
       );
+    case ReadRoutines():
+      return next.copyWith(
+        routines: state.routines.copyWith(
+          pages: state.routines.pages.refused(null),
+        ),
+      );
+    case ReadRoutineRuns(:final routineId):
+      return next.copyWith(
+        routines: withRunsRefusal(state.routines, routineId, null),
+      );
+    case CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine():
+      return next.copyWith(
+        routines: withRoutineAsked(state.routines, commandId, command),
+      );
     case Hello() ||
         DismissUpdateNotice() ||
         CommandPing() ||
@@ -178,14 +198,6 @@ ClientState sent(
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        ReadRoutines() ||
-        ReadRoutineRuns() ||
-        CreateRoutine() ||
-        ChangeRoutine() ||
-        PauseRoutine() ||
-        ResumeRoutine() ||
-        RunRoutine() ||
-        RemoveRoutine() ||
         DismissRoutineNotice() ||
         CommandUnknown():
       return next;
@@ -243,7 +255,12 @@ bool _isNowOrNever(Command command) => switch (command) {
   PauseBot() ||
   ResumeBot() ||
   RemoveBot() ||
-  CancelTask() => true,
+  CancelTask() ||
+  ChangeRoutine() ||
+  PauseRoutine() ||
+  ResumeRoutine() ||
+  RunRoutine() ||
+  RemoveRoutine() => true,
   _ => false,
 };
 
@@ -288,6 +305,12 @@ ClientState disconnected(
     tasks: state.tasks.copyWith(
       cancels: state.tasks.cancels.map(
         (id, s) => MapEntry(id, unsure(s, lost)),
+      ),
+    ),
+    routines: state.routines.copyWith(
+      acts: state.routines.acts.map(
+        // A new one waits for the next connection.
+        (id, a) => MapEntry(id, id == null ? a : a.now(unsure(a.status, lost))),
       ),
     ),
     link: state.link is LinkMaking
@@ -484,6 +507,21 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
       return held.cancels.containsKey(taskId)
           ? next.copyWith(tasks: withCancelOf(held, taskId, failed))
           : next;
+    case final ReadRoutines read:
+      return next.copyWith(routines: withoutPage(state.routines, read, reason));
+    case ReadRoutineRuns(:final routineId):
+      return next.copyWith(
+        routines: withRunsRefusal(state.routines, routineId, reason),
+      );
+    case CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine():
+      return next.copyWith(
+        routines: withRoutineAnswer(state.routines, commandId, command, failed),
+      );
     case DismissUpdateNotice() ||
         CommandPing() ||
         CommandReadState() ||
@@ -496,14 +534,6 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        ReadRoutines() ||
-        ReadRoutineRuns() ||
-        CreateRoutine() ||
-        ChangeRoutine() ||
-        PauseRoutine() ||
-        ResumeRoutine() ||
-        RunRoutine() ||
-        RemoveRoutine() ||
         DismissRoutineNotice() ||
         CommandUnknown():
       return next;
@@ -704,6 +734,19 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
               tasks: withCancelOf(state.tasks, taskId, const Accepted()),
             )
           : next;
+    case ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine():
+      return next.copyWith(
+        routines: withRoutineAnswer(
+          state.routines,
+          commandId,
+          command,
+          const Accepted(),
+        ),
+      );
     case Hello() ||
         DismissUpdateNotice() ||
         CommandPing() ||
@@ -720,11 +763,6 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
-        ChangeRoutine() ||
-        PauseRoutine() ||
-        ResumeRoutine() ||
-        RunRoutine() ||
-        RemoveRoutine() ||
         DismissRoutineNotice() ||
         CommandUnknown():
       return next;
@@ -988,11 +1026,27 @@ ClientState _withReply(
       return _withFaces(answered(), removedBots).copyWith(
         tasks: held.copyWith(requests: held.requests.plus(taskId, request)),
       );
-    // This build asks for no routine, so it holds none.
-    case (ReadRoutines(), RoutinesRead()) ||
-        (ReadRoutineRuns(), RoutineRunsRead()) ||
-        (CreateRoutine(), RoutineCreated()):
-      return answered();
+    case (final ReadRoutines command, final RoutinesRead read):
+      return _withFaces(
+        answered(),
+        read.removedBots,
+      ).copyWith(routines: withRoutinesRead(state.routines, command, read));
+    case (final ReadRoutineRuns command, final RoutineRunsRead read):
+      if (command.routineId != read.routineId) return unknown();
+      return _withFaces(
+        answered(),
+        read.removedBots,
+      ).copyWith(routines: withRunsRead(state.routines, command, read));
+    case (CreateRoutine(), RoutineCreated(:final routineId)):
+      return answered().copyWith(
+        routines: withRoutineAnswer(
+          state.routines,
+          commandId,
+          command,
+          const Accepted(),
+          routineId,
+        ),
+      );
     default: // answered, and not rejected
       return _applied(state, commandId, command);
   }
@@ -1088,9 +1142,11 @@ ClientState _withRemovedBots(
 ClientState settled(ClientState state, int clock) {
   if (state.status != ConnectionStatus.live) return state;
   final cancels = settledCancels(state.tasks, clock);
-  var next = identical(cancels, state.tasks)
+  final routines = settledRoutines(state.routines, clock);
+  var next =
+      identical(cancels, state.tasks) && identical(routines, state.routines)
       ? state
-      : state.copyWith(tasks: cancels);
+      : state.copyWith(tasks: cancels, routines: routines);
   for (final MapEntry(key: botId, value: saving) in state.savings.entries) {
     if (saving.status case Unsure(:final until)) {
       final isDone = isAsAsked(next, saving.command);
@@ -1176,6 +1232,9 @@ int? nextLostAt(ClientState state, int clock) {
   }
   state.botRemovals.values.forEach(see);
   state.tasks.cancels.values.forEach(see);
+  for (final act in state.routines.acts.values) {
+    see(act.status);
+  }
   return next;
 }
 
@@ -1309,11 +1368,20 @@ ClientState _withStateRead(ClientState state, StateRead read) {
     edit: bots.containsKey(state.edit?.botId) ? null : (null,),
     settings: state.settings.map((id, read) => MapEntry(id, read.wanted)),
     waitingFull: {...state.waitingFull.where(isHeldBack)},
-    // A page of tasks that was asked for before this state is dropped as it comes.
-    pending: base.pending.only((_, c) => c is! ReadTasks && c is! ReadTask),
+    // A page of tasks or routines that was asked for before this state is dropped as it comes.
+    pending: base.pending.only(
+      (_, c) =>
+          c is! ReadTasks &&
+          c is! ReadTask &&
+          c is! ReadRoutines &&
+          c is! ReadRoutineRuns,
+    ),
     tasks: read.abilities?.contains(AbilityKnown.tasks) == true
         ? fadedTasks(state.tasks)
         : const HeldTasks(),
+    routines: read.abilities?.contains(AbilityKnown.routines) == true
+        ? fadedRoutines(state.routines)
+        : const HeldRoutines(),
     channelActs: state.channelActs.map(
       (of, act) => MapEntry(of, _foundOut(state, channels, act)),
     ),
@@ -1710,12 +1778,19 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
       return hasTasks(state)
           ? state.copyWith(tasks: withTask(state.tasks, task))
           : state;
-    // An update, which `_receivedFrame` takes. A routine, of which this build shows none. Version 1 kinds, which a
-    // service from version 2 on does not send, and kinds this build does not know.
+    case RoutineChanged(:final routine):
+      return hasRoutines(state)
+          ? state.copyWith(routines: withRoutine(state.routines, routine))
+          : state;
+    case RoutineRemoved(:final routineId):
+      return state.copyWith(
+        routines: withoutRoutine(state.routines, routineId),
+      );
+    case RoutineRunChanged(:final run):
+      return state.copyWith(routines: withRun(state.routines, run));
+    // An update, which `_receivedFrame` takes. Version 1 kinds, which a service from version 2 on
+    // does not send, and kinds this build does not know.
     case UpdateChanged() ||
-        RoutineChanged() ||
-        RoutineRemoved() ||
-        RoutineRunChanged() ||
         MessageAdded() ||
         MessageDelta() ||
         TaskStateChanged() ||

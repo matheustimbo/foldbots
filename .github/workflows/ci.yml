@@ -684,7 +684,7 @@ jobs:
         with:
           name: app-web-build
           path: apps/app/build/web
-      - run: mise exec dart@3.14.0 -- scripts/app-central.sh
+      - run: mise exec dart@3.14.0 node@26.13.1 pnpm@12.21.0 -- scripts/app-central.sh
         env:
           FOLDBOTS_WEB_BUILD: ${{ github.workspace }}/apps/app/build/web
           CARGO_TERM_COLOR: always

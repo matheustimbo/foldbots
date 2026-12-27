@@ -547,6 +547,44 @@ updater_and_a_typed_update_take_turns() {
   is 0
 }
 
+# The version that runs asks for the room by its own number, which can be less than what the new one needs: the first
+# with a page made by Flutter needs more than any before it. An older script knows no reason of the new one's but in the state.
+updater_says_that_the_new_version_needs_more_room() {
+  talked
+  sed -i -E 's/^(FIRST|NEXT)_BUILD=.*/\1_BUILD=1500/' "$test/v/1/first-bot-update.sh"
+  touch "$test/update/built"
+  run stop
+  is 0
+  run start
+  is 0
+  watches
+  publish 2
+  looks 1
+  local running
+  running="$(pids)"
+  printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n3000\\n"\n' >"$at/path/df"
+  chmod 755 "$at/path/df"
+  rm "$at/orders/build-began"
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result failed
+  must_tell last_problem noRoom
+  must_tell failures 1
+  [ ! -e "$at/orders/build-began" ] || die "it began to build"
+  [ "$running" = "$(pids)" ] || die "something was started again"
+  [ "$(cd "$test/v" && echo *)" = 1 ] || die "a part of the new version is there"
+  # The state says that it ended before the log says why.
+  until_true grep -q "not enough room on the disk" "$test/logs/update.log"
+  rm "$at/path/df"
+  asks 3 start "$(newest)"
+  answers 3 taken
+  rests
+  must_tell last_result updated
+  run stop
+  is 0
+}
+
 updater_says_why_it_failed() {
   talked
   watches

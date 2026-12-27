@@ -354,7 +354,7 @@ export const ptBR = {
       why: {
         noRoom: { says: "Faltou espaço no computador.", then: "Apague nele o que você não usa mais e tente de novo." },
         networkLost: { says: "A internet do computador caiu no meio.", then: "Quando ela voltar, tente de novo." },
-        cannotBuild: { says: "A versão nova não pôde ser montada.", then: "Tente mais uma vez. Se falhar de novo, espere a próxima versão." },
+        cannotBuild: { says: "A versão nova não pôde ser montada.", then: "Confira a internet do computador e tente de novo. Se falhar outra vez, espere a próxima versão." },
         interrupted: { says: "O computador desligou no meio.", then: "Agora que ele voltou, tente de novo." },
       },
       unknown: { says: "O computador não disse o motivo.", then: "Tente de novo." },

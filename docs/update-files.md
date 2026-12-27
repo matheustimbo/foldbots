@@ -208,9 +208,9 @@ In each case the owner runs `scripts/first-bot.sh update` on the computer, which
 
 | `last_problem` | What it says |
 |---|---|
-| `noRoom` | The disk had too little room when that was looked at, before the build, or `state` could not be written any more. A disk that gets full in the middle can also give `cannotBuild` or `interrupted` |
+| `noRoom` | The disk had too little room when that was looked at, before the build, by the version that runs or by the new one, or `state` could not be written any more. A disk that gets full in the middle can also give `cannotBuild` or `interrupted` |
 | `networkLost` | The version could not be fetched |
-| `cannotBuild` | The version could not be built |
+| `cannotBuild` | The version could not be built. That is also what a network that is lost during the build gives |
 | `interrupted` | The computer went off, the updater was ended, or the owner typed `stop` |
 | `historyChanged` | The followed branch does not lead from the version that runs to the offer |
 | `needsComputer` | The new version asks what only `setup` asks |

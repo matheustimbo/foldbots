@@ -88,7 +88,7 @@ impl Engine for Lab {
                     request, answer, ..
                 } => self.answered(bot, delivery.id, request, answer).await,
                 // It holds nothing back, and does nothing that lasts.
-                Body::Resumed | Body::Left { .. } => Ok(()),
+                Body::Resumed | Body::Left { .. } | Body::Moved(_) => Ok(()),
             }
         };
         match run.await {

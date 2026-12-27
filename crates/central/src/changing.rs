@@ -1,17 +1,21 @@
 //! What the owner does with a bot that is there: edits it, pauses and resumes it, and removes it. The crate's
 //! docs say what the computer is asked of each, and when.
 
+use crate::channels;
 use crate::commands::{end_request, refused, rejected, settle};
-use crate::computer::NotChanged;
+use crate::computer::{BotAt, Make, NotChanged};
 use crate::core::News;
-use crate::engine::Body;
-use crate::errands::{Change, Errand, Step};
-use crate::making::{app_bot, has_name, is_known, kept, name_taken};
+use crate::engine::{Body, Moved};
+use crate::errands::{Change, Changed, Errand, Step};
+use crate::making::{
+    app_bot, folder_refused, has_name, is_known, is_readable, kept, last_of, name_taken,
+};
+use crate::notices;
 use crate::removed;
 use crate::reports;
 use crate::roll::Authorised;
 use crate::routines;
-use crate::space::{Tx, is_one_line, json, parse, word};
+use crate::space::{Tx, is_one_line, json, parse, signed, word};
 use crate::tasks;
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -28,9 +32,19 @@ struct Asked {
     client: ClientId,
     command: CommandId,
     what: Command,
+    /// When, in milliseconds since 1970.
+    at: i64,
 }
 
-const ASKED: &str = "SELECT bot_id, client_id, command_id, command FROM changes";
+const ASKED: &str = "SELECT bot_id, client_id, command_id, command, at FROM changes";
+
+/// The number no change has.
+pub(crate) const NO_CHANGE: i64 = 0;
+
+/// Whether a bot of `bots` is asked to go to another folder, or is yet to be back from there. Nothing goes to it
+/// meanwhile: it would be told, or answer, in one of the two folders and be in the other.
+pub(crate) const IS_ON_ITS_WAY: &str = "EXISTS (SELECT 1 FROM changes
+  WHERE changes.bot_id = bots.bot_id AND json_type(command, '$.folder') IS NOT NULL)";
 
 fn read_asked(r: &rusqlite::Row<'_>) -> Sql<Asked> {
     Ok(Asked {
@@ -38,6 +52,7 @@ fn read_asked(r: &rusqlite::Row<'_>) -> Sql<Asked> {
         client: ClientId(r.get("client_id")?),
         command: CommandId(r.get("command_id")?),
         what: parse(&r.get::<_, String>("command")?)?,
+        at: r.get("at")?,
     })
 }
 
@@ -108,12 +123,7 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     tx.sql.execute(set, params![bot.0, paused])?;
     if paused {
         end_requests(tx, bot, None)?;
-        // Nothing the owner allowed before is done after, and the task they stopped ends with the pause. What
-        // holds words of theirs waits, as the messages do.
-        let answers = "DELETE FROM deliveries WHERE bot_id = ?1 AND (body = ?2
-             OR json_extract(body, '$.Answer.answer')
-                IN ('ApproveOnce', 'ApproveForSession', 'CancelTask'))";
-        tx.sql.execute(answers, [&bot.0, &json(&Body::Resumed)?])?;
+        drop_the_wordless(tx, bot)?;
         // What it did ends now, so that is not what it does when it is resumed.
         let idle = "UPDATE bots SET activity = ?2 WHERE bot_id = ?1 AND activity <> ?3";
         let (now, away) = (json(&BotActivity::Idle)?, json(&BotActivity::Paused)?);
@@ -130,10 +140,20 @@ pub(crate) fn pause(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<Reply> {
     Ok(accepted(false))
 }
 
-/// The order of the deliveries, before their ids: each [`Body::Left`], each [`Body::Stop`], [`Body::Resumed`], the
-/// answers, and then each [`Body::Message`] and [`Body::GoOn`].
+/// Nothing the owner allowed before is done after, and the task they stopped ends with it. What holds words of
+/// theirs waits, as the messages do.
+fn drop_the_wordless(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
+    let answers = "DELETE FROM deliveries WHERE bot_id = ?1 AND (body = ?2
+         OR json_extract(body, '$.Answer.answer')
+            IN ('ApproveOnce', 'ApproveForSession', 'CancelTask'))";
+    let resumed = json(&Body::Resumed)?;
+    tx.sql.execute(answers, [&bot.0, &resumed]).map(drop)
+}
+
+/// The order of the deliveries, before their ids: each [`Body::Left`] and [`Body::Moved`], each [`Body::Stop`],
+/// [`Body::Resumed`], the answers, and then each [`Body::Message`] and [`Body::GoOn`].
 pub(crate) const ORDER: &str = r#"CASE
-  WHEN substr(body, 1, 8) = '{"Left":' THEN 0
+  WHEN substr(body, 1, 8) IN ('{"Left":', '{"Moved"') THEN 0
   WHEN substr(body, 1, 8) = '{"Stop":' THEN 1
   WHEN body = '"Resumed"' THEN 2
   WHEN substr(body, 1, 11) = '{"Message":' OR substr(body, 1, 8) = '{"GoOn":' THEN 4
@@ -159,8 +179,22 @@ pub(crate) fn end_requests(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId
 
 // ---------- an edit ----------
 
-/// Why the service itself does not make this edit.
-fn wrong_with(tx: &Tx<'_>, edit: &EditBot) -> Sql<Option<Reply>> {
+/// Whether the edit has the bot go to another folder. The one it is in is no other, and to choose that again
+/// takes nothing from it.
+fn goes_elsewhere(tx: &Tx<'_>, edit: &EditBot) -> Sql<bool> {
+    let own = "SELECT folder FROM app_bots WHERE bot_id = ?1";
+    let read = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+    let own = tx.sql.query_row(own, [&edit.bot_id.0], read).optional()?;
+    Ok(match (&edit.folder, own) {
+        (Some(FolderChoice::Use(UseFolder { path })), Some(own)) => path.0 != own,
+        (Some(_), Some(_)) => true,
+        _ => false,
+    })
+}
+
+/// Why the service itself does not make this edit. One the bot has `gone` to its new folder for ended there
+/// whatever it was at.
+fn wrong_with(tx: &Tx<'_>, edit: &EditBot, gone: bool) -> Sql<Option<Reply>> {
     let offers = |ability| tx.facts.abilities.contains(&ability);
     if !offers(Ability::EditBots) {
         return Ok(Some(rejected(CommandRejection::NotOffered)));
@@ -180,13 +214,15 @@ fn wrong_with(tx: &Tx<'_>, edit: &EditBot) -> Sql<Option<Reply>> {
         || matches!(publishes, Some(Publishes::Unknown(_)))
         || matches!(strength, Some(Strength::Unknown(_)))
         || look.as_ref().is_some_and(|look| !is_known(look));
-    // No service lists `changeFolder` yet.
-    let not_offered = folder.is_some()
+    let uses = matches!(folder, Some(FolderChoice::Use(_)));
+    let not_offered = (folder.is_some() && !offers(Ability::ChangeFolder))
+        || (uses && !offers(Ability::ExistingFolders))
         || (*acts == Some(Acts::AsksFirst) && !offers(Ability::AsksFirst))
         || (*publishes == Some(Publishes::OnItsOwn) && !offers(Ability::PublishOnItsOwn));
     let nothing = name.is_none()
         && job.is_none()
         && look.is_none()
+        && folder.is_none()
         && acts.is_none()
         && publishes.is_none()
         && strength.is_none();
@@ -204,12 +240,17 @@ fn wrong_with(tx: &Tx<'_>, edit: &EditBot) -> Sql<Option<Reply>> {
         };
         if bot.made_in_file == Some(true) {
             CommandRejection::MadeInFile
-        } else if (acts.is_some() || strength.is_some()) && is_at_work(&bot.activity) {
+        } else if (folder.is_some() || acts.is_some() || strength.is_some())
+            && is_at_work(&bot.activity)
+            && !gone
+        {
             CommandRejection::BotWorking
         } else if let Some(name) = name
             && let Some(by) = has_name(tx, name, Some(bot_id))?
         {
             return Ok(Some(name_taken(by)));
+        } else if uses && goes_elsewhere(tx, edit)? && notices::is_full(tx, bot_id)? {
+            CommandRejection::NoticesFull
         } else {
             return Ok(None);
         }
@@ -230,15 +271,15 @@ fn is_at_work(activity: &BotActivity) -> bool {
 
 /// An edit that is the service's alone, or a refusal of one.
 pub(crate) fn edit(tx: &mut Tx<'_>, edit: &EditBot) -> Sql<Reply> {
-    if let Some(refused) = wrong_with(tx, edit)? {
+    if let Some(refused) = wrong_with(tx, edit, false)? {
         return Ok(refused);
     }
-    apply(tx, edit)?;
+    apply(tx, edit, None)?;
     Ok(accepted(false))
 }
 
-/// Writes all of an edit that nothing is wrong with.
-fn apply(tx: &mut Tx<'_>, edit: &EditBot) -> Sql<()> {
+/// Writes all of an edit that nothing is wrong with, `went` when the computer has the bot in this other folder.
+fn apply(tx: &mut Tx<'_>, edit: &EditBot, went: Option<(&FolderPath, &Asked)>) -> Sql<()> {
     let Some(before) = tx.bot(&edit.bot_id)? else {
         return Ok(());
     };
@@ -272,6 +313,9 @@ fn apply(tx: &mut Tx<'_>, edit: &EditBot) -> Sql<()> {
             tx.sql.execute(&set, [&id.0, &to])?;
         }
     }
+    if let Some((folder, asked)) = went {
+        start_over(tx, edit, folder, asked)?;
+    }
     if let Some(bot) = tx.bot(id)?
         && bot != before
     {
@@ -281,6 +325,42 @@ fn apply(tx: &mut Tx<'_>, edit: &EditBot) -> Sql<()> {
         tell_engine(tx, id)?;
     }
     Ok(())
+}
+
+/// The bot is in the folder `to` from here on, with nothing of what it heard, did or asked until now. What the
+/// owner wrote to it and it did not get waits for it there. The conversation stays.
+fn start_over(tx: &mut Tx<'_>, edit: &EditBot, to: &FolderPath, asked: &Asked) -> Sql<()> {
+    let bot = &edit.bot_id;
+    let Some(before) = app_bot(tx, bot)? else {
+        return Ok(());
+    };
+    if matches!(edit.folder, Some(FolderChoice::Use(_))) {
+        let name = "SELECT name FROM devices WHERE client_id = ?1";
+        let read = |r: &rusqlite::Row<'_>| r.get::<_, String>(0);
+        let name = tx.sql.query_row(name, [&asked.client.0], read)?;
+        // There is room: that was looked at before.
+        notices::leave(tx, bot, (&asked.client, &name), &last_of(to))?.ok();
+    }
+    end_requests(tx, bot, None)?;
+    reports::stop_writing(tx, bot, None)?;
+    drop_the_wordless(tx, bot)?;
+    if is_at_work(&reports::activity(tx, bot)?) {
+        // All that changes is told at once, by whoever has the edit.
+        let idle = "UPDATE bots SET activity = ?2 WHERE bot_id = ?1";
+        tx.sql.execute(idle, [&bot.0, &json(&BotActivity::Idle)?])?;
+    }
+    let (channels, left) = channels::start_over(tx, bot)?;
+    let now = "UPDATE app_bots SET folder = ?2, generation = ?3 WHERE bot_id = ?1";
+    let next = signed(before.generation + 1);
+    tx.sql.execute(now, params![bot.0, to.0, next])?;
+    let moved = Moved {
+        generation: before.generation,
+        folder: before.folder,
+        channels,
+        left,
+        since: asked.at,
+    };
+    tx.deliver(bot, &Body::Moved(moved))
 }
 
 // ---------- what the computer is asked ----------
@@ -299,10 +379,14 @@ pub(crate) enum Goes {
 pub(crate) fn goes(tx: &Tx<'_>, command: &Command) -> Sql<Goes> {
     let bot = match command {
         Command::EditBot(edit) => {
-            let Some(publishes) = &edit.publishes else {
+            if edit.publishes.is_none() && edit.folder.is_none()
+                || wrong_with(tx, edit, false)?.is_some()
+            {
                 return Ok(Goes::Now);
-            };
-            if wrong_with(tx, edit)?.is_some() || own_publishes(tx, &edit.bot_id)? == *publishes {
+            }
+            let own = own_publishes(tx, &edit.bot_id)?;
+            let same = edit.publishes.as_ref().is_none_or(|to| own == *to);
+            if same && !goes_elsewhere(tx, edit)? {
                 return Ok(Goes::Now);
             }
             &edit.bot_id
@@ -332,8 +416,9 @@ pub(crate) fn ask(
     command: &Command,
 ) -> Sql<()> {
     tx.sql.execute(
-        "INSERT INTO changes (bot_id, client_id, command_id, command) VALUES (?1, ?2, ?3, ?4)",
-        [&bot.0, &device.client.0, &id.0, &json(command)?],
+        "INSERT INTO changes (bot_id, client_id, command_id, command, at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![bot.0, device.client.0, id.0, json(command)?, tx.now.0],
     )?;
     tasks::excuse(tx, bot)?;
     let errand = errand(tx, bot, command)?;
@@ -342,14 +427,30 @@ pub(crate) fn ask(
 }
 
 fn errand(tx: &Tx<'_>, bot: &BotId, command: &Command) -> Sql<Option<Errand>> {
+    let Some(at) = kept(tx, bot)? else {
+        return Ok(None);
+    };
     let what = match command {
-        Command::EditBot(EditBot {
-            publishes: Some(publishes),
-            ..
-        }) => Change::Publishes(publishes.clone()),
+        Command::EditBot(edit) => {
+            let publishes = match &edit.publishes {
+                Some(publishes) => publishes.clone(),
+                None => own_publishes(tx, bot)?,
+            };
+            match &edit.folder {
+                Some(folder) if goes_elsewhere(tx, edit)? => Change::Goes(Box::new(Make {
+                    at: BotAt {
+                        bot: bot.clone(),
+                        generation: at.generation + 1,
+                    },
+                    folder: folder.clone(),
+                    publishes,
+                })),
+                _ => Change::Publishes(publishes),
+            }
+        }
         _ => Change::Stops,
     };
-    Ok(kept(tx, bot)?.map(|at| Errand::Change(at, what)))
+    Ok(Some(Errand::Change(at, what)))
 }
 
 /// Whether the command of a client waits for what the computer is asked.
@@ -394,7 +495,7 @@ pub(crate) fn end_those_of_the_gone(tx: &mut Tx<'_>) -> Sql<()> {
 }
 
 /// What the computer said of a change. `None` when it said nothing in the time it has.
-pub(crate) type Came = Option<Result<(), NotChanged>>;
+pub(crate) type Came = Option<Changed>;
 
 /// Writes what the computer's answer comes to, with the events and the answer to the command. **This is the
 /// moment it happened.** No answer when the change is over already.
@@ -410,12 +511,22 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
     let Some(asked) = asked else {
         return Ok(None);
     };
+    let went = match &came {
+        Some(Ok(folder)) => folder.clone().filter(is_readable),
+        _ => None,
+    };
     let wrong = match came {
         // What was right when it was asked for may not be so any more.
-        Some(Ok(())) => match &asked.what {
-            Command::EditBot(edit) => wrong_with(tx, edit)?,
+        Some(Ok(_)) => match &asked.what {
+            // A path no client could read is no answer. It could be the real one.
+            Command::EditBot(edit) if went.is_none() && goes_elsewhere(tx, edit)? => {
+                Some(rejected(CommandRejection::ComputerUnreachable))
+            }
+            Command::EditBot(edit) => wrong_with(tx, edit, went.is_some())?,
             _ => cannot_go(tx, bot)?,
         },
+        Some(Err(NotChanged::Folder { problem, bot })) => Some(folder_refused(tx, problem, bot)?),
+        Some(Err(NotChanged::Full)) => Some(rejected(CommandRejection::ComputerFull)),
         Some(Err(NotChanged::LoginMayNotPublish)) => {
             Some(rejected(CommandRejection::LoginMayNotPublish))
         }
@@ -438,7 +549,7 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
             forget(tx, bot)?;
             match &asked.what {
                 Command::EditBot(edit) => {
-                    apply(tx, edit)?;
+                    apply(tx, edit, went.as_ref().map(|to| (to, &asked)))?;
                     settle_down(tx, bot)?;
                 }
                 _ => take_out(tx, bot)?,
@@ -457,7 +568,12 @@ pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
     let Some(gone) = gone else { return Ok(false) };
     // The computer may have stopped it in a turn, and the engine then holds what waited behind that one, also
     // when nobody told it to: see [`Engine::deliver`](crate::engine::Engine::deliver).
-    if matches!(gone.what, Command::RemoveBot(_)) && !is_paused(tx, &gone.bot)? {
+    let stops = match &gone.what {
+        Command::EditBot(edit) => edit.folder.is_some(),
+        _ => true,
+    };
+    // The word wakes who hands over what waited for the change too. A paused bot gets nothing before it resumes.
+    if stops && !is_paused(tx, &gone.bot)? {
         tx.deliver(&gone.bot, &Body::Resumed)?;
         if tx.facts.tasks {
             tasks::go_on(tx)?;
@@ -466,8 +582,9 @@ pub(crate) fn undone(tx: &mut Tx<'_>, change: i64) -> Sql<bool> {
     Ok(true)
 }
 
-/// The change is over on both sides.
-fn forget(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
+/// The change is over on both sides. What waited for it goes to the bot now: see [`IS_ON_ITS_WAY`].
+fn forget(tx: &mut Tx<'_>, bot: &BotId) -> Sql<()> {
+    tx.wake.insert(bot.clone());
     let gone = "DELETE FROM changes WHERE bot_id = ?1";
     tx.sql.execute(gone, [&bot.0]).map(drop)
 }
@@ -546,6 +663,16 @@ mod tests {
         let bodies = [
             (Body::Left { channel: channel() }, None),
             (
+                Body::Moved(Moved {
+                    generation: 1,
+                    folder: FolderPath("a".into()),
+                    channels: vec![],
+                    left: vec![channel()],
+                    since: 0,
+                }),
+                None,
+            ),
+            (
                 Body::Stop {
                     channel: channel(),
                     turn: Turn::first(message()),
@@ -591,6 +718,6 @@ mod tests {
             assert_eq!(channel.as_deref(), of, "{body:?}");
             place
         });
-        assert_eq!(places, [0, 1, 2, 3, 4, 4]);
+        assert_eq!(places, [0, 0, 1, 2, 3, 4, 4]);
     }
 }

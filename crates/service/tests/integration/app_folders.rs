@@ -1610,12 +1610,16 @@ async fn the_folder_of_a_record_nobody_reads_goes_to_no_new_bot() {
     let mut moved = record.clone();
     moved["state"] = elsewhere;
     moved["now"]["folder"] = json!(app.folder("other"));
-    // One of another node's format, one that others may have written, and one that was on its way to
-    // another folder.
+    let mut left = moved.clone();
+    left["state"] = json!("kept");
+    left["left"] = json!([record["now"]]);
+    // One of another node's format, one that others may have written, one that was on its way to another
+    // folder, and one that has something left where it was before.
     for (text, mode) in [
         (record.to_string(), 0o600),
         (whole, 0o666),
         (moved.to_string(), 0o600),
+        (left.to_string(), 0o600),
     ] {
         app.write("c", &text);
         std::fs::set_permissions(app.record("c"), PermissionsExt::from_mode(mode)).unwrap();

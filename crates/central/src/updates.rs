@@ -414,7 +414,7 @@ fn is_showable(sentence: &str) -> bool {
     ];
     sentence.trim() == sentence
         && is_one_line(sentence)
-        && crate::bots::is_plain(sentence)
+        && client_contract::is_plain(sentence)
         && sentence.chars().count() <= UPDATE_CHANGE_MAX
         && !small.contains("://")
         && !small.contains("www.")

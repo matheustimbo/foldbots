@@ -147,7 +147,9 @@ impl Engine for Hand {
         }
         let at_work = self.0.at_work.lock();
         let at_work = at_work.unwrap_or_else(|e| panic!("{e}")).clone();
-        if at_work.is_some() && at_work.as_ref() != delivery.channel() {
+        // What ends the work there does not wait for it.
+        let ends = matches!(delivery.body, Body::Left { .. });
+        if !ends && at_work.is_some() && at_work.as_ref() != delivery.channel() {
             return Err(EngineError);
         }
         let hangs_in = self.0.hangs_in.lock();

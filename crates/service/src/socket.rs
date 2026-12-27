@@ -253,7 +253,6 @@ fn spoken(no: &No) -> node_protocol::No {
             problem: unfit.problem,
             bot: unfit.bot.clone(),
         },
-        No::NoNewFolder => Word::NotOffered,
         No::LoginMayNotPublish => Word::LoginMayNotPublish,
         No::CannotGoBack => Word::CannotGoBack,
         No::Full(_) => Word::Full,

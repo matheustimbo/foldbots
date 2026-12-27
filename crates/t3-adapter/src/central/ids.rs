@@ -3,10 +3,12 @@
 //!
 //! | Id at T3 Code | Made from |
 //! |---|---|
-//! | Thread | the channel and the bot, and a number once the ones before it were deleted |
+//! | Thread | the channel and the bot, the folder's number from the bot's second on, and a number once the ones before it were deleted |
 //! | Project, when the bot's folder has none | the thread |
 //! | The commands that make both | the thread |
 //! | Message, and the command that sends it | the message's id, and the bot in a channel that others are in too |
+//! | The same in the bot's second folder, or a later one | the message's id in the folder before |
+//! | The message that has the bot go on with a task, and the command that sends it | the message that began the task, the bot, and the number of the try |
 //! | The commands that put the thread's instance, mode and title right | the thread, and when it last changed |
 //! | The owner's answer to a request, and this program's refusal of one | the thread, and T3 Code's id of the request |
 //! | The end of a turn, for a request it waits for | the thread, and T3 Code's id of the request |
@@ -16,7 +18,9 @@
 //! | A message that goes again since its turn never began, and the command that sends it | T3 Code's id of the message |
 //! | The stop of a thread whose bot is paused or was removed, or for a turn in a mode in which the bot does not ask | the thread, and the moment: once more does no harm |
 //! | The stop of a thread whose bot left the channel, and the end of a session | the thread or the session, and the moment, as above |
+//! | What keeps T3 Code from going on with a turn after the usage limit | T3 Code's id of the turn |
 //! | What lets a thread go on whose bot was resumed | the thread, and the id of that delivery |
+//! | What puts the thread of a folder the bot left in the archive | the thread |
 //!
 //! A command's id is of one thread. T3 Code refuses it for another, so one made from the owner's
 //! message says that the bot got the message in a thread it was in before.
@@ -24,11 +28,14 @@
 //! In the other direction a [`Key`] is made from T3 Code's id of the message or of the request, which
 //! can be longer than a key.
 
-use central::engine::Key;
+use central::engine::{Key, Turn};
 use client_contract::{BotId, ChannelId, MessageId as OwnerMessage};
 use sha2::{Digest, Sha256};
 
 use crate::ids::{CommandId, MessageId, ProjectId, RuntimeRequestId, ThreadId};
+
+/// What every id begins with that goes to T3 Code.
+pub(super) const OURS: &str = "foldbots-";
 
 /// 32 hexadecimal digits of the parts, each with its length so that no two lists of parts read the
 /// same.
@@ -42,14 +49,18 @@ fn short(parts: &[&str]) -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The bot's `n`th thread, from 1. T3 Code never makes a thread again under the id of one that was
-/// deleted, so the bot goes on in the next.
-pub(super) fn thread(channel: &ChannelId, bot: &BotId, n: u32) -> ThreadId {
-    let id = match n {
-        1 => short(&["thread", &channel.0, &bot.0]),
-        n => short(&["thread", &channel.0, &bot.0, &n.to_string()]),
+/// The bot's `n`th thread in this generation of it, from 1. T3 Code never makes a thread again under the id of
+/// one that was deleted, so the bot goes on in the next. A generation has a folder of its own and remembers
+/// nothing of the one before, so it has threads of its own too. Those of the first are as they were before
+/// there was a second.
+pub(super) fn thread(channel: &ChannelId, bot: &BotId, generation: u64, n: u32) -> ThreadId {
+    let (channel, bot) = (&*channel.0, &*bot.0);
+    let id = match (generation, n) {
+        (1, 1) => short(&["thread", channel, bot]),
+        (1, n) => short(&["thread", channel, bot, &n.to_string()]),
+        (g, n) => short(&["elsewhere", channel, bot, &g.to_string(), &n.to_string()]),
     };
-    ThreadId::new(format!("foldbots-{id}"))
+    ThreadId::new(format!("{OURS}{id}"))
 }
 
 /// The `n`th project for a thread, from 1: the ones before it were deleted.
@@ -58,7 +69,7 @@ pub(super) fn project(thread: &ThreadId, n: u32) -> ProjectId {
         1 => short(&["project", thread.as_str()]),
         n => short(&["project", thread.as_str(), &n.to_string()]),
     };
-    ProjectId::new(format!("foldbots-{id}"))
+    ProjectId::new(format!("{OURS}{id}"))
 }
 
 /// One message of the owner's goes to several bots, to each as another.
@@ -66,13 +77,58 @@ pub(super) fn to_one(id: &OwnerMessage, bot: &BotId) -> OwnerMessage {
     OwnerMessage(short(&["to", &id.0, &bot.0]))
 }
 
-pub(super) fn message(id: &OwnerMessage) -> MessageId {
-    MessageId::new(format!("foldbots-{}", short(&["message", &id.0])))
+/// The owner's message to a bot in this generation of it.
+pub(super) fn message(id: &OwnerMessage, generation: u64) -> MessageId {
+    let first = MessageId::new(format!("{OURS}{}", short(&["message", &id.0])));
+    moved(&first, generation.saturating_sub(1))
+}
+
+/// The message that goes in place of this one to a bot that went to another folder so many times since. It has
+/// the id that the owner's message has there, so that one which goes both ways is there once.
+pub(super) fn moved(id: &MessageId, times: u64) -> MessageId {
+    let next =
+        |id: MessageId, _| MessageId::new(format!("{OURS}{}", short(&["moved", id.as_str()])));
+    (0..times).fold(id.clone(), next)
+}
+
+/// The command that sends the owner's message.
+pub(super) fn send(id: &OwnerMessage, generation: u64) -> CommandId {
+    match generation {
+        1 => command(Does::Send, &id.0),
+        g => command(Does::Send, message(id, g).as_str()),
+    }
+}
+
+/// The message that has the bot go on with a task, for this new try of it.
+pub(super) fn new_try(turn: &Turn, bot: &BotId) -> OwnerMessage {
+    let attempt = turn.attempt.to_string();
+    OwnerMessage(short(&["go on", &turn.message.0, &bot.0, &attempt]))
+}
+
+/// Every message that can have begun this turn of the bot's in this generation of it. In a channel that others are in too, the owner's
+/// goes to each as another.
+pub(super) fn of_turn(turn: &Turn, bot: &BotId, generation: u64) -> Vec<MessageId> {
+    let sent = sent_as(turn, bot);
+    let sent = sent.iter().map(|id| message(id, generation));
+    sent.flat_map(|id| [again(&id), id]).collect()
+}
+
+/// What this program can have sent to begin it.
+pub(super) fn sent_as(turn: &Turn, bot: &BotId) -> Vec<OwnerMessage> {
+    match turn.attempt {
+        1 => vec![turn.message.clone(), to_one(&turn.message, bot)],
+        _ => vec![new_try(turn, bot)],
+    }
+}
+
+/// A thread that nothing ever makes.
+pub(super) fn no_thread() -> ThreadId {
+    ThreadId::new("foldbots-none")
 }
 
 /// The message that goes in place of this one, whose turn was stopped before it began.
 pub(super) fn again(id: &MessageId) -> MessageId {
-    MessageId::new(format!("foldbots-{}", short(&["again", id.as_str()])))
+    MessageId::new(format!("{OURS}{}", short(&["again", id.as_str()])))
 }
 
 /// A request of the bot, for the central service and in the ids of what is told to T3 Code about it.
@@ -99,12 +155,14 @@ pub(super) enum Does {
     GoOn,
     Again,
     Detach,
+    Archive,
+    StayAfterLimit,
 }
 
 /// The command that does this for the thing `of`, which is one of the ids above or T3 Code's own.
 pub(super) fn command(does: Does, of: &str) -> CommandId {
     CommandId::new(format!(
-        "foldbots-{}",
+        "{OURS}{}",
         short(&["command", &format!("{does:?}"), of])
     ))
 }
@@ -138,7 +196,7 @@ mod tests {
     use super::*;
 
     fn of(channel: &str, bot: &str) -> ThreadId {
-        thread(&ChannelId(channel.into()), &BotId(bot.into()), 1)
+        thread(&ChannelId(channel.into()), &BotId(bot.into()), 1, 1)
     }
 
     #[test]
@@ -147,10 +205,18 @@ mod tests {
         for other in [of("c", "b2"), of("c2", "b"), of("cb", ""), of("", "cb")] {
             assert_ne!(of("c", "b"), other);
         }
-        let next = |n| thread(&ChannelId("c".into()), &BotId("b".into()), n);
-        assert_ne!(next(1), next(2));
-        assert_ne!(next(2), next(3));
-        assert_ne!(project(&next(1), 1), project(&next(1), 2));
+        let next = |g, n| thread(&ChannelId("c".into()), &BotId("b".into()), g, n);
+        let threads: std::collections::BTreeSet<_> = [1, 2, 3, 12]
+            .into_iter()
+            .flat_map(|g| [1, 2, 3, 12].map(|n| next(g, n).as_str().to_owned()))
+            .collect();
+        assert_eq!(threads.len(), 16);
+        assert_ne!(project(&next(1, 1), 1), project(&next(1, 1), 2));
+        let m = OwnerMessage("m".into());
+        assert_eq!(message(&m, 3), moved(&message(&m, 1), 2));
+        assert_eq!(message(&m, 3), moved(&message(&m, 2), 1));
+        assert_ne!(message(&m, 1), message(&m, 2));
+        assert_ne!(send(&m, 1), send(&m, 2));
         let of = "m";
         let ids = [
             Does::MakeProject,
@@ -167,6 +233,8 @@ mod tests {
             Does::GoOn,
             Does::Again,
             Does::Detach,
+            Does::Archive,
+            Does::StayAfterLimit,
         ]
         .map(|does| command(does, of));
         let distinct: std::collections::BTreeSet<_> = ids.iter().collect();
@@ -182,12 +250,12 @@ mod tests {
             project(&thread, 1).as_str(),
             "foldbots-bcf6160825bba2144a01b6428cef34f4"
         );
-        let sent = message(&OwnerMessage("m".into()));
+        let sent = message(&OwnerMessage("m".into()), 1);
         assert_eq!(sent.as_str(), "foldbots-9e63eb3ab355805eba0377e90ccd0b9f");
         let to = |bot: &str| to_one(&OwnerMessage("m".into()), &BotId(bot.into()));
         assert_eq!(to("b").0, "d4bc02c32826424192a70399b7d9e925");
         assert_ne!(to("b"), to("b2"));
-        let send = command(Does::Send, "m");
+        let send = send(&OwnerMessage("m".into()), 1);
         assert_eq!(send.as_str(), "foldbots-72c7d7b8760c206405bda389e56bcb7a");
         let key = text(&MessageId::new("a"), 0);
         assert_eq!(key, "6dc4cbd509b3bb9734448e1b542cf0a8");

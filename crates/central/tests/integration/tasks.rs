@@ -3,6 +3,8 @@
 
 use crate::support;
 
+use crate::changing::use_folder;
+use central::Step;
 use central::engine::{
     Answer as Said, Body, GivenStep, GoOn, RawText, Refused, Report, Turn, TurnEnd,
 };
@@ -150,6 +152,13 @@ impl Lab {
     async fn says(&self, report: Report) {
         let shown = format!("{report:?}");
         assert_eq!(self.world.report(report).await, Ok(()), "{shown}");
+    }
+
+    /// Of a bot the owner made.
+    async fn says_of(&self, bot: &BotMade, report: Report) {
+        let shown = format!("{report:?}");
+        let said = self.world.reports().report(&bot.bot_id, report).await;
+        assert_eq!(said, Ok(()), "{shown}");
     }
 
     async fn refuses(&self, report: Report) {
@@ -903,6 +912,366 @@ async fn an_edit_of_the_bot_is_no_fault_of_its_task() {
         handed += usize::from(how == TurnEnd::Cut);
         assert_eq!(lab.tried(handed).await.turn, turn(&message, 2));
         assert_eq!(lab.one_open().await.attempt, 1);
+    }
+}
+
+/// A task of Pipa's at its second step of four, and the edit that has the bot go to another folder.
+async fn about_to_move(lab: &mut Lab) -> (BotMade, Turn, CommandEnvelope) {
+    let pipa = lab.pipa().await;
+    let message = lab.writes(&pipa.channel_id.0, "mend the links").await;
+    let first = turn(&message, 1);
+    let reports = lab.world.reports();
+    for report in [began(&first), steps(&first, 2)] {
+        assert_eq!(reports.report(&pipa.bot_id, report).await, Ok(()));
+    }
+    let edit = envelope(Command::EditBot(EditBot {
+        folder: Some(use_folder("Projetos/notas")),
+        ..an_edit(&pipa.bot_id)
+    }));
+    (pipa, first, edit)
+}
+
+fn is_moved(body: &Body) -> bool {
+    matches!(body, Body::Moved(_))
+}
+
+/// A task that waits moves with its bot. Its new try goes to the new folder, once, and is its one end.
+#[tokio::test]
+async fn a_task_that_waits_goes_on_in_the_other_folder() {
+    #[derive(Debug, PartialEq)]
+    enum Waits {
+        ForItsTry,
+        AtTheLimit,
+        /// The engine did not take the new try yet.
+        HandedOver,
+    }
+    for waits in [Waits::ForItsTry, Waits::AtTheLimit, Waits::HandedOver] {
+        let tower = Tower::whole();
+        let mut lab = Lab::with(&tower).await;
+        let (pipa, first, edit) = about_to_move(&mut lab).await;
+        let handed = lab.handed();
+        let at_the_limit = waits == Waits::AtTheLimit;
+        let how = if at_the_limit {
+            TurnEnd::Limit
+        } else {
+            TurnEnd::Failed
+        };
+        lab.says_of(&pipa, ended(&first, how)).await;
+        if waits == Waits::HandedOver {
+            lab.world.hand.down(true);
+            // The message was one already.
+            let before = lab.world.hand.tries().len();
+            lab.world.pass(MINUTE);
+            lab.world.hand.wait_tries(before + 1).await;
+        }
+        assert_eq!(lab.client.ask_with(&edit).await, ACCEPTED, "{waits:?}");
+        lab.world.hand.down(false);
+        assert!(is_moved(&lab.next(handed).await), "{waits:?}");
+        let mut at = handed + 1;
+        let open = lab.turns(pipa.bot_id.clone(), &pipa.channel_id.0).await;
+        let expected = match waits {
+            Waits::ForItsTry => vec![],
+            Waits::AtTheLimit => vec![first.clone()],
+            Waits::HandedOver => vec![turn(&first.message, 2)],
+        };
+        assert_eq!(open, expected, "{waits:?}");
+        if waits != Waits::HandedOver {
+            lab.quiet(at).await;
+            lab.world.pass(HOUR);
+        }
+        if at_the_limit {
+            let stops = Body::Stop {
+                channel: pipa.channel_id.clone(),
+                turn: first.clone(),
+            };
+            assert_eq!(lab.next(at).await, stops);
+            at += 1;
+        }
+        let second = lab.tried(at).await.turn;
+        assert_eq!(second, turn(&first.message, 2), "{waits:?}");
+        for report in [
+            began(&second),
+            steps(&second, 4),
+            ended(&second, TurnEnd::Completed),
+        ] {
+            lab.says_of(&pipa, report).await;
+        }
+        lab.world.pass(HOUR);
+        lab.quiet(at + 1).await;
+        let over = lab.over_and_done().await;
+        assert_eq!(over.len(), 1, "{waits:?}");
+        assert_eq!(over[0].outcome, Some(TaskOutcome::Done), "{waits:?}");
+    }
+}
+
+/// The turn is stopped for the move, and the engine says so before it hears that the bot went. The message then goes
+/// along with the bot, and begins the same turn there: so the turn is still open, and there is no try beside it. When
+/// it does not begin there, it is stopped before the new try.
+#[tokio::test]
+async fn a_turn_that_a_move_stops_is_never_done_beside_its_new_try() {
+    for how in [TurnEnd::Cut, TurnEnd::Stopped, TurnEnd::Failed] {
+        for heard_late in [false, true] {
+            for goes_along in [true, false] {
+                let at = format!("{how:?}, late: {heard_late}, goes along: {goes_along}");
+                let tower = Tower::whole();
+                let mut lab = Lab::with(&tower).await;
+                let (pipa, first, edit) = about_to_move(&mut lab).await;
+                let handed = lab.handed();
+                tower.late(true);
+                lab.client.send(&edit).await;
+                let asked = Question::GoTo(pipa.bot_id.clone());
+                tower.until_asked(&asked, 1).await;
+                let channel = &pipa.channel_id;
+                let open = lab.turns(pipa.bot_id.clone(), &channel.0).await;
+                assert_eq!(open, std::slice::from_ref(&first), "{at}");
+                if heard_late {
+                    // The engine did not take the word of the move yet.
+                    lab.world.hand.down(true);
+                } else {
+                    lab.says_of(&pipa, ended(&first, how)).await;
+                }
+                tower.late(false);
+                assert_eq!(
+                    lab.client.reply_to(&edit.command_id).await,
+                    ACCEPTED,
+                    "{at}"
+                );
+                if heard_late {
+                    lab.says_of(&pipa, ended(&first, how)).await;
+                }
+                let open = lab.turns(pipa.bot_id.clone(), &channel.0).await;
+                assert!(
+                    heard_late || open == std::slice::from_ref(&first),
+                    "{at}: {open:?}"
+                );
+                lab.world.hand.down(false);
+                if goes_along && !heard_late {
+                    assert!(is_moved(&lab.next(handed).await), "{at}");
+                    lab.world.pass(MINUTE - Duration::from_secs(1));
+                    lab.quiet(handed + 1).await;
+                    for report in [
+                        began(&first),
+                        steps(&first, 4),
+                        ended(&first, TurnEnd::Completed),
+                    ] {
+                        lab.says_of(&pipa, report).await;
+                    }
+                    lab.world.pass(HOUR);
+                    lab.quiet(handed + 1).await;
+                    let over = lab.over_and_done().await;
+                    assert_eq!(over.len(), 1, "{at}");
+                    assert_eq!((over[0].attempt, done(&over[0])), (1, 4), "{at}");
+                    continue;
+                }
+                lab.world.pass(MINUTE);
+                let taken = lab.world.hand.wait(handed + 3).await;
+                let bodies: Vec<_> = taken[handed..].iter().map(|d| d.body.clone()).collect();
+                let stops = Body::Stop {
+                    channel: channel.clone(),
+                    turn: first.clone(),
+                };
+                // Before the word of the move, a stop has the engine leave the message where it was.
+                let stop = bodies.iter().position(|body| *body == stops);
+                let tried = bodies.iter().position(
+                    |body| matches!(body, Body::GoOn(on) if on.turn == turn(&first.message, 2)),
+                );
+                assert!(stop.is_some() && stop < tried, "{at}: {bodies:?}");
+                assert_eq!(tried, Some(2), "{at}: {bodies:?}");
+                assert_eq!(lab.one_open().await.attempt, 1, "{at}");
+            }
+        }
+    }
+}
+
+/// The owner cancels the task while the bot is on its way, before or after the engine says that its turn was stopped. It
+/// does not come back as one that was cut.
+#[tokio::test]
+async fn a_task_cancelled_during_a_move_gets_no_try() {
+    for heard_first in [true, false] {
+        let tower = Tower::whole();
+        let mut lab = Lab::with(&tower).await;
+        let (pipa, first, edit) = about_to_move(&mut lab).await;
+        let handed = lab.handed();
+        tower.late(true);
+        lab.client.send(&edit).await;
+        let asked = Question::GoTo(pipa.bot_id.clone());
+        tower.until_asked(&asked, 1).await;
+        let end = ended(&first, TurnEnd::Stopped);
+        if heard_first {
+            lab.says_of(&pipa, end.clone()).await;
+        }
+        let task = lab.one_open().await;
+        assert_eq!(lab.client.ask(cancel(&task.task_id)).await, ACCEPTED);
+        let reports = lab.world.reports();
+        let late = reports.report(&pipa.bot_id, end).await;
+        assert_eq!(late, Err(Refused::Unknown), "{heard_first}");
+        tower.late(false);
+        assert_eq!(lab.client.reply_to(&edit.command_id).await, ACCEPTED);
+        assert!(is_moved(&lab.next(handed).await), "{heard_first}");
+        // Its message may have gone along.
+        let stops = Body::Stop {
+            channel: pipa.channel_id.clone(),
+            turn: first,
+        };
+        assert_eq!(lab.next(handed + 1).await, stops, "{heard_first}");
+        lab.world.pass(HOUR);
+        lab.quiet(handed + 2).await;
+        let over = lab.over_and_done().await;
+        assert_eq!(over.len(), 1, "{heard_first}");
+        assert_eq!(over[0].outcome, Some(TaskOutcome::Cancelled));
+    }
+}
+
+/// Where the service is killed, in the units of work in which a move and a task meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Meets {
+    /// The computer is to be asked for the move.
+    Asked,
+    /// The engine says that the turn is over.
+    Ended,
+    /// The bot is in its new folder.
+    Gone,
+    /// The new try is made.
+    Tried,
+}
+
+/// The next process does the task once more at most, after a stop when the turn before may have gone along, and it has
+/// one end. The owner and the engine say again what they got no answer to.
+async fn killed_as_they_meet(at: Meets, step: Step, how: TurnEnd) {
+    let shown = format!("{at:?}, {step:?}, {how:?}");
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (pipa, first, edit) = about_to_move(&mut lab).await;
+    let handed = lab.handed();
+    let end = ended(&first, how);
+    tower.late(true);
+    let mut left = None;
+    for now in [Meets::Asked, Meets::Ended, Meets::Gone, Meets::Tried] {
+        let dies = now == at;
+        if dies {
+            lab.world.gate.walk();
+        }
+        let wrote = match now {
+            Meets::Asked => {
+                lab.client.send(&edit).await;
+                "SELECT count(*) FROM changes"
+            }
+            Meets::Ended => {
+                let (reports, bot, end) = (lab.world.reports(), pipa.bot_id.clone(), end.clone());
+                let said = tokio::spawn(async move { reports.report(&bot, end).await });
+                if !dies {
+                    assert_eq!(said.await.expect("said"), Ok(()), "{shown}");
+                }
+                "SELECT count(*) FROM tasks WHERE wait = 'try'"
+            }
+            Meets::Gone => {
+                tower.late(false);
+                "SELECT count(*) FROM app_bots WHERE generation = 2"
+            }
+            Meets::Tried => {
+                lab.world.pass(MINUTE);
+                "SELECT count(*) FROM turns WHERE attempt = 2"
+            }
+        };
+        if dies {
+            left = Some(lab.world.killed_at(step, wrote).await);
+            break;
+        }
+        match now {
+            Meets::Asked => {
+                let asked = Question::GoTo(pipa.bot_id.clone());
+                tower.until_asked(&asked, 1).await;
+            }
+            Meets::Gone => {
+                assert!(is_moved(&lab.next(handed).await), "{shown}");
+            }
+            _ => {}
+        }
+    }
+    let mut next = left.expect("it was killed");
+    // What the dead one was still to do is never done.
+    lab.world.gate.freeze();
+    let before = lab.world.hand.taken().split_off(handed);
+    tower.late(false);
+    next.start().await;
+    let mut lab_after = Lab::over(next).await;
+    let again = lab_after.client.ask_with(&edit).await;
+    assert!(again == ACCEPTED || again == ALREADY, "{shown}: {again:?}");
+    let was_heard =
+        at > Meets::Ended || at == Meets::Ended && matches!(step, Step::Committed | Step::Told);
+    if !was_heard {
+        // Whoever followed the bot in its old folder is gone: this is said by the move, of a turn that stays there.
+        lab_after.says_of(&pipa, end).await;
+    }
+    let second = turn(&first.message, 2);
+    let is_try = |body: &Body| matches!(body, Body::GoOn(on) if on.turn == second);
+    let stops = Body::Stop {
+        channel: pipa.channel_id.clone(),
+        turn: first.clone(),
+    };
+    let bodies = soon(async {
+        loop {
+            let taken = before.iter().cloned().chain(lab_after.world.hand.taken());
+            let bodies: Vec<_> = taken.map(|delivery| delivery.body).collect();
+            if bodies.iter().any(is_try) {
+                break bodies;
+            }
+            lab_after.world.pass(MINUTE);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let tried = bodies.iter().position(is_try);
+    if was_heard {
+        let stop = bodies.iter().position(|body| *body == stops);
+        assert!(stop.is_some() && stop < tried, "{shown}: {bodies:?}");
+    }
+    let moved = bodies.iter().position(is_moved);
+    assert!(moved.is_some() && moved < tried, "{shown}: {bodies:?}");
+    for report in [
+        began(&second),
+        steps(&second, 4),
+        ended(&second, TurnEnd::Completed),
+    ] {
+        lab_after.says_of(&pipa, report).await;
+    }
+    lab_after.world.pass(HOUR);
+    let count = lab_after.handed();
+    lab_after.quiet(count).await;
+    let over = lab_after.over_and_done().await;
+    assert_eq!(over.len(), 1, "{shown}");
+    assert_eq!(over[0].outcome, Some(TaskOutcome::Done), "{shown}");
+    lab_after.world.stop().await;
+    for (sql, expected) in [
+        ("SELECT count(*) FROM turns", 0),
+        ("SELECT count(*) FROM changes", 0),
+        ("SELECT sum(turns) FROM tasks", 2),
+        (
+            "SELECT count(*) FROM events WHERE event ->> '$.task.state.state' = 'finished'",
+            1,
+        ),
+    ] {
+        assert_eq!(lab_after.world.count(sql), expected, "{shown}: {sql}");
+    }
+    lab.world.gate.thaw();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kill_at_any_step_of_a_move_leaves_its_task_done_once() {
+    use Step::{Applied, Begun, Committed, Told};
+    let mut running = tokio::task::JoinSet::new();
+    for at in [Meets::Asked, Meets::Ended, Meets::Gone, Meets::Tried] {
+        for step in [Begun, Applied, Committed, Told] {
+            for how in [TurnEnd::Cut, TurnEnd::Stopped] {
+                if running.len() == 8 {
+                    running.join_next().await.expect("one").expect("a run");
+                }
+                running.spawn(killed_as_they_meet(at, step, how));
+            }
+        }
+    }
+    while let Some(ran) = running.join_next().await {
+        ran.expect("a run");
     }
 }
 

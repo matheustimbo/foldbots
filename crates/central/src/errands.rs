@@ -4,7 +4,7 @@
 use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Make, NotChanged, State};
 use crate::core::{Job, Lane, Shared};
 use crate::making::say;
-use client_contract::{BotId, Publishes, ReadFolders};
+use client_contract::{BotId, FolderPath, Publishes, ReadFolders};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,11 +25,13 @@ pub(crate) enum Errand {
     BringBack(BotAt),
     /// There is no such bot in the space, and the computer holds what it did for one, if anything.
     TakeBack(BotAt),
-    /// The computer keeps a bot that the space does not have.
+    /// The computer keeps a bot that the space does not have, or not there.
     Stop {
         at: BotAt,
         /// It is on the way to other places, which is closed first: until then it is not stopped.
         changing: bool,
+        /// The space has it in another folder.
+        elsewhere: bool,
     },
     /// The owner edits or removes a bot, and hears of it once the computer did its part. Asked until what
     /// came of it is written, as [`Make`](Self::Make).
@@ -45,6 +47,8 @@ pub(crate) enum Errand {
 pub(crate) enum Change {
     /// The bot publishes this by itself. The computer holds the change until it is told to keep it.
     Publishes(Publishes),
+    /// The bot goes to another folder, in the generation this names, and the computer holds that too.
+    Goes(Box<Make>),
     /// The bot is stopped, and can come back.
     Stops,
 }
@@ -243,23 +247,34 @@ async fn ask_change(shared: Arc<Shared>, computer: Arc<dyn Computer>, at: BotAt,
     until_written(&shared, &*computer, ask, job).await;
 }
 
+/// What came of a change: the folder the bot is in, when it went to another.
+pub(crate) type Changed = Result<Option<FolderPath>, NotChanged>;
+
 /// Has the computer do its part of a change, from whichever state it has the bot in. Asked again, it goes on
 /// where it stopped.
-async fn changed(
-    computer: &dyn Computer,
-    at: &BotAt,
-    change: &Change,
-) -> Result<Result<(), NotChanged>, Away> {
+async fn changed(computer: &dyn Computer, at: &BotAt, change: &Change) -> Result<Changed, Away> {
     match change {
+        Change::Goes(to) => {
+            let ask = || computer.go_to(Make::clone(to));
+            let answer = match ask().await? {
+                // It is not kept yet, or it is stopped, or it is on its way to another folder still.
+                Err(NotChanged::Cannot) => {
+                    wake(computer, at).await?.ok();
+                    ask().await?
+                }
+                answer => answer,
+            };
+            Ok(answer.map(|made| Some(made.folder)))
+        }
         Change::Publishes(publishes) => {
             let ask = || computer.change(at.clone(), publishes.clone());
             match ask().await? {
                 // It is not kept yet, or it is stopped.
                 Err(NotChanged::Cannot) => {
                     wake(computer, at).await?.ok();
-                    ask().await
+                    Ok(ask().await?.map(|()| None))
                 }
-                answer => Ok(answer),
+                answer => Ok(answer.map(|()| None)),
             }
         }
         Change::Stops => {
@@ -267,7 +282,7 @@ async fn changed(
                 // One that is not there runs nowhere.
                 || matches!(state(computer, at).await?, None | Some(State::Undoing));
             Ok(if stopped {
-                Ok(())
+                Ok(None)
             } else {
                 Err(NotChanged::Cannot)
             })
@@ -428,9 +443,22 @@ async fn settled(
             does(at, |c, at| c.take_back(at)).await?,
             "the computer refuses to take back what it made for it",
         ),
-        Errand::Stop { at, changing } => {
+        Errand::Stop {
+            at,
+            changing,
+            elsewhere,
+        } => {
             let closed = !changing || does(at, |c, at| c.keep(at)).await?;
-            Some(if closed && does(at, |c, at| c.stop(at)).await? {
+            let stopped = closed && does(at, |c, at| c.stop(at)).await?;
+            Some(if *elsewhere && stopped {
+                "the computer has it in another folder than the space, as after an old copy of the store or \
+                 of the node service's records came back. It is stopped and cannot work, and nothing of it is \
+                 deleted"
+            } else if *elsewhere {
+                "the computer has it in another folder than the space, as after an old copy of the store or \
+                 of the node service's records came back. The computer refuses to stop it, so it may still work \
+                 there"
+            } else if stopped {
                 "the computer has it and the space does not, as after an old copy of the store came \
                  back. It is stopped, and nothing of it is deleted"
             } else {
@@ -512,6 +540,9 @@ mod tests {
         fn change(&self, _: BotAt, _: Publishes) -> Asked<'_, Result<(), NotChanged>> {
             Box::pin(ready(Ok(Err(NotChanged::Cannot))))
         }
+        fn go_to(&self, _: Make) -> Asked<'_, Result<Made, NotChanged>> {
+            Box::pin(ready(Ok(Err(NotChanged::Cannot))))
+        }
         fn forget(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
             self.to("forget")
         }
@@ -563,7 +594,11 @@ mod tests {
         };
         let stop = |changing| {
             let at = at.clone();
-            Errand::Stop { at, changing }
+            Errand::Stop {
+                at,
+                changing,
+                elsewhere: false,
+            }
         };
         let (keep, back) = (Errand::Keep(at.clone()), Errand::BringBack(at.clone()));
         let undo = Errand::TakeBack(at.clone());

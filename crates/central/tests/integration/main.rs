@@ -16,6 +16,7 @@ mod http;
 mod kept_out;
 mod library;
 mod making;
+mod moving;
 mod notices;
 mod outside;
 mod page;

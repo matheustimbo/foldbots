@@ -51,6 +51,7 @@ lab() {
   mkdir "$at/path/system"
   printf '#!/bin/bash\nexport A=1\nexec %s/path/the-program "$@"\n' "$at" >"$at/path/system/claude"
   chmod 755 "$at/path/claude" "$at/path/system/claude"
+  made_up_systemd
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
@@ -100,6 +101,42 @@ int main(void) {
   printf("; home: %s; network: %s.\n", getenv("HOME"), network);
 }
 END
+}
+
+# `systemctl` and `loginctl` for every case, so that none reaches those of who runs this check. They keep what
+# was enabled as systemd does, by a link, and write down what they were asked. An order `no-systemd` is a
+# computer where no manager of the user answers, `linger` one where the user's services start at the boot.
+made_up_systemd() {
+  cat >"$at/path/systemctl" <<SYSTEMCTL
+#!/bin/bash
+orders=$(printf %q "$at/orders") units=$(printf %q "$at/home/.config/systemd/user")
+SYSTEMCTL
+  cat >>"$at/path/systemctl" <<'SYSTEMCTL'
+[ ! -e "$orders/no-systemd" ] || { echo "Failed to connect to bus: No such file or directory" >&2; exit 1; }
+[ "$1" = --user ] || exit 1
+shift
+echo "$*" >>"$orders/systemctl"
+unit="${!#}" link="$units/default.target.wants/${!#}"
+case "$1" in
+  show | daemon-reload) ;;
+  enable) [ -f "$units/$unit" ] && mkdir -p "${link%/*}" && ln -sfn "$units/$unit" "$link" ;;
+  disable) rm -f -- "$link" ;;
+  is-enabled) [ -L "$link" ] ;;
+  is-failed) [ -e "$orders/unit-failed" ] ;;
+  reset-failed) rm -f -- "$orders/unit-failed" ;;
+  *) exit 1 ;;
+esac
+SYSTEMCTL
+  cat >"$at/path/loginctl" <<LOGINCTL
+#!/bin/bash
+orders=$(printf %q "$at/orders")
+LOGINCTL
+  cat >>"$at/path/loginctl" <<'LOGINCTL'
+echo "$*" >>"$orders/loginctl"
+[ "$1" = show-user ] || exit 1
+if [ -e "$orders/linger" ]; then echo yes; else echo no; fi
+LOGINCTL
+  chmod 755 "$at/path/systemctl" "$at/path/loginctl"
 }
 
 stand_in() {
@@ -533,9 +570,10 @@ setup_makes_a_copy_that_stands_alone() {
 # program that it does not make. An older program that got through ran in every rehearsal of a day.
 set_up_from_a_build() {
   local repo="$at/repo" name
-  mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
+  mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/app/build"
   cp scripts/first-bot.sh scripts/first-bot-update.sh scripts/first-bot-updater.sh "$repo/scripts/"
-  cp -R "$at/built/web" "$repo/apps/web/dist"
+  cp -R "$at/built/web" "$repo/apps/app/build/web"
+  echo "an older page" >"$repo/apps/app/build/web/index.html"
   printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
   for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
   # shellcheck disable=SC2016 # It is JavaScript.
@@ -546,8 +584,8 @@ set_up_from_a_build() {
       for (const { kind, name: program } of targets)
         if (named.includes(name) && kind.includes("bin")) console.log(program);' | grep -vxF -- "$1" >"$at/orders/made"
   # shellcheck disable=SC2016 # They are for the made-up program.
-  printf '#!/bin/bash\n[ "$*" = "run first-bot-build" ] || exit 1\nwhile read -r name; do echo new >"target/release/$name"; done <%q\n' \
-    "$at/orders/made" >"$at/path/mise"
+  printf '#!/bin/bash\n[ "$*" = "run first-bot-build" ] || exit 1\nwhile read -r name; do echo new >"target/release/$name"; done <%q\n[ -e %q ] || { mkdir -p apps/app/build/web; echo "todays page" >apps/app/build/web/index.html; }\n' \
+    "$at/orders/made" "$at/orders/makes-no-page" >"$at/path/mise"
   chmod 755 "$at/path/mise" "$repo/scripts/fetch-t3.sh"
   code=0
   said="$(as_owner FOLDBOTS_TEST_BUILT= "$repo/scripts/first-bot.sh" setup 2>&1 </dev/null)" || code=$?
@@ -570,6 +608,46 @@ setup_refuses_a_program_its_build_did_not_make() {
   [ ! -e "$test/v/1/bin/foldbots-server" ] || die "it took the one of an older build"
 }
 
+setup_takes_the_page_of_todays_build() {
+  set_up_from_a_build none
+  is 0
+  [ "$(cat "$test/v/1/web/index.html")" = "todays page" ] || die "the page is: $(cat "$test/v/1/web/index.html")"
+}
+
+setup_refuses_a_page_its_build_did_not_make() {
+  touch "$at/orders/makes-no-page"
+  set_up_from_a_build none
+  is 1
+  says "The build made no page"
+  [ ! -e "$test/v/1/web" ] || die "it took the one of an older build"
+}
+
+
+# Flutter deletes the file that says its version when it sets itself up, and writes it at the end. mise takes one that was
+# cut in between for installed, so nobody but the build puts it right.
+setup_mends_a_flutter_whose_first_run_was_cut() {
+  local sdk="$at/flutter" pinned
+  pinned="$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' "$root/.fvmrc")"
+  mkdir -p "$sdk/bin/cache"
+  printf '#!/bin/bash\n[ "$*" = --version ] || exit 1\n[ ! -e %q ] || { echo "no network" >&2; exit 1; }\necho ran >>%q\nprintf %q >%q\n' \
+    "$at/orders/no-network" "$at/orders/flutter" "{ \"frameworkVersion\": \"$pinned\" }" "$sdk/bin/cache/flutter.version.json" >"$sdk/bin/flutter"
+  chmod 755 "$sdk/bin/flutter"
+  finds() {
+    code=0
+    said="$(env -i PATH="$sdk/bin:/usr/bin:/bin" HOME="$at" bash -c 'set -euo pipefail; source "$1"; command -v flutter' - "$root/apps/app/tool/flutter.sh" 2>&1)" || code=$?
+  }
+  touch "$at/orders/no-network"
+  finds
+  is 1
+  says "no network"
+  rm "$at/orders/no-network"
+  finds
+  is 0
+  says "$sdk/bin/flutter"
+  finds
+  is 0
+  [ "$(cat "$at/orders/flutter")" = ran ] || die "it sets up a Flutter that is whole"
+}
 
 setup_takes_no_program_but_claude_code() {
   local leads_to
@@ -1505,7 +1583,7 @@ versions() {
   local tree="$at/tree"
   mkdir -p "$tree/scripts" "$tree/apps/web"
   own_git -C "$tree" init -q
-  printf '%s\n' dist target .cache >"$tree/.gitignore"
+  printf '%s\n' build target .cache >"$tree/.gitignore"
   cp scripts/first-bot-update.sh scripts/first-bot-updater.sh "$tree/scripts/"
   # shellcheck disable=SC2016 # It is the other script's.
   printf '#!/bin/bash\ncd "$(dirname "$0")/.."\nmkdir -p .cache/engine\nprintf "#!/bin/bash\\nexec %%q %%q engine@%%s %%q \\"\\$@\\"\\n" %q %q "$(cat tag)" %q >.cache/engine/t3\nchmod 755 .cache/engine/t3\necho "$PWD/.cache/engine/t3"\n' \
@@ -1529,8 +1607,8 @@ while [ -e "$orders/build-waits" ]; do sleep 0.05; done
 mkdir -p "${CARGO_TARGET_DIR:-target}"
 [ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile: /home/planted/main.rs"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
-mkdir -p "$out" apps/web/dist
-echo "the page of $tag" >apps/web/dist/index.html
+mkdir -p "$out" apps/app/build/web .cache/fallback-fonts
+echo "the page of $tag" >apps/app/build/web/index.html
 for name in foldbots-launch foldbots-gitfilter jail-entry; do cp /usr/bin/true "$out/$name"; done
 for role in node server; do
   printf '#!/bin/bash\nexec %q %q %q %q "$@"\n' "$node" "$stand_in" "$role@$tag" "$orders" >"$out/foldbots-$role"
@@ -1942,7 +2020,7 @@ update_that_fails_leaves_the_old_version_as_it_was() {
   rm "$at/orders/build-fails"
   # No build ended yet, so the next one begins from nothing too. The copy of the data needs room of its own.
   local free
-  for free in 10 3000 4500; do
+  for free in 10 4000 6000; do
     printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n%s\\n"\n' "$free" >"$at/path/df"
     chmod 755 "$at/path/df"
     run update --yes
@@ -3615,11 +3693,454 @@ an_address_for_a_version_from_before_it_says_what_to_do() {
   has_address 1 none
 }
 
+# --- Starting with the computer ----------------------------------------------------------------------
+
+unit() { say_path="$at/home/.config/systemd/user/foldbots-first-bot.service"; printf '%s\n' "$say_path"; }
+enabled() { [ -L "$at/home/.config/systemd/user/default.target.wants/foldbots-first-bot.service" ]; }
+
+# What the user's systemd does when it starts: it runs what was enabled, with the unit's own words and an
+# environment with nothing of a terminal's in it. What the unit says goes to $said, as to the journal.
+boot() {
+  local line environment=() command=() pipe=--ignore-signal=PIPE
+  enabled || return 0
+  ! grep -qxF 'IgnoreSIGPIPE=no' "$(unit)" || pipe=--default-signal=PIPE
+  line="$(sed -n 's/^Environment=//p' "$(unit)")"
+  eval "environment=($line)"
+  line="$(sed -n 's/^ExecStart=//p' "$(unit)")"
+  eval "command=($line)"
+  code=0
+  said="$(env -i --default-signal "$pipe" HOME="$at/home" PATH=/usr/bin:/bin "${environment[@]}" "${command[@]}" 2>&1 </dev/null)" || code=$?
+  [ "$code" = 0 ] || touch "$at/orders/unit-failed"
+  printf '$ boot (%s)\n%s\n' "$code" "$said"
+}
+
+# The power goes, and comes back: nothing runs, and the kernel has another number for this boot.
+restart_computer() {
+  all_gone
+  rm -f "$at/orders/unit-failed"
+  local file
+  # Each of these says of which boot it is. The times of the files stay.
+  for file in "$test/stopped" "$test/booted" "$test/started"; do
+    [ ! -e "$file" ] || { echo "the boot before" >"$file.case" && touch -r "$file" "$file.case" && mv "$file.case" "$file"; }
+  done
+}
+
+# Whether process $1 is deaf to a broken pipe.
+deaf_to_pipes() {
+  local ignored
+  ignored="$(sed -n 's/^SigIgn:[[:space:]]*//p' "/proc/$1/status")"
+  [ -n "$ignored" ] || die "no process $1"
+  ((16#$ignored & 0x1000))
+}
+# Starts `$@` while the node service waits to be let go on, and keeps how it ends in $at/$1.code.
+in_the_back() {
+  local name="$1"
+  shift
+  (
+    "$@"
+    printf '%s\n' "$said" >"$at/$name.said"
+    # Last: whoever waits for it reads what was said too.
+    echo "$code" >"$at/$name.code"
+  ) >/dev/null 2>&1 &
+}
+
+autostart_is_off_until_asked_for_and_can_be_undone() {
+  run setup
+  is 0
+  run status
+  says "Start with the computer: off."
+  [ ! -e "$(unit)" ] || die "there is a unit that nobody asked for"
+  run autostart
+  is 0
+  says "when you log in"
+  says "loginctl enable-linger"
+  enabled || die "it is not enabled"
+  [ -z "$(pieces)" ] || die "it started something"
+  grep -qxF 'Restart=no' "$(unit)" || die "a start that fails would go round"
+  ! grep -rqF -e MADE-UP -e "$(cat "$at/orders/code")" "$(unit)" || die "a secret is in the unit"
+  ! grep -q enable-linger "$at/orders/loginctl" || die "it ran enable-linger by itself"
+  run status
+  says "Start with the computer: on."
+  says "loginctl enable-linger"
+  touch "$at/orders/linger"
+  run status
+  says "Start with the computer: on."
+  says "when this computer starts"
+  hides enable-linger
+  run autostart
+  is 0
+  says "when this computer starts"
+  rm "$test/v/1/version"
+  run autostart off
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+  echo number=1 >"$test/v/1/version"
+  run status
+  says "Start with the computer: off."
+}
+
+autostart_starts_the_version_in_use_after_a_restart() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  restart_computer
+  boot
+  is 0
+  page_says "{\"version\":\"2\",$all_of_it"
+  hides "pair#"
+  ! grep -qF -e "pair#" -e "$(cat "$at/orders/code")" "$test/logs/boot.log" || die "a link is in the log"
+  all_run
+  updater_runs || die "no updater"
+  # The button of the app, with what the computer started.
+  publish 3
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  page_says "{\"version\":\"3\",$all_of_it"
+  run stop
+  is 0
+}
+
+autostart_respects_a_stop_until_a_restart_or_a_start() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run start
+  is 0
+  run stop
+  is 0
+  # A second login, with the computer on all along.
+  boot
+  is 0
+  [ -z "$(pieces)" ] || die "it started what was stopped"
+  restart_computer
+  boot
+  is 0
+  all_run
+  run stop
+  is 0
+  run start
+  is 0
+  all_gone
+  boot
+  is 0
+  all_run
+  run stop
+  is 0
+}
+
+autostart_never_starts_two() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run start
+  is 0
+  local before
+  before="$(pids)"
+  boot
+  is 0
+  [ "$(pids)" = "$before" ] || die "it started another"
+  run stop
+  is 0
+}
+
+autostart_that_fails_is_seen_in_status() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  hides "$(cat "$at/orders/pairing")"
+  says "logs/boot.log"
+  [ -z "$(pieces)" ] || die "something is left"
+  run status
+  says "the computer started it, it did not start"
+  says "Did not start: T3 Code."
+  hides "$(cat "$at/orders/pairing")"
+}
+
+autostart_on_a_computer_without_systemd_says_so() {
+  run setup
+  is 0
+  touch "$at/orders/no-systemd"
+  run autostart
+  is 1
+  [ "$said" = "This computer has no systemd for your user, so FoldBots cannot start by itself with it. Nothing was changed." ] || die "it says: $said"
+  [ ! -e "$(unit)" ] || die "it wrote a unit"
+  run status
+  is 0
+  says "no systemd for your user"
+  run clean --yes
+  is 0
+}
+
+clean_takes_away_the_unit_of_its_own_test_alone() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  local first="$test"
+  test="$at/other"
+  run setup
+  is 0
+  run status
+  says "Start with the computer: off."
+  says "$first"
+  run autostart
+  is 1
+  says "$first"
+  run autostart off
+  run clean --yes
+  is 0
+  enabled || die "it took away the unit of another test"
+  grep -qF "$first" "$(unit)" || die "the unit is not the first one's"
+  test="$first"
+  run clean --yes
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+}
+
+# The checkout can be newer than what runs, whose own script neither writes down a stop nor says if it is on.
+autostart_for_a_version_from_before_it_says_what_to_do() {
+  versions
+  run setup
+  is 0
+  sed -i 's/^autostart()/of_a_later_version()/' "$test/v/1/first-bot.sh"
+  run autostart
+  is 1
+  says "first-bot.sh update"
+  [ ! -e "$(unit)" ] || die "it wrote a unit"
+}
+
+# The unit takes each character of a path as it is.
+autostart_takes_a_folder_with_signs_in_its_name() {
+  test="$at/a b%h\$c"
+  run setup
+  is 0
+  run autostart
+  is 0
+  # shellcheck disable=SC2016 # They are the unit's own signs.
+  grep -q '^Environment=.*/a b%%h\$c' "$(unit)" || die "systemd would read the folder of the test as another"
+  # shellcheck disable=SC2016
+  grep -q '^ExecStart=.*/a b%%h\$\$c/boot/' "$(unit)" || die "systemd would run another program"
+  run status
+  says "Start with the computer: on."
+  run clean --yes
+  is 0
+  [ ! -e "$(unit)" ] || die "the unit stayed"
+}
+
+# T3 Code ran a program of the owner's, outside the walls. Each start would run it again.
+autostart_starts_nothing_after_a_program_was_found_outside() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/finds-claudeAgent"
+  run start
+  is 1
+  [ -e "$test/update/outside" ] || die "there is no mark"
+  rm "$at/orders/finds-claudeAgent" "$at/orders/engine-ran-with"
+  restart_computer
+  boot
+  is 0
+  [ ! -e "$at/orders/engine-ran-with" ] || die "it started T3 Code again"
+  [ -e "$test/update/outside" ] || die "the mark is gone"
+  says "outside the bot's walls"
+  run status
+  says "The computer does not start it"
+  says "Nothing starts it again but you."
+  run start
+  is 0
+  run status
+  hides "The computer does not start it"
+  run stop
+  is 0
+}
+
+autostart_and_a_typed_start_wait_for_each_other() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  local first second
+  for first in typed computer; do
+    rm -f "$at"/{typed,computer}.{code,said} "$at/orders/node-began"
+    touch "$at/orders/node-waits"
+    if [ "$first" = typed ]; then second=computer; else second=typed; fi
+    if [ "$first" = typed ]; then in_the_back typed run start; else in_the_back computer boot; fi
+    until_true test -s "$at/orders/node-began"
+    if [ "$second" = typed ]; then in_the_back typed run start; else in_the_back computer boot; fi
+    # Longer than a command waits for another one.
+    sleep 8
+    [ ! -e "$at/$second.code" ] || die "the second gave up: $(cat "$at/$second.said")"
+    rm "$at/orders/node-waits"
+    until_true test -s "$at/typed.code" -a -s "$at/computer.code"
+    [ "$(cat "$at/computer.code")" = 0 ] || die "the unit failed: $(cat "$at/computer.said")"
+    if [ "$first" = typed ]; then
+      [ "$(cat "$at/typed.code")" = 0 ] || die "the typed one failed"
+    else
+      grep -qF "is running already" "$at/typed.said" || die "the typed one says: $(cat "$at/typed.said")"
+    fi
+    all_run
+    run stop
+    is 0
+    rm "$test/stopped"
+  done
+}
+
+autostart_that_is_stopped_while_it_starts_is_no_failure() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/node-waits"
+  in_the_back computer boot
+  until_true test -s "$at/orders/node-began"
+  run stop
+  is 0
+  until_true test -s "$at/computer.code"
+  [ "$(cat "$at/computer.code")" = 0 ] || die "the unit failed: $(cat "$at/computer.said")"
+  grep -qF "was stopped while it started" "$at/computer.said" || die "it says: $(cat "$at/computer.said")"
+  [ -z "$(pieces)" ] || die "something is left"
+}
+
+autostart_is_turned_off_by_a_back_to_a_version_without_it() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  sed -i 's/^autostart()/of_a_later_version()/' "$test/v/1/first-bot.sh"
+  run back --yes
+  is 0
+  says "does not start by itself any more"
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed"; fi
+  run stop
+  is 0
+}
+
+# A back to a version that knows it leaves it on.
+autostart_stays_on_through_a_back_to_a_version_with_it() {
+  talked
+  run autostart
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  run back --yes
+  is 0
+  enabled || die "it was turned off"
+  run stop
+  is 0
+}
+
+autostart_with_nothing_to_run_is_not_on() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  rm "$test/boot/first-bot.sh"
+  run status
+  says "Start with the computer: off."
+  run setup
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the old unit stayed"; fi
+  run autostart
+  is 0
+  rm -rf "$test"
+  run autostart off
+  is 0
+  if [ -e "$(unit)" ] || enabled; then die "the unit stayed with no folder"; fi
+}
+
+# The folder can be on a disk that is mounted only later: systemd then skips the unit, with no word.
+autostart_that_the_computer_skipped_is_said_in_status() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  run status
+  hides "did not start it"
+  restart_computer
+  run status
+  says "Start with the computer: on."
+  says "The computer did not start it since it started."
+  run start
+  is 0
+  run status
+  hides "did not start it"
+  run stop
+  is 0
+}
+
+autostart_that_failed_is_old_news_after_a_good_start() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  run status
+  says "it did not start"
+  rm "$at/orders/engine-fails"
+  run start
+  is 0
+  run status
+  hides "it did not start"
+  run stop
+  is 0
+}
+
+autostart_on_a_full_disk_says_so() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  ln -sfn /dev/full "$test/logs/boot.log"
+  boot
+  is 0
+  says "Is the disk full?"
+  all_run
+  run stop
+  is 0
+  rm "$test/stopped"
+  touch "$at/orders/engine-fails"
+  boot
+  is 1
+  says "Is the disk full?"
+}
+
+# systemd would hand down to the bot and all it runs that a broken pipe is no end.
+autostart_leaves_a_broken_pipe_as_a_terminal_does() {
+  run setup
+  is 0
+  run autostart
+  is 0
+  boot
+  is 0
+  until_true updater_runs
+  ! deaf_to_pipes "$(pid updater)" || die "what the computer starts is deaf to a broken pipe"
+  run stop
+  is 0
+}
+
 # --- All of them, many at once ---------------------------------------------------------------------
 
 # shellcheck source=scripts/first-bot-updater-cases.sh
 source scripts/first-bot-updater-cases.sh
-cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
+cases="$(declare -F | sed -n 's/^declare -f //p' | grep -E '^(setup|an?|autostart|stop|start|status|clean|update|back|updater)_' | grep -vxE 'stop_tests|clean_lab|updater_runs' || true)"
 # All the cases, or those that are named.
 wanted="$*"
 hold_ports "$LAB/ports" &

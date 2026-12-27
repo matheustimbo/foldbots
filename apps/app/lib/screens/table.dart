@@ -31,6 +31,10 @@ import 'new_bot/first_bot.dart' deferred as first_bot;
 import 'new_bot/new_bot_screen.dart' deferred as new_bot;
 import 'not_mine/not_mine_screen.dart' deferred as not_mine;
 import 'panel/panel_screen.dart' deferred as panel;
+import 'routines/routine_form.dart' deferred as routine_form;
+import 'routines/routine_screen.dart' deferred as routine;
+import 'routines/routine_watch.dart' deferred as routine_watch;
+import 'routines/routines_screen.dart' deferred as routines;
 import 'settings/settings_screen.dart' deferred as settings;
 import 'talk/talk_screen.dart' deferred as talk;
 import 'tasks/task_screen.dart' deferred as task;
@@ -56,6 +60,10 @@ final _notMine = Part(not_mine.loadLibrary);
 final _notices = Part(notices.loadLibrary);
 final _panel = Part(panel.loadLibrary);
 final _refused = Part(refused.loadLibrary);
+final _routine = Part(routine.loadLibrary);
+final _routineForm = Part(routine_form.loadLibrary);
+final _routines = Part(routines.loadLibrary);
+final _routineWatch = Part(routine_watch.loadLibrary);
 final _search = Part(search.loadLibrary);
 final _settings = Part(settings.loadLibrary);
 final _talk = Part(talk.loadLibrary);
@@ -79,14 +87,20 @@ final everyPart = [
   _look,
   _naming,
   _newBot, //
-  _notMine, _refused, _task, _tasks, _update,
+  _notMine, _refused, _routine, _routineForm, _routines, _routineWatch, _task, _tasks, _update,
 ];
 
 /// The one table of screens: the page of each route, or null for those that stand where the list does.
 /// A route with no line here does not compile.
 Widget? pageOf(AppRoute route) => switch (route) {
-  FixedRoute.home || FixedRoute.settings || TasksRoute() => null,
+  FixedRoute.home || FixedRoute.settings || TasksRoute() || RoutinesRoute() => null,
   TaskRoute() => Deferred(_task, () => task.TaskScreen(route)),
+  RoutineRoute() => Deferred(_routine, () => routine.RoutineScreen(route)),
+  NewRoutineRoute(:final of) => Deferred(_routineForm, () => routine_form.RoutineForm(null, of: of)),
+  EditRoutineRoute(:final routineId, :final of) => Deferred(
+    _routineForm,
+    () => routine_form.RoutineForm(routineId, of: of),
+  ),
   TalkRoute(:final channelId) => Deferred(_talk, () => talk.TalkScreen(channelId)),
   FixedRoute.devices => Deferred(_devices, () => devices.DevicesScreen()),
   FixedRoute.addDevice => Deferred(_addDevice, () => add_device.AddDeviceScreen()),
@@ -108,6 +122,15 @@ Widget settingsPage({@visibleForTesting Part? part}) =>
     _whereListWas(part ?? _settings, () => settings.SettingsScreen(), t.settings.title);
 
 Widget tasksPage() => _whereListWas(_tasks, () => tasks.TasksScreen(), taskWords.all);
+
+Widget routinesPage() => _whereListWas(_routines, () => routines.RoutinesScreen(), t.places.routines);
+
+/// Says what came of what the owner asked of a routine, wherever they are. It shows nothing.
+Widget routineWatch() => Select(
+  hasRoutines,
+  builder: (context, has, _) =>
+      has ? Deferred(_routineWatch, () => routine_watch.RoutineWatch(), meanwhile: const SizedBox()) : const SizedBox(),
+);
 
 Widget _whereListWas(Part part, Widget Function() child, String title) => Deferred(
   part,
@@ -153,19 +176,22 @@ Widget _menu(Widget Function() child) => Deferred(_menus, child, meanwhile: cons
 enum ListPlace {
   bots,
   settings,
-  tasks;
+  tasks,
+  routines;
 
   static ListPlace of(AppRoute route) => route.isSettings
       ? settings
       : route.isTasks
       ? tasks
+      : route.isRoutines
+      ? routines
       : bots;
 }
 
 /// The side beside the list, when nothing of it is open.
 Widget emptySide({required ListPlace beside}) => Deferred(
   _emptySide,
-  () => beside == ListPlace.tasks
+  () => beside == ListPlace.tasks || beside == ListPlace.routines
       ? empty_side.SideGround(child: const SizedBox())
       : beside == ListPlace.settings
       ? empty_side.SideGround(

@@ -25,6 +25,8 @@ use super::*;
 mod app;
 #[path = "requests.rs"]
 mod requests;
+#[path = "tasks.rs"]
+mod tasks;
 
 const BOT: &str = "green";
 const SCRIPT: &str = include_str!("../support/scripted_claude.sh");
@@ -544,8 +546,12 @@ impl Talk {
         of_the_owner.filter(|m| m.text == words).count()
     }
 
-    async fn finish(mut self, server: Server) {
+    async fn finish(self, server: Server) {
         self.clean(server.stop().await);
+        self.ends().await;
+    }
+
+    async fn ends(mut self) {
         let unexpected = self.notes("unexpected.log");
         assert!(unexpected.is_empty(), "the stand-in saw {unexpected}");
         assert!(!self.notes("received.jsonl").is_empty(), "it never ran");
@@ -1613,6 +1619,28 @@ async fn a_command_id_is_of_the_thread_it_was_used_in() {
             );
         }
         assert_eq!(talk.raw_thread(&next).await["runs"], json!([]));
+        // So the connector asks whether T3 Code had a message of a thread that is gone.
+        let asks = |id: &str| {
+            let nowhere = json!({ "type": "thread.metadata.update", "threadId": "foldbots-none" });
+            let mut command = nowhere;
+            command["commandId"] = json!(id);
+            command["title"] = json!("none");
+            RawCommand(command)
+        };
+        let had = client.call(asks("the-command")).await;
+        let handled = format!("was already handled for thread {}", first.as_str());
+        assert!(why(had.expect_err("it had it")).contains(&handled));
+        let had = client.call(asks("another-command")).await;
+        assert!(!why(had.expect_err("no such thread")).contains("handled"));
+        // The id is spent, and the message goes under another.
+        let mut late = sent(&next);
+        late["messageId"] = json!("another-message");
+        late["commandId"] = json!("another-command");
+        let refused = client.call(RawCommand(late.clone())).await;
+        assert!(why(refused.expect_err("spent")).contains(" was previously rejected: "));
+        late["commandId"] = json!("another-command.2");
+        client.call(RawCommand(late)).await.expect("taken");
+        talk.until_run(&next, 0, "completed").await;
         talk.lab.finish().await;
     })
     .await;

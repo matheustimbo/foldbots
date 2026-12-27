@@ -1,6 +1,7 @@
 //! Routines: when a run begins and what keeps it, by a clock that the test moves; what its task comes to; what the
 //! owner does with one, and what is left of it all when the service is killed. The engine is the test.
 
+use crate::changing::{fresh, nothing};
 use crate::support;
 
 use central::engine::{Body, GivenStep, Report, Turn, TurnEnd};
@@ -11,7 +12,7 @@ use client_contract::*;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use support::client::*;
-use support::computer::Tower;
+use support::computer::{Question, Tower};
 use support::*;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -2055,5 +2056,386 @@ async fn the_words_of_a_run_are_of_its_own_turns() {
         let ended = work(&runs[0]);
         assert_eq!(ended.state, TaskState::Finished);
         assert_eq!(ended.result.as_ref().map(|r| r.as_str()), own);
+    }
+}
+
+// ---------- a bot that goes to another folder ----------
+
+/// Pipa, who the owner can have work in another folder, and her routine of 8:00.
+struct Moving {
+    lab: Lab,
+    tower: Tower,
+    pipa: BotMade,
+    id: RoutineId,
+}
+
+impl Moving {
+    async fn new() -> Self {
+        let tower = Tower::whole();
+        let mut lab = Lab::over(World::with_routines(seed(), Some(&tower)).await).await;
+        let pipa = crate::changing::pipa(&mut lab.client, &tower).await;
+        let id = lab
+            .creates(RoutinePlan {
+                bot_id: pipa.bot_id.clone(),
+                channel_id: pipa.channel_id.clone(),
+                ..plan("pipa", 8, 0)
+            })
+            .await;
+        Self {
+            lab,
+            tower,
+            pipa,
+            id,
+        }
+    }
+
+    fn edit(&self, folder: &str) -> CommandEnvelope {
+        envelope(Command::EditBot(EditBot {
+            folder: Some(fresh(folder)),
+            ..nothing(&self.pipa.bot_id)
+        }))
+    }
+
+    /// The computer was asked for the move, and says nothing yet.
+    async fn leaves(&mut self, folder: &str) -> CommandEnvelope {
+        let edit = self.edit(folder);
+        let asked = Question::GoTo(self.pipa.bot_id.clone());
+        let before = self.tower.asked().iter().filter(|q| **q == asked).count();
+        self.tower.late(true);
+        self.lab.client.send(&edit).await;
+        self.tower.until_asked(&asked, before + 1).await;
+        edit
+    }
+
+    async fn arrives(&mut self, edit: &CommandEnvelope) {
+        self.tower.late(false);
+        let reply = self.lab.client.reply_to(&edit.command_id).await;
+        assert_eq!(reply, ACCEPTED);
+    }
+
+    async fn says(&self, report: Report) {
+        self.lab.says(&self.pipa.bot_id, report).await;
+    }
+
+    async fn began(&self, turn: &Turn) {
+        self.says(Report::Began { turn: turn.clone() }).await;
+    }
+
+    async fn ended(&self, turn: &Turn, how: TurnEnd) {
+        let turn = turn.clone();
+        self.says(Report::Ended { turn, how }).await;
+    }
+
+    /// The bot asks the owner something in the run, and its engine says that it waits for the answer.
+    async fn asks(&mut self) -> BotRequestId {
+        let mut asked = push_request(&format!("k{}", self.tower.asked().len()));
+        asked.channel = self.pipa.channel_id.clone();
+        asked.refusals = vec![Refusal::Deny, Refusal::DenyWithNote, Refusal::CancelTask];
+        self.says(Report::Asked(Box::new(asked))).await;
+        self.says(Report::Activity(BotActivity::AwaitingApproval))
+            .await;
+        let requests = self.lab.client.state().await.requests;
+        requests.last().expect("a request").request_id.clone()
+    }
+
+    /// What the engine was handed from the delivery `from` on.
+    fn bodies(&self, from: usize) -> Vec<&'static str> {
+        let taken = self.lab.world.hand.taken();
+        let word = |body: &Body| match body {
+            Body::Message { .. } => "message",
+            Body::GoOn(_) => "go on",
+            Body::Moved(_) => "moved",
+            Body::Stop { .. } => "stop",
+            Body::Resumed => "resumed",
+            Body::Answer { .. } => "answer",
+            Body::Left { .. } => "left",
+        };
+        taken[from..].iter().map(|d| word(&d.body)).collect()
+    }
+
+    /// The new try, which the engine gets once the bot is where it went.
+    async fn tried(&mut self, from: usize, attempt: u32) -> Turn {
+        let on = soon(async {
+            loop {
+                let taken = self.lab.world.hand.taken();
+                let on = taken[from..].iter().find_map(|d| match &d.body {
+                    Body::GoOn(on) if on.turn.attempt == attempt => Some(on.turn.clone()),
+                    _ => None,
+                });
+                match on {
+                    Some(on) => return on,
+                    None => tokio::time::sleep(Duration::from_millis(1)).await,
+                }
+            }
+        });
+        on.await
+    }
+}
+
+/// A time that comes while the bot is on its way waits for it, and the run is in the new folder. When the day is over
+/// before the bot is there, it did not run.
+#[tokio::test]
+async fn a_time_that_comes_as_the_bot_moves_waits_for_it_until_the_day_is_over() {
+    let mut moving = Moving::new().await;
+    let id = moving.id.clone();
+    let edit = moving.leaves("b").await;
+    moving.lab.world.pass(MINUTE * 15);
+    moving.lab.until(&id, &["21 08:00 waits"]).await;
+    moving.lab.world.pass(MINUTE * 5);
+    assert_eq!(moving.lab.handed(), 0);
+    moving.arrives(&edit).await;
+    let late = "21 08:00 at it, late: BotBusy";
+    moving.lab.until(&id, &[late]).await;
+    moving.lab.world.hand.wait(2).await;
+    assert_eq!(moving.bodies(0), ["moved", "message"]);
+    moving.lab.ends(&id, TurnEnd::Completed).await;
+
+    let edit = moving.leaves("c").await;
+    moving.lab.world.pass(DAY);
+    let done = "21 08:00 done, late: BotBusy";
+    moving.lab.until(&id, &[done, "22 08:00 waits"]).await;
+    moving.lab.world.pass(HOUR * 16);
+    let story = [done, "22 08:00 not: BotBusy"];
+    moving.lab.until(&id, &story).await;
+    moving.arrives(&edit).await;
+    moving.lab.stays(&id, &story).await;
+    assert_eq!(moving.bodies(2), ["moved"]);
+    let routine = moving.lab.routine(&id).await;
+    assert_eq!(routine.next_at, Some(time("2026-12-23T08:00:00Z")));
+    moving.lab.world.pass(HOUR * 8 - MINUTE * 5);
+    moving
+        .lab
+        .until(&id, &[done, story[1], "23 08:00 at it"])
+        .await;
+}
+
+/// Why a run does not go on when its bot moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rests {
+    ForItsTry,
+    AtTheLimit,
+    Paused,
+    /// The move itself cut its turn, and the engine said so before the bot was there.
+    Cut,
+    /// So too, while it waited for the owner's answer.
+    CutAsItAsks,
+}
+
+const RESTS: [Rests; 5] = [
+    Rests::ForItsTry,
+    Rests::AtTheLimit,
+    Rests::Paused,
+    Rests::Cut,
+    Rests::CutAsItAsks,
+];
+
+impl Moving {
+    /// The run that is open rests so, the bot goes to this folder, and the run is tried there. Gives its turn.
+    async fn moves_at_rest(&mut self, rests: Rests, folder: &str) -> Turn {
+        let id = self.id.clone();
+        let (bot, first) = self.lab.turn(&id).await;
+        self.began(&first).await;
+        let from = self.lab.handed();
+        match rests {
+            Rests::ForItsTry => self.ended(&first, TurnEnd::Failed).await,
+            Rests::AtTheLimit => self.ended(&first, TurnEnd::Limit).await,
+            Rests::Paused => {
+                self.lab.does(pause_bot(&bot)).await;
+                self.ended(&first, TurnEnd::Stopped).await;
+            }
+            Rests::Cut | Rests::CutAsItAsks => {}
+        }
+        let edit = self.leaves(folder).await;
+        if rests == Rests::CutAsItAsks {
+            self.asks().await;
+        }
+        if matches!(rests, Rests::Cut | Rests::CutAsItAsks) {
+            self.ended(&first, TurnEnd::Stopped).await;
+        }
+        self.arrives(&edit).await;
+        assert_eq!(self.lab.client.state().await.requests.len(), 0);
+        if rests == Rests::Paused {
+            self.lab.does(resume_bot(&bot)).await;
+        }
+        self.lab.world.pass(HOUR);
+        let second = self.tried(from, 2).await;
+        let bodies = self.bodies(from);
+        assert_eq!(bodies.first(), Some(&"moved"), "{rests:?}: {bodies:?}");
+        let tries = bodies.iter().filter(|body| **body == "go on").count();
+        assert_eq!(tries, 1, "{rests:?}: {bodies:?}");
+        second
+    }
+}
+
+/// It goes on in the new folder, and has one end there.
+#[tokio::test]
+async fn a_run_at_rest_goes_on_where_its_bot_went() {
+    for rests in RESTS {
+        let mut moving = Moving::new().await;
+        let id = moving.id.clone();
+        moving.lab.world.pass(MINUTE * 15);
+        moving.lab.until(&id, &["21 08:00 at it"]).await;
+        let second = moving.moves_at_rest(rests, "b").await;
+        moving.lab.stays(&id, &["21 08:00 at it"]).await;
+        moving.began(&second).await;
+        moving.ended(&second, TurnEnd::Completed).await;
+        moving.lab.until(&id, &["21 08:00 done"]).await;
+        let handed = moving.lab.handed();
+        moving.lab.world.pass(HOUR * 5);
+        moving.lab.stays(&id, &["21 08:00 done"]).await;
+        assert_eq!(moving.lab.handed(), handed, "{rests:?}");
+        moving.lab.world.pass(HOUR * 18);
+        moving
+            .lab
+            .until(&id, &["21 08:00 done", "22 08:00 at it"])
+            .await;
+    }
+}
+
+/// A run that fails after its bot moved is one failure, and the move is none.
+#[tokio::test]
+async fn a_run_that_moved_counts_once_for_the_three_failures() {
+    for rests in RESTS {
+        let mut moving = Moving::new().await;
+        let id = moving.id.clone();
+        moving.lab.world.pass(MINUTE * 15);
+        for (day, folder) in (1..).zip(["b", "c", "d"]) {
+            moving.lab.until_len(&id, day).await;
+            let mut turn = moving.moves_at_rest(rests, folder).await;
+            // Only a try that failed by itself counts as one of the three.
+            let left = if rests == Rests::ForItsTry { 2 } else { 3 };
+            for n in 1..=left {
+                let story = moving.lab.story(&id).await;
+                assert!(story[day - 1].contains("at it"), "{rests:?}: {story:?}");
+                let from = moving.lab.handed();
+                moving.began(&turn).await;
+                moving.ended(&turn, TurnEnd::Failed).await;
+                if n < left {
+                    moving.lab.world.pass(MINUTE * 5);
+                    turn = moving.tried(from, turn.attempt + 1).await;
+                }
+            }
+            let story = moving.lab.story(&id).await;
+            assert!(story[day - 1].contains("failed"), "{rests:?}: {story:?}");
+            let expected = match day {
+                3 => paused(PauseReason::Failures),
+                _ => RoutineState::Active,
+            };
+            let state = moving.lab.routine(&id).await.state;
+            assert_eq!(state, expected, "{rests:?}, day {day}");
+            // To a little after the next time.
+            moving.lab.world.pass(HOUR * 23);
+        }
+    }
+}
+
+/// The turn that the move stopped begins again in the new folder by itself, and ends there. What the bot says there is
+/// what the run came to.
+#[tokio::test]
+async fn a_run_whose_turn_goes_along_has_one_end() {
+    let mut moving = Moving::new().await;
+    let id = moving.id.clone();
+    moving.lab.world.pass(MINUTE * 15);
+    moving.lab.until(&id, &["21 08:00 at it"]).await;
+    let (_, first) = moving.lab.turn(&id).await;
+    moving.began(&first).await;
+    let from = moving.lab.handed();
+    let edit = moving.leaves("b").await;
+    moving.ended(&first, TurnEnd::Stopped).await;
+    moving.arrives(&edit).await;
+    moving.lab.world.hand.wait(from + 1).await;
+    moving.began(&first).await;
+    moving.ended(&first, TurnEnd::Completed).await;
+    moving.lab.until(&id, &["21 08:00 done"]).await;
+    moving.lab.world.pass(HOUR);
+    moving.lab.stays(&id, &["21 08:00 done"]).await;
+    assert_eq!(moving.bodies(from), ["moved"]);
+}
+
+/// How the owner gets out of a question that keeps the bot in its folder.
+#[derive(Clone, Copy, Debug)]
+enum Out {
+    Answers,
+    StopsByTheAnswer,
+    CancelsTheTask,
+    PausesTheBot,
+}
+
+/// A bot whose run waits for the owner is at work, so it does not move, and each way out of the question is open.
+#[tokio::test]
+async fn a_bot_whose_run_asks_the_owner_moves_once_that_is_over() {
+    for out in [
+        Out::Answers,
+        Out::StopsByTheAnswer,
+        Out::CancelsTheTask,
+        Out::PausesTheBot,
+    ] {
+        let mut moving = Moving::new().await;
+        let id = moving.id.clone();
+        moving.lab.world.pass(MINUTE * 15);
+        moving.lab.until(&id, &["21 08:00 at it"]).await;
+        let (bot, first) = moving.lab.turn(&id).await;
+        moving.began(&first).await;
+        let request = moving.asks().await;
+        let refused = moving.lab.client.ask_with(&moving.edit("b")).await;
+        assert_eq!(refused, rejected(Why::BotWorking), "{out:?}");
+        // Also days later, with the times of the routine that found it so.
+        moving.lab.world.pass(DAY);
+        let asks = "22 08:00 not: LastRunAwaitsOwner";
+        moving.lab.until(&id, &["21 08:00 at it", asks]).await;
+        let refused = moving.lab.client.ask_with(&moving.edit("b")).await;
+        assert_eq!(refused, rejected(Why::BotWorking), "{out:?}");
+
+        let task = {
+            let runs = moving.lab.runs(&id).await;
+            work(&runs[0]).task_id.clone()
+        };
+        let ends = match out {
+            Out::Answers => {
+                moving.lab.does(answer(&request, RequestReply::Deny)).await;
+                moving.ended(&first, TurnEnd::Completed).await;
+                "21 08:00 done"
+            }
+            Out::StopsByTheAnswer => {
+                let stops = answer(&request, RequestReply::CancelTask);
+                moving.lab.does(stops).await;
+                "21 08:00 cancelled"
+            }
+            Out::CancelsTheTask => {
+                let cancel = Command::CancelTask(CancelTask { task_id: task });
+                moving.lab.does(cancel).await;
+                "21 08:00 cancelled"
+            }
+            Out::PausesTheBot => {
+                moving.lab.does(pause_bot(&bot)).await;
+                "21 08:00 at it"
+            }
+        };
+        if !matches!(out, Out::PausesTheBot) {
+            // The engine says so once the turn is over.
+            moving.says(Report::Activity(BotActivity::Idle)).await;
+        }
+        let from = moving.lab.handed();
+        let moved = moving.lab.client.ask_with(&moving.edit("b")).await;
+        assert_eq!(moved, ACCEPTED, "{out:?}");
+        assert_eq!(moving.lab.client.state().await.requests.len(), 0);
+        moving.lab.until(&id, &[ends, asks]).await;
+        if matches!(out, Out::PausesTheBot) {
+            moving.ended(&first, TurnEnd::Stopped).await;
+            moving.lab.does(resume_bot(&bot)).await;
+            moving.lab.world.pass(MINUTE * 2);
+            let second = moving.tried(from, 2).await;
+            moving.began(&second).await;
+            moving.ended(&second, TurnEnd::Completed).await;
+            moving.lab.until(&id, &["21 08:00 done", asks]).await;
+        }
+        let waited = match out {
+            Out::PausesTheBot => MINUTE * 2,
+            _ => Duration::ZERO,
+        };
+        moving.lab.world.pass(DAY - waited);
+        moving.lab.until_len(&id, 3).await;
+        let story = moving.lab.story(&id).await;
+        assert_eq!(story[2], "23 08:00 at it", "{out:?}");
     }
 }

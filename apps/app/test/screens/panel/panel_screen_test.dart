@@ -53,7 +53,7 @@ void main() {
     // It explains. It does not answer: what there is to press edits the bot, and opens the channel it is in.
     expect(
       [for (final press in inPanel(find.byType(Press)).evaluate()) texts(tester, find.byWidget(press.widget)).join()],
-      ['Editar Bento', contains('Tarefas'), contains('Equipe')],
+      ['Editar Bento', contains('Tarefas'), contains('Rotinas'), contains('Equipe')],
     );
   });
 

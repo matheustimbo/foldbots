@@ -164,6 +164,7 @@ fn abilities(computer: &dyn Computer) -> Vec<Ability> {
         Ability::PauseBots,
         Ability::RemoveBots,
         Ability::AsksFirst,
+        Ability::ChangeFolder,
     ];
     let works = does.into_iter().filter(|ability| can.contains(ability));
     works.chain([Ability::Channels, Ability::Spaces]).collect()
