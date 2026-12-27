@@ -272,4 +272,64 @@ void main() {
       }
     }
   });
+
+  group('a routine that another device wrote', () {
+    const weekdays = WeeklySchedule(
+      days: [
+        WeekdayKnown.monday,
+        WeekdayKnown.tuesday,
+        WeekdayKnown.wednesday,
+        WeekdayKnown.thursday,
+        WeekdayKnown.friday,
+      ],
+      hour: 8,
+      minute: 0,
+      zone: ZoneName('America/Sao_Paulo'),
+    );
+    ClientState written(RoutineWriting what, {RoutineSchedule schedule = weekdays}) => space([bot('Nilo')]).copyWith(
+      routines: readRoutines([
+        aRoutine(
+          'r1',
+          bot: 'bot-Nilo',
+          channel: 'talk-Nilo',
+          name: 'Resumo da manhã',
+          schedule: schedule,
+          notices: [
+            RoutineNotice(
+              noticeId: const RoutineNoticeId('n1'),
+              clientId: const ClientId('device-Notebook'),
+              deviceName: 'Notebook',
+              what: what,
+              at: minutesBefore(10),
+            ),
+          ],
+        ),
+      ]),
+    );
+
+    testWidgets('is told, with when it runs, and goes away when the owner knows it', (tester) async {
+      await show(tester, written(RoutineWritingKnown.created));
+      expect(find.text('Rotina nova: ${isolate('Resumo da manhã')}'), findsOneWidget);
+      expect(
+        find.text(
+          'Criada no aparelho ${isolate('Notebook')}, ${onDayAt(minutesBefore(10), noon)}. '
+          '${isolate('Nilo')} roda de segunda a sexta às 8h. '
+          'Se não foi você, remova a rotina e tire o aparelho.',
+        ),
+        findsOneWidget,
+      );
+      await press(tester, 'Dispensar');
+      expect(client.commandsOf<DismissRoutineNotice>().single.noticeId, const RoutineNoticeId('n1'));
+      expect(find.text('Dispensar'), findsNothing);
+    });
+
+    testWidgets('that was changed is not called new, and unknown times are not told', (tester) async {
+      await show(
+        tester,
+        written(RoutineWritingKnown.changed, schedule: const RoutineScheduleUnknown({'kind': 'moon'})),
+      );
+      expect(find.text('Rotina mudada: ${isolate('Resumo da manhã')}'), findsOneWidget);
+      expect(find.textContaining('roda'), findsNothing);
+    });
+  });
 }

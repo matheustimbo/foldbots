@@ -13,6 +13,7 @@ import '../ui/avatar.dart';
 import '../ui/card.dart';
 import '../ui/press.dart';
 import '../ui/strip.dart';
+import '../words/routines_pt_br.dart';
 import '../words/time.dart';
 import '../words/words.dart';
 import 'layout.dart';
@@ -29,7 +30,16 @@ String _folder(FolderNotice notice) => isolate(displayName(notice.folderName.val
 
 /// The first of what waits to be told, what the strip needs beside it, and how many there are. [runs] and [offered]:
 /// when the version that runs and the newer one were made, for an update that ended.
-typedef _Told = ({Notice notice, KnownAuthor? author, bool canDeny, int count, Timestamp? runs, Timestamp? offered});
+/// [bot]: the name of the one a routine is for.
+typedef _Told = ({
+  Notice notice,
+  KnownAuthor? author,
+  bool canDeny,
+  int count,
+  Timestamp? runs,
+  Timestamp? offered,
+  String? bot,
+});
 
 _Told? _first(ClientState state) {
   final queue = noticeQueue(state);
@@ -43,17 +53,19 @@ _Told? _first(ClientState state) {
         final KnownAuthor known => known,
         _ => null,
       },
-      UpdateBegunNotice() || UpdateEndedNotice() || FolderNotices() => null,
+      UpdateBegunNotice() || UpdateEndedNotice() || FolderNotices() || RoutineWrittenNotice() => null,
     },
     canDeny: switch (notice) {
       DeviceNotice() || UpdateBegunNotice() => true,
-      UpdateEndedNotice() => false,
+      // Its page is where it is removed.
+      UpdateEndedNotice() || RoutineWrittenNotice() => false,
       FolderNotices(:final held) => ofAnother(held, state.clientId).isNotEmpty,
     },
     // One of an update that the service holds behind the one shown comes as that one goes.
     count: queue.fold(0, (sum, each) => sum + (each is UpdateBegunNotice ? 1 + each.behind : 1)),
     runs: update?.running.madeAt,
     offered: update?.offer?.madeAt,
+    bot: notice is RoutineWrittenNotice ? botById(state, notice.routine.plan.botId)?.name : null,
   );
 }
 
@@ -63,11 +75,14 @@ bool _sameTold(_Told? a, _Told? b) => a == null || b == null
           a.canDeny == b.canDeny &&
           a.runs == b.runs &&
           a.offered == b.offered &&
+          a.bot == b.bot &&
           identical(a.author?.device, b.author?.device) &&
           switch ((a.notice, b.notice)) {
             (DeviceNotice(device: final a), DeviceNotice(device: final b)) => identical(a, b),
             (UpdateBegunNotice(notice: final a), UpdateBegunNotice(notice: final b)) => a.noticeId == b.noticeId,
             (UpdateEndedNotice(how: final a), UpdateEndedNotice(how: final b)) => a == b,
+            (final RoutineWrittenNotice a, final RoutineWrittenNotice b) =>
+              identical(a.notice, b.notice) && identical(a.routine.plan, b.routine.plan),
             (final FolderNotices a, final FolderNotices b) => a.own == b.own && sameHeld(a.held, b.held),
             _ => false,
           };
@@ -122,6 +137,23 @@ _Words _wordsOf(_Told told, DateTime now) {
         ),
       };
       return (label: words.label, about: how.name, says: says, under: '$count$hint');
+    case RoutineWrittenNotice(:final routine, :final notice):
+      const words = routineWords;
+      final name = isolate(displayName(routine.plan.name));
+      final isNew = notice.what == RoutineWritingKnown.created;
+      final when = scheduleSays(routine.plan.schedule);
+      return (
+        label: words.one,
+        about: notice.noticeId.value,
+        says: isNew ? words.noticeNew(name) : words.noticeChanged(name),
+        under:
+            '$count${words.noticeUnder(
+              _named(notice.deviceName), //
+              onDayAt(notice.at, now),
+              isNew: isNew,
+              runs: told.bot == null || when == null ? null : words.noticeRuns(isolate(told.bot!), when),
+            )}',
+      );
     case FolderNotices(:final held, :final own):
       final words = t.folderNotice;
       final first = held.first;
@@ -170,6 +202,8 @@ class NoticesStrip extends StatelessWidget {
                   break;
                 case FolderNotices(:final held):
                   client.noticeBots(held);
+                case RoutineWrittenNotice(:final routine, :final notice):
+                  client.dismissRoutineNotice(routine.routineId, notice.noticeId);
               }
             }
 
@@ -179,7 +213,7 @@ class NoticesStrip extends StatelessWidget {
               final unknown = switch (notice) {
                 DeviceNotice(:final device) => device.clientId,
                 UpdateBegunNotice(:final notice) => notice.clientId,
-                UpdateEndedNotice() || FolderNotices() => null,
+                UpdateEndedNotice() || FolderNotices() || RoutineWrittenNotice() => null,
               };
               if (unknown != null) OpenDevice.of(context).value = unknown;
               router.go(unknown == null ? FixedRoute.notMine : FixedRoute.devices, beside: beside);
@@ -190,7 +224,7 @@ class NoticesStrip extends StatelessWidget {
               about: words.about,
               says: words.says,
               under: words.under,
-              long: notice is UpdateBegunNotice || notice is UpdateEndedNotice,
+              long: notice is UpdateBegunNotice || notice is UpdateEndedNotice || notice is RoutineWrittenNotice,
               face: notice is FolderNotices ? Avatar(_asBot(notice.held.first), size: 36) : null,
               answers: [
                 // The page of updates says why, and takes it away.
@@ -203,6 +237,7 @@ class NoticesStrip extends StatelessWidget {
                       DeviceNotice() => t.newcomer.mine,
                       UpdateBegunNotice() => t.update.notice.mine,
                       UpdateEndedNotice() => null,
+                      RoutineWrittenNotice() => routineWords.dismiss,
                       FolderNotices(:final own) => own ? null : t.newcomer.mine,
                     }
                     case final says?)

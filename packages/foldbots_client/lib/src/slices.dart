@@ -9,6 +9,7 @@ import 'edit_bot.dart';
 import 'history.dart';
 import 'notices.dart';
 import 'read.dart';
+import 'routines.dart';
 import 'state.dart';
 import 'status.dart';
 import 'store.dart';
@@ -295,6 +296,11 @@ final class Slices {
     isSame: _sameLines,
   );
 
+  // Routines
+
+  /// The service has routines: there is a list of them, and a way to it.
+  Slice<bool> get offersRoutines => _of(#offersRoutines, hasRoutines);
+
   // What the app tells the owner
 
   Slice<AwayNotice?> get away => _of(#away, (s) => s.away);
@@ -313,6 +319,7 @@ final class Slices {
       s.folderNotices,
       s.noticesRefused,
       s.update,
+      s.routines,
       s.abilities,
       s.serviceVersion,
     ],

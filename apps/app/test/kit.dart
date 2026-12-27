@@ -135,6 +135,7 @@ ClientState space(
     recent: [for (final channel in all) channel.channelId],
     requests: requests,
     removedBots: removedBots,
+    routines: const HeldRoutines(pages: RoutinePages(isRead: true, hasOlder: false)),
     tasks: HeldTasks(open: read, ended: {null: read, for (final bot in bots) bot.botId: read}),
   );
 }
