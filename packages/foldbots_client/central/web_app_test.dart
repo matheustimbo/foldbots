@@ -311,13 +311,14 @@ final class _Page {
 
 String _js(String text) => "'${text.replaceAll(r'\', r'\\')}'";
 
-/// A copy of the build that is this flow's own, closed to the writes of others.
-Future<Directory> _build(String name) async {
-  final from = Platform.environment['FOLDBOTS_WEB_BUILD'];
+/// A copy of the build that is this flow's own, closed to the writes of others. [of] says which build.
+Future<Directory> _build(
+  String name, {
+  String of = 'FOLDBOTS_WEB_BUILD',
+}) async {
+  final from = Platform.environment[of];
   if (from == null) {
-    throw StateError(
-      'FOLDBOTS_WEB_BUILD is not set. Run: mise run app-central',
-    );
+    throw StateError('$of is not set. Run: mise run app-central');
   }
   final to = '${Platform.environment['FOLDBOTS_LAB']}/$name-web';
   for (final [program, ...words] in [
@@ -427,6 +428,129 @@ void main() {
       page.isClean();
     },
   );
+
+  test('letters that the fonts of the app do not have come from the service, '
+      'the emoji first', () async {
+    final web = await _build('letters');
+    final service = await Service.start('letters', web: web.path);
+    final other = await App.paired(service, name: 'Outro');
+    await other.show(_nino);
+    final page = await _Page.open(service);
+    await page.load(await service.link());
+    const field = r'^Mensagem para Nino$';
+    await page.press(
+      r'^(Entrar|Abrir o FoldBots)$',
+      () => page.shows('button', '^Release Bento'),
+    );
+    await page.press(r'^Nino', () => page.shows('textbox', field));
+    page.got.clear();
+    await page.write(field, 'Pronto 🎉 ✅ ★, שלום, 日本語');
+    await page.enter();
+    await until(() => expect(other.texts(_nino), hasLength(2)));
+    // The engine asks for what it lacks, and says so when nobody has it.
+    List<(String, int)> fonts() => [
+      for (final file in page.got)
+        if (file.$1.startsWith('/fallback-fonts/')) file,
+    ];
+    await until(() {
+      for (final family in ['notocoloremoji', 'notosanshebrew']) {
+        expect(fonts().map((font) => font.$1), anyElement(contains(family)));
+      }
+      expect(
+        fonts().map((font) => font.$1),
+        anyElement(contains(RegExp('notosans(jp|sc|tc|hk|kr)/'))),
+      );
+    });
+    expect(
+      fonts().map((font) => font.$2).toSet().difference({200, 304}),
+      isEmpty,
+    );
+    page.isClean();
+  });
+
+  // The page of the owner's test was the React app until the end of 2026. A browser that is in stays in when the
+  // page becomes this app, and also when `first-bot.sh back` brings the other one again.
+  test('a browser that came in by the React page is in this one, with what it kept, '
+      'and nothing unsent is lost on the way', () async {
+    final web = await _build('react', of: 'FOLDBOTS_REACT_BUILD');
+    final service = await Service.start('react', web: web.path, updates: true);
+    final other = await App.paired(service, name: 'Outro');
+    await other.show(_nino);
+    final page = await _Page.open(service);
+    final tab = page._tab;
+
+    /// Does something with an element of the React page, which has them all in the document.
+    Future<void> react(String find, String act) =>
+        tab.until('((el) => el ? (($act)(el), true) : false)($find)');
+    const type =
+        "(text) => (el) => { Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, text); "
+        "el.dispatchEvent(new Event('input', { bubbles: true })); }";
+    String button(String name) =>
+        "[...document.querySelectorAll('button')].find((el) => el.textContent.trim() === ${_js(name)})";
+    const app = "document.querySelector('.app') !== null";
+    const field = "document.querySelector('textarea')";
+
+    await tab.go(await service.link());
+    await react(button('Entrar'), '(el) => el.click()');
+    await tab.until(app);
+    await until(() => expect(other.state.devices, hasLength(2)));
+    final device = other.state.devices!.last.clientId;
+    await page.goTo('#/c/$_nino');
+    await react(field, "($type)('Escrito na página de antes')");
+
+    /// The service comes back as another version, with this page.
+    Future<void> becomes(Directory next, String commit) async {
+      page.mayFail = true;
+      await service.end(ProcessSignal.sigterm);
+      for (final [program, ...words] in [
+        ['rm', '-r', web.path],
+        ['cp', '-R', next.path, web.path],
+      ]) {
+        final ran = await Process.run(program, words);
+        expect(ran.exitCode, 0, reason: '${ran.stderr}');
+      }
+      await service.updater.says({
+        'running_commit': commit,
+        'running_made': Updater.now,
+      });
+      await service.run();
+    }
+
+    final before = await _build('react-before', of: 'FOLDBOTS_REACT_BUILD');
+    await becomes(await _build('react-next'), Updater.offered);
+
+    // The page that is open waits for the text, and then gives its place by itself.
+    await tab.until("document.body.innerText.includes('Envie ou copie')");
+    await react(
+      field,
+      "(el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))",
+    );
+    await until(
+      () => expect(other.texts(_nino).first, 'Escrito na página de antes'),
+    );
+    await page.opensAgain();
+    await page.says('Escrito na página de antes');
+    expect(other.state.devices!.map((d) => d.clientId), contains(device));
+    expect(other.state.devices, hasLength(2));
+    const own = r'^Mensagem para Nino$';
+    await page.write(own, 'Da página nova');
+    await page.enter();
+    await until(() => expect(other.texts(_nino), contains('Da página nova')));
+
+    // And back, which waits for a text too.
+    await page.write(own, 'Escrito antes de voltar');
+    await becomes(before, Updater.runs);
+    await page.says('Envie ou copie o que você escreveu');
+    await page.holds(own, 'Escrito antes de voltar');
+    await page.enter();
+    await until(
+      () => expect(other.texts(_nino), contains('Escrito antes de voltar')),
+    );
+    await tab.until(app);
+    await tab.until("document.body.innerText.includes('Da página nova')");
+    expect(other.state.devices, hasLength(2));
+    expect(page.hosts, {'127.0.0.1:${service.wire.port}'});
+  });
 
   group('a page that was open when a newer version came', () {
     const updated = 'O FoldBots foi atualizado';
