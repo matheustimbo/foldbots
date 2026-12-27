@@ -533,9 +533,10 @@ setup_makes_a_copy_that_stands_alone() {
 # program that it does not make. An older program that got through ran in every rehearsal of a day.
 set_up_from_a_build() {
   local repo="$at/repo" name
-  mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/web"
+  mkdir -p "$repo/scripts" "$repo/target/release" "$repo/apps/app/build"
   cp scripts/first-bot.sh scripts/first-bot-update.sh scripts/first-bot-updater.sh "$repo/scripts/"
-  cp -R "$at/built/web" "$repo/apps/web/dist"
+  cp -R "$at/built/web" "$repo/apps/app/build/web"
+  echo "an older page" >"$repo/apps/app/build/web/index.html"
   printf '#!/bin/bash\necho %q\n' "$at/built/engine-program/t3" >"$repo/scripts/fetch-t3.sh"
   for name in $(cd "$at/built/bin" && ls); do echo old >"$repo/target/release/$name"; done
   # shellcheck disable=SC2016 # It is JavaScript.
@@ -546,8 +547,8 @@ set_up_from_a_build() {
       for (const { kind, name: program } of targets)
         if (named.includes(name) && kind.includes("bin")) console.log(program);' | grep -vxF -- "$1" >"$at/orders/made"
   # shellcheck disable=SC2016 # They are for the made-up program.
-  printf '#!/bin/bash\n[ "$*" = "run first-bot-build" ] || exit 1\nwhile read -r name; do echo new >"target/release/$name"; done <%q\n' \
-    "$at/orders/made" >"$at/path/mise"
+  printf '#!/bin/bash\n[ "$*" = "run first-bot-build" ] || exit 1\nwhile read -r name; do echo new >"target/release/$name"; done <%q\n[ -e %q ] || { mkdir -p apps/app/build/web; echo "todays page" >apps/app/build/web/index.html; }\n' \
+    "$at/orders/made" "$at/orders/makes-no-page" >"$at/path/mise"
   chmod 755 "$at/path/mise" "$repo/scripts/fetch-t3.sh"
   code=0
   said="$(as_owner FOLDBOTS_TEST_BUILT= "$repo/scripts/first-bot.sh" setup 2>&1 </dev/null)" || code=$?
@@ -570,6 +571,46 @@ setup_refuses_a_program_its_build_did_not_make() {
   [ ! -e "$test/v/1/bin/foldbots-server" ] || die "it took the one of an older build"
 }
 
+setup_takes_the_page_of_todays_build() {
+  set_up_from_a_build none
+  is 0
+  [ "$(cat "$test/v/1/web/index.html")" = "todays page" ] || die "the page is: $(cat "$test/v/1/web/index.html")"
+}
+
+setup_refuses_a_page_its_build_did_not_make() {
+  touch "$at/orders/makes-no-page"
+  set_up_from_a_build none
+  is 1
+  says "The build made no page"
+  [ ! -e "$test/v/1/web" ] || die "it took the one of an older build"
+}
+
+
+# Flutter deletes the file that says its version when it sets itself up, and writes it at the end. mise takes one that was
+# cut in between for installed, so nobody but the build puts it right.
+setup_mends_a_flutter_whose_first_run_was_cut() {
+  local sdk="$at/flutter" pinned
+  pinned="$(sed -n 's/.*"flutter": *"\([^"]*\)".*/\1/p' "$root/.fvmrc")"
+  mkdir -p "$sdk/bin/cache"
+  printf '#!/bin/bash\n[ "$*" = --version ] || exit 1\n[ ! -e %q ] || { echo "no network" >&2; exit 1; }\necho ran >>%q\nprintf %q >%q\n' \
+    "$at/orders/no-network" "$at/orders/flutter" "{ \"frameworkVersion\": \"$pinned\" }" "$sdk/bin/cache/flutter.version.json" >"$sdk/bin/flutter"
+  chmod 755 "$sdk/bin/flutter"
+  finds() {
+    code=0
+    said="$(env -i PATH="$sdk/bin:/usr/bin:/bin" HOME="$at" bash -c 'set -euo pipefail; source "$1"; command -v flutter' - "$root/apps/app/tool/flutter.sh" 2>&1)" || code=$?
+  }
+  touch "$at/orders/no-network"
+  finds
+  is 1
+  says "no network"
+  rm "$at/orders/no-network"
+  finds
+  is 0
+  says "$sdk/bin/flutter"
+  finds
+  is 0
+  [ "$(cat "$at/orders/flutter")" = ran ] || die "it sets up a Flutter that is whole"
+}
 
 setup_takes_no_program_but_claude_code() {
   local leads_to
@@ -1503,7 +1544,7 @@ versions() {
   local tree="$at/tree"
   mkdir -p "$tree/scripts" "$tree/apps/web"
   own_git -C "$tree" init -q
-  printf '%s\n' dist target .cache >"$tree/.gitignore"
+  printf '%s\n' build target .cache >"$tree/.gitignore"
   cp scripts/first-bot-update.sh scripts/first-bot-updater.sh "$tree/scripts/"
   # shellcheck disable=SC2016 # It is the other script's.
   printf '#!/bin/bash\ncd "$(dirname "$0")/.."\nmkdir -p .cache/engine\nprintf "#!/bin/bash\\nexec %%q %%q engine@%%s %%q \\"\\$@\\"\\n" %q %q "$(cat tag)" %q >.cache/engine/t3\nchmod 755 .cache/engine/t3\necho "$PWD/.cache/engine/t3"\n' \
@@ -1527,8 +1568,8 @@ while [ -e "$orders/build-waits" ]; do sleep 0.05; done
 mkdir -p "${CARGO_TARGET_DIR:-target}"
 [ ! -e "$orders/build-fails" ] || { echo "error: made up: it does not compile: /home/planted/main.rs"; exit 1; }
 out="${CARGO_TARGET_DIR:-target}/release" tag="$(cat tag)"
-mkdir -p "$out" apps/web/dist
-echo "the page of $tag" >apps/web/dist/index.html
+mkdir -p "$out" apps/app/build/web .cache/fallback-fonts
+echo "the page of $tag" >apps/app/build/web/index.html
 for name in foldbots-launch foldbots-gitfilter jail-entry; do cp /usr/bin/true "$out/$name"; done
 for role in node server; do
   printf '#!/bin/bash\nexec %q %q %q %q "$@"\n' "$node" "$stand_in" "$role@$tag" "$orders" >"$out/foldbots-$role"
@@ -1983,7 +2024,7 @@ update_that_fails_leaves_the_old_version_as_it_was() {
   rm "$at/orders/build-fails"
   # No build ended yet, so the next one begins from nothing too. The copy of the data needs room of its own.
   local free
-  for free in 10 3000 4500; do
+  for free in 10 4000 6000; do
     printf '#!/bin/bash\n[[ "$*" = *avail* ]] || exec /usr/bin/df "$@"\nprintf "Avail\\n%s\\n"\n' "$free" >"$at/path/df"
     chmod 755 "$at/path/df"
     run update --yes

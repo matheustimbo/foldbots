@@ -13,6 +13,8 @@ mod joined;
 mod requests;
 #[path = "central/t3.rs"]
 mod t3;
+#[path = "central/turns.rs"]
+mod turns;
 
 mod fake;
 mod owner;
@@ -1654,6 +1656,11 @@ impl Inside {
 
     /// Over the node service's file `node`.
     async fn over(lab: &Lab, node: &str) -> Self {
+        Self::heard(lab, node, None).await
+    }
+
+    /// With somebody else told of the turns than the service.
+    async fn heard(lab: &Lab, node: &str, ear: Option<Arc<turns::Ear>>) -> Self {
         let passed = Arc::new(AtomicU64::new(0));
         let (started, more) = (std::time::Instant::now(), passed.clone());
         let steady = move || started.elapsed() + Duration::from_secs(more.load(Ordering::SeqCst));
@@ -1668,14 +1675,10 @@ impl Inside {
             tick: Duration::from_millis(20),
             ..Timing::default()
         };
-        let make = t3_adapter::central::engine(lab.setup_over(node))
-            .await
-            .expect("good files");
+        let make = connector(lab.setup_over(node), ear).await;
         let mut engine = None;
         let central = serve(store, options, |reports| {
-            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some((make.engine)(
-                reports,
-            )))));
+            let made = Swap(Arc::new(tokio::sync::RwLock::new(Some(make(reports)))));
             engine.insert(made).clone()
         });
         let central = central.await.expect("it serves");
@@ -1687,12 +1690,31 @@ impl Inside {
     }
 
     async fn engine_anew(&self, lab: &Lab) {
+        self.engine_heard(lab, None).await;
+    }
+
+    async fn engine_heard(&self, lab: &Lab, ear: Option<Arc<turns::Ear>>) {
         let mut engine = self.engine.0.write().await;
         *engine = None;
-        let make = t3_adapter::central::engine(lab.setup())
-            .await
-            .expect("good files");
-        *engine = Some((make.engine)(self.central.reports()));
+        let make = connector(lab.setup(), ear).await;
+        *engine = Some(make(self.central.reports()));
+    }
+}
+
+/// What makes the connector, with the service told of the turns or somebody else.
+async fn connector(
+    setup: Setup,
+    ear: Option<Arc<turns::Ear>>,
+) -> Box<dyn FnOnce(central::Reports) -> Connector + Send> {
+    match ear {
+        None => {
+            let made = t3_adapter::central::engine(setup).await;
+            Box::new(made.expect("good files").engine)
+        }
+        Some(ear) => {
+            let made = t3_adapter::central::engine_heard_by(setup, ear).await;
+            Box::new(made.expect("good files").engine)
+        }
     }
 }
 

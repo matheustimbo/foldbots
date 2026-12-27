@@ -227,6 +227,19 @@ pub struct ThreadSummary {
     pub settled_at: Option<String>,
     #[serde(default)]
     pub deleted_at: Option<String>,
+    /// The turn that met the usage limit and that T3 Code goes on with by itself once the limit is over, unless
+    /// another turn comes before.
+    #[serde(default, rename = "limitRecovery", deserialize_with = "goes_on")]
+    pub goes_on_after_limit: Option<RunId>,
+}
+
+/// Reads any shape, as those of [`Message`] do.
+fn goes_on<'de, D: Deserializer<'de>>(value: D) -> Result<Option<RunId>, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    let run = value["runId"]
+        .as_str()
+        .filter(|_| value["autoResume"] == true);
+    Ok(run.map(RunId::new))
 }
 
 #[derive(Clone, Debug, Deserialize)]

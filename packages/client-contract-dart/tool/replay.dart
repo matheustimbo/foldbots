@@ -442,7 +442,10 @@ Map<String, Object?> replay(List<Object?> steps) {
           case FoldersRead() ||
               BotSettingsRead() ||
               TasksRead() ||
-              TaskRead():
+              TaskRead() ||
+              RoutinesRead() ||
+              RoutineRunsRead() ||
+              RoutineCreated():
             break; // nothing the state holds
           case EndedRequestsRead(
             :final channelId,

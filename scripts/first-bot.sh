@@ -667,7 +667,7 @@ check_computer() {
   done
   [ -x /usr/bin/git ] || lacks "git is not at /usr/bin/git." "Install the system's own git."
   [ -n "$built" ] || command -v mise >/dev/null ||
-    lacks "mise is not on PATH. It brings Rust, Node and pnpm in the versions this repository names." "See https://mise.jdx.dev, and open a new terminal after you install it."
+    lacks "mise is not on PATH. It brings Rust, Node and Flutter in the versions this repository names." "See https://mise.jdx.dev, and open a new terminal after you install it."
   [ -x /usr/bin/bwrap ] ||
     lacks "bubblewrap is missing: it is the wall around the bot." "Arch: sudo pacman -S bubblewrap. Debian or Ubuntu: sudo apt-get install bubblewrap"
   if ! [ -c /dev/fuse ] || ! [ -r /dev/fuse ] || ! [ -w /dev/fuse ]; then
@@ -954,7 +954,7 @@ place_folder() {
 }
 
 build() {
-  local from="${CARGO_TARGET_DIR:-$root/target}/release" name engine web="$root/apps/web/dist"
+  local from="${CARGO_TARGET_DIR:-$root/target}/release" name engine web="$root/apps/app/build/web"
   local programs=(foldbots-node foldbots-server foldbots-launch foldbots-gitfilter jail-entry)
   if [ -n "$built" ]; then
     from="$built/bin" engine="$built/engine-program" web="$built/web"
@@ -963,6 +963,7 @@ build() {
     # Cargo puts back in an instant what it has built and is still right. So what is not there after the
     # build, this build did not make: an older one would else run in its place, and nobody would know.
     rm -f -- "${programs[@]/#/$from/}"
+    rm -rf -- "$web"
     (cd "$root" && mise run first-bot-build) >"$folder/logs/build.log" 2>&1 || {
       last_lines build 25 >&2
       fail "The build failed. Its last lines are above, and all of them in $folder/logs/build.log"
@@ -970,6 +971,7 @@ build() {
     for name in "${programs[@]}"; do
       [ -f "$from/$name" ] || fail "The build made no $name, and this test does not run without it. Nothing was started. This is a mistake in this repository, and not in your computer: tell whoever looks after it."
     done
+    [ -f "$web/index.html" ] || fail "The build made no page, and this test does not run without it. Nothing was started. This is a mistake in this repository, and not in your computer: tell whoever looks after it."
     say "Getting T3 Code 0.1.17, and checking that it is the one this repository names..."
     engine="$("$root/scripts/fetch-t3.sh")" || fail "T3 Code could not be downloaded or is not the right one. The reason is above."
     engine="$(dirname -- "$engine")"

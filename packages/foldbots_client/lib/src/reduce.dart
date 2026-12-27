@@ -178,6 +178,15 @@ ClientState sent(
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -213,7 +222,9 @@ bool isRead(Command command) => switch (command) {
   ReadFolderNotices() ||
   ReadRemovedBotNotices() ||
   ReadTasks() ||
-  ReadTask() => true,
+  ReadTask() ||
+  ReadRoutines() ||
+  ReadRoutineRuns() => true,
   _ => false,
 };
 
@@ -485,6 +496,15 @@ ClientState refused(ClientState state, CommandId commandId, Failed failed) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -614,7 +634,10 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         ReadRemovedBots() ||
         ReadRemovedBotNotices() ||
         ReadTasks() ||
-        ReadTask():
+        ReadTask() ||
+        ReadRoutines() ||
+        ReadRoutineRuns() ||
+        CreateRoutine():
       return refused(state, commandId, const Failed(Unheard.unknownReply));
     case EditBot(:final botId):
       final saving = state.savings[botId];
@@ -697,6 +720,12 @@ ClientState _applied(ClientState state, CommandId commandId, Command command) {
         MakeSpace() ||
         RenameSpace() ||
         RemoveSpace() ||
+        ChangeRoutine() ||
+        PauseRoutine() ||
+        ResumeRoutine() ||
+        RunRoutine() ||
+        RemoveRoutine() ||
+        DismissRoutineNotice() ||
         CommandUnknown():
       return next;
   }
@@ -959,6 +988,11 @@ ClientState _withReply(
       return _withFaces(answered(), removedBots).copyWith(
         tasks: held.copyWith(requests: held.requests.plus(taskId, request)),
       );
+    // This build asks for no routine, so it holds none.
+    case (ReadRoutines(), RoutinesRead()) ||
+        (ReadRoutineRuns(), RoutineRunsRead()) ||
+        (CreateRoutine(), RoutineCreated()):
+      return answered();
     default: // answered, and not rejected
       return _applied(state, commandId, command);
   }
@@ -1676,9 +1710,12 @@ ClientState _withEvent(ClientState state, Event event, Timestamp at) {
       return hasTasks(state)
           ? state.copyWith(tasks: withTask(state.tasks, task))
           : state;
-    // An update, which `_receivedFrame` takes. Version 1 kinds, which a service from version 2 on
-    // does not send, and kinds this build does not know.
+    // An update, which `_receivedFrame` takes. A routine, of which this build shows none. Version 1 kinds, which a
+    // service from version 2 on does not send, and kinds this build does not know.
     case UpdateChanged() ||
+        RoutineChanged() ||
+        RoutineRemoved() ||
+        RoutineRunChanged() ||
         MessageAdded() ||
         MessageDelta() ||
         TaskStateChanged() ||

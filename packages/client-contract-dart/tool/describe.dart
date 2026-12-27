@@ -46,6 +46,15 @@ String describeCommand(CommandEnvelope envelope) => switch (envelope.command) {
   ReadTasks() => 'readTasks',
   ReadTask() => 'readTask',
   CancelTask() => 'cancelTask',
+  CreateRoutine(:final plan) => 'createRoutine ${_schedule(plan.schedule)}',
+  ChangeRoutine(:final plan) => 'changeRoutine ${_schedule(plan.schedule)}',
+  ReadRoutines() => 'readRoutines',
+  ReadRoutineRuns() => 'readRoutineRuns',
+  PauseRoutine() => 'pauseRoutine',
+  ResumeRoutine() => 'resumeRoutine',
+  RunRoutine() => 'runRoutine',
+  RemoveRoutine() => 'removeRoutine',
+  DismissRoutineNotice() => 'dismissRoutineNotice',
   MakeBot(
     :final look,
     :final folder,
@@ -102,6 +111,9 @@ String describeEvent(EventEnvelope envelope) => switch (envelope.event) {
     'computerChanged ${_computer(computer)}',
   UpdateChanged(:final update) => 'updateChanged ${_update(update)}',
   TaskChanged(:final task) => 'taskChanged ${_task(task)}',
+  RoutineChanged(:final routine) => 'routineChanged ${_routine(routine)}',
+  RoutineRemoved() => 'routineRemoved',
+  RoutineRunChanged(:final run) => 'routineRunChanged ${_run(run)}',
   DeviceLinkEnded(:final ending) => 'deviceLinkEnded ${_ending(ending)}',
   EventUnknown(:final raw) => _unknown(raw, 'type'),
 };
@@ -178,6 +190,17 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
     ...tasks.map(_task),
     ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
   ].join(' '),
+  RoutinesRead(:final routines, :final removedBots) => [
+    'routinesRead',
+    ...routines.map(_routine),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
+  RoutineRunsRead(:final runs, :final removedBots) => [
+    'routineRunsRead',
+    ...runs.map(_run),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
+  RoutineCreated() => 'routineCreated',
   TaskRead(:final task, :final removedBots) => [
     'taskRead',
     _task(task),
@@ -331,6 +354,7 @@ String _ability(Ability value) => switch (value) {
   AbilityKnown.publishOnItsOwn => 'publishOnItsOwn',
   AbilityKnown.updates => 'updates',
   AbilityKnown.tasks => 'tasks',
+  AbilityKnown.routines => 'routines',
   AbilityUnknown(:final raw) => '?$raw',
 };
 
@@ -472,6 +496,9 @@ String _message(Message message) => _withFailure(
     MessageStateKnown.complete => 'complete',
     MessageStateKnown.failed => 'failed',
     MessageStateUnknown(:final raw) => '?$raw',
+  }}${switch (message.routine?.lateWhy) {
+    null => '',
+    final why => ' ${_late(why)}',
   }}',
   message.failure,
 );
@@ -585,12 +612,20 @@ String _rejection(CommandRejection reason) => switch (reason) {
   CommandRejectionKnown.needsComputer => 'needsComputer',
   CommandRejectionKnown.taskNotFound => 'taskNotFound',
   CommandRejectionKnown.taskEnded => 'taskEnded',
+  CommandRejectionKnown.routineNotFound => 'routineNotFound',
+  CommandRejectionKnown.routineChangedMeanwhile => 'routineChangedMeanwhile',
+  CommandRejectionKnown.routineRunOpen => 'routineRunOpen',
+  CommandRejectionKnown.tooManyRoutines => 'tooManyRoutines',
+  CommandRejectionKnown.unknownZone => 'unknownZone',
+  CommandRejectionKnown.noDays => 'noDays',
+  CommandRejectionKnown.botNotInChannel => 'botNotInChannel',
   CommandRejectionUnknown(:final raw) => '?$raw',
 };
 
 String _author(Author author) => switch (author) {
   PersonAuthor() => 'person',
   BotAuthor() => 'bot',
+  RoutineAuthor() => 'routine',
   AuthorUnknown(:final raw) => _unknown(raw, 'kind'),
 };
 
@@ -599,21 +634,109 @@ String _task(Task task) => [
   'task',
   switch (task.origin) {
     TaskOriginMessage() => 'message',
+    RoutineOrigin() => 'routine',
     TaskOriginUnknown(:final raw) => _unknown(raw, 'kind'),
   },
   _taskState(task.state),
-  ...switch (task.outcome) {
-    null => const <String>[],
-    TaskOutcomeDone() => ['done'],
-    FailedTask(:final why) => ['failed ${_taskFailure(why)}'],
-    TaskOutcomeCancelled() => ['cancelled'],
-    TaskOutcomeUnknown(:final raw) => [_unknown(raw, 'how')],
+  if (task.outcome case final outcome?) _taskOutcome(outcome),
+].join(' ');
+
+String _taskOutcome(TaskOutcome outcome) => switch (outcome) {
+  TaskOutcomeDone() => 'done',
+  FailedTask(:final why) => 'failed ${_taskFailure(why)}',
+  TaskOutcomeCancelled() => 'cancelled',
+  TaskOutcomeUnknown(:final raw) => _unknown(raw, 'how'),
+};
+
+/// Its days or kind, its state, its last run, and what its notices tell.
+String _routine(Routine routine) => [
+  'routine',
+  _schedule(routine.plan.schedule),
+  switch (routine.state) {
+    RoutineStateActive() => 'active',
+    RoutinePause(:final why) => 'paused ${_pauseReason(why)}',
+    RoutineStateUnknown(:final raw) => _unknown(raw, 'state'),
+  },
+  if (routine.lastRun case final last?) _run(last),
+  if (routine.openRun case final open?) 'open ${_run(open)}',
+  ...routine.notices.map((n) => 'notice ${_routineWriting(n.what)}'),
+].join(' ');
+
+String _schedule(RoutineSchedule schedule) => switch (schedule) {
+  WeeklySchedule(:final days) => ['weekly', ...days.map(_weekday)].join(' '),
+  RoutineScheduleUnknown(:final raw) => _unknown(raw, 'kind'),
+};
+
+/// What made it, how far it came, and what kept it from its time.
+String _run(RoutineRun run) => [
+  'run',
+  _runCause(run.cause),
+  ...switch (run.progress) {
+    RunProgressWaiting() => ['waiting'],
+    RunWork(:final state, :final outcome, :final lateWhy) => [
+      'began',
+      _taskState(state),
+      if (outcome != null) _taskOutcome(outcome),
+      if (lateWhy != null) _late(lateWhy),
+    ],
+    MissedRun(:final why) => ['didNotRun', _runObstacle(why)],
+    RunProgressUnknown(:final raw) => [_unknown(raw, 'kind')],
   },
 ].join(' ');
+
+String _late(RunObstacle why) => 'late ${_runObstacle(why)}';
+
+String _weekday(Weekday value) => switch (value) {
+  WeekdayKnown.monday => 'monday',
+  WeekdayKnown.tuesday => 'tuesday',
+  WeekdayKnown.wednesday => 'wednesday',
+  WeekdayKnown.thursday => 'thursday',
+  WeekdayKnown.friday => 'friday',
+  WeekdayKnown.saturday => 'saturday',
+  WeekdayKnown.sunday => 'sunday',
+  WeekdayUnknown(:final raw) => '?$raw',
+};
+
+String _pauseReason(PauseReason value) => switch (value) {
+  PauseReasonKnown.owner => 'owner',
+  PauseReasonKnown.failures => 'failures',
+  PauseReasonKnown.botLeftChannel => 'botLeftChannel',
+  PauseReasonKnown.channelRemoved => 'channelRemoved',
+  PauseReasonUnknown(:final raw) => '?$raw',
+};
+
+String _routineWriting(RoutineWriting value) => switch (value) {
+  RoutineWritingKnown.created => 'created',
+  RoutineWritingKnown.changed => 'changed',
+  RoutineWritingUnknown(:final raw) => '?$raw',
+};
+
+String _runCause(RunCause value) => switch (value) {
+  RunCauseKnown.schedule => 'schedule',
+  RunCauseKnown.owner => 'owner',
+  RunCauseUnknown(:final raw) => '?$raw',
+};
+
+String _runObstacle(RunObstacle value) => switch (value) {
+  RunObstacleKnown.computerOff => 'computerOff',
+  RunObstacleKnown.botPaused => 'botPaused',
+  RunObstacleKnown.botBusy => 'botBusy',
+  RunObstacleKnown.lastRunAwaitsOwner => 'lastRunAwaitsOwner',
+  RunObstacleKnown.lastRunOpen => 'lastRunOpen',
+  RunObstacleKnown.othersRunning => 'othersRunning',
+  RunObstacleKnown.usageLimit => 'usageLimit',
+  RunObstacleKnown.spaceFull => 'spaceFull',
+  RunObstacleKnown.routinePaused => 'routinePaused',
+  RunObstacleKnown.botLeftChannel => 'botLeftChannel',
+  RunObstacleKnown.channelRemoved => 'channelRemoved',
+  RunObstacleKnown.planChanged => 'planChanged',
+  RunObstacleUnknown(:final raw) => '?$raw',
+};
 
 String _taskFailure(TaskFailure why) => switch (why) {
   TaskFailureKnown.botFailed => 'botFailed',
   TaskFailureKnown.interrupted => 'interrupted',
+  TaskFailureKnown.tookTooLong => 'tookTooLong',
   TaskFailureUnknown(:final raw) => '?$raw',
 };
 

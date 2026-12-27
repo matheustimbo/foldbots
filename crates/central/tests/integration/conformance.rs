@@ -1874,6 +1874,7 @@ async fn every_recorded_command_of_every_version_gets_exactly_one_reply() {
         "golden/v5",
         "golden/v6",
         "golden/v7",
+        "golden/v8",
     ] {
         for path in files(version) {
             if !stem(&path).starts_with("cmd_") {

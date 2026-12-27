@@ -5,6 +5,7 @@ Numbers are of release or profile builds, never of debug. Each says where it was
 | Budget | File | Held by |
 |---|---|---|
 | Bytes of the web's first load, after gzip | `web.json` | `mise run app-web`, in CI |
+| Files and bytes of the whole page, as the service takes it | `web_files` and `web_bytes` in `crates/central/src/limits.rs` | `mise run app-web`, in CI |
 | Start and frames of a long list in the browser | `frames.json` | `mise run app-perf`, by hand: the numbers are of the computer |
 
 **A limit rises only with a measure of what is in the first part and of what was tried to take out, never to make a gate
@@ -80,6 +81,10 @@ smaller; the list and the page of a task as one part instead of two, 170 bytes.
 With who answers in a channel beside the tasks, on 27/12/2026: the app at 905,380, and its limit at 907,000. Over the tasks
 that work weighs 2,842 and not the 443 that it shows without them: alone, it moves code of the contract out of the first part,
 and the tasks need that code there.
+
+With version 8 of the contract, the routines, on 27/12/2026: 2,562,847 with WebAssembly, of which the app 910,583, and 2,953,913
+with the JavaScript fallback. The limit of the app is 913,000. No page shows a routine yet: the 5,200 bytes are the reading of
+what the wire gained, which the client takes from the first event on.
 
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens

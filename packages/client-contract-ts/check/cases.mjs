@@ -136,6 +136,16 @@ const takes = (command) => {
     case "readTask":
     case "cancelTask":
       return ["tasks"];
+    case "readRoutines":
+    case "readRoutineRuns":
+    case "createRoutine":
+    case "changeRoutine":
+    case "pauseRoutine":
+    case "resumeRoutine":
+    case "runRoutine":
+    case "removeRoutine":
+    case "dismissRoutineNotice":
+      return ["routines"];
     case "postMessage":
       return command.to?.length > 0 ? [] : null;
     default:
@@ -143,7 +153,7 @@ const takes = (command) => {
   }
 };
 // The version that brought a command that takes something.
-const since = ({ type }) => (/Task/.test(type) ? 7 : /Update/.test(type) ? 6 : 5);
+const since = ({ type }) => (/Routine/.test(type) ? 8 : /Task/.test(type) ? 7 : /Update/.test(type) ? 6 : 5);
 const hearing = (botIds, to = []) => {
   if (botIds.length === 0) return "notFound";
   if (new Set(to).size < to.length || to.some((b) => !botIds.includes(b))) return "invalid";

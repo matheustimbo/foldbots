@@ -66,6 +66,12 @@ fn project() -> Value {
     })
 }
 
+/// What keeps a turn from going on by itself after the usage limit, with these fields.
+fn at_limit(over: Value) -> Value {
+    let base = json!({ "runId": "r", "resetAt": "2026-12-27T00:00:00.000Z", "autoResume": false });
+    json!({ "limitRecovery": with(base, over) })
+}
+
 /// A command for a thread, with these fields.
 fn command(kind: &str, over: Value) -> Value {
     let base = json!({ "type": kind, "commandId": "foldbots-1", "threadId": "foldbots-t" });
@@ -90,6 +96,7 @@ fn what_is_on_the_list_goes_on_as_it_was_asked() {
             json!({ "runtimeMode": "full-access" }),
         ),
         command("thread.metadata.update", json!({ "title": "Lia" })),
+        command("thread.metadata.update", at_limit(json!({}))),
         command("thread.stop", json!({})),
         command("thread.stop", json!({ "reason": "why" })),
         command("queue.resume", json!({})),
@@ -257,6 +264,34 @@ fn what_is_not_on_the_list_is_refused() {
         (COMMAND, without(thread(), "titleRenamed")),
         (COMMAND, with(thread(), json!({ "delegatedFrom": "x" }))),
         (COMMAND, with(thread(), json!({ "runtimeMode": "auto" }))),
+        // Another part of a thread, a turn that goes on by itself, and two things or none at once.
+        (
+            COMMAND,
+            command("thread.metadata.update", json!({ "worktreePath": "/x" })),
+        ),
+        (
+            COMMAND,
+            command(
+                "thread.metadata.update",
+                at_limit(json!({ "autoResume": true })),
+            ),
+        ),
+        (
+            COMMAND,
+            command("thread.metadata.update", at_limit(json!({ "more": 1 }))),
+        ),
+        (
+            COMMAND,
+            command("thread.metadata.update", json!({ "limitRecovery": null })),
+        ),
+        (
+            COMMAND,
+            command(
+                "thread.metadata.update",
+                with(at_limit(json!({})), json!({ "title": "x" })),
+            ),
+        ),
+        (COMMAND, command("thread.metadata.update", json!({}))),
         // Answers the owner is not offered.
         (COMMAND, answer(json!({ "decision": "acceptForSession" }))),
         (COMMAND, answer(json!({}))),

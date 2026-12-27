@@ -36,7 +36,8 @@ pub(crate) const EVENTS_KEPT: i64 = 10_000;
 
 /// The channel a delivery is for, read out of its body. None for what is for the bot as a whole.
 pub(crate) const OF_CHANNEL: &str =
-    "coalesce(json_extract(body, '$.Message.channel'), json_extract(body, '$.Answer.channel'))";
+    "coalesce(json_extract(body, '$.Message.channel'), json_extract(body, '$.Answer.channel'),
+       json_extract(body, '$.GoOn.channel'), json_extract(body, '$.Stop.channel'))";
 
 /// What never changes while the store is open.
 pub(crate) struct Facts {
@@ -411,6 +412,7 @@ impl<'a> Tx<'a> {
                 "complete" => MessageState::Complete,
                 _ => MessageState::Failed,
             },
+            routine: None,
             failure: r
                 .get::<_, Option<String>>("failure")?
                 .map(|reason| named(&reason))
@@ -817,11 +819,7 @@ pub(crate) fn summary(request: &BotRequest, place: RequestPlace) -> RequestSumma
     }
 }
 
-/// One line that says something: no character Unicode breaks a line at, and not blank.
-pub(crate) fn is_one_line(text: &str) -> bool {
-    let breaks = |c| matches!(c, '\n'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
-    !text.contains(breaks) && !is_blank(text)
-}
+pub(crate) use client_contract::is_one_line;
 
 // ---------- values in the store ----------
 

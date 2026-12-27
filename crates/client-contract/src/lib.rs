@@ -47,7 +47,8 @@
 //! | EffectDestination | An outside system a task changes. Each one is classed by how it recognizes a repeated effect. |
 //! | Authorization | A one-time permission from a person, bound to a bot, a conversation, an operation, and a value, with an expiry. |
 //! | Request | Something a bot asks its owner and waits on: a permission or questions. It names the answers it takes. The first answer wins, from any client or from the engine's own app. |
-//! | Routine | A schedule or a trigger that creates work for the bot responsible for it. |
+//! | Routine | A schedule or a trigger that creates work for the bot responsible for it. From version 8, by the days of the week and one time. |
+//! | Run | One time a routine ran, or should have. One that began is a message in the conversation, and a task. |
 //! | Computer | The machine the bots and their folders are on. The service asks it, and it can be out of reach while the service is there. |
 //! | Ability | A part of the contract the service does now. A client shows the rest closed. |
 //! | Update | Bringing the version of FoldBots the computer follows, in place of the one that runs. The computer does it. A client only says yes to the offer it shows. |
@@ -64,10 +65,12 @@ mod entry;
 mod event;
 mod folder;
 mod frame;
+mod label;
 mod message;
 mod open;
 mod reply;
 mod request;
+mod routine;
 mod scalar;
 mod task;
 mod update;
@@ -82,17 +85,19 @@ pub use entry::*;
 pub use event::*;
 pub use folder::*;
 pub use frame::FrameError;
+pub use label::{is_label, is_one_line, is_plain};
 pub use message::*;
 pub use open::UnknownMember;
 pub use reply::*;
 pub use request::*;
+pub use routine::*;
 pub use scalar::*;
 pub use task::*;
 pub use update::*;
 
 /// The version of this contract. It grows by one whenever the recorded fixtures change, and
 /// every older version's fixtures must still decode. See the crate's `README.md`.
-pub const CONTRACT_VERSION: u32 = 7;
+pub const CONTRACT_VERSION: u32 = 8;
 
 /// The JSON Schema of the contract, as committed in `schema.json`. TypeScript and Dart are
 /// generated from it.
@@ -148,6 +153,9 @@ fn unknown_bound(union: &str) -> bounds::UnknownBound {
         "TaskState" => UNKNOWN_TASK_STATE,
         "TaskOrigin" => UNKNOWN_TASK_ORIGIN,
         "TaskOutcome" => UNKNOWN_TASK_OUTCOME,
+        "RoutineSchedule" => UNKNOWN_ROUTINE_SCHEDULE,
+        "RoutineState" => UNKNOWN_ROUTINE_STATE,
+        "RunProgress" => UNKNOWN_RUN_PROGRESS,
         "Resolution" => UNKNOWN_RESOLUTION,
         "RequestDetail" => UNKNOWN_REQUEST_DETAIL,
         "RequestReply" => UNKNOWN_REQUEST_REPLY,

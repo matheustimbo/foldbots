@@ -2378,6 +2378,7 @@ fn message(id: &str, author: Author, body: &str, state: MessageState) -> Message
         reply_to: None,
         command_id: None,
         failure: None,
+        routine: None,
         state,
     }
 }
@@ -2821,9 +2822,12 @@ pub fn replay(steps: &[Value]) -> Value {
                     Reply::CommandRejected(r) => {
                         format!("rejected {}", wire(&r.reason).as_str().unwrap_or_default())
                     }
-                    Reply::TasksRead(_) | Reply::TaskRead(_) | Reply::Unknown(_) => {
-                        "answered".into()
-                    }
+                    Reply::TasksRead(_)
+                    | Reply::TaskRead(_)
+                    | Reply::RoutinesRead(_)
+                    | Reply::RoutineRunsRead(_)
+                    | Reply::RoutineCreated(_)
+                    | Reply::Unknown(_) => "answered".into(),
                 };
                 commands.insert(id, json!(outcome));
             }
@@ -3129,6 +3133,9 @@ fn apply(
         | Event::TaskStateChanged(_)
         | Event::AuthorizationPending(_)
         | Event::TaskChanged(_)
+        | Event::RoutineChanged(_)
+        | Event::RoutineRemoved(_)
+        | Event::RoutineRunChanged(_)
         | Event::Unknown(_) => {}
     }
 }

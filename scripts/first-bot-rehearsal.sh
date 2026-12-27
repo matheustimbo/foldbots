@@ -63,8 +63,8 @@ env -i PATH=/usr/bin:/bin HOME="$LAB/home" GIT_CONFIG_NOSYSTEM=1 git init -q --b
 published fetch -q --no-tags "$root" HEAD
 published read-tree FETCH_HEAD
 published --work-tree="$root" add -A
-marked="$(sed 's#</title>#&<meta name="rehearsal" content="the next version" />#' apps/web/index.html | published hash-object -w --stdin)"
-published update-index --cacheinfo "100644,$marked,apps/web/index.html"
+marked="$(sed 's#</title>#&<meta name="rehearsal" content="the next version" />#' apps/app/web/index.html | published hash-object -w --stdin)"
+published update-index --cacheinfo "100644,$marked,apps/app/web/index.html"
 # What changed, as the repository has it, with one sentence more: the offer then says that one alone, which also shows
 # that the updater reads the real file.
 sentence="$(sed '0,/\[/s//[\n  "A sentence of the rehearsal.",/' apps/web/changes.pt-BR.json | published hash-object -w --stdin)"

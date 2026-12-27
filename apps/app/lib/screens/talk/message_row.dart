@@ -136,7 +136,7 @@ class OutgoingMessage extends StatelessWidget {
                       container: true,
                       liveRegion: true,
                       child: Text(
-                        t.conversation.notSent(whyNot(reason)),
+                        notSentText(reason),
                         textAlign: TextAlign.right,
                         style: note.copyWith(color: context.fold.color.stoppedTalk),
                       ),

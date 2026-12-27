@@ -1,4 +1,4 @@
-// What a service does of a command, by its version and by the parts of version 5, 6 and 7 that it names. The contract's own
+// What a service does of a command, by its version and by the parts of version 5, 6, 7 and 8 that it names. The contract's own
 // cases say the same (`offers` in crates/client-contract/cases.json). Pure.
 import type { Command } from "@foldbots/client-contract";
 import { ABILITIES_SINCE, offers, type ClientState, type KnownAbility } from "./model.ts";
@@ -46,12 +46,17 @@ const ofUpdates: ReadonlySet<Command["type"]> = new Set(["lookForUpdate", "start
 export const TASKS_SINCE = 7;
 const ofTasks: ReadonlySet<Command["type"]> = new Set(["readTasks", "readTask", "cancelTask"]);
 
+/** The first contract version that knows a routine. */
+export const ROUTINES_SINCE = 8;
+const ofRoutines: ReadonlySet<Command["type"]> = new Set(["readRoutines", "readRoutineRuns", "createRoutine", "changeRoutine", "pauseRoutine", "resumeRoutine", "runRoutine", "removeRoutine", "dismissRoutineNotice"]);
+
 /** Whether the service does what the command asks. One of an older version ends the connection over a command that it cannot read. */
 export function takes(state: ClientState, command: Command): boolean {
   const abilities = needs(command);
   if (abilities !== null) return abilities.every((ability) => offers(state, ability));
   if (ofUpdates.has(command.type)) return (state.serviceVersion ?? 0) >= UPDATES_SINCE && (command.type === "dismissUpdateNotice" || state.abilities.has("updates"));
   if (ofTasks.has(command.type)) return (state.serviceVersion ?? 0) >= TASKS_SINCE && state.abilities.has("tasks");
+  if (ofRoutines.has(command.type)) return (state.serviceVersion ?? 0) >= ROUTINES_SINCE && state.abilities.has("routines");
   const isOf5 = since5.has(command.type) || (command.type === "postMessage" && command.to !== undefined);
   return !isOf5 || (state.serviceVersion ?? 0) >= ABILITIES_SINCE;
 }

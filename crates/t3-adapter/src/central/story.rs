@@ -8,12 +8,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use central::engine::Turn as Work;
 use client_contract::BotActivity;
 
 use super::ids;
 use super::sight::{Kind, Record, Sight, Told, Unread};
+use super::turns::{Chain, Given, Names};
 use crate::ids::{MessageId, ProviderInstanceId, RunId, RuntimeRequestId};
-use crate::model::{Actor, Message, Role};
+use crate::model::{Actor, CreationSource, Message, Role};
 use crate::turn::{FailureClass, Run, RunStatus, TurnChange};
 
 /// How a message of the bot stands.
@@ -99,6 +101,8 @@ pub(super) struct Story {
     /// What the bot does while no turn is under way.
     rests: BotActivity,
     failures: HashMap<RunId, FailureClass>,
+    /// When the usage limit is over that a turn met.
+    resets: HashMap<RunId, String>,
     /// The turns whose failure and whose hold were noted.
     noted: HashSet<RunId>,
     /// The messages whose turn begins where the thread is by then.
@@ -125,6 +129,10 @@ pub(super) struct Story {
     stopped: HashSet<RunId>,
     /// Those of them that were cut: the owner is to know.
     cut: HashSet<RunId>,
+    /// The messages T3 Code wrote itself of the owner's answers, to a question that no turn waited for.
+    replies: HashSet<MessageId>,
+    /// The steps the bot gave last in each turn.
+    given: HashMap<RunId, Given>,
 }
 
 impl Story {
@@ -135,6 +143,7 @@ impl Story {
             at: HashMap::new(),
             rests: BotActivity::Idle,
             failures: HashMap::new(),
+            resets: HashMap::new(),
             noted: HashSet::new(),
             follow: HashSet::new(),
             unconfirmed: Vec::new(),
@@ -149,6 +158,8 @@ impl Story {
             asked: HashMap::new(),
             stopped: HashSet::new(),
             cut: HashSet::new(),
+            replies: HashSet::new(),
+            given: HashMap::new(),
         }
     }
 
@@ -186,6 +197,9 @@ impl Story {
             }
             TurnChange::Failure(failure) => {
                 if let Some(run) = failure.run_id.clone() {
+                    if let Some(at) = failure.resets_at {
+                        self.resets.insert(run.clone(), at);
+                    }
                     self.failures.insert(run, failure.class);
                 }
             }
@@ -200,6 +214,11 @@ impl Story {
             }
             TurnChange::Message(message) => {
                 self.follow.remove(&message.id);
+                if message.created_by == Actor::User
+                    && message.creation_source == CreationSource::Server
+                {
+                    self.replies.insert(message.id.clone());
+                }
                 let began = |turn: &Turn| {
                     turn.run.message_id == message.id && turn.run.started_at.is_some()
                 };
@@ -207,7 +226,12 @@ impl Story {
                     self.asked.insert(message.id.clone(), message);
                 }
             }
-            TurnChange::Tool(_) | TurnChange::Request(_) => {}
+            TurnChange::Tool(tool) => {
+                if let (Some(run), Some(given)) = (tool.run_id(), Given::by(&tool)) {
+                    self.given.insert(run.clone(), given);
+                }
+            }
+            TurnChange::Request(_) => {}
         }
         Vec::new()
     }
@@ -405,6 +429,62 @@ impl Story {
         unbegun.map(|run| run.id.clone()).collect()
     }
 
+    /// The turns this program has names for, each with what T3 Code made of it: the turn of the message itself,
+    /// the one that went in its place, and those that T3 Code began to go on with it by itself.
+    pub fn chains(&self, names: &Names) -> Vec<Chain> {
+        let mut chains: Vec<Chain> = Vec::new();
+        for turn in self.own_turns() {
+            let run = &turn.run;
+            let before = run.continues.as_ref().or(run.after_limit.as_ref());
+            // T3 Code does not say which question it answers. The turn that asked it was cut.
+            let answers = || {
+                let cut = |chain: &&Chain| {
+                    let last = chain.runs.last().and_then(|run| self.status(run));
+                    last == Some(RunStatus::Cancelled)
+                };
+                let answers = self.replies.contains(&run.message_id);
+                let asked = chains.iter().rfind(cut).filter(|_| answers);
+                asked.map(|chain| chain.turn.clone())
+            };
+            let of = |chain: &&Chain| before.is_some_and(|before| chain.runs.contains(before));
+            let work: Option<Work> = names.of(&run.message_id).cloned();
+            let work = work.or_else(|| chains.iter().find(of).map(|chain| chain.turn.clone()));
+            let Some(work) = work.or_else(answers) else {
+                continue;
+            };
+            match chains.iter_mut().find(|chain| chain.turn == work) {
+                Some(chain) => chain.runs.push(run.id.clone()),
+                None => chains.push(Chain {
+                    turn: work,
+                    runs: vec![run.id.clone()],
+                }),
+            }
+        }
+        chains
+    }
+
+    pub fn run(&self, run: &RunId) -> Option<&Run> {
+        self.at.get(run).map(|at| &self.turns[*at].run)
+    }
+
+    pub fn failure(&self, run: &RunId) -> Option<&FailureClass> {
+        self.failures.get(run)
+    }
+
+    /// When the usage limit is over that this turn met, if T3 Code knows. Without that it never goes on by itself.
+    pub fn limited_until(&self, run: &RunId) -> Option<&str> {
+        let limited = self.failure(run) == Some(&FailureClass::UsageLimit);
+        self.resets.get(run).filter(|_| limited).map(String::as_str)
+    }
+
+    pub fn given(&self, run: &RunId) -> Option<&Given> {
+        self.given.get(run)
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.gone
+    }
+
     /// Whether the message of this turn went once more. T3 Code lets go on behind it what it held.
     pub fn went_again(&self, run: &Run) -> bool {
         let again = ids::again(&run.message_id);
@@ -490,7 +570,7 @@ impl Story {
             let old = !self.begun && Some(&run.id) != latest.as_ref();
             if old {
                 self.noted.insert(run.id.clone());
-            } else if let Some(class) = self.failures.remove(&run.id) {
+            } else if let Some(class) = self.failures.get(&run.id).cloned() {
                 self.noted.insert(run.id.clone());
                 self.notes.push(Note::Failed(class));
             }
@@ -647,6 +727,17 @@ impl Story {
             None if self.own_turns().any(Turn::works) => BotActivity::Thinking,
             None => self.rests.clone(),
         }
+    }
+
+    /// Whether the bot rests until the usage limit is over, and `next` is the turn T3 Code then goes on with.
+    pub fn waits_for_the_limit(&self, next: Option<&RunId>) -> bool {
+        let last = self
+            .latest()
+            .filter(|run| Some(&run.id) == next && self.is_own(run));
+        last.is_some_and(|run| {
+            run.status == RunStatus::Failed
+                && self.failures.get(&run.id) == Some(&FailureClass::UsageLimit)
+        })
     }
 
     /// Whether a turn is under way, whoever's it is: T3 Code changes little of the thread then.

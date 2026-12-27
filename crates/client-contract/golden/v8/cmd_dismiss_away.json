@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_dismiss_away-0f3a9c2e7b5d",
+  "command": {
+    "type": "dismissAway",
+    "since": "2026-12-20T23:10:00Z"
+  }
+}

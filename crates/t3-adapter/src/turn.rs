@@ -76,6 +76,10 @@ pub struct Run {
     /// message is then T3 Code's own.
     #[serde(default, rename = "restartContinuationOfRunId")]
     pub continues: Option<RunId>,
+    /// The run that met the usage limit, when T3 Code started this one to go on with it once the limit was
+    /// over. Its message is T3 Code's own too.
+    #[serde(default, rename = "usageLimitContinuationOfRunId")]
+    pub after_limit: Option<RunId>,
     /// The provider instance it runs on. `None` when T3 Code did not say.
     #[serde(default, rename = "providerInstanceId")]
     pub instance: Option<ProviderInstanceId>,
@@ -103,6 +107,9 @@ pub struct RunStands {
     /// As [`Run::held`].
     #[serde(default, rename = "queueHeld")]
     pub held: bool,
+    /// The message it was made of.
+    #[serde(default, rename = "userMessageId")]
+    pub message_id: Option<MessageId>,
 }
 
 /// A process of the provider that waits for the next message of a thread.
@@ -247,6 +254,8 @@ pub struct Failure {
     pub run_id: Option<RunId>,
     pub class: FailureClass,
     pub message: FreeText,
+    /// When a usage limit is over, in T3 Code's own words.
+    pub resets_at: Option<String>,
 }
 
 /// One item of `orchestration.subscribeThread`, read for a whole turn. Feed each one to a
@@ -412,6 +421,9 @@ pub(crate) struct NativeRef {
 struct ItemFailure {
     class: FailureClass,
     message: FreeText,
+    /// Any shape: a new one must not hide the failure.
+    #[serde(default, rename = "resetAt")]
+    resets_at: Value,
 }
 
 /// How the id of the item begins that says an answer may not have reached the provider. The id of
@@ -453,6 +465,7 @@ impl Item {
                     run_id,
                     class: failure.class,
                     message: failure.message,
+                    resets_at: failure.resets_at.as_str().map(str::to_owned),
                 }));
             }
             Self::Other => return None,

@@ -437,8 +437,8 @@ impl<E: Engine, G: Git> Broker<E, G> {
         let policy = state.policy.as_ref().ok_or(Reason::NoPolicy)?;
         let mine = policy.bot(bot).ok_or(Reason::UnknownBot)?;
         let slot = match call {
-            // Answered from the policy: no engine call to count.
-            Call::ListProjects => Slot::untracked(),
+            // Answered here: no engine call to count.
+            Call::ListProjects | Call::TaskSteps => Slot::untracked(),
             _ => {
                 let slots = state
                     .engine_calls
@@ -452,6 +452,8 @@ impl<E: Engine, G: Git> Broker<E, G> {
             }
         };
         let plan = match call {
+            // Whoever follows the bot's turn reads them there. Nothing is kept here.
+            Call::TaskSteps => Ok(Plan::Answer(json!({ "noted": true }))),
             Call::ListProjects => {
                 let projects: Vec<Value> = mine
                     .projects

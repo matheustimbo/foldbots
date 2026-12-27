@@ -202,11 +202,15 @@ enum Command {
         thread_id: Ours,
         runtime_mode: Mode,
     },
+    /// Its title, or that its last turn does not go on by itself after the usage limit: one of the two.
     #[serde(rename = "thread.metadata.update")]
-    SetTitle {
+    Set {
         command_id: Ours,
         thread_id: Ours,
-        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_recovery: Option<StayAtLimit>,
     },
     #[serde(rename = "thread.stop")]
     Stop {
@@ -298,6 +302,11 @@ impl Command {
             Self::Answer {
                 decision, answers, ..
             } if decision.is_some() == answers.is_some() => Err(Refused::Shape(COMMAND)),
+            Self::Set {
+                title,
+                limit_recovery,
+                ..
+            } if title.is_some() == limit_recovery.is_some() => Err(Refused::Shape(COMMAND)),
             _ => Ok(First::Nothing),
         }
     }
@@ -343,6 +352,34 @@ struct Selection {
 enum Mode {
     FullAccess,
     ApprovalRequired,
+}
+
+/// The turn that met the usage limit, and when T3 Code says that the limit is over.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StayAtLimit {
+    run_id: String,
+    reset_at: String,
+    auto_resume: Never,
+}
+
+/// `false`, and nothing else.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(try_from = "bool", into = "bool")]
+struct Never;
+
+impl TryFrom<bool> for Never {
+    type Error = &'static str;
+
+    fn try_from(value: bool) -> Result<Self, Self::Error> {
+        (!value).then_some(Self).ok_or("not `false`")
+    }
+}
+
+impl From<Never> for bool {
+    fn from(_: Never) -> Self {
+        false
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

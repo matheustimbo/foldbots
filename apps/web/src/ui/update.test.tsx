@@ -262,7 +262,7 @@ describe("the page", () => {
     ["unknownPhase", "Atualizando", "O FoldBots está sendo atualizado.", [], "O FoldBots está sendo atualizado.Começou às 14:20."],
     ["failedNoRoom", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "Faltou espaço no computador.Apague nele o que você não usa mais e tente de novo."],
     ["failedNetworkLost", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "A internet do computador caiu no meio.Quando ela voltar, tente de novo."],
-    ["failedCannotBuild", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "A versão nova não pôde ser montada.Tente mais uma vez. Se falhar de novo, espere a próxima versão."],
+    ["failedCannotBuild", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "A versão nova não pôde ser montada.Confira a internet do computador e tente de novo. Se falhar outra vez, espere a próxima versão."],
     ["failedInterrupted", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "O computador desligou no meio.Agora que ele voltou, tente de novo."],
     ["failedUnknown", "Não atualizou", "A atualização não deu certo, e nada mudou.", ["Tentar de novo"], "O computador não disse o motivo.Tente de novo."],
     ["failedThreeTimes", "No computador", "Esta versão já falhou 3 vezes.", ["Copiar"], "scripts/first-bot.sh update"],

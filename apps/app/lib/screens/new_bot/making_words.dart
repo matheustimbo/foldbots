@@ -130,6 +130,11 @@ Stopped failedEditText(ClientState state, EditBot asked, Failed failed) {
         ].any((each) => each != null),
       ),
     ),
+    Rejected(rejection: CommandRejectionKnown.noticesFull) => (
+      field: null,
+      says: words.noticesFull,
+      what: words.failed,
+    ),
     Unheard.neverKnown => (field: null, says: words.neverKnown, what: words.checkFirst),
     _unreachable ||
     Unheard.noAnswer => (field: null, says: notDone(failed.reason), what: '${words.failed} ${words.isItOn}'),

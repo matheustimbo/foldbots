@@ -38,6 +38,10 @@ pub(crate) fn take(
         Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
         Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
         Report::Activity(activity) => set_activity(tx, bot, activity).map(Ok),
+        // The service keeps no task yet, so it waits for no turn.
+        Report::Began { .. } | Report::Steps { .. } | Report::Ended { .. } => {
+            Ok(Err(Refused::Unknown))
+        }
     }
 }
 
@@ -294,6 +298,7 @@ fn start_message(
         command_id: None,
         state: MessageState::Writing,
         failure: None,
+        routine: None,
     };
     tx.sql.execute(
         "INSERT INTO messages (message_id, channel_id, bot_id, sent_at, text, length, state)

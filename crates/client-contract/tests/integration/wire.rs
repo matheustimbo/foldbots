@@ -325,8 +325,8 @@ fn the_schema_reads_only_an_unknown_tag_as_unknown() {
         );
     }
     assert_eq!(
-        unions, 12,
-        "Command, Event, Reply, Author, TaskState, TaskOrigin, TaskOutcome, RequestDetail, RequestReply, Resolution, DeviceLinkEnding, FolderChoice"
+        unions, 15,
+        "Command, Event, Reply, Author, TaskState, TaskOrigin, TaskOutcome, RoutineSchedule, RoutineState, RunProgress, RequestDetail, RequestReply, Resolution, DeviceLinkEnding, FolderChoice"
     );
 }
 

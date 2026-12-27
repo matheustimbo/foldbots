@@ -3,7 +3,7 @@
 use crate::making::{self, NewBot};
 use crate::names;
 use crate::reports::set_activity;
-use crate::space::{Tx, is_one_line, json};
+use crate::space::{Tx, json};
 use crate::spaces;
 use crate::store::StoreError;
 use client_contract::bounds::{BOT_JOB_MAX, BOT_NAME_MAX, BOT_ROLE_MAX, BOTS_MAX, CHANNELS_MAX};
@@ -14,7 +14,6 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
 use std::marker::PhantomData;
-use std::ops::RangeInclusive;
 
 /// The most characters of a bot's id. The node service, whose file names the same bot, takes no
 /// longer one.
@@ -120,28 +119,6 @@ impl TryFrom<Vec<DeclaredBot>> for Bots {
         }
         Ok(Self(bots))
     }
-}
-
-/// The characters that reorder the text around them, as the contract names them for what an owner
-/// approves, and two of no width, U+200B and U+FEFF.
-const HIDING: [RangeInclusive<char>; 6] = [
-    '\u{61C}'..='\u{61C}',
-    '\u{200B}'..='\u{200B}',
-    '\u{200E}'..='\u{200F}',
-    '\u{202A}'..='\u{202E}',
-    '\u{2066}'..='\u{2069}',
-    '\u{FEFF}'..='\u{FEFF}',
-];
-
-/// No control character but a line feed, since a terminal could obey one, and none of [`HIDING`]. It is
-/// not all that shows nothing: U+200D, which joins emoji, is taken, and so are rarer ones such as U+2060.
-pub(crate) fn is_plain(text: &str) -> bool {
-    let bad = |c: char| (c.is_control() && c != '\n') || HIDING.iter().any(|r| r.contains(&c));
-    !text.chars().any(bad)
-}
-
-fn is_label(text: &str) -> bool {
-    is_one_line(text) && is_plain(text)
 }
 
 fn wrong_with(bot: &DeclaredBot) -> Option<&'static str> {

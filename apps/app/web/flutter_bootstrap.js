@@ -4,8 +4,8 @@
 _flutter.loader.load({
   config: {
     // A letter that the app's own fonts do not have: the engine asks here for a font that does, and never
-    // the servers of a third party, which it does when this is left out. The folder has none yet, so such
-    // a letter shows as a box (docs/flutter-app.md, "Letters the fonts do not have").
+    // the servers of a third party, which it does when this is left out.
+    // tool/fallback_fonts.mjs fills the folder (docs/flutter-app.md, "Letters the fonts do not have").
     fontFallbackBaseUrl: "fallback-fonts/",
     // The engine's own styles, without which the fields it hides show their own cursor and hint. The service's
     // policy takes no other.

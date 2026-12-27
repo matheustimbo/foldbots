@@ -13,6 +13,9 @@ export const situationText = (bot: Bot): string => (isWithoutFolder(bot) ? t.noF
 
 export const refusalText = (refusal: Refusal): string => (typeof refusal === "string" ? t.refusal[refusal] : t.unknownRefusal);
 
+/** Why a message was not sent. */
+export const notSentText = (refusal: Refusal): string => t.conversation.notSent(refusal === "spaceFull" ? t.conversation.noRoom : refusalText(refusal));
+
 /** Why the service keeps closing the connection, when the owner can do something about it. */
 export const closedText = (reason: CloseReason | null): string | null => (reason === "tooManyConnections" ? t.app[reason] : null);
 

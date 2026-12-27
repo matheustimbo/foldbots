@@ -469,6 +469,42 @@ hold back nothing there but what is listed below. The confinement the bot runs i
   provider's home. The stand-in keeps none, so T3 Code began a new session and wrote the old
   conversation into its first prompt.
 
+### What tasks stand on
+
+(`contract/steps.rs`)
+
+- A tool of our own server comes in the stream as a `dynamic_tool` while it still runs, with its whole input:
+  T3 Code makes the item from Claude Code's finished message, and not from the pieces that are streamed before
+  it. A title and twelve steps of 120 characters each stay under the 16,384 bytes where T3 Code cuts, also in
+  characters of four bytes. A call that the server answered with an error is `failed`.
+  (`the_steps_of_a_task_come_whole_and_unasked`)
+- T3 Code raises no request for such a tool by itself, also in `approval-required`: it asks only when Claude Code
+  does. The launcher's `--allowedTools=mcp__foldbots__*` is what keeps Claude Code from asking. Not checked with
+  the real Claude Code.
+- `queue.resume` lets go on what T3 Code held after its own restart or crash, as after a `thread.stop`. The turn
+  keeps its id. (`what_a_restart_held_goes_on_once_the_queue_is_resumed`)
+- A turn that met the usage limit fails with the class `usage_limit`. T3 Code goes on after the limit by itself
+  only with its setting `autoResumeLimitedThreads`, which is **off** at first.
+  (`a_usage_limit_is_told_and_nothing_goes_on_after_it_by_itself`)
+- With that setting on, the turn that goes on is a new run whose `usageLimitContinuationOfRunId` names the one that
+  met the limit, with a message of T3 Code's own. Before that the thread says so in `limitRecovery`: the run, when
+  the limit is over, and `autoResume`. T3 Code goes on only with the last run of a thread, and only when it knows
+  when the limit is over (read in the source). The connector says meanwhile that the turn waits for the limit, and
+  then that the same turn went on, so the service sends no try of its own beside it. (`a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn`)
+- `thread.metadata.update` with `limitRecovery: { runId, resetAt, autoResume: false }` keeps T3 Code from going on
+  with that run, also before it planned to: it plans nothing for a run and a reset time that the thread already
+  names. `limitRecovery: null` only takes a plan away, and T3 Code can make another. It refuses the command for any
+  run but the last, and for another time than the failure's `resetAt`, and it makes no plan by itself in those cases
+  either. `thread.stop` does the same, and holds what waits. `queue.resume` is then refused for as long as the turn
+  that met the limit is the last one, so the connector stops the thread only where the bot leaves the channel. (all
+  of it read in the source, and `what_was_stopped_or_left_at_the_limit_does_not_go_on`)
+- `thread.stop` after a restart keeps T3 Code from going on with the turn that the restart cut: it looks for a stop
+  of that run before it goes on, and once more as it begins the new one. (read in the source)
+- After a crash, a turn that ran goes on in a new run, one that waited is held, and one whose permission was open is
+  `cancelled` and does not go on. The connector tells them as completed, held and cut, one end each, and has the
+  last go on with a message of its own. (`a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end`,
+  `a_crash_with_a_permission_open_takes_a_new_try`)
+
 ## The broker's engine
 
 Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
@@ -523,6 +559,9 @@ Claude Code (`talk` in `tests/contract.rs`).
   the id of a message from the owner's message, so that answer means that T3 Code took the message in
   a thread that is gone. Whether the bot ever got it, or it only waited there, the answer does not say.
   The connector tells the owner so and goes on with the next message.
+  That holds for another command under the id too, and for a thread that never was. So the connector asks, once a
+  thread is gone, which of the turns whose end nobody heard were in it. An id that T3 Code did not have is refused
+  for good by that, and the message then goes under the next of its chain.
   (`a_command_id_is_of_the_thread_it_was_used_in`,
   `a_message_t3_code_took_in_a_deleted_thread_stops_no_other`)
 

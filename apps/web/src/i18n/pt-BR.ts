@@ -354,7 +354,7 @@ export const ptBR = {
       why: {
         noRoom: { says: "Faltou espaço no computador.", then: "Apague nele o que você não usa mais e tente de novo." },
         networkLost: { says: "A internet do computador caiu no meio.", then: "Quando ela voltar, tente de novo." },
-        cannotBuild: { says: "A versão nova não pôde ser montada.", then: "Tente mais uma vez. Se falhar de novo, espere a próxima versão." },
+        cannotBuild: { says: "A versão nova não pôde ser montada.", then: "Confira a internet do computador e tente de novo. Se falhar outra vez, espere a próxima versão." },
         interrupted: { says: "O computador desligou no meio.", then: "Agora que ele voltou, tente de novo." },
       },
       unknown: { says: "O computador não disse o motivo.", then: "Tente de novo." },
@@ -833,6 +833,8 @@ export const ptBR = {
     older: "Ver mensagens anteriores",
     notRead: (reason: string) => `As mensagens não vieram. ${reason}`,
     notSent: (reason: string) => `Não enviada. ${reason}`,
+    /** Why, of a message: its text stays in the conversation. */
+    noRoom: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
     retry: "Tentar de novo",
     dismiss: "Descartar",
     writing: "Escrevendo…",
@@ -979,7 +981,7 @@ export const ptBR = {
     idReused: "O serviço confundiu essa ação com outra.",
     invalid: "O serviço não aceitou o conteúdo.",
     busy: "O serviço está ocupado agora.",
-    spaceFull: "O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.",
+    spaceFull: "O espaço está cheio. Tente de novo quando houver lugar.",
     tooManyDevices: "Já há 32 aparelhos autorizados. Remova um para autorizar outro.",
     nameTaken: "Esse nome já está em uso. Escolha outro.",
     folderRefused: "Essa pasta não serve para um bot. Escolha outra.",
@@ -990,7 +992,7 @@ export const ptBR = {
     madeInFile: "Esse bot foi escrito num arquivo do computador e só muda lá.",
     tooMany: "Você chegou ao limite.",
     waitingFull: "Já há mensagens demais esperando esse bot.",
-    noticesFull: "Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.",
+    noticesFull: "Há avisos demais esperando. Dispense alguns antes.",
     spaceNotEmpty: "Só depois de remover os bots e os canais.",
     offerGone: "Essa atualização não está mais disponível. Procure de novo.",
     updateOpen: "O FoldBots já está se atualizando.",
@@ -998,6 +1000,13 @@ export const ptBR = {
     needsComputer: "Essa atualização só pode ser feita no computador.",
     taskNotFound: "Essa tarefa não existe mais.",
     taskEnded: "Essa tarefa já terminou.",
+    routineNotFound: "Essa rotina não existe mais.",
+    routineChangedMeanwhile: "Essa rotina mudou em outro aparelho. Veja como ela ficou antes de salvar.",
+    routineRunOpen: "Essa rotina já está rodando ou esperando a vez.",
+    tooManyRoutines: "Você chegou ao limite de rotinas.",
+    unknownZone: "O serviço não conhece esse fuso horário.",
+    noDays: "Escolha pelo menos um dia.",
+    botNotInChannel: "O bot não está nessa conversa, ou ela não existe mais.",
     undecodable: "O serviço não conseguiu ler o que foi enviado.",
     unknownReply: "O serviço respondeu algo que esta versão não conhece.",
   } satisfies Record<Known<CommandRejection> | "undecodable" | "unknownReply", string>,
@@ -1015,6 +1024,8 @@ export const ptBR = {
   profile: { close: "Fechar perfil", folder: "Pasta", state: "Estado", favorite: "Favorito", yes: "Sim", no: "Não" },
   /** The page that edits a bot. A `name` arrives isolated. */
   editBot: {
+    /** Of the notices of its folder. This device cannot dismiss its own. */
+    noticesFull: "Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.",
     title: (bot: string) => `Editar ${bot}`,
     /** The pencil of a conversation. */
     open: (bot: string) => `Editar ${bot}`,
