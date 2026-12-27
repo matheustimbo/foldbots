@@ -5,12 +5,13 @@ import '../../routes/allowed.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../store/display.dart';
+import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../table.dart';
 import 'bot_pages.dart';
 
-/// Nobody goes from the page that edits a bot, by any way, with changes that were not asked about. The question is over
-/// everything, and what is behind it is out of reach.
+/// Nobody goes from the page that edits a bot, or from an [UnsavedPage], by any way, with changes that were not asked
+/// about. The question is over everything, and what is behind it is out of reach.
 class AsksBeforeLeaving extends StatefulWidget {
   const AsksBeforeLeaving({required this.child, super.key});
   final Widget child;
@@ -23,6 +24,11 @@ class _AsksBeforeLeavingState extends State<AsksBeforeLeaving> {
   late final AppRouter _router = RouterScope.of(context);
   late final Shown _shown = ClientScope.of(context);
   late final ValueNotifier<Leaving?> _leaving = BotPages.of(context).leaving;
+
+  late final _unsaved = UnsavedPage.of(context);
+
+  /// Where the owner goes from an [UnsavedPage], while they are asked.
+  VoidCallback? _goes;
 
   /// What had the focus when it was asked.
   FocusNode? _held;
@@ -57,6 +63,11 @@ class _AsksBeforeLeavingState extends State<AsksBeforeLeaving> {
   }
 
   bool _holds(AppRoute? to, VoidCallback go) {
+    if (_unsaved.page?.loses(to) ?? false) {
+      _goes = go;
+      _changed();
+      return true;
+    }
     final here = _here;
     if (here == null || (to is EditBotRoute && to.botId == here.botId)) return false;
     _leaving.value = Leaving(here, go);
@@ -65,13 +76,14 @@ class _AsksBeforeLeavingState extends State<AsksBeforeLeaving> {
 
   /// There is nothing to ask about any more.
   void _look() {
+    if (_goes != null && _unsaved.page == null) _stay();
     final leaving = _leaving.value;
     if (leaving == null || leaving.isSaving && allowed(_shown.state, _router.value) is EditBotRoute) return;
     if (_here == null) _leaving.value = null;
   }
 
   void _changed() {
-    final asks = _leaving.value != null;
+    final asks = _leaving.value != null || _goes != null;
     if (asks != _isAsking) {
       if (asks) {
         _held = FocusManager.instance.primaryFocus;
@@ -87,14 +99,25 @@ class _AsksBeforeLeavingState extends State<AsksBeforeLeaving> {
     setState(() => _isAsking = asks);
   }
 
-  void _stay() => _leaving.value = null;
+  void _stay() {
+    _leaving.value = null;
+    if (_goes == null) return;
+    _goes = null;
+    _changed();
+  }
 
   @override
   Widget build(BuildContext context) => Stack(
     fit: StackFit.expand,
     children: [
       ExcludeFocus(excluding: _isAsking, child: widget.child),
-      if (_isAsking) leavingSheet(onStay: _stay),
+      if (_goes case final go?)
+        ?_unsaved.page?.asks(() {
+          _stay();
+          go();
+        }, _stay)
+      else if (_isAsking)
+        leavingSheet(onStay: _stay),
     ],
   );
 }
