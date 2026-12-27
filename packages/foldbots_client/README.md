@@ -39,12 +39,14 @@ client.start();
   too: keep each under its origin, or a bot asked of the first is asked of the second.
 - **Two copies of the app** on one device, as two tabs or two windows, share what is kept. `KeptText.read`
   has to give what is kept now, and not a copy of the start: by it a copy leaves alone what the other
-  wrote. A draft is of the copy that typed last. What a copy asked for stays until it is answered. From
+  wrote. A draft is of the copy that typed last: only what the owner does in a copy, to type or to press,
+  takes the place of what another filled in, and nothing that a copy hears of does, such as a refusal.
+  What a copy asked for stays until it is answered. From
   then until its own next change after that answer, what another copy asks for or fills in is in the
   memory of that copy alone: to close it loses it. `client.losesOnClosing` says so, as does
   `leaveDraft()`, which returns false. Nothing tells of what the other copy does, so ask
   `losesOnClosing` as the app closes, and warn. Pass `watch` for `removed`, or the list of one copy takes
-  the place of the other's.
+  the place of the other's. `read` throws when the device cannot say now what it has: null is for nothing.
 - **What is kept of a command** has the `clientId` that this device had at the service it was asked of,
   because one address can lead to another service later, also while the app is open. That is the one of
   the space on screen, and not of the last connection. What was asked under another `clientId` than the
@@ -53,7 +55,11 @@ client.start();
   the state read does not have that request, as it does when a request ends.
   The two apps share the shape. A bot is `{"version":1,"draft":…,"asked":{"text":…,"clientId":…}}`, and a
   channel is `{"version":1,"asked":{"text":…,"clientId":…}}`, where `text` is the exact command. With no
-  `clientId`, or for a channel the bare command, it is of an app of before, and goes on.
+  `clientId`, or for a channel the bare command, it is of an app of before, and of the service that takes
+  it first: its `clientId` is written beside it, and it goes once `KeptText.written` ended and the device
+  has that. It does not go, and ends as above, when
+  another copy of the app wrote another one there, when it is no longer kept, or when the device does not
+  take what is written.
 - **Pass `entry` on every start**, with `link: null` when there is none. Only the question at the door
   finds out that this device is no longer in, says so in `slices.door`, and lets go of what `newBot`
   and `newChannel` kept. An address can lead to another computer than before, as the end of a tunnel

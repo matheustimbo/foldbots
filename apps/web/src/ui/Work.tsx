@@ -24,7 +24,7 @@ interface Told {
 }
 const nameOf = (words: Readonly<Record<string, Told>>, value: string | null): string => (value === null ? "" : (words[value]?.name ?? ""));
 
-/** "Mais forte, age direto, pergunta só para enviar". */
+/** "Opus 5.6, age direto, pergunta só para enviar". */
 export function workInShort({ strength, acts, publishes }: Work): string {
   return t.work.all(nameOf(t.work.strength.choices, chosen(STRENGTHS, strength)), nameOf(t.work.acts.choices, chosen(ACTS, acts)), nameOf(t.work.publishes.choices, chosen(PUBLISHES, publishes)));
 }

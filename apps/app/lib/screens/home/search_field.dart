@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../theme/theme.dart';
+import '../../ui/keyboard.dart';
 import '../../ui/selectable.dart';
 
 /// The field of the search, in the bar over the list. It says that it has the focus with a line under it.
@@ -59,27 +60,29 @@ class _SearchFieldState extends State<SearchField> implements TextSelectionGestu
             onChanged: widget.onChanged,
           ),
         ),
-        builder: (context, field) => Container(
-          constraints: const BoxConstraints(minHeight: Sizes.touch),
-          alignment: AlignmentDirectional.centerStart,
-          foregroundDecoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(color: _focus.hasFocus ? color.topText : const Color(0x00000000), width: 2),
+        builder: (context, field) => FieldGround(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: Sizes.touch),
+            alignment: AlignmentDirectional.centerStart,
+            foregroundDecoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: _focus.hasFocus ? color.topText : const Color(0x00000000), width: 2),
+              ),
             ),
-          ),
-          child: Stack(
-            children: [
-              if (_text.text.isEmpty)
-                ExcludeSemantics(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyles.body.copyWith(color: color.place),
+            child: Stack(
+              children: [
+                if (_text.text.isEmpty)
+                  ExcludeSemantics(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyles.body.copyWith(color: color.place),
+                    ),
                   ),
-                ),
-              field!,
-            ],
+                field!,
+              ],
+            ),
           ),
         ),
       ),

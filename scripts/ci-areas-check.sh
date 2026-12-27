@@ -12,7 +12,7 @@ expect() {
   [ "${got% }" = "$want" ] || { echo "FAIL $*: ran '${got% }', not '${want}'" >&2; failed=1; }
 }
 
-expect "rust web client" crates/central/src/lib.rs
+expect "rust web client app" crates/central/src/lib.rs
 expect "web app" apps/web/src/i18n/pt.json
 expect "web app" design/tokens.json
 expect "web app" packages/foldies/data/geometry.json

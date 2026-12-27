@@ -22,6 +22,6 @@ chmod +x "$built/chromium"
 dart pub get
 dart format --output=none --set-exit-if-changed browser central lib test tool
 dart analyze --fatal-infos
-dart test
-CHROME_EXECUTABLE="$built/chromium" TMPDIR="$built" dart test -p chrome -c dart2js,dart2wasm browser
+../../scripts/dart-test.sh dart
+CHROME_EXECUTABLE="$built/chromium" TMPDIR="$built" ../../scripts/dart-test.sh dart -p chrome -c dart2js,dart2wasm browser
 dart compile js -O1 -o "$built/web.js" tool/web_build.dart

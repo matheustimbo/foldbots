@@ -17,7 +17,8 @@ while IFS= read -r path; do
   any=true
   case "$path" in
     # The web app's build reads a Rust table, and both clients are tested against the service.
-    crates/*) rust=true web=true client=true ;;
+    # The integration jobs consume the web and Flutter builds.
+    crates/*) rust=true web=true client=true app=true ;;
     # The Flutter app takes its texts from apps/web/src/i18n, its colours from design/ and
     # packages/foldies, and its avatars are held to those of packages/foldies.
     apps/web/* | design/* | packages/foldies/*) web=true app=true ;;
