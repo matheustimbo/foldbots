@@ -427,6 +427,11 @@ pub struct TasksRead {
     pub tasks: List<Task, TASKS_PAGE_MAX>,
     /// There are more before the first one here. A page that says so is not empty.
     pub has_older: bool,
+    /// Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page
+    /// has tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and
+    /// `hasOlder`. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
 /// One task, in answer to `readTask`, as it is at `position`. `taskChanged` applies on top.
@@ -439,6 +444,9 @@ pub struct TaskRead {
     /// The whole text of the message that began it, which never changes. The client may hold no page with
     /// that message.
     pub request: Text<MESSAGE_TEXT_MAX>,
+    /// The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
 /// The service applied the command, or had applied it already.

@@ -37,7 +37,8 @@
       "resumedAt": "2026-12-28T10:22:00Z",
       "outcome": {
         "how": "failed",
-        "why": "interrupted"
+        "why": "interrupted",
+        "saidWhy": false
       }
     }
   }

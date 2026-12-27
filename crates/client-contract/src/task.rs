@@ -32,9 +32,11 @@ pub struct Task {
     pub title: Text<TASK_TITLE_MAX>,
     pub state: TaskState,
     /// In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave
-    /// none. The step the bot is at is the first without a `doneAt`.
+    /// none. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,
+    /// never by the `outcome`: a task can be done with steps left.
     pub steps: List<TaskStep, TASK_STEPS_MAX>,
-    /// Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut.
+    /// Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,
+    /// and not for a wait on the usage limit or on the computer.
     pub attempt: u32,
     /// When the message that began it was sent.
     pub created_at: Timestamp,
@@ -74,11 +76,12 @@ pub enum TaskOrigin {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "how", rename_all = "camelCase")]
 pub enum TaskOutcome {
-    /// The bot finished its work, and left no step undone.
+    /// The bot finished its work. A task that came from a message left no step undone. One of another
+    /// origin may have, because nobody is there to go on with it.
     Done,
     Failed(FailedTask),
-    /// The owner cancelled it, or removed the bot, or took it out of the channel. What was done in
-    /// the bot's folder until then stays.
+    /// The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in
+    /// the engine's own app. What was done in the bot's folder until then stays.
     Cancelled,
     /// An outcome this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
@@ -90,6 +93,10 @@ pub enum TaskOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct FailedTask {
     pub why: TaskFailure,
+    /// Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.
+    /// Absent when that is not known, and a client then promises no message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_why: Option<bool>,
 }
 
 open_enum!(

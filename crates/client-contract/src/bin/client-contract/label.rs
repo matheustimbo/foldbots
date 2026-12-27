@@ -221,9 +221,16 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         Reply::TasksRead(read) => {
             let mut words = vec!["tasksRead".to_string()];
             words.extend(read.tasks.iter().map(task));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
             words.join(" ")
         }
-        Reply::TaskRead(read) => format!("taskRead {}", task(&read.task)),
+        Reply::TaskRead(read) => {
+            let mut words = vec!["taskRead".to_string(), task(&read.task)];
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
