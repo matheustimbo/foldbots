@@ -1,4 +1,6 @@
 name: CI
+# scripts/ci-tested.sh reads which pull request a run was for, and its base: GitHub forgets both once it is merged.
+run-name: "${{ github.event_name == 'pull_request' && format('PR {0} into {1}: {2}', github.event.number, github.base_ref, github.event.pull_request.title) || '' }}"
 
 on:
   push:
