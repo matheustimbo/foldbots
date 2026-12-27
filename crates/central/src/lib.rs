@@ -385,6 +385,11 @@
 //! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
 //! [age](#what-it-promises), and goes on after a restart. It counts only while the service runs.
 //!
+//! **A turn that was cut** stays until its new try is made, or the task ends: an engine can go on with it by itself after
+//! all. When it says so before that, by `Began`, by steps the service does not have, or by an end, the new try is called
+//! off, and the turn is the try that was announced. Otherwise the turn is stopped in the unit of work that makes the try,
+//! as one at the usage limit is. That a turn was cut, said once more, counts nothing.
+//!
 //! **The usage limit.** Some engines go on by themselves after it. So the turn stays until the hour is over. When the
 //! engine says meanwhile that the turn began again, holds it (`LimitHeld`), or ended, there is no new try. Steps alone
 //! do not say that it goes on, because an engine that starts gives them once more. Otherwise the service stops

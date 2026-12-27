@@ -316,10 +316,10 @@ fn begin(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<()> {
 }
 
 impl Held {
-    /// The bot is at the turn of this task. When that waited for the usage limit, the engine went on with it by itself,
-    /// and there is no new try.
+    /// The bot is at the turn of this task. When that waited for the usage limit, or was cut, the engine went on with it
+    /// by itself, and there is no new try.
     fn goes_on(&mut self, tx: &Tx<'_>, open: &Open) {
-        if self.wait == Some(Wait::Limit) || (!open.began && open.turn.attempt > 1) {
+        if self.wait.is_some() || (!open.began && open.turn.attempt > 1) {
             self.task.resumed_at = Some(tx.now.timestamp());
         }
         (self.wait, self.due) = (None, None);
@@ -405,8 +405,9 @@ pub(crate) fn gave_steps(
     let mut held = match found {
         None => make(tx, bot, &open, title.clone())?,
         Some(mut held) if held.turn == Some(open.ord) => {
-            // An engine that starts gives the steps of a turn that waits for the usage limit once more.
-            if held.wait != Some(Wait::Limit) {
+            // An engine that starts gives the steps of its turns once more. New ones say that a turn that was cut goes on.
+            let is_new = held.task.title != title || held.task.steps != steps;
+            if held.wait.is_none() || (held.wait != Some(Wait::Limit) && is_new) {
                 held.goes_on(tx, &open);
             }
             held
@@ -527,14 +528,16 @@ pub(crate) fn ended(
         TurnEnd::Completed | TurnEnd::Failed | TurnEnd::Cut | TurnEnd::Stopped => {}
     }
     let said_why = wrote(tx, bot, &open)?;
-    close(tx, open.ord)?;
-    (held.turn, held.wait, held.due) = (None, None, None);
+    if how != TurnEnd::Cut {
+        close(tx, open.ord)?;
+        held.turn = None;
+    }
     let why = match how {
         TurnEnd::Completed => {
             if held.task.steps.iter().all(|step| step.done_at.is_some()) {
                 finish(tx, held, TaskOutcome::Done)?;
             } else {
-                held.wait = Some(Wait::Steps);
+                (held.wait, held.due) = (Some(Wait::Steps), None);
                 let last = "SELECT coalesce(max(ord), 0) FROM turns";
                 held.left = tx.sql.query_row(last, [], |r| r.get(0))?;
                 save(tx, held)?;
@@ -548,6 +551,11 @@ pub(crate) fn ended(
         TurnEnd::Failed => TaskFailure::BotFailed,
         _ => TaskFailure::Interrupted,
     };
+    if matches!(held.wait, Some(Wait::Try | Wait::Away)) {
+        // It was cut before this, and its new try is on its way.
+        save(tx, held)?;
+        return Ok(Ok(()));
+    }
     if stopped || is_away(tx) {
         // No try is counted, and the next one comes as soon as the bot can work.
         (held.wait, held.due) = (Some(Wait::Try), Some(tx.age));
@@ -555,6 +563,7 @@ pub(crate) fn ended(
         // `attempt` counts from 1, and the first wait is the one after the first try.
         let wait = timing.task_tries.get(held.task.attempt as usize - 1);
         let Some(wait) = wait else {
+            call_off(tx, &mut held)?;
             finish(tx, held, TaskOutcome::Failed(FailedTask { why, said_why }))?;
             return Ok(Ok(()));
         };
@@ -620,9 +629,13 @@ pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
 
 /// Hands the task to its bot once more, or has it wait for the computer. No turn of it is at work.
 fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
-    // The one that ended at the usage limit: the engine is not to go on with it beside the new one.
-    call_off(tx, &mut held)?;
-    if is_away(tx) {
+    let is_away = is_away(tx);
+    // The one that was cut, or ended at the usage limit: the engine is not to go on with it beside the new one. While
+    // there is no new one, it may with a turn that was cut.
+    if !is_away || held.wait == Some(Wait::Limit) {
+        call_off(tx, &mut held)?;
+    }
+    if is_away {
         (held.wait, held.due) = (Some(Wait::Away), Some(tx.age));
         return save(tx, held);
     }

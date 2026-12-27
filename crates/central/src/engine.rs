@@ -368,7 +368,9 @@ pub enum TurnEnd {
     Completed,
     /// It failed, as when the bot's process ended.
     Failed,
-    /// Something outside the bot cut it, as a restart of the engine, and the engine does not go on with it.
+    /// Something outside the bot cut it, as a restart of the engine, and the engine does not seem to go on with it. When
+    /// it does after all, it says so of the same turn, which counts until the service has made a new try. The service
+    /// tells the engine to [stop](Body::Stop) this turn just before that.
     Cut,
     /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
     /// own app.

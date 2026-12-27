@@ -34,7 +34,8 @@ CREATE TABLE tasks (
   attempt     INTEGER NOT NULL,
   -- The last `turns.attempt` given for its message. Only grows, so none is used twice.
   turns       INTEGER NOT NULL,
-  -- The turn that does it now, or that is to. Also one that ended at the usage limit: the engine may go on with it.
+  -- The turn that does it now, or that is to. Also one that was cut or ended at the usage limit: the
+  -- engine may go on with it.
   turn        INTEGER REFERENCES turns (ord) ON DELETE SET NULL,
   -- What it waits for: the time of its next try, the usage limit, the computer, or the owner's word on the steps
   -- that were left.

@@ -65,6 +65,14 @@ fn done(task: &Task) -> usize {
     task.steps.iter().filter(|s| s.done_at.is_some()).count()
 }
 
+/// Bento is to stop this turn.
+fn stop(turn: &Turn) -> Body {
+    Body::Stop {
+        channel: ch("ch_bento"),
+        turn: turn.clone(),
+    }
+}
+
 fn read(bot: Option<BotId>, ended: bool, before: Option<&TaskId>) -> Command {
     Command::ReadTasks(ReadTasks {
         bot_id: bot,
@@ -546,8 +554,8 @@ async fn a_later_message_that_gives_steps_leaves_the_try_that_waits() {
             if handed_over {
                 lab.world.pass(wait);
             }
-            // The limit's try has a word to stop before it.
-            let at = handed + usize::from(how == TurnEnd::Limit);
+            // Before the try comes the word to stop.
+            let at = handed + 1;
             if handed_over {
                 lab.tried(at).await;
             }
@@ -614,7 +622,7 @@ async fn a_later_message_that_gives_none_leaves_the_try_that_waits() {
     lab.says(ended(&second, TurnEnd::Completed)).await;
     assert_eq!(lab.one_open().await.state, TaskState::Waiting);
     lab.world.pass(MINUTE);
-    assert_eq!(lab.tried(handed).await.turn, turn(&first.message, 2));
+    assert_eq!(lab.tried(handed + 1).await.turn, turn(&first.message, 2));
 }
 
 #[tokio::test]
@@ -652,6 +660,11 @@ async fn a_task_that_fails_is_tried_three_times_in_all() {
             // The wait is on the disk.
             lab.again().await;
             lab.world.pass(Duration::from_secs(1));
+            if how == TurnEnd::Cut {
+                // An engine that went on with it after all is to stop.
+                assert_eq!(lab.next(handed).await, stop(&last));
+                handed += 1;
+            }
             let tried = lab.tried(handed).await;
             handed += 1;
             let done = attempt as usize;
@@ -688,9 +701,97 @@ async fn a_task_that_fails_is_tried_three_times_in_all() {
         let over = lab.over_and_done().await;
         assert_eq!((over.len(), over[0].attempt), (1, 3));
         assert_eq!(over[0].outcome, failed(why, Some(false)));
+        if how == TurnEnd::Cut {
+            assert_eq!(lab.next(handed).await, stop(&last));
+            handed += 1;
+        }
+        lab.refuses(began(&last)).await;
         lab.world.pass(HOUR);
         lab.quiet(handed).await;
     }
+}
+
+/// An engine can go on by itself with a turn that it gave up as cut. Until there is a new try, that is the one.
+#[tokio::test]
+async fn a_cut_turn_that_the_engine_goes_on_with_gets_no_second_try() {
+    for late in [
+        began as fn(&Turn) -> Report,
+        |turn| steps(turn, 3),
+        |turn| ended(turn, TurnEnd::Completed),
+    ] {
+        let mut lab = Lab::new().await;
+        let (first, _) = lab.task().await;
+        let handed = lab.handed();
+        lab.says(ended(&first, TurnEnd::Cut)).await;
+        let waits = lab.one_open().await;
+        assert_eq!(waits.state, TaskState::Waiting);
+        lab.world.pass(MINUTE / 2);
+        // The engine is told of the turn as it starts, and says all it knows once more. That is nothing new.
+        lab.again().await;
+        assert_eq!(lab.only_turn().await, first);
+        lab.says(steps(&first, 2)).await;
+        lab.says(ended(&first, TurnEnd::Cut)).await;
+        assert_eq!(lab.one_open().await, waits);
+
+        let word = late(&first);
+        let is_over = matches!(word, Report::Ended { .. });
+        lab.says(word).await;
+        let one = lab.one_open().await;
+        if is_over {
+            assert_eq!(one.state, suspended(SuspendReason::StepsLeft));
+        } else {
+            // The owner saw the second try announced, and this is it.
+            assert_eq!((&one.state, one.attempt), (&TaskState::Running, 2));
+            assert_eq!(one.resumed_at, Some(timestamp(&lab.world)));
+            lab.world.pass(HOUR);
+            lab.quiet(handed).await;
+            lab.says(steps(&first, 4)).await;
+            lab.says(ended(&first, TurnEnd::Completed)).await;
+            assert_eq!(lab.over_and_done().await.len(), 1);
+        }
+        lab.world.pass(HOUR);
+        lab.quiet(handed).await;
+        assert_eq!(lab.turns(bento(), "ch_bento").await, []);
+    }
+}
+
+/// It ended otherwise after all, while its new try waits.
+#[tokio::test]
+async fn a_cut_turn_can_still_end_before_its_new_try() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::Cut)).await;
+    let waits = lab.one_open().await;
+    lab.world.pass(MINUTE / 2);
+    // The try is on its way: this is no second failure, and leaves nothing to stop.
+    lab.says(ended(&first, TurnEnd::Failed)).await;
+    assert_eq!(lab.one_open().await, waits);
+    lab.world.pass(MINUTE / 2);
+    let tried = lab.tried(handed).await.turn;
+    assert_eq!(tried, turn(&first.message, 2));
+
+    // Somebody stopped it.
+    lab.says(began(&tried)).await;
+    lab.says(ended(&tried, TurnEnd::Cut)).await;
+    lab.says(ended(&tried, TurnEnd::Stopped)).await;
+    let over = lab.over_and_done().await;
+    assert_eq!(over[0].outcome, Some(TaskOutcome::Cancelled));
+    lab.world.pass(HOUR);
+    lab.quiet(handed + 1).await;
+}
+
+#[tokio::test]
+async fn a_task_cancelled_after_a_cut_stops_the_turn() {
+    let mut lab = Lab::new().await;
+    let (first, task) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::Cut)).await;
+    assert_eq!(lab.client.ask(cancel(&task.task_id)).await, ACCEPTED);
+    assert_eq!(lab.next(handed).await, stop(&first));
+    lab.refuses(began(&first)).await;
+    lab.world.pass(HOUR);
+    lab.quiet(handed + 1).await;
 }
 
 #[tokio::test]
@@ -700,7 +801,7 @@ async fn a_second_try_that_goes_well_ends_the_task_once() {
     let handed = lab.handed();
     lab.says(ended(&first, TurnEnd::Cut)).await;
     lab.world.pass(MINUTE);
-    let tried = lab.tried(handed).await.turn;
+    let tried = lab.tried(handed + 1).await.turn;
     lab.says(steps(&tried, 4)).await;
     lab.says(ended(&tried, TurnEnd::Completed)).await;
     let over = lab.over_and_done().await;
@@ -717,10 +818,10 @@ async fn a_try_that_the_engine_holds_is_let_go() {
     let handed = lab.handed();
     lab.says(ended(&first, TurnEnd::Cut)).await;
     lab.world.pass(MINUTE);
-    let tried = lab.tried(handed).await.turn;
+    let tried = lab.tried(handed + 1).await.turn;
     lab.says(ended(&tried, TurnEnd::Held)).await;
-    assert_eq!(lab.next(handed + 1).await, Body::Resumed);
-    lab.quiet(handed + 2).await;
+    assert_eq!(lab.next(handed + 2).await, Body::Resumed);
+    lab.quiet(handed + 3).await;
     assert_eq!(lab.only_turn().await, tried);
     // One word is enough for as long as it was not taken.
     lab.world.hand.down(true);
@@ -728,8 +829,8 @@ async fn a_try_that_the_engine_holds_is_let_go() {
         lab.says(ended(&tried, TurnEnd::Held)).await;
     }
     lab.world.hand.down(false);
-    assert_eq!(lab.next(handed + 2).await, Body::Resumed);
-    lab.quiet(handed + 3).await;
+    assert_eq!(lab.next(handed + 3).await, Body::Resumed);
+    lab.quiet(handed + 4).await;
     lab.says(began(&tried)).await;
     assert_eq!(lab.one_open().await.state, TaskState::Running);
 }
@@ -926,11 +1027,11 @@ async fn a_turn_held_at_the_limit_had_begun() {
         let handed = lab.handed();
         lab.says(ended(&first, TurnEnd::Cut)).await;
         lab.world.pass(MINUTE);
-        let tried = lab.tried(handed).await.turn;
+        let tried = lab.tried(handed + 1).await.turn;
         lab.says(ended(&tried, how)).await;
         assert_eq!(lab.one_open().await.state, limited);
         lab.world.pass(HOUR - Duration::from_secs(1));
-        lab.quiet(handed + 1).await;
+        lab.quiet(handed + 2).await;
 
         // What the owner wrote after the bot left steps.
         let mut lab = Lab::new().await;
@@ -1030,6 +1131,16 @@ async fn a_task_waits_for_a_computer_out_of_reach_and_that_is_no_try() {
     assert_eq!(tried, turn(&first.message, 2));
     assert_eq!(lab.one_open().await.attempt, 1);
     lab.says(began(&tried)).await;
+
+    // A turn that was cut, and goes on by itself while the computer is away for the service.
+    out_of_reach(&mut lab, false).await;
+    lab.says(ended(&tried, TurnEnd::Cut)).await;
+    assert_eq!(lab.one_open().await.state, away);
+    lab.says(began(&tried)).await;
+    assert_eq!(lab.one_open().await.state, TaskState::Running);
+    out_of_reach(&mut lab, true).await;
+    lab.world.pass(HOUR);
+    lab.quiet(handed).await;
 
     // It failed before, and the computer is away when its time comes.
     lab.says(ended(&tried, TurnEnd::Failed)).await;
@@ -1175,8 +1286,14 @@ async fn a_task_goes_on_after_a_removal_that_came_to_nothing() {
     lab.quiet(handed).await;
     tower.mute(false);
     tower.come();
-    assert_eq!(lab.next(handed).await, Body::Resumed);
-    assert_eq!(lab.tried(handed + 1).await.turn, turn(&message, 2));
+    // The word to stop is handed over before all others.
+    let stop = Body::Stop {
+        channel: pipa.channel_id.clone(),
+        turn: first,
+    };
+    assert_eq!(lab.next(handed).await, stop);
+    assert_eq!(lab.next(handed + 1).await, Body::Resumed);
+    assert_eq!(lab.tried(handed + 2).await.turn, turn(&message, 2));
     assert_eq!(lab.one_open().await.attempt, 1);
 }
 
