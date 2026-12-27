@@ -169,7 +169,7 @@ class WordsFieldState extends State<WordsField> implements TextSelectionGestureD
                           ? ExcludeSemantics(
                               child: Text(
                                 placeholder,
-                                maxLines: 1,
+                                maxLines: widget.minLines,
                                 overflow: TextOverflow.ellipsis,
                                 style: style.copyWith(color: context.talk.support),
                               ),

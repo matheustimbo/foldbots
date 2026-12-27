@@ -86,6 +86,9 @@ With version 8 of the contract, the routines, on 27/12/2026: 2,562,847 with WebA
 with the JavaScript fallback. The limit of the app is 913,000. No page shows a routine yet: the 5,200 bytes are the reading of
 what the wire gained, which the client takes from the first event on.
 
+With the pages of the routines, the same day: the app 918,459. The limit of the app is 921,000. The pages and their sentences
+load late; what is in the first load is the client's hold of the routines, 3,300 bytes, and the ways to the pages.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.

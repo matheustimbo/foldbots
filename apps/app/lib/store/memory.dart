@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../routes/route.dart';
+
 /// What the pages remember while the space is open, and the service does not keep: `memory.ts`, and what `App` of the
 /// React app holds above the pages. It goes when the device is shut out.
 ///
@@ -43,6 +45,20 @@ class _MemoryScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(_MemoryScope old) => old.memory != memory;
+}
+
+/// The page on screen, when it has changes that only it knows of. Who leaves it is asked first.
+final class UnsavedPage {
+  ({
+    /// Whether they are lost by going [to] a place, or by closing the app when that is null.
+    bool Function(AppRoute? to) loses,
+
+    /// What asks, over everything.
+    Widget Function(VoidCallback go, VoidCallback onStay) asks,
+  })?
+  page;
+
+  static UnsavedPage of(BuildContext context) => PageMemory.of(context).one(UnsavedPage.new);
 }
 
 /// The device whose row is open on the page of the devices. What leads to that page from elsewhere sets it first: the

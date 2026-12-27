@@ -20,6 +20,7 @@ import 'entry.dart';
 import 'notices.dart';
 import 'read.dart';
 import 'reduce.dart';
+import 'routines.dart';
 import 'slices.dart';
 import 'state.dart';
 import 'status.dart';
@@ -321,6 +322,7 @@ class FoldClient {
   final _shownTasks = <Symbol, int>{};
   final _shownEnded = <BotId?, int>{};
   final _shownTask = <TaskId, int>{};
+  final _shownRuns = <RoutineId, int>{};
 
   /// The page of updates opened, and wants a look for a newer version.
   bool _looks = false;
@@ -395,6 +397,7 @@ class FoldClient {
         pauses: const {},
         botRemovals: const {},
         tasks: _state.tasks.copyWith(cancels: const {}),
+        routines: _state.routines.copyWith(acts: const {}),
       ),
     );
   }
@@ -496,6 +499,10 @@ class FoldClient {
   /// release.
   Cancel showTask(TaskId taskId) => _hold(_shownTask, taskId);
 
+  /// Keeps the last runs of a routine read while its page is on screen. The routines themselves are
+  /// always read. Returns the release.
+  Cancel showRoutineRuns(RoutineId routineId) => _hold(_shownRuns, routineId);
+
   Cancel _hold<K>(Map<K, int> shown, K key) {
     shown[key] = (shown[key] ?? 0) + 1;
     _pump();
@@ -547,6 +554,36 @@ class FoldClient {
           open: open.refused(null),
           ended: ended.map((of, pages) => MapEntry(of, pages.refused(null))),
           refusals: const {},
+        ),
+      ),
+    );
+    _pump();
+  }
+
+  /// Reads the runs of a routine that were before those held.
+  void readOlderRuns(RoutineId routineId) {
+    final held = _state.routines.runs[routineId];
+    if (held == null ||
+        !held.hasOlder ||
+        _reading((c) => c is ReadRoutineRuns && c.routineId == routineId)) {
+      return;
+    }
+    _make([
+      ReadRoutineRuns(
+        routineId: routineId,
+        before: held.runs.firstOrNull?.runId,
+      ),
+    ]);
+  }
+
+  /// Reads the routines, and the runs of each, again after a refused read.
+  void readRoutinesAgain() {
+    final HeldRoutines(:pages, :runs) = _state.routines;
+    _set(
+      _state.copyWith(
+        routines: _state.routines.copyWith(
+          pages: pages.refused(null),
+          runs: runs.map((id, held) => MapEntry(id, held.refused(null))),
         ),
       ),
     );
@@ -1418,6 +1455,83 @@ class FoldClient {
         tasks: _state.tasks.copyWith(cancels: cancels.minus(taskId)),
       ),
     );
+  }
+
+  // The routines. What came of each act is in `state.routines.acts`, until [heardRoutineAct].
+
+  /// Creates a routine. It waits for a connection: the service does it once under one id. Returns
+  /// whether it was asked.
+  bool createRoutine(RoutinePlan plan) =>
+      _askRoutine(CreateRoutine(plan: _wellFormedPlan(plan)));
+
+  /// Puts another plan in the place of the one the owner saw, which was [revision]. As every act on
+  /// a routine that is there, it does not wait for a connection, and returns whether it was asked.
+  bool changeRoutine(RoutineId routineId, int revision, RoutinePlan plan) =>
+      _askRoutine(
+        ChangeRoutine(
+          routineId: routineId,
+          revision: revision,
+          plan: _wellFormedPlan(plan),
+        ),
+      );
+
+  bool pauseRoutine(RoutineId routineId) =>
+      _askRoutine(PauseRoutine(routineId: routineId));
+  bool resumeRoutine(RoutineId routineId) =>
+      _askRoutine(ResumeRoutine(routineId: routineId));
+
+  /// Runs it once, now, unless a run of it waits or goes on.
+  bool runRoutine(RoutineId routineId) =>
+      _askRoutine(RunRoutine(routineId: routineId));
+  bool removeRoutine(RoutineId routineId) =>
+      _askRoutine(RemoveRoutine(routineId: routineId));
+
+  bool _askRoutine(Command command) {
+    final routines = _state.routines;
+    final id = routineOf(command)!.$1;
+    final routine = id == null ? null : routines[id];
+    if (!hasRoutines(_state) ||
+        isInAir(routines.acts[id]?.status) ||
+        id != null && routine == null ||
+        command is RunRoutine && openRunOf(routine!) != null) {
+      return false;
+    }
+    if (_isLive || id == null) {
+      _make([command]);
+    } else {
+      _set(
+        _state.copyWith(routines: withRoutineAsked(routines, null, command)),
+      );
+    }
+    return true;
+  }
+
+  static RoutinePlan _wellFormedPlan(RoutinePlan plan) => RoutinePlan(
+    name: wellFormed(plan.name).trim(),
+    text: wellFormed(plan.text).trim(),
+    botId: plan.botId,
+    channelId: plan.channelId,
+    schedule: plan.schedule,
+  );
+
+  /// The app said what came of the last act on a routine. Null: on a new one.
+  void heardRoutineAct(RoutineId? routineId) {
+    final acts = _state.routines.acts;
+    if (acts[routineId] == null || isInAir(acts[routineId]!.status)) return;
+    _set(
+      _state.copyWith(
+        routines: _state.routines.copyWith(acts: acts.minus(routineId)),
+      ),
+    );
+  }
+
+  /// The owner saw the notice that another device wrote a routine.
+  void dismissRoutineNotice(RoutineId routineId, RoutineNoticeId noticeId) {
+    if (!hasRoutines(_state) ||
+        _reading((c) => c is DismissRoutineNotice && c.noticeId == noticeId)) {
+      return;
+    }
+    _make([DismissRoutineNotice(routineId: routineId, noticeId: noticeId)]);
   }
 
   /// Reads the bots that were removed before those held.

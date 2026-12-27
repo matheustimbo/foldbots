@@ -9,6 +9,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 const _bot = BotId('b 1');
 const _channel = ChannelId('c/1');
 const _task = TaskId('t/1');
+const _routine = RoutineId('r/1');
 
 void main() {
   group('the hashes', () {
@@ -31,6 +32,14 @@ void main() {
         TasksRoute(of: _bot),
         TaskRoute(_task),
         TaskRoute(_task, of: _bot),
+        RoutinesRoute(),
+        RoutinesRoute(of: _bot),
+        RoutineRoute(_routine),
+        RoutineRoute(_routine, of: _bot),
+        EditRoutineRoute(_routine),
+        EditRoutineRoute(_routine, of: _bot),
+        NewRoutineRoute(),
+        NewRoutineRoute(of: _bot),
       ];
       for (final place in places) {
         expect(AppRoute.of(place.hash), place, reason: place.hash);
@@ -64,6 +73,10 @@ void main() {
     expect(const EditBotRoute(EditPart.all, _bot).parent, FixedRoute.home);
     expect(const TaskRoute(_task, of: _bot).parent, const TasksRoute(of: _bot));
     expect(const TasksRoute(of: _bot).parent, FixedRoute.home);
+    expect(const EditRoutineRoute(_routine, of: _bot).parent, const RoutineRoute(_routine, of: _bot));
+    expect(const RoutineRoute(_routine, of: _bot).parent, const RoutinesRoute(of: _bot));
+    expect(const NewRoutineRoute(of: _bot).parent, const RoutinesRoute(of: _bot));
+    expect(const RoutinesRoute(of: _bot).parent, FixedRoute.home);
   });
 
   group('the router', () {

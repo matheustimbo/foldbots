@@ -51,6 +51,17 @@ export 'src/platform_io.dart'
     if (dart.library.js_interop) 'src/platform_web.dart';
 export 'src/qr.dart';
 export 'src/read.dart';
+export 'src/routines.dart'
+    show
+        HeldRoutines,
+        HeldRuns,
+        RoutineAct,
+        RoutineList,
+        RoutinePages,
+        hasRoutines,
+        isRunOpen,
+        lostPlace,
+        openRunOf;
 export 'src/slices.dart';
 export 'src/state.dart';
 export 'src/status.dart';

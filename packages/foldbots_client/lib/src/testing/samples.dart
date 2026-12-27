@@ -5,6 +5,7 @@ import '../bots.dart';
 import '../collections.dart';
 import '../history.dart';
 import '../read.dart';
+import '../routines.dart';
 import '../state.dart';
 import '../tasks.dart';
 import '../update.dart';
@@ -180,6 +181,62 @@ HeldTasks readTasks(
   );
 }
 
+/// A routine of [bot], on the working days at 8:00 unless [schedule] says another time.
+Routine aRoutine(
+  String id, {
+  required String bot,
+  required String channel,
+  String name = 'Morning summary',
+  String text = 'Sum up what changed since yesterday.',
+  RoutineSchedule schedule = const WeeklySchedule(
+    days: [
+      WeekdayKnown.monday,
+      WeekdayKnown.tuesday,
+      WeekdayKnown.wednesday,
+      WeekdayKnown.thursday,
+      WeekdayKnown.friday,
+    ],
+    hour: 8,
+    minute: 0,
+    zone: ZoneName('America/Sao_Paulo'),
+  ),
+  RoutineState state = const RoutineStateActive(),
+  int revision = 1,
+  Timestamp? nextAt,
+  RoutineRun? lastRun,
+  RoutineRun? openRun,
+  List<RoutineNotice> notices = const [],
+}) => Routine(
+  routineId: RoutineId(id),
+  revision: revision,
+  plan: RoutinePlan(
+    name: name,
+    text: text,
+    botId: BotId(bot),
+    channelId: ChannelId(channel),
+    schedule: schedule,
+  ),
+  state: state,
+  nextAt: nextAt,
+  lastRun: lastRun,
+  openRun: openRun,
+  notices: notices,
+);
+
+/// [routines] as a client holds them that read every one. [runs]: the history of some.
+HeldRoutines readRoutines(
+  List<Routine> routines, {
+  Map<String, List<RoutineRun>> runs = const {},
+}) => HeldRoutines(
+  byId: {for (final routine in routines) routine.routineId: routine},
+  pages: const RoutinePages(isRead: true, hasOlder: false),
+  zone: const ZoneName('America/Sao_Paulo'),
+  runs: {
+    for (final MapEntry(:key, :value) in runs.entries)
+      RoutineId(key): HeldRuns(runs: value, isRead: true),
+  },
+);
+
 /// The version that runs, and with [offer] a newer one.
 Update anUpdate({
   UpdatePhase phase = UpdatePhaseKnown.idle,
@@ -229,6 +286,7 @@ ClientState aState({
   List<Device>? devices,
   Update? update,
   List<Task> tasks = const [],
+  List<Routine> routines = const [],
 }) {
   final byChannel = <ChannelId, List<Message>>{
     for (final channel in channels) channel.channelId: [],
@@ -280,5 +338,6 @@ ClientState aState({
           botId: const TaskPages(isRead: true, hasOlder: false),
       },
     ),
+    routines: readRoutines(routines),
   );
 }

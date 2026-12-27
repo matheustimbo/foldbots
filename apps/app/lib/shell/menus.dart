@@ -48,7 +48,8 @@ enum PlaceName {
   bool existsIn(ClientState state) => switch (this) {
     bots || settings => true,
     tasks => hasTasks(state),
-    routines || library => false,
+    routines => hasRoutines(state),
+    library => false,
   };
 }
 
@@ -104,6 +105,7 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
       ListPlace.bots => PlaceName.bots,
       ListPlace.settings => PlaceName.settings,
       ListPlace.tasks => PlaceName.tasks,
+      ListPlace.routines => PlaceName.routines,
     };
     final shown = ClientScope.of(context);
     void press(PlaceName place) {
@@ -115,6 +117,8 @@ class _PlacesState extends State<Places> with SingleTickerProviderStateMixin {
           router.toSettings(beside: beside);
         case PlaceName.tasks when place.existsIn(shown.state):
           router.toTasks(beside: beside);
+        case PlaceName.routines when place.existsIn(shown.state):
+          router.toRoutines(beside: beside);
         case _:
           sayMissing(context, place.word);
       }

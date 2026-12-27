@@ -14,6 +14,10 @@ AppRoute allowed(ClientState state, AppRoute asked) => switch (asked) {
   TalkRoute(:final channelId) when talkIn(state, channelId) == null => FixedRoute.home,
   EditBotRoute() => _allowedEdit(state, asked),
   TasksRoute() || TaskRoute() when !hasTasks(state) => FixedRoute.home,
+  RoutinesRoute() ||
+  RoutineRoute() ||
+  EditRoutineRoute() ||
+  NewRoutineRoute() when !hasRoutines(state) => FixedRoute.home,
   _ => asked,
 };
 
