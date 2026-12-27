@@ -372,7 +372,7 @@
 //! | The turn of the task | What the service does | A try the owner sees |
 //! |---|---|---|
 //! | `Completed`, with no step undone | `done` | |
-//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of their next message there goes on with the task, also when the bot gives no steps in it | No |
+//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of the next message they write there goes on with the task, also when the bot gives no steps in it | No |
 //! | `Failed`, `Cut` | A new try after 1 minute, and after the second one that ends so, after 5 (`task_tries`). After the third the task `failed`: `botFailed` or `interrupted`, by how the last one ended | Yes |
 //! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
 //! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
@@ -391,8 +391,12 @@
 //! that turn ([`Body::Stop`](engine::Body::Stop)) in the same unit of work that makes the try, and hands the stop over
 //! first. After a start the engine has 1 minute (`task_heard`) to say what it did meanwhile.
 //!
-//! **One at a time.** When a bot gives steps in the turn of a later message while its task there waits, that turn is
-//! the task's from then on, and the try that waited is taken back.
+//! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
+//! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`
+//! only by a turn of its own. The turn of what the owner wrote after the bot left steps is one.
+//!
+//! **Steps that are refused**, as `Invalid` or because the space is full, change nothing of the turn. It goes on, and
+//! its end counts.
 //!
 //! **Cancelled**, a task ends at once. Its turn is stopped or taken back, what the bot asked there ends as
 //! `taskCancelled`, and an approval on its way is dropped. An answer in the owner's own words is not: it goes to the

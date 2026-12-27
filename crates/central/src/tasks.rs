@@ -39,6 +39,7 @@ struct Held {
     turn: Option<i64>,
     wait: Option<Wait>,
     due: Option<i64>,
+    left: i64,
 }
 
 /// A turn whose end the service did not hear.
@@ -168,6 +169,7 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
         turn: r.get("turn")?,
         wait: wait.map(|wait| named(&wait)).transpose()?,
         due: r.get("due")?,
+        left: r.get("left_ord")?,
     })
 }
 
@@ -262,7 +264,7 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
         .transpose()?;
     tx.sql.execute(
         "UPDATE tasks SET title = ?2, steps = ?3, state = ?4, since = ?5, resumed_at = ?6, outcome = ?7,
-           attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, ended_seq = ?13
+           attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, left_ord = ?13, ended_seq = ?14
          WHERE ord = ?1",
         params![
             held.ord,
@@ -277,6 +279,7 @@ fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
             held.turn,
             wait,
             held.due,
+            held.left,
             ended
         ],
     )?;
@@ -321,6 +324,16 @@ impl Held {
         }
         (self.wait, self.due) = (None, None);
     }
+
+    /// The turn of what the owner wrote after the bot left steps, which is their word on those, is the task's from now
+    /// on. No other is: a task whose own turn is yet to come would end as done, and what it is for would not be done.
+    fn takes(&mut self, open: &Open) -> bool {
+        let takes = self.wait == Some(Wait::Steps) && open.ord > self.left;
+        if takes {
+            (self.turn, self.wait) = (Some(open.ord), None);
+        }
+        takes
+    }
 }
 
 pub(crate) fn began(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn) -> Taken {
@@ -331,9 +344,8 @@ pub(crate) fn began(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn) -> Taken {
     if let Some(mut held) = held(tx, bot, &open.channel)? {
         if held.turn == Some(open.ord) {
             held.goes_on(tx, &open);
-        } else if held.wait == Some(Wait::Steps) {
-            // What the owner wrote after the bot left steps is their word on those.
-            (held.turn, held.wait) = (Some(open.ord), None);
+        } else if !held.takes(&open) {
+            return Ok(Ok(()));
         }
         save(tx, held)?;
     }
@@ -400,12 +412,9 @@ pub(crate) fn gave_steps(
             held
         }
         Some(mut held) => {
-            // The bot does the same work in this turn: the try that waited would do it a second time.
-            if held.wait != Some(Wait::Steps) {
-                held.task.resumed_at = Some(now);
+            if !held.takes(&open) {
+                return Ok(Ok(()));
             }
-            call_off(tx, &mut held)?;
-            (held.turn, held.wait, held.due) = (Some(open.ord), None, None);
             held
         }
     };
@@ -460,6 +469,7 @@ fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> S
         turn: Some(open.ord),
         wait: None,
         due: None,
+        left: 0,
     })
 }
 
@@ -525,6 +535,8 @@ pub(crate) fn ended(
                 finish(tx, held, TaskOutcome::Done)?;
             } else {
                 held.wait = Some(Wait::Steps);
+                let last = "SELECT coalesce(max(ord), 0) FROM turns";
+                held.left = tx.sql.query_row(last, [], |r| r.get(0))?;
                 save(tx, held)?;
             }
             return Ok(Ok(()));

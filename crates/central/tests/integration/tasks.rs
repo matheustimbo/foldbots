@@ -453,6 +453,8 @@ async fn steps_that_cannot_be_shown_are_refused_and_change_nothing() {
         given(&turn, long.as_str(), one("a".into())),
         given(&turn, vec![0xff], one("a".into())),
         given(&turn, "t", one("\u{feff} ".into())),
+        given(&turn, "t", one("two\u{2028}lines".into())),
+        given(&turn, "t", one("two\u{2029}lines".into())),
         given(&turn, "t", one(long.as_str().into())),
         given(&turn, "t", one(vec![0xff].into())),
         given(&turn, "t", vec![("a".into(), true); 13]),
@@ -461,6 +463,7 @@ async fn steps_that_cannot_be_shown_are_refused_and_change_nothing() {
         assert_eq!(lab.world.report(bad).await, Err(Refused::Invalid));
     }
     assert_eq!(lab.one_open().await, task);
+    assert_eq!(lab.only_turn().await, turn);
     // At the bounds, and with none.
     let most = "é".repeat(120);
     let full = vec![(most.as_str().into(), true); 12];
@@ -472,6 +475,29 @@ async fn steps_that_cannot_be_shown_are_refused_and_change_nothing() {
         lab.over_and_done().await[0].outcome,
         Some(TaskOutcome::Done)
     );
+}
+
+/// A turn goes on, and ends, whatever became of the steps in it.
+#[tokio::test]
+async fn a_turn_whose_steps_are_refused_still_ends() {
+    let mut lab = Lab::new().await;
+    let refused = |turn: &Turn| given(turn, "t", vec![("two\u{2028}lines".into(), true)]);
+    // Its first steps: there is no task.
+    let plain = turn(&lab.writes("ch_bento", "hello").await, 1);
+    lab.says(began(&plain)).await;
+    let answer = lab.world.report(refused(&plain)).await;
+    assert_eq!(answer, Err(Refused::Invalid));
+    assert_eq!(lab.only_turn().await, plain);
+    lab.says(ended(&plain, TurnEnd::Completed)).await;
+    assert_eq!(lab.turns(bento(), "ch_bento").await, []);
+    // Later ones: the task ends by those it has.
+    let (first, _) = lab.task().await;
+    let answer = lab.world.report(refused(&first)).await;
+    assert_eq!(answer, Err(Refused::Invalid));
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let waits = lab.one_open().await;
+    assert_eq!(waits.state, suspended(SuspendReason::StepsLeft));
+    assert_eq!(lab.turns(bento(), "ch_bento").await, []);
 }
 
 // ---------- steps left, and later messages ----------
@@ -507,41 +533,74 @@ async fn a_task_with_steps_left_goes_on_with_the_owners_next_message() {
     assert_eq!((over[0].attempt, over[0].resumed_at.clone()), (1, None));
 }
 
-/// The try that waited would do the work a second time.
+/// What the owner asked first is not done by that, and is not to end as done.
 #[tokio::test]
-async fn a_later_message_that_gives_steps_takes_the_place_of_a_try_that_waits() {
-    for handed_over in [false, true] {
-        let mut lab = Lab::new().await;
-        let (first, task) = lab.task().await;
-        let second = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
-        let mut handed = lab.handed();
-        lab.says(ended(&first, TurnEnd::Cut)).await;
-        if handed_over {
-            lab.world.pass(MINUTE);
-            assert_eq!(lab.tried(handed).await.turn, turn(&first.message, 2));
-            handed += 1;
+async fn a_later_message_that_gives_steps_leaves_the_try_that_waits() {
+    for (how, wait) in [(TurnEnd::Cut, MINUTE), (TurnEnd::Limit, HOUR)] {
+        for handed_over in [false, true] {
+            let mut lab = Lab::new().await;
+            let (first, task) = lab.task().await;
+            let second = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
+            let handed = lab.handed();
+            lab.says(ended(&first, how)).await;
+            if handed_over {
+                lab.world.pass(wait);
+            }
+            // The limit's try has a word to stop before it.
+            let at = handed + usize::from(how == TurnEnd::Limit);
+            if handed_over {
+                lab.tried(at).await;
+            }
+            let waits = lab.one_open().await;
+            for report in [
+                began(&second),
+                steps(&second, 3),
+                steps(&second, 4),
+                ended(&second, TurnEnd::Completed),
+            ] {
+                lab.says(report).await;
+                assert_eq!(lab.one_open().await, waits);
+            }
+            assert_eq!(lab.over_and_done().await, []);
+            if !handed_over {
+                lab.world.pass(wait);
+            }
+            let tried = lab.tried(at).await;
+            assert_eq!(tried.turn, turn(&first.message, 2));
+            assert_eq!(tried.steps.iter().filter(|step| step.done).count(), 2);
+            lab.says(began(&tried.turn)).await;
+            lab.says(steps(&tried.turn, 4)).await;
+            lab.says(ended(&tried.turn, TurnEnd::Completed)).await;
+            let over = lab.over_and_done().await;
+            assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
+            assert_eq!(over[0].outcome, Some(TaskOutcome::Done));
         }
-        // It runs before the try, and by itself it is not the task's.
-        lab.says(began(&second)).await;
-        assert_eq!(lab.one_open().await.state, TaskState::Waiting);
-        lab.says(steps(&second, 3)).await;
-        let one = lab.one_open().await;
-        assert_eq!((one.task_id, one.state), (task.task_id, TaskState::Running));
-        if handed_over {
-            let stop = Body::Stop {
-                channel: ch("ch_bento"),
-                turn: turn(&first.message, 2),
-            };
-            assert_eq!(lab.next(handed).await, stop);
-            handed += 1;
-            lab.refuses(began(&turn(&first.message, 2))).await;
-        }
-        lab.says(steps(&second, 4)).await;
-        lab.says(ended(&second, TurnEnd::Completed)).await;
-        lab.world.pass(HOUR);
-        lab.quiet(handed).await;
-        assert_eq!(lab.over_and_done().await.len(), 1);
     }
+}
+
+/// What the owner wrote before the bot left steps is no word on those.
+#[tokio::test]
+async fn a_message_that_waited_already_is_no_answer_to_the_steps_left() {
+    let mut lab = Lab::new().await;
+    let (first, task) = lab.task().await;
+    let second = turn(&lab.writes("ch_bento", "and the pictures").await, 1);
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let waits = lab.one_open().await;
+    assert_eq!(waits.state, suspended(SuspendReason::StepsLeft));
+    for report in [
+        began(&second),
+        steps(&second, 4),
+        ended(&second, TurnEnd::Completed),
+    ] {
+        lab.says(report).await;
+        assert_eq!(lab.one_open().await, waits);
+    }
+    let third = turn(&lab.writes("ch_bento", "all of them").await, 1);
+    // Its steps say that the bot is at it, as its beginning does.
+    lab.says(steps(&third, 4)).await;
+    lab.says(ended(&third, TurnEnd::Completed)).await;
+    let over = lab.over_and_done().await;
+    assert_eq!((over.len(), &over[0].task_id), (1, &task.task_id));
 }
 
 #[tokio::test]
@@ -1486,6 +1545,13 @@ async fn a_full_space_takes_no_new_task() {
     lab.client = lab.world.client("web").await;
     let refused = lab.world.reports().report(&lola(), steps(&hers, 1)).await;
     assert_eq!(refused, Err(Refused::Full));
+    assert_eq!(
+        lab.turns(lola(), "ch_lola").await,
+        std::slice::from_ref(&hers)
+    );
+    let end = ended(&hers, TurnEnd::Completed);
+    assert_eq!(lab.world.reports().report(&lola(), end).await, Ok(()));
+    assert_eq!(lab.turns(lola(), "ch_lola").await, []);
     lab.says(steps(&first, 4)).await;
     lab.says(ended(&first, TurnEnd::Completed)).await;
     assert_eq!(lab.over_and_done().await.len(), 1);

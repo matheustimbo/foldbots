@@ -41,6 +41,8 @@ CREATE TABLE tasks (
   wait        TEXT    CHECK (wait IN ('try', 'limit', 'away', 'steps')),
   -- When there may be a new try, by the space's age.
   due         INTEGER,
+  -- The last of `turns` there was as the bot left steps. A later one is the owner's word on those.
+  left_ord    INTEGER NOT NULL DEFAULT 0,
   -- The event that ended it.
   ended_seq   INTEGER,
   CHECK ((ended_seq IS NULL) = (outcome IS NULL))
