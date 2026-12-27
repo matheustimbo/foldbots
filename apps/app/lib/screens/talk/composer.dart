@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart';
 
+import '../../store/answerers.dart';
 import '../../store/channels.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
@@ -18,12 +19,14 @@ import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
 import '../../ui/shared_width.dart';
+import '../../words/channel_editor_pt_br.dart';
 import '../../words/words.dart';
 import 'draft.dart';
 import 'facts.dart';
 import 'lock.dart';
 import 'open_talk.dart';
 import 'talk_motion.dart';
+import 'who_answers.dart';
 import 'words_field.dart';
 
 /// The owner stops typing, for the bot's faces, after this long with no keystroke.
@@ -34,7 +37,7 @@ const _shortWindow = 420.0;
 
 bool isShort(BuildContext context) => MediaQuery.heightOf(context) <= _shortWindow;
 
-typedef _Facts = ({String name, Destination to, String? gone, bool besideRequest});
+typedef _Facts = ({String name, Destination to, String? gone, bool besideRequest, Answering? who});
 
 /// The field, and over it where its text goes. What the owner types plays on the bots' faces: the package says what it
 /// means.
@@ -49,6 +52,8 @@ class Composer extends StatefulWidget {
 class ComposerState extends State<Composer> {
   OpenTalk get _talk => widget.talk;
   late final _reactions = BotReactions.of(context);
+  late final _answerers = Answerers.of(context);
+  final _line = GlobalKey<WhoAnswersState>();
 
   /// Why the text did not go, or in how many parts it did.
   String _note = '';
@@ -90,7 +95,24 @@ class ComposerState extends State<Composer> {
     }
   }
 
-  List<BotId> get _bots => talkIn(_talk.state, _talk.channelId)?.botIds ?? const [];
+  Answering? _who(ClientState state) => _answerers.among(state, talkIn(state, _talk.channelId));
+  List<BotId> get _bots => _who(_talk.state)?.to ?? talkIn(_talk.state, _talk.channelId)?.botIds ?? const [];
+
+  void _choose(List<BotId> bots) {
+    _stopTyping();
+    _talk.log.makeRoom();
+    _talk.motion.types();
+    setState(() => _note = '');
+    _answerers.choose(_talk.channelId, bots);
+  }
+
+  Sent _post(String text) {
+    final who = _who(_talk.state);
+    if (who?.isLost ?? false) return Held(channelEditorWords.who.notSent);
+    final sent = _talk.post(text, to: who?.to);
+    if (sent is Went) _line.currentState?.close();
+    return sent;
+  }
 
   void _stopTyping() {
     _quiet?.cancel();
@@ -164,7 +186,7 @@ class ComposerState extends State<Composer> {
   void _submit() {
     switch (_talk.draft.to) {
       case ToTalk():
-        _send(_talk.post);
+        _send(_post);
       case final AnswerTo to:
         if (_goneFor(_talk.state, to) == null) return _send((text) => _talk.answer(text, to));
         _talk.log.makeRoom();
@@ -184,21 +206,31 @@ class ComposerState extends State<Composer> {
       to: to,
       gone: _goneFor(state, to),
       besideRequest: requestsIn(state, _talk.channelId).any((request) => isOpenIn(state, request.requestId)),
+      // An answer goes to the bot that asked.
+      who: to is AnswerTo ? null : _who(state),
     );
   }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: _talk.draft,
+    listenable: Listenable.merge([_talk.draft, _answerers]),
     // All of it belongs to the field: who sends goes on writing.
-    builder: (context, _) => FieldGround(child: Select(_facts, builder: (context, facts, _) => _look(context, facts))),
+    builder: (context, _) => FieldGround(
+      child: Select(
+        _facts,
+        builder: (context, facts, _) => AnswererGround(
+          who: facts.who,
+          child: Builder(builder: (context) => _look(context, facts)),
+        ),
+      ),
+    ),
   );
 
   Widget _look(BuildContext context, _Facts facts) {
     final talk = context.talk;
     final short = isShort(context);
     final draft = _talk.draft;
-    final (:name, :to, :gone, :besideRequest) = facts;
+    final (:name, :to, :gone, :besideRequest, :who) = facts;
     final pointed = to is AnswerTo ? to : null;
     final blank = isBlank(draft.text);
     final lost = gone != null && !blank;
@@ -222,7 +254,7 @@ class ComposerState extends State<Composer> {
             },
             onSendAsMessage: lost && _tried == pointed.requestId
                 ? () {
-                    _send(_talk.post);
+                    _send(_post);
                     _talk.field.requestFocus();
                   }
                 : null,
@@ -240,7 +272,7 @@ class ComposerState extends State<Composer> {
                 strength: Glass.field,
                 edge: focused ? talk.strong : null,
                 halo: focused ? talk.strong.withValues(alpha: 0.12) : null,
-                child: child!,
+                child: _under(who, child!),
               ),
             );
           },
@@ -277,10 +309,10 @@ class ComposerState extends State<Composer> {
                                 key: _words,
                                 text: draft.text,
                                 label: pointed == null
-                                    ? t.conversation.placeholder(name)
+                                    ? t.conversation.placeholder(writesTo(who, aloud: true) ?? name)
                                     : t.conversation.answerTo(pointed.question),
                                 placeholder: pointed == null
-                                    ? t.conversation.placeholder(isolate(name))
+                                    ? t.conversation.placeholder(writesTo(who) ?? isolate(name))
                                     : t.conversation.orInWords,
                                 focusNode: _talk.field,
                                 style: TextStyles.field,
@@ -303,6 +335,16 @@ class ComposerState extends State<Composer> {
       ],
     );
   }
+
+  /// The words of the field, under who answers them.
+  Widget _under(Answering? who, Widget words) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (who != null) WhoAnswers(key: _line, who: who, onChoose: _choose),
+      words,
+    ],
+  );
 
   /// Between the edge of the field and the room of the button in it.
   static const _rim = (Sizes.field - Sizes.touch) / 2;
