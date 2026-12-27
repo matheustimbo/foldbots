@@ -16,7 +16,7 @@
 //! | taken back before it began | stopped |
 //! | cancelled, and its question still waits | nothing: the answer goes on with it |
 //! | cancelled otherwise, by a restart of T3 Code | cut, once T3 Code had [`GOES_ON`] to go on with it |
-//! | failed at the usage limit, and T3 Code is to go on after it | nothing |
+//! | failed at the usage limit, and T3 Code is to go on after it | held by the limit, and that it began once more when it goes on |
 //! | failed at the usage limit otherwise | the limit, once T3 Code had [`PLANS`] to say that it goes on |
 //! | failed | failed |
 //! | not over, in a thread that was deleted | cut |
@@ -196,6 +196,7 @@ pub(super) struct Stands<'a> {
 enum Now {
     Open,
     Held,
+    LimitHeld,
     Over(TurnEnd),
     /// So it ended, unless T3 Code says something else before this is over.
     Unless(TurnEnd, Duration),
@@ -235,7 +236,7 @@ impl Stands<'_> {
                     // T3 Code goes on with the last turn of a thread alone.
                     let last = self.story.latest().is_some_and(|last| last.id == *id);
                     match self.goes_on_after_limit {
-                        Some(run) if run == id && last => Now::Open,
+                        Some(run) if run == id && last => Now::LimitHeld,
                         _ if last => Now::Unless(TurnEnd::Limit, PLANS),
                         _ => Now::Over(TurnEnd::Limit),
                     }
@@ -257,6 +258,8 @@ struct Told {
     began: bool,
     steps: Option<Given>,
     held: bool,
+    /// The run that met the usage limit, while T3 Code is to go on after it.
+    limited: Option<RunId>,
     /// The run it ended with.
     over: Option<RunId>,
     /// The provider was being started, so a run that ended without having begun was not taken back.
@@ -298,8 +301,9 @@ impl Turns {
     ) {
         for Chain { turn, runs } in chains(stands.story, names) {
             let told = self.told.entry(turn.clone()).or_default();
-            if told.over.is_some() && told.over.as_ref() != runs.last() {
-                // T3 Code went on with it after all.
+            let stood = told.over.as_ref().or(told.limited.as_ref());
+            if stood.is_some() && stood != runs.last() {
+                // T3 Code went on with it.
                 *told = Told::default();
             }
             let last = runs.last().and_then(|run| stands.story.run(run));
@@ -313,7 +317,12 @@ impl Turns {
                     works || run.status == RunStatus::Completed || run.started_at.is_some()
                 })
             };
-            if told.began || told.over.is_some() || !runs.iter().any(began) {
+            // Of one that stands at the usage limit, that is told alone: that it began would say that it goes on.
+            let limited = last.is_some_and(|run| {
+                let class = stands.story.failure(&run.id);
+                run.status == RunStatus::Failed && class == Some(&FailureClass::UsageLimit)
+            });
+            if told.began || told.over.is_some() || limited || !runs.iter().any(began) {
                 continue;
             }
             match say(hears, bot, Report::Began { turn: turn.clone() }).await {
@@ -362,6 +371,8 @@ impl Turns {
                 }
                 Now::Held if told.held => continue,
                 Now::Held => TurnEnd::Held,
+                Now::LimitHeld if told.limited.is_some() => continue,
+                Now::LimitHeld => TurnEnd::LimitHeld,
                 Now::Over(how) => how,
                 Now::Unless(how, wait) => {
                     let since = self
@@ -384,6 +395,7 @@ impl Turns {
             match (say(hears, bot, ended).await, how) {
                 (Went::Later, _) => return,
                 (Went::Taken, TurnEnd::Held) => told.held = true,
+                (Went::Taken, TurnEnd::LimitHeld) => told.limited = Some(run.id.clone()),
                 // T3 Code can still go on with these, later than it should.
                 (Went::Taken, TurnEnd::Cut | TurnEnd::Limit) => {
                     told.over = Some(run.id.clone());
@@ -651,12 +663,40 @@ mod tests {
             json!({ "startedAt": "1", "completedAt": "2" }),
         );
         lab.goes_on = Some(RunId::new("r"));
-        assert_eq!(lab.heard().await, [began()]);
+        assert_eq!(lab.heard().await, [ended(TurnEnd::LimitHeld)]);
         tokio::time::advance(Duration::from_secs(5 * 3600)).await;
         assert_eq!(lab.heard().await, []);
         let other = json!({ "userMessageId": "other", "startedAt": "3", "completedAt": "4" });
         lab.run("r2", "completed", other);
         assert_eq!(lab.heard().await, [ended(TurnEnd::Limit)]);
+    }
+
+    /// This program did not see it begin. That it began is told only once T3 Code goes on with it, and not when T3
+    /// Code is to do so no longer.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_for_the_limit_ends_with_the_turn_that_goes_on_or_with_the_limit() {
+        for goes_on in [true, false] {
+            let mut lab = Lab::new();
+            lab.fails("r", "usage_limit");
+            lab.run("r", "failed", started());
+            lab.goes_on = Some(RunId::new("r"));
+            assert_eq!(lab.heard().await, [ended(TurnEnd::LimitHeld)]);
+            lab.goes_on = None;
+            if goes_on {
+                let next = json!({
+                    "userMessageId": "by-itself", "usageLimitContinuationOfRunId": "r",
+                    "startedAt": "2"
+                });
+                lab.run("r2", "running", next.clone());
+                assert_eq!(lab.heard().await, [began()]);
+                lab.run("r2", "completed", next);
+                assert_eq!(lab.heard().await, [ended(TurnEnd::Completed)]);
+            } else {
+                assert_eq!(lab.heard().await, []);
+                tokio::time::advance(PLANS).await;
+                assert_eq!(lab.heard().await, [ended(TurnEnd::Limit)]);
+            }
+        }
     }
 
     /// It went on later than this program waited. The service hears of the same turn once more.

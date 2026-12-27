@@ -125,6 +125,26 @@ fn ended(turn: &Turn, how: TurnEnd) -> Report {
     Report::Ended { turn, how }
 }
 
+/// The bot gives its steps in the first turn of this thread.
+fn gives_steps(thread: &str) -> Value {
+    json!({
+        "type": "dynamic_tool", "id": "a", "threadId": thread, "runId": "run-1",
+        "status": "completed", "toolName": "mcp__foldbots__task_steps",
+        "input": { "title": "Links", "steps": [{ "text": "Read", "done": true }] }
+    })
+}
+
+fn given(turn: &Turn) -> Report {
+    Report::Steps {
+        turn: turn.clone(),
+        title: "Links".into(),
+        steps: vec![central::engine::GivenStep {
+            text: "Read".into(),
+            done: true,
+        }],
+    }
+}
+
 #[tokio::test]
 async fn a_turn_is_told_from_its_beginning_to_its_end_with_its_steps() {
     let mut with = With::new().await;
@@ -132,23 +152,8 @@ async fn a_turn_is_told_from_its_beginning_to_its_end_with_its_steps() {
     let t3 = &with.lab.t3;
     t3.run(1, "running");
     with.hears(&[began(&turn)]).await;
-    let steps = |done| json!({ "title": "Links", "steps": [{ "text": "Read", "done": done }] });
-    let tool = |id: &str, input: Value| {
-        json!({
-            "type": "dynamic_tool", "id": id, "threadId": t3.thread(), "runId": "run-1",
-            "status": "completed", "toolName": "mcp__foldbots__task_steps", "input": input
-        })
-    };
-    t3.tell("turn-item.updated", tool("a", steps(true)));
-    let told = Report::Steps {
-        turn: turn.clone(),
-        title: "Links".into(),
-        steps: vec![central::engine::GivenStep {
-            text: "Read".into(),
-            done: true,
-        }],
-    };
-    with.hears(std::slice::from_ref(&told)).await;
+    t3.tell("turn-item.updated", gives_steps(&t3.thread()));
+    with.hears(&[given(&turn)]).await;
     with.lab.t3.say(1, "m1", "done", false);
     with.lab.t3.run(1, "completed");
     with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
@@ -248,13 +253,17 @@ async fn the_answer_after_a_restart_goes_on_with_the_turn_that_asked() {
     with.end().await;
 }
 
-/// With the owner's setting for it, T3 Code goes on by itself once the limit is over. Until then nothing is
-/// said to be over, or the service would send a second try.
+/// With the owner's setting for it, T3 Code goes on by itself once the limit is over. Until then the
+/// service hears that it waits, and not that it is over, or the service would send a second try.
 #[tokio::test]
 async fn a_turn_that_t3_code_goes_on_with_after_the_limit_has_one_end() {
     let mut with = With::new().await;
     let turn = with.write("go").await;
     let t3 = &with.lab.t3;
+    t3.run(1, "running");
+    with.hears(&[began(&turn)]).await;
+    t3.tell("turn-item.updated", gives_steps(&t3.thread()));
+    with.hears(&[given(&turn)]).await;
     let resets = "2026-12-22T05:00:00.000Z";
     let plan = json!({ "runId": "run-1", "resetAt": resets, "autoResume": true });
     t3.set("limitRecovery", plan);
@@ -262,13 +271,23 @@ async fn a_turn_that_t3_code_goes_on_with_after_the_limit_has_one_end() {
         "type": "error", "id": "why", "threadId": t3.thread(), "runId": "run-1",
         "status": "failed", "failure": { "class": "usage_limit", "message": "words" }
     });
-    t3.run(1, "running");
     t3.tell("turn-item.updated", why);
     t3.run(1, "failed");
-    with.hears(&[began(&turn)]).await;
+    let waits = ended(&turn, TurnEnd::LimitHeld);
+    with.hears(std::slice::from_ref(&waits)).await;
+    with.owner.until_it("lia", BotActivity::RateLimited).await;
+    // After a start of this program it still waits, and nothing says that it went on.
+    *with.inside.engine.0.write().await = None;
+    *with.ear.open.lock().expect("a lock") = vec![turn.clone()];
+    with.inside
+        .engine_heard(&with.lab, Some(with.ear.clone()))
+        .await;
+    with.hears(&[given(&turn), waits]).await;
     let own = instance("lia");
     let next = json!({ "providerInstanceId": own, "usageLimitContinuationOfRunId": "run-1" });
     with.lab.t3.foreign_run(2, "running", next);
+    with.hears(&[began(&turn), given(&turn)]).await;
+    with.owner.until_it("lia", BotActivity::Working).await;
     with.lab.t3.run(2, "completed");
     with.hears(&[ended(&turn, TurnEnd::Completed)]).await;
     with.end().await;

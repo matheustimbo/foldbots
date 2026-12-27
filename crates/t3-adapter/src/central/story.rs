@@ -717,6 +717,17 @@ impl Story {
         }
     }
 
+    /// Whether the bot rests until the usage limit is over, and `next` is the turn T3 Code then goes on with.
+    pub fn waits_for_the_limit(&self, next: Option<&RunId>) -> bool {
+        let last = self
+            .latest()
+            .filter(|run| Some(&run.id) == next && self.is_own(run));
+        last.is_some_and(|run| {
+            run.status == RunStatus::Failed
+                && self.failures.get(&run.id) == Some(&FailureClass::UsageLimit)
+        })
+    }
+
     /// Whether a turn is under way, whoever's it is: T3 Code changes little of the thread then.
     pub fn is_at_work(&self) -> bool {
         !self.gone && self.turns.iter().any(Turn::under_way)

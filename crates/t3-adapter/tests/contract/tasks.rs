@@ -252,8 +252,8 @@ async fn a_crash_with_a_permission_open_takes_a_new_try() {
     .await;
 }
 
-/// The owner has T3 Code go on by itself after a usage limit. The service hears of one turn, which ends when the
-/// one that went on does, and never of the limit: else it would send a try of its own beside it.
+/// The owner has T3 Code go on by itself after a usage limit. The service hears that the turn waits, that the same
+/// one went on, and its end: it sends no try of its own beside it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn() {
@@ -263,8 +263,18 @@ async fn a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn() {
         let admin = tasks.talk.lab.client(&admin).await;
         let patch = json!({ "patch": { "autoResumeLimitedThreads": true } });
         admin.call(RawSettings(patch)).await.expect("the setting");
-        let steps = [super::super::turn::steps::limit_for(5), ends(Some("limit"))];
+        let steps = [
+            says("m", "Working."),
+            on_cue("meets"),
+            super::super::turn::steps::limit_for(25),
+            ends(Some("limit")),
+        ];
         let turn = tasks.play("limit", &steps).await;
+        tasks.hears("a turn", &[began(&turn)]).await;
+        tasks.talk.cue("meets");
+        let waits = [ended(&turn, TurnEnd::LimitHeld)];
+        tasks.hears("at the limit", &waits).await;
+        tasks.owner.until_it(BOT, BotActivity::RateLimited).await;
         let done = [began(&turn), ended(&turn, TurnEnd::Completed)];
         tasks.hears("after the limit", &done).await;
         let thread = tasks.talk.thread(&mut tasks.owner).await;

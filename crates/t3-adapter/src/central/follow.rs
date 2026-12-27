@@ -991,6 +991,8 @@ impl<'a> Thread<'a> {
             return Err(Trouble::Deleted);
         }
         let archived = about.is_some_and(|about| about.archived_at.is_some());
+        let next = about.and_then(|about| about.goes_on_after_limit.as_ref());
+        let limited = self.story.waits_for_the_limit(next);
         let halted = self.place.halted.load(Ordering::SeqCst);
         let waits = !registered || archived || halted || paused;
         let at_work = self.story.is_at_work();
@@ -1002,6 +1004,8 @@ impl<'a> Thread<'a> {
         } else if unsettled && !at_work {
             // What the owner wrote goes on in a moment.
             BotActivity::Thinking
+        } else if limited && !at_work {
+            BotActivity::RateLimited
         } else {
             let waits = self.desk.activity(at_work);
             waits.unwrap_or_else(|| self.story.activity())
