@@ -25,6 +25,8 @@ use super::*;
 mod app;
 #[path = "requests.rs"]
 mod requests;
+#[path = "tasks.rs"]
+mod tasks;
 
 const BOT: &str = "green";
 const SCRIPT: &str = include_str!("../support/scripted_claude.sh");
@@ -544,8 +546,12 @@ impl Talk {
         of_the_owner.filter(|m| m.text == words).count()
     }
 
-    async fn finish(mut self, server: Server) {
+    async fn finish(self, server: Server) {
         self.clean(server.stop().await);
+        self.ends().await;
+    }
+
+    async fn ends(mut self) {
         let unexpected = self.notes("unexpected.log");
         assert!(unexpected.is_empty(), "the stand-in saw {unexpected}");
         assert!(!self.notes("received.jsonl").is_empty(), "it never ran");

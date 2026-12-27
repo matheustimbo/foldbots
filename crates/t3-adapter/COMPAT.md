@@ -486,6 +486,15 @@ hold back nothing there but what is listed below. The confinement the bot runs i
 - A turn that met the usage limit fails with the class `usage_limit`. T3 Code goes on after the limit by itself
   only with its setting `autoResumeLimitedThreads`, which is **off** at first.
   (`a_usage_limit_is_told_and_nothing_goes_on_after_it_by_itself`)
+- With that setting on, the turn that goes on is a new run whose `usageLimitContinuationOfRunId` names the one that
+  met the limit, with a message of T3 Code's own. Before that the thread says so in `limitRecovery`: the run, when
+  the limit is over, and `autoResume`. T3 Code goes on only with the last run of a thread, and only when it knows
+  when the limit is over (read in the source). The connector says nothing of the end meanwhile, so the service
+  sends no try of its own beside it. (`a_turn_that_t3_code_takes_up_after_the_limit_is_one_turn`)
+- After a crash, a turn that ran goes on in a new run, one that waited is held, and one whose permission was open is
+  `cancelled` and does not go on. The connector tells them as completed, held and cut, one end each, and has the
+  last go on with a message of its own. (`a_crash_of_t3_code_in_a_turn_leaves_each_task_one_end`,
+  `a_crash_with_a_permission_open_takes_a_new_try`)
 
 ## The broker's engine
 

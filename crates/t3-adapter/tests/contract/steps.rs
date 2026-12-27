@@ -166,15 +166,10 @@ async fn a_usage_limit_is_told_and_nothing_goes_on_after_it_by_itself() {
     .await;
 }
 
-/// With the setting on or off: a turn that meets a limit which ends in a moment, and what follows.
-async fn after_a_limit(bin: &Binary, on: bool) {
-    let stage = Stage::start(bin).await;
-    if on {
-        go_on_after_limit(&stage, true).await;
-    }
-    let mut scene = stage.scene(RuntimeMode::FullAccess).await;
+/// What Claude Code says at the usage limit, which is over in so many seconds.
+pub fn limit_for(seconds: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let resets = now.expect("a clock").as_secs() + 5;
+    let resets = now.expect("a clock").as_secs() + seconds;
     let limit = json!({
         "type": "rate_limit_event",
         "rate_limit_info": {
@@ -183,7 +178,17 @@ async fn after_a_limit(bin: &Binary, on: bool) {
         },
         "session_id": "@SESSION@", "uuid": "@UUID@"
     });
-    let steps = [limit.to_string(), ends(Some("limit"))];
+    limit.to_string()
+}
+
+/// With the setting on or off: a turn that meets a limit which ends in a moment, and what follows.
+async fn after_a_limit(bin: &Binary, on: bool) {
+    let stage = Stage::start(bin).await;
+    if on {
+        go_on_after_limit(&stage, true).await;
+    }
+    let mut scene = stage.scene(RuntimeMode::FullAccess).await;
+    let steps = [limit_for(5), ends(Some("limit"))];
     let name = if on { "limit-on" } else { "limit-off" };
     stage.play(&scene, name, &steps).await;
     let class = scene
