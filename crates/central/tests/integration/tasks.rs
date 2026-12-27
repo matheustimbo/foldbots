@@ -700,7 +700,7 @@ async fn at_the_usage_limit_a_task_waits_an_hour_over_a_restart_and_it_is_no_try
     );
 }
 
-/// T3 Code has a setting for that, and some owner has it on.
+/// Some engines can do that by themselves, and some owner has it on.
 #[tokio::test]
 async fn a_turn_the_engine_goes_on_with_after_the_limit_gets_no_second_try() {
     for has_ended in [false, true] {
