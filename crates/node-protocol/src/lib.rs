@@ -80,6 +80,9 @@
 //!    two say that the step may be half done, and that asking again goes on with it. After `forbidFirst`,
 //!    rule 1 is done again too. As a `Cannot`, a `keep` that a slow disk held up would be told to the owner
 //!    as refused.
+//!    A `make` that ended so may leave its bot `undoing`, and the next `make` then hears `inState` with that
+//!    state: the adapter asks `takeBack`, which goes on with the undoing, and says `Away`. As an `IsThere`, one
+//!    moment in which the engine failed would end what the service goes on asking for.
 //! 4. **`otherSettings` and `otherGeneration` do not say the state**, and the port's `IsThere` wants one.
 //!    The adapter asks `list` and gives the state that is there. When `list` has the bot no more, or
 //!    cannot say its state, the answer is `Away`. A state is never made up: for a bot said to be `Kept`
