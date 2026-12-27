@@ -441,13 +441,20 @@ pub struct Trial {
     pub kill_at: Option<u64>,
     /// How long a link for another device lasts, in place of the time in [`crate::Limits`]. It is no longer.
     pub link_life: Option<Duration>,
+    /// The service keeps tasks, and each wait of a task is this long, in place of those in [`crate::Timing`].
+    pub tasks: Option<Duration>,
 }
 
 /// Runs the service over the configuration file at `path` with the lab as its engine, until SIGTERM
 /// or SIGINT. Without `bots` in the file, a new store starts as [`seed`], and the lab plays every bot
 /// a store has, one that left an earlier list included. With a step to end at, the scripts
 /// have no pauses.
-pub fn run(path: &Path, Trial { kill_at, link_life }: Trial) -> ExitCode {
+pub fn run(path: &Path, trial: Trial) -> ExitCode {
+    let Trial {
+        kill_at,
+        link_life,
+        tasks,
+    } = trial;
     program::in_runtime(async |told: Told| {
         let config = Config::read(path)?;
         let seed = config.bots.is_none().then(seed).transpose()?;
@@ -466,6 +473,13 @@ pub fn run(path: &Path, Trial { kill_at, link_life }: Trial) -> ExitCode {
             options.on_step = on_step;
             if let Some(life) = link_life {
                 options.limits.link_life = life;
+            }
+            if let Some(wait) = tasks {
+                options.tasks = true;
+                let timing = &mut options.timing;
+                timing.task_tries.fill(wait);
+                (timing.task_limit, timing.task_heard) = (wait, wait);
+                timing.tick = timing.tick.min(wait);
             }
         };
         let (central, folder) = program::start(config, seed, change, lab).await?;
