@@ -30,11 +30,15 @@ final class Outgoing {
     required this.channelId,
     required this.text,
     required this.status,
+    this.to,
   });
   final CommandId commandId;
   final CommandId textId;
   final ChannelId channelId;
   final String text;
+
+  /// The bots it is for. Null: all of the channel.
+  final List<BotId>? to;
   final Delivery status;
 
   Outgoing now(Delivery status) => Outgoing(
@@ -42,6 +46,7 @@ final class Outgoing {
     textId: textId,
     channelId: channelId,
     text: text,
+    to: to,
     status: status,
   );
 }

@@ -40,12 +40,13 @@ ClientState sent(
   final CommandEnvelope(:commandId, :command) = envelope;
   final next = state.copyWith(pending: state.pending.plus(commandId, command));
   switch (command) {
-    case PostMessage(:final channelId, :final text):
+    case PostMessage(:final channelId, :final text, :final to):
       final echo = Outgoing(
         commandId: commandId,
         textId: textId ?? commandId,
         channelId: channelId,
         text: text,
+        to: to,
         status: const Sending(),
       );
       final again = state.outgoing.any((o) => o.commandId == commandId);

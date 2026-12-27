@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import '../screens/add_device/link_watch.dart';
 import '../screens/channel/channel_watch.dart';
 import '../screens/edit_bot/bot_watch.dart';
+import '../screens/edit_bot/leaving.dart';
 import '../screens/not_mine/not_mine_watch.dart';
 import '../screens/talk/talk_watch.dart';
 import '../screens/tasks/task_watch.dart';
@@ -25,7 +26,9 @@ class OverPages extends StatelessWidget {
           child: BotWatch(
             child: NotMineWatch(
               child: LinkWatch(
-                child: TaskWatch(child: UpdateWatch(child: child)),
+                child: TaskWatch(
+                  child: UpdateWatch(child: AsksBeforeLeaving(child: child)),
+                ),
               ),
             ),
           ),

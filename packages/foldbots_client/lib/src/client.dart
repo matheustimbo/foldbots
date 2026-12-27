@@ -576,10 +576,20 @@ class FoldClient {
   // The owner's commands
 
   /// Posts a message as the owner. A text past the contract's bound goes as several, in order: none
-  /// leaves before the ones ahead of it were accepted, and when one stops the rest stop with it.
-  List<CommandId> postMessage(ChannelId channelId, String text) => _make([
+  /// leaves before the ones ahead of it were accepted, and when one stops the rest stop with it. Only
+  /// the bots in [to] answer; null, all of the channel do.
+  List<CommandId> postMessage(
+    ChannelId channelId,
+    String text, {
+    List<BotId>? to,
+  }) => _make([
     for (final piece in splitText(wellFormed(text)))
-      PostMessage(channelId: channelId, text: piece, attachments: const []),
+      PostMessage(
+        channelId: channelId,
+        text: piece,
+        attachments: const [],
+        to: to,
+      ),
   ]);
 
   /// Answers a request with one of the answers it offers. The first answer wins: while it is on its
@@ -696,8 +706,13 @@ class FoldClient {
     if (refusedFull.isNotEmpty) {
       dismiss(textId);
       _make([
-        for (final Outgoing(:channelId, :text) in refusedFull)
-          PostMessage(channelId: channelId, text: text, attachments: const []),
+        for (final Outgoing(:channelId, :text, :to) in refusedFull)
+          PostMessage(
+            channelId: channelId,
+            text: text,
+            attachments: const [],
+            to: to,
+          ),
       ]);
       return;
     }

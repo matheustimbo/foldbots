@@ -1,6 +1,7 @@
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../text/names.dart';
+import '../../words/channel_editor_pt_br.dart';
 import '../../words/sentences.dart';
 import '../../words/words.dart';
 
@@ -92,6 +93,11 @@ Stopped failedText(ClientState state, MakeBot asked, Failed failed, MakePage pag
   };
 }
 
+FolderPath? _pathOf(FolderChoice? choice) => switch (choice) {
+  UseFolder(:final path) || MakeFolder(:final path) => path,
+  _ => null,
+};
+
 /// What the service's refusal of the changes says.
 Stopped failedEditText(ClientState state, EditBot asked, Failed failed) {
   final words = t.editBot;
@@ -106,8 +112,23 @@ Stopped failedEditText(ClientState state, EditBot asked, Failed failed) {
     ),
     Rejected(rejection: CommandRejectionKnown.folderRefused) => (
       field: BotField.folder,
-      says: folderText(failed.folderProblem, holder),
-      what: '',
+      says: switch ((failed.folderProblem, holder, _pathOf(asked.folder))) {
+        (FolderProblemKnown.takenByBot, final holder?, final path?) => channelEditorWords.folder.usesNow(
+          isolate(holder),
+          named(lastName(path)),
+        ),
+        _ => folderText(failed.folderProblem, holder),
+      },
+      what: channelEditorWords.folder.notSaved(
+        more: [
+          asked.name,
+          asked.job,
+          asked.look,
+          asked.strength,
+          asked.acts,
+          asked.publishes,
+        ].any((each) => each != null),
+      ),
     ),
     Unheard.neverKnown => (field: null, says: words.neverKnown, what: words.checkFirst),
     _unreachable ||
