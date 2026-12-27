@@ -73,6 +73,7 @@ class ComposerState extends State<Composer> {
     super.initState();
     _talk.field.addListener(_focused);
     _shown.addListener(_remember);
+    _talk.choose = _choose;
     // Not while the page is built: a choice that goes is told to who shows it.
     scheduleMicrotask(() {
       if (mounted) _remember();
@@ -86,6 +87,7 @@ class ComposerState extends State<Composer> {
   void dispose() {
     _talk.field.removeListener(_focused);
     _shown.removeListener(_remember);
+    if (_talk.choose == _choose) _talk.choose = null;
     _quiet?.cancel();
     // The faces are drawn again, which they cannot be while this goes.
     scheduleMicrotask(_stopTyping);

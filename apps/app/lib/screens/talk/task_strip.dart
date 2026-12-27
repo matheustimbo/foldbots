@@ -23,17 +23,22 @@ import '../tasks/task_facts.dart';
 import '../tasks/task_ring.dart';
 import '../tasks/task_steps.dart';
 import 'boxes.dart';
+import 'memory.dart';
 import 'strip_rows.dart';
 
 /// Over the field, for as long as something goes on in the conversation. One task: the step that the bot is at, and it
 /// opens on all of them, and on the way to the task and out of it. More: a line for all, which opens on a row for each.
-/// With nothing it takes no room.
+/// With nothing it takes no room. The field comes first: with little room left the strip is closed, and with none it is
+/// not there.
 class TaskStrip extends StatefulWidget {
-  const TaskStrip(this.channelId, {required this.gap, super.key});
+  const TaskStrip(this.channelId, {required this.gap, required this.underHead, super.key});
   final ChannelId channelId;
 
   /// Under it.
   final double gap;
+
+  /// How much of its room the header covers.
+  final double underHead;
 
   @override
   State<TaskStrip> createState() => _TaskStripState();
@@ -42,7 +47,13 @@ class TaskStrip extends StatefulWidget {
 class _TaskStripState extends State<TaskStrip> {
   final _head = FocusNode(debugLabel: 'the strip of a task');
   final _scroll = ScrollController();
+
+  /// The owner wants it open. It is, when there is [_room] too.
   bool _isOpen = false;
+
+  /// For what it opens on.
+  double _room = 0;
+  bool _hasRoom = false;
 
   @override
   void dispose() {
@@ -52,7 +63,7 @@ class _TaskStripState extends State<TaskStrip> {
   }
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
-    if (!_isOpen || event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) {
+    if (!_isOpen || !_hasRoom || event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.escape) {
       return KeyEventResult.ignored;
     }
     setState(() => _isOpen = false);
@@ -65,24 +76,54 @@ class _TaskStripState extends State<TaskStrip> {
     (state) => stripOf(state, widget.channelId),
     builder: (context, view, _) => view == null
         ? const SizedBox.shrink()
-        : Padding(
-            padding: EdgeInsets.only(bottom: widget.gap),
-            child: Focus(canRequestFocus: false, skipTraversal: true, onKeyEvent: _key, child: _strip(context, view)),
+        : LayoutBuilder(
+            builder: (context, room) {
+              final scaled = MediaQuery.textScalerOf(context);
+              final head = _Head.tall(scaled);
+              _room = room.maxHeight - widget.underHead - widget.gap - head;
+              _hasRoom = _room >= _Row.useful(scaled);
+              if (_room < 0) return const SizedBox.shrink();
+              return Padding(
+                padding: EdgeInsets.only(bottom: widget.gap),
+                child: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: _key,
+                  child: _strip(context, view),
+                ),
+              );
+            },
           ),
   );
+
+  void _press(StripView view) {
+    if (_hasRoom) return setState(() => _isOpen = !_isOpen);
+    // A phone's keyboard takes the room, and gives it back.
+    if (View.of(context).viewInsets.bottom > 0) {
+      setState(() => _isOpen = true);
+      FocusManager.instance.primaryFocus?.unfocus();
+      return;
+    }
+    final to = switch (view) {
+      OneTask(:final task) => TaskRoute(task.taskId),
+      ManyRows() => const TasksRoute(),
+    };
+    RouterScope.of(context).go(to, beside: context.shellWidth.beside);
+  }
 
   static const _radius = BorderRadius.all(Radius.circular(24));
 
   Widget _strip(BuildContext context, StripView view) {
     final edge = context.fold.color.edge;
+    final isOpen = _isOpen && _hasRoom;
     return Glass(
       radius: _radius,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          _Head(view, isOpen: _isOpen, focusNode: _head, onPress: () => setState(() => _isOpen = !_isOpen)),
-          if (_isOpen)
+          _Head(view, isOpen: isOpen, focusNode: _head, onPress: () => _press(view)),
+          if (isOpen)
             DecoratedBox(
               decoration: BoxDecoration(
                 border: Border(
@@ -90,6 +131,7 @@ class _TaskStripState extends State<TaskStrip> {
                 ),
               ),
               child: _Low(
+                room: _room,
                 child: switch (view) {
                   OneTask() => _inside(context, view),
                   ManyRows(:final head, :final rows) => _Scrolls(
@@ -185,6 +227,17 @@ class _Head extends StatelessWidget {
   final FocusNode focusNode;
   final VoidCallback onPress;
 
+  static const _least = 52.0;
+  static const _around = 6.0;
+  static const _underHeight = 1.3;
+
+  /// How tall it is: its two lines are of one line each.
+  static double tall(TextScaler scaled) {
+    double line(TextStyle style, double height) => (scaled.scale(style.fontSize!) * height).ceilToDouble();
+    final lines = line(TextStyles.choice, TextStyles.choice.height!) + line(TextStyles.hint, _underHeight);
+    return max(_least, lines + 2 * _around);
+  }
+
   static (Widget, String, String) _one(BuildContext context, Task task, Bot? bot, {required bool isNamed}) {
     final name = isolate(bot?.name ?? t.conversation.unknownBot);
     final short = shortOf(task, name);
@@ -211,9 +264,9 @@ class _Head extends StatelessWidget {
       radius: _TaskStripState._radius,
       hoverColor: color.wash,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 52),
+        constraints: const BoxConstraints(minHeight: _least),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 14, 6),
+          padding: const EdgeInsets.fromLTRB(12, _around, 14, _around),
           child: Row(
             spacing: 11,
             children: [
@@ -232,7 +285,7 @@ class _Head extends StatelessWidget {
                       under,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyles.hint.copyWith(color: context.talk.support, height: 1.3),
+                      style: TextStyles.hint.copyWith(color: context.talk.support, height: _underHeight),
                     ),
                   ],
                 ),
@@ -283,6 +336,11 @@ class _Row extends StatelessWidget {
   const _Row(this.row, {super.key});
   final StripRow row;
 
+  static const tall = 54.0;
+
+  /// One can be read whole.
+  static double useful(TextScaler scaled) => max(tall, scaled.scale(44) + 10);
+
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
@@ -290,7 +348,7 @@ class _Row extends StatelessWidget {
       onPress: () => RouterScope.of(context).go(row.leadsTo, beside: context.shellWidth.beside),
       hoverColor: color.wash,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 54),
+        constraints: const BoxConstraints(minHeight: tall),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
           child: Row(
@@ -313,7 +371,7 @@ class _Row extends StatelessWidget {
                         children: [
                           TextSpan(
                             text: row.short,
-                            style: row.waits ? TextStyle(color: color.brand) : null,
+                            style: row.turn != RowTurn.none ? TextStyle(color: color.brand) : null,
                           ),
                         ],
                       ),
@@ -335,14 +393,17 @@ class _Row extends StatelessWidget {
 
 /// It leaves room for the conversation.
 class _Low extends StatelessWidget {
-  const _Low({required this.child});
+  const _Low({required this.room, required this.child});
+
+  /// All there is.
+  final double room;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    final window = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom;
+    final window = MediaQuery.sizeOf(context).height;
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: max(120, window * 0.42)),
+      constraints: BoxConstraints(maxHeight: min(room, max(120, window * 0.42))),
       child: child,
     );
   }
@@ -370,7 +431,7 @@ class TaskEnd extends StatelessWidget {
   final Task task;
 
   /// Writes a text in the field.
-  final ValueChanged<String> onAskWhy;
+  final ValueChanged<Asks> onAskWhy;
 
   @override
   Widget build(BuildContext context) => Select(
@@ -392,7 +453,7 @@ class TaskEnd extends StatelessWidget {
           ),
   );
 
-  Widget _silent(BuildContext context, String name, String? asks) {
+  Widget _silent(BuildContext context, String name, Asks? asks) {
     final now = stepNow(task);
     return StateBox(
       pic: Pic.alert,

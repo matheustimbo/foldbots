@@ -3,6 +3,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../words/sentences.dart';
 import '../../words/tasks_pt_br.dart';
 import '../talk/facts.dart';
+import '../talk/memory.dart';
 
 // What the app says of a task, and nothing it draws. A state, a reason or an end that this build does not know says only
 // that the task is stopped, or that it ended.
@@ -118,10 +119,16 @@ bool isSilent(ClientState state, Task task) {
 
 int _instant(Timestamp at) => DateTime.tryParse(at.value)?.millisecondsSinceEpoch ?? 0;
 
-/// The bot is there to be asked.
+/// The bot is there to be asked, and it alone.
 bool canAskWhy(ClientState state, Task task) =>
-    botById(state, task.botId) != null && removedIn(state, task.channelId) == null;
+    botById(state, task.botId) != null &&
+    removedIn(state, task.channelId) == null &&
+    (botOf(state, task.channelId) != null ||
+        sendsToSome(state) && (channelById(state, task.channelId)?.botIds.contains(task.botId) ?? false));
 
-/// What the owner would ask. In a channel it says whom, for the others read it too.
-String asksWhyWith(ClientState state, Task task) =>
-    taskWords.asksWhy(botOf(state, task.channelId) == null ? botById(state, task.botId)?.name : null);
+/// What the owner would ask. In a channel it says whom, for the others read it too, and only that bot answers.
+Asks asksWhyWith(ClientState state, Task task) {
+  if (botOf(state, task.channelId) != null) return (text: taskWords.asksWhy(null), only: null);
+  final others = (channelById(state, task.channelId)?.botIds.length ?? 0) > 1;
+  return (text: taskWords.asksWhy(botById(state, task.botId)?.name), only: others ? task.botId : null);
+}

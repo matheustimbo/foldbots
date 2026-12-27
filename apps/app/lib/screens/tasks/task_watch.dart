@@ -45,11 +45,12 @@ class _TaskWatchState extends State<TaskWatch> {
       if (task != null && isTaskOpen(task)) continue;
       final says = switch (status) {
         Accepted() => taskWords.wasCancelled,
-        Failed(:final reason) => whyNot(reason),
+        // One that ended by itself meanwhile is no problem: what it came to is said where it stood.
+        Failed(:final reason) => task == null ? taskWords.notCancelled(whyNot(reason)) : null,
         _ => null,
       };
-      if (says == null) continue;
-      _toaster.say(says);
+      if (isInAir(status)) continue;
+      if (says != null) _toaster.say(says);
       // The state is on its way to whoever listens: a command waits for it to be there.
       scheduleMicrotask(() => _shown.client.heardCancel(id));
     }

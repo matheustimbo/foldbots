@@ -8,6 +8,16 @@ import '../../words/words.dart';
 import '../tasks/task_facts.dart';
 import 'facts.dart';
 
+/// What a row has for the owner to do. Those that have something come first, in this order.
+enum RowTurn {
+  /// The bot waits for the owner's answer.
+  asks,
+
+  /// It stopped before the end, and may have asked in the conversation.
+  stopped,
+  none,
+}
+
 /// One thing that a bot goes on with in a conversation, as the strip has it among others. It names no task: whatever
 /// else a bot goes on with has its row here too.
 @immutable
@@ -18,7 +28,7 @@ final class StripRow {
     required this.name,
     required this.says,
     required this.short,
-    required this.waits,
+    required this.turn,
     required this.done,
     required this.of,
     required this.leadsTo,
@@ -35,8 +45,7 @@ final class StripRow {
   /// How it is, in a few words.
   final String short;
 
-  /// For the owner. Those come first.
-  final bool waits;
+  final RowTurn turn;
 
   /// Of its steps, when it has any.
   final int done;
@@ -52,13 +61,13 @@ final class StripRow {
       other.name == name &&
       other.says == says &&
       other.short == short &&
-      other.waits == waits &&
+      other.turn == turn &&
       other.done == done &&
       other.of == of &&
       other.leadsTo == leadsTo;
 
   @override
-  int get hashCode => Object.hash(id, name, says, short, waits, done, of);
+  int get hashCode => Object.hash(id, name, says, short, turn, done, of);
 }
 
 /// What the strip over the field shows.
@@ -110,27 +119,27 @@ StripView? stripOf(ClientState state, ChannelId channelId) {
     return OneTask(only, bot: writerIn(state, only.botId), isNamed: botOf(state, channelId) == null);
   }
   final rows = [for (final task in tasks) _rowOf(state, task)];
-  final waiting = [
+  List<StripRow> of(RowTurn turn) => [
     for (final row in rows)
-      if (row.waits) row,
+      if (row.turn == turn) row,
   ];
-  final others = [
-    for (final row in rows)
-      if (!row.waits) row,
-  ];
+  final asking = of(RowTurn.asks);
+  final stopped = of(RowTurn.stopped);
   String names(List<StripRow> rows) => t.newBot.list([for (final row in rows) row.name]);
   return ManyRows(
-    head: switch (waiting) {
-      [] => taskWords.botsWithTasks(rows.length),
-      [final only] => taskWords.asksHead(only.name),
-      _ => taskWords.botsWait(waiting.length),
+    head: switch ((asking, stopped)) {
+      ([], []) => taskWords.botsWithTasks(rows.length),
+      ([], [final only]) => taskWords.stoppedEarly(only.name),
+      ([], _) => taskWords.botsStoppedEarly(stopped.length),
+      ([final only], _) => taskWords.asksHead(only.name),
+      _ => taskWords.botsWait(asking.length),
     },
-    under: waiting.isEmpty
-        ? names(rows)
-        : others.isEmpty
-        ? names(waiting)
-        : taskWords.moreOpen(others.length),
-    rows: [...waiting, ...others],
+    // Of those that the head does not speak of.
+    under: switch (asking.isEmpty ? stopped.length : asking.length) {
+      final told when told > 0 && told < rows.length => taskWords.moreOpen(rows.length - told),
+      _ => names(rows),
+    },
+    rows: [...asking, ...stopped, ...of(RowTurn.none)],
   );
 }
 
@@ -145,7 +154,11 @@ StripRow _rowOf(ClientState state, Task task) {
     name: name,
     says: look == TaskLook.running && now != null ? task.steps[now].text : task.title,
     short: shortOf(task, name),
-    waits: look.waitsForOwner,
+    turn: switch (look) {
+      TaskLook.asks => RowTurn.asks,
+      TaskLook.left => RowTurn.stopped,
+      _ => RowTurn.none,
+    },
     done: stepsDone(task),
     of: task.steps.length,
     leadsTo: TaskRoute(task.taskId),

@@ -16,6 +16,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/carry.dart';
+import '../../ui/covered.dart';
 import '../../ui/icon.dart';
 import '../../ui/peek.dart';
 import '../../ui/press.dart';
@@ -353,7 +354,9 @@ class _Writing extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => CoveredBy(builder: (context, room) => _build(context, underHead: room.top));
+
+  Widget _build(BuildContext context, {required double underHead}) {
     final short = isShort(context);
     final gap = short ? 4.0 : 8.0;
     final under = short ? 4.0 : _aside;
@@ -388,18 +391,23 @@ class _Writing extends StatelessWidget {
                         );
                 },
               ),
-              Select(
-                (state) => removedIn(state, talk.channelId),
-                builder: (context, removed, _) => removed == null
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          TaskStrip(talk.channelId, gap: short ? 4 : 6),
-                          Composer(key: composer, talk: talk),
-                        ],
-                      )
-                    : _RemovedEnd(talk: talk, bot: removed),
+              // The strip has what the rest leaves: the field is always whole.
+              Flexible(
+                child: Select(
+                  (state) => removedIn(state, talk.channelId),
+                  builder: (context, removed, _) => removed == null
+                      ? Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Flexible(
+                              child: TaskStrip(talk.channelId, gap: short ? 4 : 6, underHead: underHead),
+                            ),
+                            Composer(key: composer, talk: talk),
+                          ],
+                        )
+                      : _RemovedEnd(talk: talk, bot: removed),
+                ),
               ),
             ],
           ),

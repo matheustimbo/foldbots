@@ -239,6 +239,10 @@ A service that does not offer the ability `tasks` shows none of it: no route, no
 - `TaskStrip` is over the field of a conversation. `strip_rows.dart` says what it shows: one task, with its steps, or a
   `StripRow` for each thing that goes on. A `StripRow` names no task, so something else that a bot goes on with gets a
   row there too.
+  The field comes first: the strip has the room that the header, the notes and the field leave, closes with less than a
+  row of it, and is not there when its own line does not fit.
+- "Perguntar o que houve" writes in the field and sends nothing. In a channel it chooses that bot in the line of who
+  answers. It leaves an answer that the owner writes to a request as it is.
 - A step is drawn by its own `doneAt`, never by how the task ended.
 - `TalkMemory.asks` is a text that another page has the owner ask. The conversation puts it in its field and does not
   send it.

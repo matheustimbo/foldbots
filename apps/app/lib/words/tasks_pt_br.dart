@@ -40,6 +40,8 @@ class TaskWords {
 
   String botsWithTasks(int n) => '$n bots com tarefas';
   String botsWait(int n) => '$n bots esperam sua resposta';
+  String stoppedEarly(String name) => '$name parou antes do fim';
+  String botsStoppedEarly(int n) => '$n bots pararam antes do fim';
   String moreOpen(int n) => n == 1 ? 'Mais 1 tarefa aberta' : 'Mais $n tarefas abertas';
   String get see => 'Ver a tarefa';
   String get cancel => 'Cancelar';

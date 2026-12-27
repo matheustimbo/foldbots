@@ -1,7 +1,10 @@
 import 'package:app/routes/route.dart';
 import 'package:app/screens/talk/composer.dart';
+import 'package:app/screens/talk/talk_header.dart';
 import 'package:app/screens/talk/task_strip.dart';
+import 'package:app/screens/tasks/task_facts.dart';
 import 'package:app/screens/tasks/task_ring.dart';
+import 'package:app/store/answerers.dart';
 import 'package:app/ui/avatar.dart';
 import 'package:app/words/time.dart';
 import 'package:flutter/services.dart';
@@ -123,13 +126,40 @@ void main() {
     });
 
     testWidgets('says how many wait, when it is more than one', (tester) async {
-      final left = waits(SuspendReasonKnown.stepsLeft);
+      final asks = waits(SuspendReasonKnown.awaitingAuthorization);
       await openTalk(
         tester,
-        ofCasa([inCasa('vega', 'Rodar', state: left, began: 40), inCasa('nilo', 'Corrigir', state: left)]),
+        ofCasa([inCasa('vega', 'Rodar', state: asks, began: 40), inCasa('nilo', 'Corrigir', state: asks)]),
         at: '#/c/casa',
       );
       expect(texts(tester, find.byType(TaskStrip)), ['2 bots esperam sua resposta', 'Vega e Nilo']);
+    });
+
+    testWidgets('says of one that stopped before the end only that it stopped', (tester) async {
+      final left = waits(SuspendReasonKnown.stepsLeft);
+      final asks = waits(SuspendReasonKnown.awaitingAuthorization);
+      Future<List<String>> says(List<Task> tasks) async {
+        await openTalk(tester, ofCasa(tasks), at: '#/c/casa');
+        return texts(tester, find.byType(TaskStrip));
+      }
+
+      expect(await says(allThree(nilo: left)), ['Nilo parou antes do fim', 'Mais 2 tarefas abertas']);
+      final vega = inCasa('vega', 'Rodar', state: left, began: 40);
+      expect(await says([vega, inCasa('nilo', 'Corrigir', state: left)]), [
+        '2 bots pararam antes do fim',
+        'Vega e Nilo',
+      ]);
+      // Who truly waits has the head, and the first row.
+      expect(await says([vega, inCasa('nilo', 'Corrigir', state: asks)]), [
+        'Nilo espera sua resposta',
+        'Mais 1 tarefa aberta',
+      ]);
+      await tester.tap(find.byType(TaskStrip));
+      await tester.pumpAndSettle();
+      expect(texts(tester, find.byType(TaskStrip)).skip(2), [
+        'Corrigir', 'Nilo · Espera sua resposta', //
+        'Rodar', 'Vega · Parou com 2 passos por fazer',
+      ]);
     });
 
     testWidgets('leads from a row to its task by the keyboard, and Escape closes it', (tester) async {
@@ -152,6 +182,10 @@ void main() {
         await tester.tap(find.text('3 bots com tarefas'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: '$size at $scale');
+        if (size.height < 400 && scale > 1) {
+          expect(tester.router.value.isTasks, isTrue, reason: 'with no room for a row it leads to them');
+          continue;
+        }
         expect(tester.getRect(find.byType(TaskStrip)).top, greaterThan(0), reason: '$size at $scale');
         await tester.tap(find.text('3 bots com tarefas'));
       }
@@ -235,23 +269,80 @@ void main() {
       }
     });
 
-    testWidgets('in a channel the question says whom', (tester) async {
-      final task = taskOf(
-        'c',
-        'vega',
-        'Rodar',
-        suiteSteps, //
-        done: 1,
-        outcome: const FailedTask(why: TaskFailureKnown.interrupted, saidWhy: false),
-        channel: casa,
-      );
-      await openTalk(
-        tester,
-        ofCasa([task], messages: [said('m1', 29, channel: 'casa')]),
-        at: '#/c/casa',
-      );
+    final inChannel = taskOf(
+      'c',
+      'vega',
+      'Rodar',
+      suiteSteps, //
+      done: 1,
+      outcome: const FailedTask(why: TaskFailureKnown.interrupted, saidWhy: false),
+      channel: casa,
+    );
+    const asksVega = 'Vega, o que houve? Veja se dá para continuar de onde parou.';
+    FakeClient silentInCasa({List<BotRequest> requests = const []}) => FakeClient(
+      withTasks(
+        [inChannel],
+        messages: [said('m1', 29, channel: 'casa')],
+        requests: requests,
+        channels: [
+          aChannel('casa', name: 'casa', bots: ['vega', 'nilo', 'iris']),
+        ],
+      ),
+    );
+
+    testWidgets('in a channel the question goes to that bot alone, and it is seen before it goes', (tester) async {
+      final client = silentInCasa();
+      await openTalk(tester, client, at: '#/c/casa', device: TestDevice({Answerers.choiceKey: '{"casa":["nilo"]}'}));
+      expect(saysOnScreen(tester, 'Só Nilo'), isTrue);
       await press(tester, 'Perguntar o que houve');
-      expect(inField(tester), 'Vega, o que houve? Veja se dá para continuar de onde parou.');
+      expect(inField(tester), asksVega);
+      expect(saysOnScreen(tester, 'Só Vega'), isTrue);
+      expect(client.commandsOf<PostMessage>(), isEmpty);
+      await send(tester);
+      final sent = client.commandsOf<PostMessage>().single;
+      expect(sent.text, asksVega);
+      expect(sent.to, const [BotId('vega')]);
+    });
+
+    testWidgets('from its page, the question in a channel goes to that bot alone too', (tester) async {
+      await showApp(tester, client: silentInCasa(), at: '#/tarefas/c');
+      await press(tester, 'Perguntar o que houve');
+      expect((inField(tester), saysOnScreen(tester, 'Só Vega')), (asksVega, true));
+    });
+
+    test('is not offered in a channel where a message goes to all, nor of a bot that is there no more', () {
+      final state = silentInCasa().state;
+      expect(canAskWhy(state, inChannel), isTrue);
+      expect(canAskWhy(state.copyWith(serviceVersion: (4,)), inChannel), isFalse);
+      expect(
+        canAskWhy(
+          state.copyWith(
+            channels: [
+              aChannel('casa', name: 'casa', bots: ['nilo', 'iris']),
+            ],
+          ),
+          inChannel,
+        ),
+        isFalse,
+      );
+      expect(canAskWhy(FakeClient(withTasks([failed()])).state.copyWith(serviceVersion: (4,)), failed()), isTrue);
+    });
+
+    testWidgets('leaves an answer that the owner writes as it is, and who answers too', (tester) async {
+      final asked = wonders([question(shortOrLong)], bot: 'nilo', channel: 'casa');
+      final client = silentInCasa(requests: [asked]);
+      client.change((state) => state.copyWith(requests: [summaryAs(asked)]));
+      final device = TestDevice();
+      await openTalk(tester, client, at: '#/c/casa', size: const Size(390, 2400), device: device);
+      await write(tester, 'A completa');
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await press(tester, 'Perguntar o que houve');
+      expect((inField(tester), isInField(tester)), ('A completa', true));
+      expect(device.kept[Answerers.choiceKey], isNull);
+      await send(tester);
+      expect(client.commandsOf<PostMessage>(), isEmpty);
+      expect(answeredIn(client), ['ask']);
     });
   });
 
@@ -303,6 +394,65 @@ void main() {
       expect((Offset.zero & size).contains(field.bottomCenter), isTrue);
       expect(tester.getRect(find.byType(TaskStrip)).top, greaterThan(0), reason: '$size at $scale');
     }
+  });
+
+  group('with a keyboard up', () {
+    // Each phone with its own.
+    const phones = [
+      (Size(320, 568), 253.0, 2.0),
+      (Size(375, 667), 300.0, 2.0),
+      (phone, 336.0, 2.0),
+      (Size(320, 568), 253.0, 1.0),
+    ];
+    Future<void> keyboard(WidgetTester tester, double tall) async {
+      tester.view.viewInsets = FakeViewPadding(bottom: tall);
+      await tester.pumpAndSettle();
+    }
+
+    for (final (size, tall, scale) in phones) {
+      for (final (at, client) in [
+        (vega, () => FakeClient(withTasks([suite()]))),
+        ('#/c/casa', () => ofCasa(allThree())),
+      ]) {
+        testWidgets('the field is whole at ${size.width.toInt()}x${size.height.toInt()}, letters $scale, $at', (
+          tester,
+        ) async {
+          await openTalk(tester, client(), at: at, size: size, textScale: scale);
+          await tester.tap(find.byType(TaskStrip));
+          await tester.pumpAndSettle();
+          await tester.showKeyboard(composerField);
+          await keyboard(tester, tall);
+          expect(tester.takeException(), isNull);
+          final field = tester.getRect(find.byType(Composer));
+          expect(field.bottom, lessThanOrEqualTo(size.height - tall));
+          final head = tester.getRect(find.byType(TalkHeader)).bottom;
+          expect(field.top, greaterThanOrEqualTo(head));
+          final strip = tester.getRect(find.byType(TaskStrip));
+          expect(strip.bottom, lessThanOrEqualTo(field.top));
+          if (strip.height > 0) expect(strip.top, greaterThanOrEqualTo(head));
+        });
+      }
+    }
+
+    testWidgets('it closes with no room to be read, and a press makes the room', (tester) async {
+      const size = Size(320, 568);
+      await openTalk(tester, FakeClient(withTasks([suite()])), at: vega, size: size);
+      await toggle(tester);
+      await tester.showKeyboard(composerField);
+      await keyboard(tester, 340);
+      expect(find.text('Ver a tarefa'), findsNothing);
+      await toggle(tester);
+      expect(isInField(tester), isFalse);
+      await keyboard(tester, 0);
+      expect(find.text('Ver a tarefa'), findsOneWidget);
+    });
+  });
+
+  testWidgets('in a window with no room for it open, it leads to the task', (tester) async {
+    final client = ofCasa([inCasa('vega', 'Rodar tudo')]);
+    await openTalk(tester, client, at: '#/c/casa', size: const Size(844, 390), textScale: 2);
+    await toggle(tester);
+    expect(tester.router.value, const TaskRoute(TaskId('casa-vega')));
   });
 
   testWidgets('the profile says how many go on, and leads to them', (tester) async {

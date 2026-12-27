@@ -3,6 +3,7 @@ import 'package:app/screens/tasks/task_ring.dart';
 import 'package:app/text/names.dart';
 import 'package:app/ui/avatar.dart';
 import 'package:app/ui/press.dart';
+import 'package:app/ui/toast.dart';
 import 'package:app/words/tasks_pt_br.dart';
 import 'package:app/words/time.dart';
 import 'package:flutter/services.dart';
@@ -391,6 +392,29 @@ void main() {
         await tester.pumpAndSettle();
         expect(saysOnScreen(tester, 'A tarefa não foi cancelada.'), isTrue);
         expect(find.text('Cancelar a tarefa'), findsOneWidget);
+      });
+
+      testWidgets('and one that ended by itself meanwhile is no problem to tell of', (tester) async {
+        final client = await open(tester, suite());
+        await press(tester, 'Cancelar a tarefa');
+        await steady(tester);
+        await press(tester, 'Cancelar a tarefa');
+        client.event(TaskChanged(task: suite(done: 4, outcome: const TaskOutcomeDone())));
+        client.reject(client.idOf<CancelTask>(), CommandRejectionKnown.taskEnded);
+        await tester.pumpAndSettle();
+        expect(Toaster.of(tester.element(find.text('Ver o resultado'))).value, isNull);
+        expect(client.state.tasks.cancels, isEmpty);
+      });
+
+      testWidgets('and of one that is there no more says what was not done', (tester) async {
+        final client = await open(tester, suite());
+        await press(tester, 'Cancelar a tarefa');
+        await steady(tester);
+        await press(tester, 'Cancelar a tarefa');
+        client.reject(client.idOf<CancelTask>(), CommandRejectionKnown.taskNotFound);
+        await tester.pumpAndSettle();
+        expect(saysOnScreen(tester, 'A tarefa não foi cancelada. '), isTrue);
+        await tester.pump(const Duration(seconds: 4));
       });
 
       testWidgets('of one that did not begin says that nothing changed', (tester) async {

@@ -35,8 +35,7 @@ typedef _View = ({
   bool isRead,
   bool hasTalk,
   bool? saidWhy,
-  bool canAsk,
-  String asksWith,
+  Asks? asksWith,
 });
 
 /// One task: how it is and what it needs, what the owner asked for, and the steps in the bot's words.
@@ -81,8 +80,7 @@ class _TaskScreenState extends State<TaskScreen> {
       isRead: state.status == ConnectionStatus.live,
       hasTalk: task != null && talkIn(state, task.channelId) != null,
       saidWhy: task == null ? null : saidWhy(task),
-      canAsk: task != null && canAskWhy(state, task),
-      asksWith: task == null ? '' : asksWhyWith(state, task),
+      asksWith: task != null && canAskWhy(state, task) ? asksWhyWith(state, task) : null,
     );
   }
 
@@ -120,13 +118,14 @@ class _TaskScreenState extends State<TaskScreen> {
           onTalk: openTalk,
           onResume: () => _client.setPaused(task.botId, paused: false),
           saidWhy: view.saidWhy,
-          onAskWhy: openTalk == null || !view.canAsk
-              ? null
-              : () {
-                  // The conversation puts it in its field as the owner comes to it.
-                  PageMemory.of(context).one(TalkMemory.new).asks[task.channelId] = view.asksWith;
-                  openTalk();
-                },
+          onAskWhy: switch (view.asksWith) {
+            final asks? when openTalk != null => () {
+              // The conversation puts it in its field as the owner comes to it.
+              PageMemory.of(context).one(TalkMemory.new).asks[task.channelId] = asks;
+              openTalk();
+            },
+            _ => null,
+          },
         ),
         if (view.request case final request?) ...[
           _Cap(taskWords.yourRequest),

@@ -188,12 +188,18 @@ final class OpenTalk {
     field.requestFocus();
   }
 
-  /// Writes it in the field for the owner to send, after what they wrote there already.
-  void suggest(String text) {
-    // It answers no request.
-    draft.point(const ToTalk());
-    if (!draft.text.contains(text)) draft.write(isBlank(draft.text) ? text : '${draft.text} $text');
+  /// Has only these answer from now on, as a tap on their faces does. The field says how while it is there.
+  void Function(List<BotId> bots)? choose;
+
+  /// Writes it in the field for the owner to send, after what they wrote there already. An answer that they write to a
+  /// request stays as it is, and goes where it went.
+  void suggest(Asks asks) {
     field.requestFocus();
+    if (draft.to is AnswerTo && !isBlank(draft.text)) return;
+    draft.point(const ToTalk());
+    if (asks.only case final only?) choose?.call([only]);
+    final text = asks.text;
+    if (!draft.text.contains(text)) draft.write(isBlank(draft.text) ? text : '${draft.text} $text');
   }
 
   /// Only the bots in [to] answer. Null: all of them.
