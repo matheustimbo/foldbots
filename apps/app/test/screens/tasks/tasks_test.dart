@@ -226,14 +226,14 @@ void main() {
         'Ver o resultado',
       ),
       'failed': (
-        suite(outcome: const FailedTask(why: TaskFailureKnown.botFailed), attempt: 3),
+        suite(outcome: const FailedTask(why: TaskFailureKnown.botFailed, saidWhy: false), attempt: 3),
         ['Não deu certo', 'Vega tentou 3 vezes e parou no passo 3.', 'Os 2 passos feitos ficaram na pasta.'],
-        'Ver o que houve',
+        'Perguntar o que houve',
       ),
       'failed once': (
-        suite(done: 1, outcome: const FailedTask(why: TaskFailureKnown.interrupted)),
+        suite(done: 1, outcome: const FailedTask(why: TaskFailureKnown.interrupted, saidWhy: false)),
         ['Vega parou no passo 2. O passo feito ficou na pasta.'],
-        'Ver o que houve',
+        'Perguntar o que houve',
       ),
       'cancelled': (
         suite(outcome: const TaskOutcomeCancelled()),
@@ -252,6 +252,13 @@ void main() {
         expect(find.text('Cancelar a tarefa').evaluate().length, isTaskOpen(task) ? 1 : 0);
       });
     }
+
+    testWidgets('of one that ended as done with a step undone says so of the step', (tester) async {
+      await open(tester, suite(done: 3, outcome: const TaskOutcomeDone()));
+      expect(texts(tester), containsAll(['Concluída', '3 de 4 feitos']));
+      expect(hears(tester, suiteSteps[2])!.label, contains('feito'));
+      expect(hears(tester, suiteSteps[3])!.label, allOf(contains('falta'), isNot(contains('feito'))));
+    });
 
     testWidgets('has the question that it waits for, and the way to answer it', (tester) async {
       final asks = taskOf('limite', 'nilo', 'Preservar', [

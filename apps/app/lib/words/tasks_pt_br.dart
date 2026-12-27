@@ -38,7 +38,9 @@ class TaskWords {
 
   // The strip over the field, and the line at the end
 
-  String more(int n) => 'mais $n';
+  String botsWithTasks(int n) => '$n bots com tarefas';
+  String botsWait(int n) => '$n bots esperam sua resposta';
+  String moreOpen(int n) => n == 1 ? 'Mais 1 tarefa aberta' : 'Mais $n tarefas abertas';
   String get see => 'Ver a tarefa';
   String get cancel => 'Cancelar';
   String endLine(TaskOutcome? outcome) => switch (outcome) {
@@ -108,7 +110,7 @@ class TaskWords {
   String get seeResult => 'Ver o resultado';
 
   /// [step]: the one it was at, when it had steps left.
-  String failedSays(String name, {required int tries, required int? step, required int done}) {
+  String failedSays(String name, {required int tries, required int? step, required int done, bool? saidWhy}) {
     final tried = tries > 1 ? '$name tentou $tries vezes' : null;
     final stopped = step == null ? null : 'parou no passo $step';
     final what = switch ((tried, stopped)) {
@@ -117,10 +119,32 @@ class TaskWords {
       (null, final stopped?) => '$name $stopped.',
       (final tried?, final stopped?) => '$tried e $stopped.',
     };
-    return '$what ${kept(done)} O motivo está na conversa.';
+    final why = switch (saidWhy) {
+      null => '',
+      true => ' O motivo está na conversa.',
+      false => ' Não deixou mensagem com o motivo.',
+    };
+    return '$what ${kept(done)}$why';
   }
 
   String get seeWhy => 'Ver o que houve';
+
+  // One that failed, and the bot wrote nothing of it
+  String silentHead(String name) => '$name parou sem dizer por quê';
+  String silentSays({required int tries, required int? step, required String? at, required int done}) {
+    final stopped = step == null ? null : 'arou no passo $step${at == null ? '' : ', “$at”'}';
+    final what = switch ((tries > 1, stopped)) {
+      (true, final stopped?) => 'Tentou $tries vezes e p$stopped. ',
+      (true, null) => 'Tentou $tries vezes. ',
+      (false, final stopped?) => 'P$stopped. ',
+      (false, null) => '',
+    };
+    return '$what${kept(done)}';
+  }
+
+  String get askWhy => 'Perguntar o que houve';
+  String asksWhy(String? name) =>
+      '${name == null ? 'O' : '$name, o'} que houve? Veja se dá para continuar de onde parou.';
   String cancelledSays(int done) => '${kept(done)} O resto não foi feito.';
   String get endedHead => 'A tarefa terminou';
   String get endedSays => 'Esta versão do app não sabe dizer como. A conversa tem o que o bot respondeu.';

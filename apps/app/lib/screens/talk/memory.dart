@@ -16,6 +16,9 @@ final class TalkMemory {
   final filled = <BotRequestId, Filled>{};
   final given = <BotRequestId, Given>{};
 
+  /// What another page has the owner ask in a conversation. It goes to the field as they come to it, and is not sent.
+  final asks = <ChannelId, String>{};
+
   /// The conversation whose profile led to the page that edits its bot, and which that page goes back to.
   ChannelId? profile;
 

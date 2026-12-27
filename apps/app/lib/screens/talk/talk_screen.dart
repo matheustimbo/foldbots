@@ -88,7 +88,9 @@ class _TalkScreenState extends State<TalkScreen> with TickerProviderStateMixin, 
     onceHere(() {
       _talk.come();
       final edited = RouterScope.of(context).last is EditBotRoute;
+      final asks = memory.asks.remove(widget.channelId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && asks != null) return _talk.suggest(asks);
         if (mounted && !_isProfileOpen) (edited && _actions.context != null ? _actions : _talk.title).requestFocus();
       });
     });

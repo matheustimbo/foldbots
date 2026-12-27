@@ -6,9 +6,9 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 
-/// The colour of a bot for what is read on the ground of a page.
+/// The colour of a bot, for a mark that says nothing the words beside it do not.
 Color inkOf(BuildContext context, Bot? bot) =>
-    bot == null ? context.fold.color.hint : context.fold.row(paintOf(bot.look)).speaker;
+    bot == null ? context.fold.color.hint : context.fold.talk(paintOf(bot.look)).send;
 
 /// How much of a task is done. It says nothing by itself: the words are beside it.
 class TaskRing extends StatelessWidget {

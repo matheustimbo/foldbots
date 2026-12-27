@@ -233,7 +233,7 @@ class _Row extends StatelessWidget {
             ),
             for (final line in ended)
               EndedLetter(key: ValueKey(line.request.requestId), talk: talk, ended: line, inChannel: inChannel),
-            for (final task in tasks) TaskEnd(task, key: ValueKey(task.taskId)),
+            for (final task in tasks) TaskEnd(task, onAskWhy: talk.suggest, key: ValueKey(task.taskId)),
           ]),
         ),
       );
@@ -327,7 +327,7 @@ class _Start extends StatelessWidget {
           Center(heightFactor: 1, child: link(t.conversation.older)),
         for (final line in start.ended)
           EndedLetter(key: ValueKey(line.request.requestId), talk: talk, ended: line, inChannel: inChannel),
-        for (final task in start.tasks) TaskEnd(task, key: ValueKey(task.taskId)),
+        for (final task in start.tasks) TaskEnd(task, onAskWhy: talk.suggest, key: ValueKey(task.taskId)),
       ]);
     },
   );

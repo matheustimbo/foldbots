@@ -4,28 +4,40 @@ import 'package:foldbots_client/foldbots_client.dart';
 import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
+import '../../store/memory.dart';
 import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
-import '../../ui/folded.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
 import '../../ui/peek.dart';
-import '../../ui/press.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
 import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
+import '../talk/memory.dart';
 import '../talk/message_row.dart' show OwnBalloon;
 import 'cancel_task.dart';
+import 'state_box.dart';
 import 'task_facts.dart';
 import 'task_ring.dart';
 import 'task_steps.dart';
 
-typedef _View = ({Task? task, Bot? bot, String? request, Reason? refusal, String? question, bool isRead, bool hasTalk});
+typedef _View = ({
+  Task? task,
+  Bot? bot,
+  String? request,
+  Reason? refusal,
+  String? question,
+  bool isRead,
+  bool hasTalk,
+  bool? saidWhy,
+  bool canAsk,
+  String asksWith,
+});
 
 /// One task: how it is and what it needs, what the owner asked for, and the steps in the bot's words.
 class TaskScreen extends StatefulWidget {
@@ -68,6 +80,9 @@ class _TaskScreenState extends State<TaskScreen> {
       question: task != null && TaskLook.of(task) == TaskLook.asks ? questionFor(state, task) : null,
       isRead: state.status == ConnectionStatus.live,
       hasTalk: task != null && talkIn(state, task.channelId) != null,
+      saidWhy: task == null ? null : saidWhy(task),
+      canAsk: task != null && canAskWhy(state, task),
+      asksWith: task == null ? '' : asksWhyWith(state, task),
     );
   }
 
@@ -104,6 +119,14 @@ class _TaskScreenState extends State<TaskScreen> {
           question: view.question,
           onTalk: openTalk,
           onResume: () => _client.setPaused(task.botId, paused: false),
+          saidWhy: view.saidWhy,
+          onAskWhy: openTalk == null || !view.canAsk
+              ? null
+              : () {
+                  // The conversation puts it in its field as the owner comes to it.
+                  PageMemory.of(context).one(TalkMemory.new).asks[task.channelId] = view.asksWith;
+                  openTalk();
+                },
         ),
         if (view.request case final request?) ...[
           _Cap(taskWords.yourRequest),
@@ -179,7 +202,7 @@ class _TaskScreenState extends State<TaskScreen> {
         if (isGone)
           Text(taskWords.goneHint, textAlign: TextAlign.center, style: hint)
         else
-          _Act(t.conversation.retry, onPress: _client.readTasksAgain),
+          BoxAct(t.conversation.retry, onPress: _client.readTasksAgain),
       ],
     );
   }
@@ -259,6 +282,8 @@ class _StateBox extends StatelessWidget {
     required this.question,
     required this.onTalk,
     required this.onResume,
+    required this.saidWhy,
+    required this.onAskWhy,
   });
   final Task task;
   final String name;
@@ -268,6 +293,12 @@ class _StateBox extends StatelessWidget {
   final VoidCallback? onTalk;
   final VoidCallback onResume;
 
+  /// Of one that failed. Null: it is not known here.
+  final bool? saidWhy;
+
+  /// Null: there is nobody to ask.
+  final VoidCallback? onAskWhy;
+
   @override
   Widget build(BuildContext context) {
     const w = taskWords;
@@ -276,6 +307,7 @@ class _StateBox extends StatelessWidget {
     final left = task.steps.length - done;
     final look = TaskLook.of(task);
     final color = context.fold.color;
+    final asksWhy = saidWhy == false && onAskWhy != null;
     final (Pic pic, String head, String says, String? act) = switch (look) {
       TaskLook.running => (Pic.talk, '', '', null),
       TaskLook.asks => (Pic.talk, w.asksHead(name), w.asks(question == null ? null : isolate(question!)), w.answer),
@@ -290,85 +322,32 @@ class _StateBox extends StatelessWidget {
       TaskLook.failed => (
         Pic.alert,
         w.failed,
-        w.failedSays(name, tries: task.attempt, step: now == null ? null : now + 1, done: done),
-        w.seeWhy,
+        w.failedSays(name, tries: task.attempt, step: now == null ? null : now + 1, done: done, saidWhy: saidWhy),
+        asksWhy ? w.askWhy : w.seeWhy,
       ),
       TaskLook.cancelled => (Pic.minus, w.cancelled, w.cancelledSays(done), w.openTalk),
       TaskLook.ended => (Pic.tasks, w.endedHead, w.endedSays, w.openTalk),
     };
     if (look == TaskLook.running) return const SizedBox.shrink();
-    final onPress = look == TaskLook.paused ? onResume : onTalk;
-    final support = context.talk.support;
-    final inside = Padding(
-      padding: EdgeInsets.fromLTRB(15, 15, 15, act == null || onPress == null ? 15 : 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        spacing: 13,
-        children: [
-          PicIcon(
-            pic,
-            size: 23,
-            stroke: 1.75,
-            color: switch (look) {
-              TaskLook.done => color.finished,
-              TaskLook.failed => color.stoppedTalk,
-              _ => support,
-            },
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Semantics(
-                  container: true,
-                  liveRegion: true,
-                  child: Padding(
-                    padding: EdgeInsets.only(right: look.waitsForOwner ? 12 : 0),
-                    child: Text(head, style: TextStyles.strong.copyWith(color: color.text)),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  says,
-                  style: TextStyles.choice.copyWith(color: support, fontWeight: FontWeight.w400, height: 1.5),
-                ),
-                if ((act, onPress) case (final act?, final onPress?)) _Act(act, onPress: onPress),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
-      child: look.waitsForOwner
-          ? Folded(color: color.wash, radius: Sizes.sheetRadius, child: inside)
-          : WashBox(child: inside),
+      child: StateBox(
+        pic: pic,
+        head: head,
+        says: says,
+        ink: switch (look) {
+          TaskLook.done => color.finished,
+          TaskLook.failed => color.stoppedTalk,
+          _ => null,
+        },
+        act: act,
+        onAct: look == TaskLook.paused
+            ? onResume
+            : asksWhy
+            ? onAskWhy
+            : onTalk,
+        isFolded: look.waitsForOwner,
+      ),
     );
   }
-}
-
-class _Act extends StatelessWidget {
-  const _Act(this.says, {required this.onPress});
-  final String says;
-  final VoidCallback onPress;
-
-  @override
-  Widget build(BuildContext context) => Press(
-    onPress: onPress,
-    focusOutside: true,
-    radius: const BorderRadius.all(Radius.circular(8)),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: Sizes.touch),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        widthFactor: 1,
-        heightFactor: 1,
-        child: Text(
-          says,
-          style: TextStyles.choice.copyWith(color: context.fold.color.brand, fontWeight: FontWeight.w600),
-        ),
-      ),
-    ),
-  );
 }

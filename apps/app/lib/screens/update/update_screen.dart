@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
@@ -807,12 +808,27 @@ class _AtWork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Select(
-    (state) => state.bots,
-    builder: (context, bots, _) {
+    // Of a bot that the update cuts in a task the page says that it goes on: that is another box.
+    (state) {
+      final cut = {for (final task in _TasksStopState.cut(state)) task.botId};
+      return (
+        bots: cut.isEmpty
+            ? state.bots
+            : [
+                for (final bot in state.bots)
+                  if (!cut.contains(bot.botId)) bot,
+              ],
+        hasTasks: cut.isNotEmpty,
+      );
+    },
+    same: (a, b) => a.hasTasks == b.hasTasks && listEquals(a.bots, b.bots),
+    builder: (context, view, _) {
+      final (:bots, :hasTasks) = view;
       final words = t.update.offer;
       final talk = context.talk;
       final (:working, :waiting) = botsAtWork(bots);
       final all = [...working, ...waiting];
+      if (all.isEmpty && hasTasks) return const SizedBox(height: 6);
       final says = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -906,12 +922,12 @@ class _TasksStopState extends State<_TasksStop> {
   }
 
   /// Those that a bot is at. One that waits already goes on waiting.
-  static int _cut(ClientState state) =>
-      !hasTasks(state) ? 0 : state.tasks.openList.tasks.where((task) => task.state is TaskStateRunning).length;
+  static Iterable<Task> cut(ClientState state) =>
+      !hasTasks(state) ? const [] : state.tasks.openList.tasks.where((task) => task.state is TaskStateRunning);
 
   @override
   Widget build(BuildContext context) => Select(
-    _cut,
+    (state) => cut(state).length,
     builder: (context, n, _) => n == 0
         ? const SizedBox.shrink()
         : Padding(

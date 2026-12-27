@@ -2,6 +2,7 @@ import 'package:foldbots_client/foldbots_client.dart';
 
 import '../../words/sentences.dart';
 import '../../words/tasks_pt_br.dart';
+import '../talk/facts.dart';
 
 // What the app says of a task, and nothing it draws. A state, a reason or an end that this build does not know says only
 // that the task is stopped, or that it ended.
@@ -96,3 +97,31 @@ List<Task> followedIn(ClientState state, ChannelId channelId) => !hasTasks(state
         for (final task in state.tasks.openIn(channelId))
           if (hasBegun(task)) task,
       ];
+
+/// Whether the bot of a task that failed wrote a message in the try that failed. Null: it did not fail, or it is not
+/// known, and then no message is promised.
+bool? saidWhy(Task task) => switch (task.outcome) {
+  FailedTask(:final saidWhy) => saidWhy,
+  _ => null,
+};
+
+/// The task failed in silence, and as far as the app knows the bot has written nothing since.
+bool isSilent(ClientState state, Task task) {
+  if (saidWhy(task) != false) return false;
+  final ended = _instant(task.since);
+  for (final message in shownHistory(state, task.channelId)?.messages.reversed ?? const <Message>[]) {
+    if (_instant(message.sentAt) < ended) break;
+    if (message.author case BotAuthor(:final botId) when botId == task.botId) return false;
+  }
+  return true;
+}
+
+int _instant(Timestamp at) => DateTime.tryParse(at.value)?.millisecondsSinceEpoch ?? 0;
+
+/// The bot is there to be asked.
+bool canAskWhy(ClientState state, Task task) =>
+    botById(state, task.botId) != null && removedIn(state, task.channelId) == null;
+
+/// What the owner would ask. In a channel it says whom, for the others read it too.
+String asksWhyWith(ClientState state, Task task) =>
+    taskWords.asksWhy(botOf(state, task.channelId) == null ? botById(state, task.botId)?.name : null);

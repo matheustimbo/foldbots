@@ -188,6 +188,14 @@ final class OpenTalk {
     field.requestFocus();
   }
 
+  /// Writes it in the field for the owner to send, after what they wrote there already.
+  void suggest(String text) {
+    // It answers no request.
+    draft.point(const ToTalk());
+    if (!draft.text.contains(text)) draft.write(isBlank(draft.text) ? text : '${draft.text} $text');
+    field.requestFocus();
+  }
+
   Sent post(String text) {
     if (isChanging(state)) {
       toaster.say(t.update.cannotSend);

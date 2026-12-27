@@ -2,8 +2,10 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/talk/composer.dart';
 import 'package:app/screens/talk/task_strip.dart';
 import 'package:app/screens/tasks/task_ring.dart';
+import 'package:app/ui/avatar.dart';
 import 'package:app/words/time.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../talk/talk_kit.dart';
@@ -69,21 +71,188 @@ void main() {
     }
   });
 
-  testWidgets('of several has the first, whose it is, and how many more there are', (tester) async {
-    const casa = ChannelId('casa');
-    final client = FakeClient(
-      withTasks(
-        [
-          taskOf('a', 'vega', 'Rodar tudo', suiteSteps, done: 1, began: 30, channel: casa),
-          taskOf('b', 'nilo', 'Corrigir', ['x'], state: waits(SuspendReasonKnown.stepsLeft), began: 20, channel: casa),
-        ],
-        channels: [
-          aChannel('casa', name: 'casa', bots: ['vega', 'nilo']),
-        ],
-      ),
+  const casa = ChannelId('casa');
+  Task inCasa(String bot, String title, {TaskState state = const TaskStateRunning(), int began = 30, int done = 2}) =>
+      taskOf('casa-$bot', bot, title, suiteSteps, done: done, state: state, began: began, channel: casa);
+  FakeClient ofCasa(List<Task> tasks, {List<Message>? messages}) => FakeClient(
+    withTasks(
+      tasks,
+      messages: messages,
+      channels: [
+        aChannel('casa', name: 'casa', bots: ['vega', 'nilo', 'iris']),
+      ],
+    ),
+  );
+  List<Task> allThree({TaskState nilo = const TaskStateRunning()}) => [
+    inCasa('vega', 'Rodar tudo', began: 40),
+    inCasa('iris', 'Conferir', began: 30, done: 0),
+    inCasa('nilo', 'Corrigir a busca', state: nilo, began: 20),
+  ];
+
+  testWidgets('in a channel the strip of one task says whose it is', (tester) async {
+    await openTalk(tester, ofCasa([inCasa('vega', 'Rodar tudo')]), at: '#/c/casa');
+    expect(texts(tester, find.byType(TaskStrip)), [suiteSteps[2], 'Vega · Passo 3 de 4 · Rodar tudo']);
+  });
+
+  group('of more than one bot', () {
+    testWidgets('is one line with their faces, and opens on a row for each', (tester) async {
+      await openTalk(tester, ofCasa(allThree()), at: '#/c/casa');
+      final strip = find.byType(TaskStrip);
+      expect(texts(tester, strip), ['3 bots com tarefas', 'Vega, Íris e Nilo']);
+      expect(find.descendant(of: strip, matching: find.byType(Avatar)), findsNWidgets(3));
+      await tester.tap(find.text('3 bots com tarefas'));
+      await tester.pumpAndSettle();
+      expect(texts(tester, strip).skip(2), [
+        suiteSteps[2], 'Vega · Passo 3 de 4', //
+        suiteSteps[0], 'Íris · Passo 1 de 4',
+        suiteSteps[2], 'Nilo · Passo 3 de 4',
+      ]);
+      expect(find.text('Cancelar a tarefa'), findsNothing);
+    });
+
+    testWidgets('has the one that waits for the owner first', (tester) async {
+      await openTalk(tester, ofCasa(allThree(nilo: waits(SuspendReasonKnown.awaitingAuthorization))), at: '#/c/casa');
+      final strip = find.byType(TaskStrip);
+      expect(texts(tester, strip).first, 'Nilo espera sua resposta');
+      expect(saysOnScreen(tester, 'Mais 2 tarefas abertas'), isTrue);
+      final faces = tester.widgetList<Avatar>(find.descendant(of: strip, matching: find.byType(Avatar)));
+      expect(faces.first.bot.name, 'Nilo');
+      await tester.tap(find.textContaining('espera sua resposta'));
+      await tester.pumpAndSettle();
+      expect(texts(tester, strip).skip(2).take(2), ['Corrigir a busca', 'Nilo · Espera sua resposta']);
+    });
+
+    testWidgets('says how many wait, when it is more than one', (tester) async {
+      final left = waits(SuspendReasonKnown.stepsLeft);
+      await openTalk(
+        tester,
+        ofCasa([inCasa('vega', 'Rodar', state: left, began: 40), inCasa('nilo', 'Corrigir', state: left)]),
+        at: '#/c/casa',
+      );
+      expect(texts(tester, find.byType(TaskStrip)), ['2 bots esperam sua resposta', 'Vega e Nilo']);
+    });
+
+    testWidgets('leads from a row to its task by the keyboard, and Escape closes it', (tester) async {
+      await openTalk(tester, ofCasa(allThree()), at: '#/');
+      await goTo(tester, 'casa');
+      focusIn(tester, find.byType(TaskStrip));
+      await tester.pump();
+      await key(tester, LogicalKeyboardKey.enter);
+      expect(saysOnScreen(tester, 'Íris · Passo 1 de 4'), isTrue);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(saysOnScreen(tester, 'Íris · Passo 1 de 4'), isFalse);
+      await key(tester, LogicalKeyboardKey.enter);
+      await press(tester, suiteSteps[0]);
+      expect(tester.router.value, const TaskRoute(TaskId('casa-iris')));
+    });
+
+    testWidgets('fits with large letters and in a short window', (tester) async {
+      for (final (size, scale) in const [(phone, 2.0), (Size(844, 390), 1.0), (Size(844, 390), 2.0)]) {
+        await openTalk(tester, ofCasa(allThree()), at: '#/c/casa', size: size, textScale: scale);
+        await tester.tap(find.text('3 bots com tarefas'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '$size at $scale');
+        expect(tester.getRect(find.byType(TaskStrip)).top, greaterThan(0), reason: '$size at $scale');
+        await tester.tap(find.text('3 bots com tarefas'));
+      }
+    });
+  });
+
+  group('one that failed in silence', () {
+    const asks = 'O que houve? Veja se dá para continuar de onde parou.';
+    Task failed({bool? saidWhy = false}) => suite(
+      outcome: FailedTask(why: TaskFailureKnown.botFailed, saidWhy: saidWhy),
+      attempt: 3,
     );
-    await openTalk(tester, client, at: '#/c/casa');
-    expect(texts(tester, find.byType(TaskStrip)), [suiteSteps[1], 'Vega · Passo 2 de 4 · Rodar tudo · mais 1']);
+    Message said(String id, int ago, {String text = 'Vou rodar tudo.', String channel = 'talk-vega'}) =>
+        aMessage(id, channel: channel, bot: 'vega', text: text, sentAt: before(ago));
+
+    testWidgets('says where the bot stopped, and only writes the question in the field', (tester) async {
+      final client = FakeClient(withTasks([failed()], messages: [said('m1', 29)]));
+      await openTalk(tester, client, at: vega);
+      expect(find.text('Vega parou sem dizer por quê'), findsNothing, reason: 'its name is isolated');
+      expect(saysOnScreen(tester, 'Vega parou sem dizer por quê'), isTrue);
+      expect(
+        saysOnScreen(
+          tester,
+          'Tentou 3 vezes e parou no passo 3, “${suiteSteps[2]}”. Os 2 passos feitos ficaram na pasta.',
+        ),
+        isTrue,
+      );
+      await press(tester, 'Perguntar o que houve');
+      expect((inField(tester), isInField(tester)), (asks, true));
+      expect(client.commandsOf<PostMessage>(), isEmpty);
+      await press(tester, 'Perguntar o que houve');
+      expect(inField(tester), asks, reason: 'once is enough');
+    });
+
+    testWidgets('keeps what the owner wrote', (tester) async {
+      await openTalk(tester, FakeClient(withTasks([failed()], messages: [said('m1', 29)])), at: vega);
+      await tester.enterText(composerField, 'Oi.');
+      await press(tester, 'Perguntar o que houve');
+      expect(inField(tester), 'Oi. $asks');
+    });
+
+    testWidgets('is not said of one that said why, nor when it is not known', (tester) async {
+      for (final (said, motive) in [(true, true), (null, false)]) {
+        final client = FakeClient(withTasks([failed(saidWhy: said)]));
+        await openTalk(tester, client, at: vega);
+        expect(saysOnScreen(tester, 'Não deu certo · Rodar a suíte web'), isTrue);
+        expect(saysOnScreen(tester, 'sem dizer por quê'), isFalse);
+        await tester.pumpWidget(const SizedBox());
+        await showApp(tester, client: client, at: '#/tarefas/suite');
+        expect(saysOnScreen(tester, 'motivo'), motive);
+        expect(find.text('Ver o que houve'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('leaves the conversation once the bot wrote again', (tester) async {
+      final client = FakeClient(
+        withTasks(
+          [failed()],
+          messages: [
+            said('m1', 29),
+            said('m2', 1, text: 'Faltou algo.'),
+          ],
+        ),
+      );
+      await openTalk(tester, client, at: vega);
+      expect(saysOnScreen(tester, 'Não deu certo · Rodar a suíte web'), isTrue);
+      expect(saysOnScreen(tester, 'sem dizer por quê'), isFalse);
+    });
+
+    testWidgets('from its page leads to the conversation, with the question in the field', (tester) async {
+      final client = FakeClient(withTasks([failed()], messages: [said('m1', 29)]));
+      for (final size in [phone, three]) {
+        await showApp(tester, client: client, at: '#/tarefas/suite', size: size);
+        expect(saysOnScreen(tester, 'Não deixou mensagem com o motivo.'), isTrue);
+        await press(tester, 'Perguntar o que houve');
+        expect(tester.router.value, const TalkRoute(ChannelId('talk-vega')));
+        expect((inField(tester), isInField(tester)), (asks, true));
+        expect(client.commandsOf<PostMessage>(), isEmpty);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('in a channel the question says whom', (tester) async {
+      final task = taskOf(
+        'c',
+        'vega',
+        'Rodar',
+        suiteSteps, //
+        done: 1,
+        outcome: const FailedTask(why: TaskFailureKnown.interrupted, saidWhy: false),
+        channel: casa,
+      );
+      await openTalk(
+        tester,
+        ofCasa([task], messages: [said('m1', 29, channel: 'casa')]),
+        at: '#/c/casa',
+      );
+      await press(tester, 'Perguntar o que houve');
+      expect(inField(tester), 'Vega, o que houve? Veja se dá para continuar de onde parou.');
+    });
   });
 
   testWidgets('cancels from the strip, and the conversation says how it ended', (tester) async {
@@ -151,6 +320,8 @@ void main() {
     );
     await at(drawn());
     expect(find.text('2 tarefas vão parar e continuar depois'), findsOneWidget);
+    // Vega and Tomé go on by themselves: only Lola may not, and Nilo waits.
+    expect(find.text(t.update.offer.both(1, 1)), findsOneWidget);
     await at([suite()]);
     expect(find.text('1 tarefa vai parar e continuar depois'), findsOneWidget);
     await tester.ensureVisible(find.text('Ver as tarefas'));
