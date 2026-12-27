@@ -97,7 +97,7 @@ impl Week {
         self.zone.to_datetime(moment(ms)).date()
     }
 
-    /// The first time after this moment that is `free`, by its day and its moment.
+    /// The first time after this moment that is `free`, by the day it is on and its moment.
     pub fn after(&self, ms: i64, free: impl Fn(Date, i64) -> bool) -> Option<i64> {
         let first = self.day(ms);
         first.series(1.day()).take(DAYS).find_map(|date| {
@@ -105,11 +105,13 @@ impl Week {
             if !self.days[usize::try_from(weekday).ok()?] {
                 return None;
             }
-            self.on(date).filter(|at| *at > ms && free(date, *at))
+            self.on(date)
+                .filter(|at| *at > ms && free(self.day(*at), *at))
         })
     }
 
-    /// Its time on this day. `None` when the zone never had the day.
+    /// Its time on this day, which is on the next one where the clock goes over midnight. `None` when the zone never had
+    /// the day.
     fn on(&self, date: Date) -> Option<i64> {
         let wall = self.zone.to_ambiguous_timestamp(date.to_datetime(self.at));
         let gap = matches!(wall.offset(), AmbiguousOffset::Gap { .. });
@@ -122,7 +124,7 @@ impl Week {
             at = self.zone.preceding(after).next()?.timestamp();
         }
         let ms = at.as_millisecond();
-        (self.day(ms) == date).then_some(ms)
+        (self.day(ms) == date || self.day(ms - 1) == date).then_some(ms)
     }
 }
 
@@ -215,6 +217,16 @@ mod tests {
                     "2018-11-03T03:00:00Z",
                     "2018-11-04T03:00:00Z",
                     "2018-11-05T02:00:00Z",
+                ],
+            ),
+            // On Saturday 27 March the clock goes from 23:00 to 0:00: the first moment after is on Sunday.
+            (
+                week(&ALL, 23, 30, "America/Nuuk"),
+                "2027-03-27T00:00:00Z",
+                [
+                    "2027-03-27T01:30:00Z",
+                    "2027-03-28T01:00:00Z",
+                    "2027-03-29T00:30:00Z",
                 ],
             ),
             // Samoa had no 30 December.
