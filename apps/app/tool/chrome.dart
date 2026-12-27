@@ -207,10 +207,20 @@ final class Tab {
     return (answer['result']! as Map<String, Object?>)['value'];
   }
 
-  /// Until [expression] is true in the page.
+  /// Until [expression] is true in the page, or in the one that takes its place meanwhile.
   Future<void> until(String expression, {Duration within = const Duration(seconds: 30)}) async {
     final end = DateTime.now().add(within);
-    while (await evaluate(expression) != true) {
+    Future<bool> holds() async {
+      try {
+        return await evaluate(expression) == true;
+      } on StateError catch (error) {
+        // The page went while it was asked.
+        if (error.message.contains('navigated or closed')) return false;
+        rethrow;
+      }
+    }
+
+    while (!await holds()) {
       if (DateTime.now().isAfter(end)) throw TimeoutException('$expression\n${errors.join('\n')}');
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }

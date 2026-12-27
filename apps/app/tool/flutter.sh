@@ -23,5 +23,5 @@ find_flutter() {
 }
 
 flutter_sdk="$(find_flutter)"
-export PATH="$flutter_sdk/bin:$PATH"
+export PATH="$flutter_sdk/bin:$PATH" FOLDBOTS_FLUTTER="$flutter_sdk"
 echo "== flutter $pinned"

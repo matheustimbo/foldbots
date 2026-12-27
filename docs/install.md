@@ -15,8 +15,8 @@ The names on this page are made up. Where it says `machine.example-tailnet.ts.ne
   accounts**: while FoldBots is stopped, one of them could take its place and your phone would not notice.
 - Two things from whoever built FoldBots for you: the program `foldbots-central`, and a folder called `web` with the
   pages of the app. (To build them yourself, in a copy of this repository: `cargo build --release -p central`
-  makes `target/release/foldbots-central`, and `mise run web-check` makes `apps/web/dist`, which is the folder
-  `web`.)
+  makes `target/release/foldbots-central`, and `mise run app-web` makes `apps/app/build/web`, which is the
+  folder `web`.)
 
 ## Part 1: this computer
 
