@@ -415,7 +415,8 @@ async fn the_owners_project_is_used_and_the_thread_goes_back_to_full_access() {
 
 /// Each way an instance can fail to be the one the node service made for this bot. Nothing at all
 /// is sent to T3 Code then, and the message waits for the bot.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bot_that_is_not_registered_gets_nothing_and_its_message_waits() {
     let mut cases = tokio::task::JoinSet::new();
     for case in [
@@ -948,7 +949,8 @@ async fn a_turn_elsewhere_that_runs_after_all_is_interrupted() {
 
 /// While T3 Code does not stop it, the terminal does not say that it is over, and what it asks is not
 /// answered as if the bot had asked.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_elsewhere_that_cannot_be_stopped_yet_is_not_told_as_over() {
     let mut cases = tokio::task::JoinSet::new();
     for over in [
@@ -1065,7 +1067,8 @@ async fn a_turn_elsewhere_without_an_id_that_never_began_stops_nothing() {
 
 /// It ran, and maybe to its end, while this program was off or had no connection. The owner hears of
 /// it, once, and reads none of it as the bot's.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_elsewhere_that_ended_unseen_is_told_and_its_words_are_not_the_bots() {
     let mut cases = tokio::task::JoinSet::new();
     let codex = json!({ "providerInstanceId": "codex" });
@@ -1276,7 +1279,8 @@ async fn a_thread_in_another_folder_gets_nothing_until_it_is_back() {
 
 /// The owner deleted the thread, or its project with it. What was open in it is cut, they are
 /// told, and what they write next goes to another thread, the same one after a restart.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn after_its_thread_is_deleted_a_bot_goes_on_in_another() {
     let mut cases = tokio::task::JoinSet::new();
     for project in [false, true] {
@@ -1694,7 +1698,8 @@ impl Inside {
 
 /// The program is killed while T3 Code works on each command it sends, before the command took effect
 /// and after. Started again, it has T3 Code do each thing once.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kill_at_any_command_doubles_and_loses_nothing() {
     let mut cases = tokio::task::JoinSet::new();
     for kind in [
@@ -1824,7 +1829,8 @@ fn not_cut(read: &[Said]) -> String {
 
 /// The program is killed only after the owner read all there was, four times in one text, so that
 /// each start goes on from words that are in four messages. A short text, and one that takes many.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_text_cut_again_and_again_goes_on_from_all_the_owner_has() {
     let mut cases = tokio::task::JoinSet::new();
     for long in [3, MESSAGE_TEXT_MAX + 100] {

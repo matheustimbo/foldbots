@@ -60,6 +60,9 @@ const CONNECTIONS_MAX: usize = 8;
 /// The most calls one caller may wait for at once, its streams among them.
 const CALLS_MAX: usize = 512;
 
+/// With this many changes of one stream held for a caller that takes none, no more is asked for.
+const HELD_MAX: usize = 256;
+
 /// The longest message heard: a message of the owner's at T3 Code's own limit fits, however it is spelled.
 const HEARD_MAX: usize = 2 << 20;
 
@@ -437,7 +440,9 @@ impl Call {
         projects(&self.behind.endpoint, &self.behind.session).await
     }
 
-    /// Hands on each part of the stream once the one before it was taken.
+    /// Hands on each part of the stream once the one before it was taken. What comes meanwhile is asked for
+    /// already, and goes together in the next, as T3 Code itself does it: a caller that hears of one change
+    /// and only later of the next would act on how things were.
     async fn follow(
         &self,
         tag: &'static str,
@@ -445,14 +450,31 @@ impl Call {
         mut acked: mpsc::Receiver<()>,
     ) -> std::result::Result<Value, Not> {
         let mut stream = self.client.connection.transport.stream(tag, payload, None);
-        while let Some(values) = stream.next_chunk().await {
-            let values = values.map_err(Not::Done)?;
-            let part = json!({ "_tag": "Chunk", "requestId": self.id, "values": values });
-            if self.tell.send(Told::Part(part)).await.is_err() || acked.recv().await.is_none() {
-                return Err(Not::Done(CallError::Disconnected));
+        let (mut held, mut taken, mut end) = (Vec::new(), true, None);
+        loop {
+            if taken && !held.is_empty() {
+                let values = std::mem::take(&mut held);
+                let part = json!({ "_tag": "Chunk", "requestId": self.id, "values": values });
+                if self.tell.send(Told::Part(part)).await.is_err() {
+                    return Err(Not::Done(CallError::Disconnected));
+                }
+                taken = false;
+            }
+            if let Some(end) = end.take_if(|_| taken && held.is_empty()) {
+                return end;
+            }
+            tokio::select! {
+                values = stream.next_chunk(), if end.is_none() && held.len() < HELD_MAX => match values {
+                    Some(Ok(values)) => held.extend(values),
+                    Some(Err(error)) => end = Some(Err(Not::Done(error))),
+                    None => end = Some(Ok(Value::Null)),
+                },
+                ack = acked.recv(), if !taken => match ack {
+                    Some(()) => taken = true,
+                    None => return Err(Not::Done(CallError::Disconnected)),
+                },
             }
         }
-        Ok(Value::Null)
     }
 }
 

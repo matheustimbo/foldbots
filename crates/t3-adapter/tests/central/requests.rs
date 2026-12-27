@@ -787,7 +787,8 @@ async fn only_a_request_that_does_not_read_is_given_up() {
 // ---------- the way back ----------
 
 /// Each answer of the owner's, as T3 Code is told it.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn each_answer_reaches_t3_code() {
     let mut cases = tokio::task::JoinSet::new();
     let decided = |decision: &str| json!({ "type": RESPOND, "decision": decision });
@@ -1058,7 +1059,8 @@ async fn an_answer_passes_a_message_that_waits_for_the_turn() {
 /// A turn that waits for an answer nobody can give is stopped: one whose request cannot be read, or
 /// that never says what it asks and takes no refusal, one whose refusal T3 Code could not hand to the
 /// bot, and one that takes neither the owner's answer nor any other.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_turn_that_would_wait_for_ever_is_stopped() {
     let mut cases = tokio::task::JoinSet::new();
     for case in [
@@ -1761,7 +1763,8 @@ async fn a_request_goes_with_its_thread() {
 /// T3 Code has an answer and cannot say whether the bot heard it. The turn is stopped, and the owner is
 /// told what that means of the answer there was, whoever gave it: only of what was allowed can it be
 /// that it was done.
-#[tokio::test]
+// Many labs at once, each with a T3 Code, a node and a client of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_answer_that_may_not_have_arrived_stops_the_turn_and_says_so() {
     let allowed = "heard that its request was allowed, so its turn was stopped. What was allowed may \
                    have been done or not: look before you ask again";

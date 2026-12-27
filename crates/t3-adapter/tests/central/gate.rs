@@ -2,6 +2,7 @@
 //! gives nothing else. The list itself is tested in `src/gate/list/tests.rs`.
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -296,18 +297,25 @@ async fn a_stream_waits_for_its_caller_and_ends_when_told() {
         (&first["_tag"], &first["requestId"]),
         (&json!("Chunk"), &json!(id))
     );
-    lab.t3
-        .tell("run.updated", json!({ "id": "r", "status": "queued" }));
+    for status in ["queued", "running"] {
+        lab.t3
+            .tell("run.updated", json!({ "id": "r", "status": status }));
+    }
     // Nothing more comes until it took that one, and other calls are answered.
     raw.answer("foldbots.environment", json!({}))
         .await
         .expect("answered");
+    // What came meanwhile comes at once and together: the connector acts on what it has read, and would
+    // take a bot at work for one at rest.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     raw.says(json!({ "_tag": "Ack", "requestId": id })).await;
     let second = raw.hears().await.expect("a change");
     assert_eq!(
         (&second["_tag"], &second["requestId"]),
         (&json!("Chunk"), &json!(id))
     );
+    let changes = second["values"].as_array().map(Vec::len);
+    assert_eq!(changes, Some(2), "{second}");
     raw.says(json!({ "_tag": "Interrupt", "requestId": id }))
         .await;
     let end = raw.hears().await.expect("its end");

@@ -718,7 +718,7 @@ async fn a_conversation_goes_on_after_t3_code_was_killed() {
 }
 
 /// The node service is killed while the bot writes, and starts again. The turn in the air goes on to
-/// its end or is told as cut, and the next message is answered.
+/// its end meanwhile, unseen in the app, which has all of it once the node service is back.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_conversation_goes_on_after_the_node_service_was_killed() {
@@ -728,7 +728,10 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
         talk.play(&mut owner, "talk", &steps).await;
         owner.until_reads(BOT, growing_like(&first)).await;
         talk.kill_node().await;
+        // The way to T3 Code went with it.
+        owner.until_it(BOT, BotActivity::Paused).await;
         talk.cue("two");
+        talk.start_node().await;
         let read = owner
             .until_reads(BOT, |read| read[0].state != MessageState::Writing)
             .await;
@@ -737,7 +740,6 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
             read[0].state
         );
         assert_eq!(read, [Said::whole(&all)]);
-        talk.start_node().await;
         let answer = [says("n", "Still here."), ends(None)];
         talk.play(&mut owner, "again", &answer).await;
         owner
@@ -748,7 +750,7 @@ async fn a_conversation_goes_on_after_the_node_service_was_killed() {
     .await;
 }
 
-/// Before the node service registered the bot, T3 Code gets nothing of what the owner writes.
+/// Before the node service runs and registered the bot, T3 Code gets nothing of what the owner writes.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_message_waits_for_a_bot_that_is_not_registered() {
@@ -759,7 +761,7 @@ async fn a_message_waits_for_a_bot_that_is_not_registered() {
         owner.until_it(BOT, BotActivity::Paused).await;
         let answer = [says("n", "Here."), ends(None)];
         talk.play(&mut owner, "wait", &answer).await;
-        server.says("its provider instance is not registered").await;
+        server.says("the node service does not answer").await;
         tokio::time::sleep(Duration::from_secs(3)).await;
         let client = talk.lab.operator().await;
         let found = client
