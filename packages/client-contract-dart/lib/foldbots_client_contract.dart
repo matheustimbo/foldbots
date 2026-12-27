@@ -5605,10 +5605,12 @@ final class Task {
   final TaskState state;
 
   /// In the order the bot gave them. The list can change whole while the task has not ended. Empty when the bot gave
-  /// none. The step the bot is at is the first without a `doneAt`.
+  /// none. The step the bot is at is the first without a `doneAt`. A client draws each step by its own `doneAt`,
+  /// never by the `outcome`: a task can be done with steps left.
   final List<TaskStep> steps;
 
-  /// Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut.
+  /// Which try this is, from 1. It grows when the service has the bot go on after its work failed or was cut,
+  /// and not for a wait on the usage limit or on the computer.
   final int attempt;
 
   /// When the message that began it was sent.
@@ -5768,7 +5770,8 @@ final class TaskOutcomeUnknown extends TaskOutcome {
   Map<String, Object?> toJson() => raw;
 }
 
-/// The bot finished its work, and left no step undone.
+/// The bot finished its work. A task that came from a message left no step undone. One of another
+/// origin may have, because nobody is there to go on with it.
 final class TaskOutcomeDone extends TaskOutcome {
   const TaskOutcomeDone();
   factory TaskOutcomeDone.fromJson(Object? j, [String at = r'$']) {
@@ -5784,8 +5787,12 @@ final class TaskOutcomeDone extends TaskOutcome {
 
 /// The service had the bot try as many times as it does, and the last one did not end well either.
 final class FailedTask extends TaskOutcome {
-  const FailedTask({required this.why});
+  const FailedTask({required this.why, this.saidWhy});
   final TaskFailure why;
+
+  /// Whether the bot wrote a message in the try that failed, so that a client can send the owner to it.
+  /// Absent when that is not known, and a client then promises no message.
+  final bool? saidWhy;
   factory FailedTask.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'how', at) != 'failed') {
@@ -5793,14 +5800,22 @@ final class FailedTask extends TaskOutcome {
     }
     return FailedTask(
       why: TaskFailure.fromJson(_need(o, 'why', at), '$at.why'),
+      saidWhy: switch (o['saidWhy']) {
+        null => null,
+        final v => _bool(v, '$at.saidWhy'),
+      },
     );
   }
   @override
-  Map<String, Object?> toJson() => {'how': 'failed', 'why': why.toJson()};
+  Map<String, Object?> toJson() => {
+    'how': 'failed',
+    'why': why.toJson(),
+    if (saidWhy case final v?) 'saidWhy': v,
+  };
 }
 
-/// The owner cancelled it, or removed the bot, or took it out of the channel. What was done in
-/// the bot's folder until then stays.
+/// The owner cancelled it, or removed the bot, or took it out of the channel, or stopped the work in
+/// the engine's own app. What was done in the bot's folder until then stays.
 final class TaskOutcomeCancelled extends TaskOutcome {
   const TaskOutcomeCancelled();
   factory TaskOutcomeCancelled.fromJson(Object? j, [String at = r'$']) {
@@ -6834,6 +6849,7 @@ final class TasksRead extends Reply {
     required this.position,
     required this.tasks,
     required this.hasOlder,
+    this.removedBots,
   });
 
   /// As in [`MessagesRead`]: it does not set the last `seq` applied.
@@ -6844,6 +6860,11 @@ final class TasksRead extends Reply {
 
   /// There are more before the first one here. A page that says so is not empty.
   final bool hasOlder;
+
+  /// Each removed bot that has a task of this page, once, so that the task keeps a name and a face. A page
+  /// has tasks of no more of them than this holds: the service ends it sooner, with fewer tasks and
+  /// `hasOlder`. Absent when there is none.
+  final List<BotFace>? removedBots;
   factory TasksRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'tasksRead') {
@@ -6860,6 +6881,13 @@ final class TasksRead extends Reply {
           Task.fromJson(x0, '$at.tasks[$i0]'),
       ],
       hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
     );
   }
   @override
@@ -6868,6 +6896,8 @@ final class TasksRead extends Reply {
     'position': position.toString(),
     'tasks': [for (final x0 in tasks) x0.toJson()],
     'hasOlder': hasOlder,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
   };
 }
 
@@ -6877,6 +6907,7 @@ final class TaskRead extends Reply {
     required this.position,
     required this.task,
     required this.request,
+    this.removedBots,
   });
 
   /// As in [`MessagesRead`]: it does not set the last `seq` applied.
@@ -6886,6 +6917,9 @@ final class TaskRead extends Reply {
   /// The whole text of the message that began it, which never changes. The client may hold no page with
   /// that message.
   final String request;
+
+  /// The bot of the task, when it was removed, as in [`TasksRead`]. Absent when it was not.
+  final List<BotFace>? removedBots;
   factory TaskRead.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     if (_tag(o, 'type', at) != 'taskRead') {
@@ -6895,6 +6929,13 @@ final class TaskRead extends Reply {
       position: _u64(_need(o, 'position', at), '$at.position'),
       task: Task.fromJson(_need(o, 'task', at), '$at.task'),
       request: _text(_need(o, 'request', at), '$at.request', 16384),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
     );
   }
   @override
@@ -6903,6 +6944,8 @@ final class TaskRead extends Reply {
     'position': position.toString(),
     'task': task.toJson(),
     'request': request,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
   };
 }
 

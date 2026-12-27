@@ -3,7 +3,7 @@
   "at": "2026-12-19T10:00:00Z",
   "reply": {
     "type": "tasksRead",
-    "position": "170",
+    "position": "18446744073709551615",
     "tasks": [
       {
         "taskId": "task_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -73,7 +73,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -144,7 +145,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -215,7 +217,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -286,7 +289,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -357,7 +361,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -428,7 +433,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -499,7 +505,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -570,7 +577,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -641,7 +649,8 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       },
       {
@@ -712,10 +721,65 @@
         "resumedAt": "2026-12-23T10:00:00.123456789Z",
         "outcome": {
           "how": "failed",
-          "why": "interrupted"
+          "why": "interrupted",
+          "saidWhy": false
         }
       }
     ],
-    "hasOlder": true
+    "hasOlder": true,
+    "removedBots": [
+      {
+        "botId": "bot_00_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "job": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "look": {
+          "shape": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "color": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "eyes": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "mouth": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "cheek": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "temperament": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "botId": "bot_01_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "job": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "look": {
+          "shape": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "color": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "eyes": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "mouth": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "cheek": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "temperament": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "botId": "bot_02_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "job": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "look": {
+          "shape": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "color": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "eyes": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "mouth": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "cheek": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "temperament": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      {
+        "botId": "bot_03_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "job": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+        "look": {
+          "shape": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "color": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "eyes": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "mouth": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "cheek": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "temperament": "x-unknown-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      }
+    ]
   }
 }

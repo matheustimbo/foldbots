@@ -238,7 +238,7 @@ fn pipa_made() -> Bot {
     }
 }
 
-fn gota() -> RemovedBot {
+pub(super) fn gota() -> RemovedBot {
     RemovedBot {
         bot_id: bot_id("bot_gota"),
         name: text("Gota"),
@@ -280,7 +280,7 @@ fn vela() -> RemovedBot {
     }
 }
 
-fn longest_removed(n: usize) -> RemovedBot {
+pub(super) fn longest_removed(n: usize) -> RemovedBot {
     RemovedBot {
         bot_id: BotId(longest_id("bot", n)),
         name: longest(),
@@ -390,7 +390,7 @@ fn settings(acts: Acts, publishes: Publishes, strength: Strength) -> Reply {
     })
 }
 
-fn face(bot: &RemovedBot) -> BotFace {
+pub(super) fn face(bot: &RemovedBot) -> BotFace {
     BotFace {
         bot_id: bot.bot_id.clone(),
         name: bot.name.clone(),

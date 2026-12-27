@@ -173,8 +173,16 @@ String describeReply(ReplyEnvelope envelope) => switch (envelope.reply) {
   ].join(' '),
   ChannelMade() => 'channelMade',
   SpaceMade() => 'spaceMade',
-  TasksRead(:final tasks) => ['tasksRead', ...tasks.map(_task)].join(' '),
-  TaskRead(:final task) => 'taskRead ${_task(task)}',
+  TasksRead(:final tasks, :final removedBots) => [
+    'tasksRead',
+    ...tasks.map(_task),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
+  TaskRead(:final task, :final removedBots) => [
+    'taskRead',
+    _task(task),
+    ...?removedBots?.map((b) => 'by ${_look(b.look)}'),
+  ].join(' '),
   ReplyUnknown(:final raw) => _unknown(raw, 'type'),
 };
 
