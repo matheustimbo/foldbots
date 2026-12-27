@@ -296,6 +296,40 @@ void main() {
   });
 
   group('one task', () {
+    test('of a removed bot keeps its name and its face', () {
+      final gone = BotFace(
+        botId: const BotId('gone'),
+        name: 'Tomé',
+        look: aBot('gone').look,
+      );
+      TaskRead one(List<BotFace>? bots) => TaskRead(
+        position: BigInt.zero,
+        task: aTask('t1', bot: 'gone', channel: 'c'),
+        request: 'Fix the links',
+        removedBots: bots,
+      );
+      for (final (bots, name) in [
+        (null, null),
+        ([gone], 'Tomé'),
+      ]) {
+        final page = _unread()..showTask(const TaskId('t1'));
+        page.reply(page.idOf<ReadTask>(), one(bots));
+        expect(writerIn(page.state, gone.botId)?.name, name);
+      }
+
+      final list = _unread()..showOpenTasks();
+      list.reply(
+        list.idOf<ReadTasks>(),
+        TasksRead(
+          position: BigInt.zero,
+          tasks: [aTask('t1', bot: 'gone', channel: 'c')],
+          hasOlder: false,
+          removedBots: [gone],
+        ),
+      );
+      expect(writerIn(list.state, gone.botId)?.name, 'Tomé');
+    });
+
     test('is read with the message that began it, and again after a new '
         'state', () {
       const id = TaskId('t1');

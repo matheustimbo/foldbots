@@ -945,13 +945,17 @@ ClientState _withReply(
               ),
             );
     case (final ReadTasks command, final TasksRead read):
-      return answered().copyWith(
-        tasks: withTasksRead(state.tasks, command, read),
-      );
-    case (ReadTask(:final taskId), TaskRead(:final task, :final request)):
+      return _withFaces(
+        answered(),
+        read.removedBots,
+      ).copyWith(tasks: withTasksRead(state.tasks, command, read));
+    case (
+      ReadTask(:final taskId),
+      TaskRead(:final task, :final request, :final removedBots),
+    ):
       if (task.taskId != taskId) return unknown();
       final held = withTask(state.tasks, task);
-      return answered().copyWith(
+      return _withFaces(answered(), removedBots).copyWith(
         tasks: held.copyWith(requests: held.requests.plus(taskId, request)),
       );
     default: // answered, and not rejected
@@ -1302,16 +1306,20 @@ ChannelAct _foundOut(
       : act.now(const Accepted(), command.channelId);
 }
 
+/// What a page says of the bots that were removed: their words and their tasks keep a name and a face.
+ClientState _withFaces(ClientState state, List<BotFace>? removedBots) =>
+    removedBots == null || removedBots.isEmpty
+    ? state
+    : state.copyWith(
+        faces: {
+          ...state.faces,
+          for (final face in removedBots) face.botId: face,
+        },
+      );
+
 ClientState _withPage(ClientState was, MessagesRead read, MessageId? before) {
   final MessagesRead(:channelId, :messages, :hasOlder, :removedBots) = read;
-  final state = removedBots == null || removedBots.isEmpty
-      ? was
-      : was.copyWith(
-          faces: {
-            ...was.faces,
-            for (final face in removedBots) face.botId: face,
-          },
-        );
+  final state = _withFaces(was, removedBots);
   // The conversation of a removed bot is left to read, and is no channel of the space.
   if (channelById(state, channelId) == null &&
       removedIn(state, channelId) == null) {
