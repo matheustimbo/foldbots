@@ -377,6 +377,13 @@ pub enum TurnEnd {
     /// It is **not over**: the bot did not begin it, and the engine holds it with all that waits there until
     /// [`Body::Resumed`]. Then it begins as the same turn.
     Held,
+    /// It is **not over**: the login is at its usage limit, and the engine goes on with the same turn by itself once
+    /// the limit is over. [`Report::Began`] says so then, and nothing else does. When the engine gives that up,
+    /// [`TurnEnd::Limit`] follows.
+    ///
+    /// This says by itself that the turn had begun. An engine that starts while the turn stands so reports its
+    /// steps and this, with no [`Report::Began`] before.
+    LimitHeld,
 }
 
 /// A request as the engine reports it.
