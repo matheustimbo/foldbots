@@ -1,3 +1,4 @@
+// @vitest-environment node
 // Draws a link as a QR code. The expected squares were made by another program: libqrencode 4, `qrencode -8 -l M -m 0`.
 import { describe, expect, it } from "vitest";
 import { qrPath, qrSquare } from "./qr.ts";

@@ -306,15 +306,15 @@
     },
     "cmd_start_update_address_for_offer": {
       "envelope": "command",
-      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: an address in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/update.rs."
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: an address in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/integration/update.rs."
     },
     "cmd_start_update_branch_for_offer": {
       "envelope": "command",
-      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a branch in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/update.rs."
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a branch in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/integration/update.rs."
     },
     "cmd_start_update_commit_for_offer": {
       "envelope": "command",
-      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a commit in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/update.rs."
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a commit in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/integration/update.rs."
     },
     "cmd_start_update_offer_65_characters": {
       "envelope": "command",
@@ -326,11 +326,11 @@
     },
     "cmd_start_update_path_for_offer": {
       "envelope": "command",
-      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a path in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/update.rs."
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a path in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/integration/update.rs."
     },
     "cmd_start_update_version_for_offer": {
       "envelope": "command",
-      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a version in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/update.rs."
+      "why": "A client says yes to an offer it saw, and chooses nothing of what is brought: a version in place of the offer starts nothing. It proves only that `offerId` is required: that such a field beside it does nothing is in tests/integration/update.rs."
     },
     "cmd_start_update_without_offer": {
       "envelope": "command",

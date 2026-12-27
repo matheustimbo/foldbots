@@ -9,6 +9,7 @@ import 'package:foldbots_client/foldbots_client.dart' show codePoints;
 import '../theme/theme.dart';
 import '../words/words.dart';
 import 'card.dart';
+import 'keyboard.dart';
 import 'selectable.dart';
 
 /// One line of the owner's, with how much of it there is room for. The space above it is the page's.
@@ -191,6 +192,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
 
     final field = Semantics(
       container: true,
+      enabled: true,
       label: [?widget.label ?? widget.aloud, if (widget.label != null && counted != '') counted].join(' '),
       hint: widget.wrong ?? widget.described ?? widget.hint ?? placeholder,
       validationResult: widget.wrong == null ? SemanticsValidationResult.none : SemanticsValidationResult.invalid,
@@ -282,7 +284,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
               ),
             ),
           ),
-        box,
+        FieldGround(child: box),
         if (widget.wrong case final wrong?)
           Padding(
             padding: const EdgeInsets.only(top: 7),

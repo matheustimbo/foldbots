@@ -1,12 +1,13 @@
 // How a device gets in: the client against the mock's door and the mock service, whose bodies and
 // frames cross the contract's codec.
-import { decodePairRequest, decodeSessionRequest, type EntryRefusal } from "@foldbots/client-contract";
+import { CommandId, FolderPath, decodePairRequest, decodeSessionRequest, encodeCommandEnvelope, type Command, type EntryRefusal } from "@foldbots/client-contract";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Clock } from "../../mock/clock.ts";
 import { MOCK_CODE, MockDoor, type MockBrowser } from "../../mock/door.ts";
-import { BENTO, ROUNDS, channelOf, scenario } from "../../mock/scenario.ts";
-import { MockService } from "../../mock/service.ts";
+import { BENTO, CORAL, ROUNDS, channelOf, scenario } from "../../mock/scenario.ts";
+import { MockService, SPACE, THIS_CLIENT } from "../../mock/service.ts";
 import { serveDoor, type DoorServer } from "../../mock/socket-server.mjs";
+import { FIRST_LOOK, decodeKept, encodeKept, newDraft, type BotDraft } from "./bots.ts";
 import { CONNECT_TIMEOUT_MS, ENTRY_SAID_MS, FoldClient, RECONNECT_FIRST_MS, RECONNECT_MAX_MS } from "./client.ts";
 import { httpDoor, judgePair, judgeSession, takeLink, type Barred, type Link } from "./entry.ts";
 import { initialState, type ClientState } from "./model.ts";
@@ -37,10 +38,16 @@ interface PageOptions {
   /** What the owner says when asked for a name. Null: nothing yet. */
   says?: string | null;
   inTurn?: <T>(run: () => Promise<T>) => Promise<T>;
+  newBot?: Memory;
+  newChannel?: Memory;
 }
 
+/** What the browser keeps under one name, which a page that loads again finds. */
+const memory = (kept: string | null = null) => ({ read: () => kept, write: (text: string | null) => void (kept = text) });
+type Memory = ReturnType<typeof memory>;
+
 /** One load of the page, in a browser that other loads may share. */
-async function load({ door, browser = door.browser(), key = KEY, kept = true, link = null, service = new MockService(scenario("away"), { schedule: () => {} }), clock = new Clock(), says = NAME, inTurn }: PageOptions) {
+async function load({ door, browser = door.browser(), key = KEY, kept = true, link = null, service = new MockService(scenario("away"), { schedule: () => {} }), clock = new Clock(), says = NAME, inTurn, newBot, newChannel }: PageOptions) {
   let sockets = 0;
   const transport = {
     connect: (...args: Parameters<typeof service.transport.connect>) => {
@@ -48,7 +55,7 @@ async function load({ door, browser = door.browser(), key = KEY, kept = true, li
       return service.transport.connect(...args);
     },
   };
-  const client = new FoldClient(transport, { setTimer: clock.setTimer, random: () => 1 - Number.EPSILON, entry: { door: browser, key, kept, name: SUGGESTED, link, ...(inTurn && { inTurn }) } });
+  const client = new FoldClient(transport, { setTimer: clock.setTimer, random: () => 1 - Number.EPSILON, ...(newBot && { newBot }), ...(newChannel && { newChannel }), entry: { door: browser, key, kept, name: SUGGESTED, link, ...(inTurn && { inTurn }) } });
   running.add(client);
   const steps: string[] = [];
   client.subscribe(() => {
@@ -196,6 +203,52 @@ describe("a page that loads", () => {
     answer();
     await clock.advance(RECONNECT_MAX_MS);
     expect([sockets(), clock.pending]).toEqual([0, 0]);
+  });
+});
+
+// Two computers can be behind one address, one after the other, as at the end of a tunnel: what is kept under that
+// address is then of the first.
+describe("what was asked for before the page loaded", () => {
+  const asked = (id: string, command: Command) => ({ text: JSON.stringify(encodeCommandEnvelope({ commandId: CommandId(id), command })), clientId: THIS_CLIENT });
+  const draft: BotDraft = { ...newDraft("quick", () => 0.5), name: "Nuno", job: "Contratos", touched: true };
+  const botAsked = () =>
+    memory(encodeKept({ draft, asked: asked("asked-bot", { type: "makeBot", spaceId: SPACE, name: "Nuno", job: "Contratos", look: FIRST_LOOK, folder: { kind: "use", path: FolderPath("contratos") }, acts: "directly", publishes: "asksToSend", strength: "strongest" }) }));
+  const channelAsked = () => memory(JSON.stringify({ version: 1, asked: asked("asked-channel", { type: "makeChannel", spaceId: SPACE, name: "abertura", botIds: [BENTO, CORAL] }) }));
+  const service = () => new MockService(scenario("away"), { schedule: () => {}, abilities: ["makeBots", "existingFolders", "channels"] });
+
+  it("a bot, with its folder, is not sent to the service that a link lets this device into, and what was filled in stays", async () => {
+    const door = new MockDoor();
+    const newBot = botAsked();
+    const page = await load({ door, link: link(door.link()), service: service(), newBot });
+    expect([page.state().status, page.steps.slice(0, 2)]).toEqual(["live", ["naming", "pairing"]]);
+    expect(page.service.received("makeBot")).toEqual([]);
+    expect(page.state().making).toBeNull();
+    expect(page.state().draft).toMatchObject({ name: "Nuno", job: "Contratos" });
+    expect(decodeKept(newBot.read())).toMatchObject({ draft: { name: "Nuno", job: "Contratos" }, asked: null });
+  });
+
+  it("a channel is not sent to the service that a link lets this device into, and is kept no more", async () => {
+    const door = new MockDoor();
+    const newChannel = channelAsked();
+    const page = await load({ door, link: link(door.link()), service: service(), newChannel });
+    expect(page.state().status).toBe("live");
+    expect(page.service.received("makeChannel")).toEqual([]);
+    expect(page.state().channelActs.size).toBe(0);
+    expect(newChannel.read()).toBeNull();
+  });
+
+  it("is no longer kept once the service refused this device, before the owner names it", async () => {
+    const door = new MockDoor();
+    const [newBot, newChannel] = [botAsked(), channelAsked()];
+    const page = await load({ door, link: link(door.link()), service: service(), newBot, newChannel, says: null });
+    expect(page.state().entry?.step).toBe("naming");
+    expect([decodeKept(newBot.read()).asked, newChannel.read(), page.state().pending.size]).toEqual([null, null, 0]);
+  });
+
+  it.each([false, true])("goes to the service that this device is still in (with a link: %s)", async (hasLink) => {
+    const door = new MockDoor();
+    const page = await load({ door, browser: door.browser(KEY), link: hasLink ? link(door.link()) : null, service: service(), newBot: botAsked(), newChannel: channelAsked() });
+    expect([page.service.received("makeBot").length, page.service.received("makeChannel").length]).toEqual([1, 1]);
   });
 });
 

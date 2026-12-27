@@ -32,10 +32,11 @@ pub const TOOL_SERVER: &str = "foldbots";
 
 /// The variables the service gives the provider itself, some to a bot of one
 /// [`ModelCredential`] only, and the launcher's own. Never the owner's to set.
-pub const SERVICE_VARIABLES: [&str; 6] = [
+pub const SERVICE_VARIABLES: [&str; 7] = [
     "ANTHROPIC_BASE_URL",
     "ANTHROPIC_API_KEY",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     "PATH",
     claude_login::TOKEN_VARIABLE,
     "FORCE_PROMPT_CACHING_5M",
@@ -329,6 +330,8 @@ pub(crate) fn written(launch: &Launch, socket_dir: &Path, credential: &ModelCred
     }
     env.extend([
         json!(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]),
+        // Its memory is one for the bot, and would put into each channel what was said in another.
+        json!(["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"]),
         json!(["PATH", path]),
     ]);
     // With a login the provider asks for a cache of an hour, by a beta the exit refuses. With this

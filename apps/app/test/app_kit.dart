@@ -14,7 +14,7 @@ import 'package:foldbots_client/testing.dart';
 export 'kit.dart';
 
 /// A device that keeps things in memory, and notes the themes it was told of.
-final class TestDevice implements ThisDevice {
+base class TestDevice implements ThisDevice {
   TestDevice([Map<String, String>? kept]) : kept = {...?kept};
   final Map<String, String> kept;
   final List<FoldTheme> shown = [];
@@ -27,9 +27,14 @@ final class TestDevice implements ThisDevice {
   @override
   String? read(String key) => kept[key];
   @override
+  String? stored(String key) => kept[key];
+  @override
   void keep(String key, String value) => kept[key] = value;
   @override
-  void forget(String key) => kept.remove(key);
+  void forget(String key, {String? ifIs}) {
+    if (ifIs == null || kept[key] == ifIs) kept.remove(key);
+  }
+
   @override
   Future<void> written = Future.value();
   @override
@@ -40,8 +45,27 @@ final class TestDevice implements ThisDevice {
   void showTheme(FoldTheme theme) => shown.add(theme);
   @override
   void open(String address) => opened.add(address);
+
+  /// What this tab keeps, and a page loaded again still has.
+  final notes = <String, String>{};
+
+  /// Whether the browser lets a page keep a note.
+  bool keepsNotes = true;
   @override
-  void Function()? get reload => null;
+  void note(String key, String value) {
+    if (keepsNotes) notes[key] = value;
+  }
+
+  @override
+  String? takeNote(String key) => notes.remove(key);
+
+  /// How often the page was loaded again. Null: a device that cannot.
+  int? reloads;
+  @override
+  void Function()? get reload => switch (reloads) {
+    null => null,
+    _ => () => reloads = reloads! + 1,
+  };
 }
 
 /// The sizes the tests look at, one for each layout.
@@ -78,6 +102,9 @@ Future<MemoryHistory> showApp(
 extension AppOf on WidgetTester {
   AppRouter get router => widget<RouterScope>(find.byType(RouterScope)).router;
 }
+
+/// What the app says in passing.
+Toaster toasterOf(WidgetTester tester) => tester.widget<ToastLayer>(find.byType(ToastLayer)).toaster;
 
 void resize(WidgetTester tester, Size size) {
   tester.view

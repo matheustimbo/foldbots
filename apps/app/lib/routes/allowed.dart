@@ -6,6 +6,7 @@ import 'route.dart';
 /// does not have, or for what is not there any more. The shell shows this one. The address stays as it was asked for.
 AppRoute allowed(ClientState state, AppRoute asked) => switch (asked) {
   FixedRoute.devices || FixedRoute.addDevice when state.devices == null => FixedRoute.settings,
+  FixedRoute.update when !canUpdate(state) => FixedRoute.settings,
   FixedRoute.newBot || FixedRoute.botFace || FixedRoute.botFolder => _allowedMaking(state, asked),
   FixedRoute.notMine when !_hasFolderNotices(state) => FixedRoute.home,
   FixedRoute.newChannel when !canMakeChannels(state) => FixedRoute.home,

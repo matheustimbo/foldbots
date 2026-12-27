@@ -32,7 +32,7 @@
 //!   at each call, only for the access token, by the rules of [`claude_login`], and never written.
 //!   Such an exit's origin is [`MODEL_API`] or a loopback address, or it does not open. The beta
 //!   `oauth-2025-04-20`, which goes with such a token, passes on such an exit alone
-//!   (`tests/claude_login.rs`).
+//!   (`tests/integration/claude_login.rs`).
 //! - **Model calls go to one origin.** The exit sends them to the [`Upstream`] origin and nowhere
 //!   else: no redirect is followed (a redirect answer reaches the bot as it came), and no proxy
 //!   from the environment is used. HTTPS is required unless the origin is a loopback address.

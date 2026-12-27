@@ -52,9 +52,11 @@ final class Site {
 
 /// The Chrome of this computer, headless. FOLDBOTS_CHROMIUM names another one.
 final class Chrome {
-  Chrome._(this._process, this._profile, this._socket);
+  Chrome._(this._process, this._folder, this._socket);
   final Process _process;
-  final Directory _profile;
+
+  /// Everything it writes.
+  final Directory _folder;
   final WebSocket _socket;
   final _answers = <int, Completer<Map<String, Object?>>>{};
   final _heard = StreamController<Map<String, Object?>>.broadcast();
@@ -64,20 +66,29 @@ final class Chrome {
     final program =
         Platform.environment['FOLDBOTS_CHROMIUM'] ??
         (Platform.isMacOS ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/chromium');
-    final profile = Directory.systemTemp.createTempSync('foldbots-chrome');
+    final folder = Directory.systemTemp.createTempSync('foldbots-chrome');
+    // No keyring and nothing else of whoever runs this: the home and every folder that XDG names are here, and
+    // the session's bus, by which a Linux desktop gives out its keyring, has no address.
+    final own = {
+      for (final name in ['HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME'])
+        name: (Directory('${folder.path}/${name.toLowerCase()}')..createSync()).path,
+      'XDG_RUNTIME_DIR': folder.path,
+      'DBUS_SESSION_BUS_ADDRESS': 'disabled:',
+    };
     final process = await Process.start(program, [
       '--headless=new',
       '--remote-debugging-port=0',
-      '--user-data-dir=${profile.path}',
+      '--user-data-dir=${folder.path}/profile',
       '--no-first-run',
       '--no-default-browser-check',
       '--disable-background-networking',
       '--disable-component-update',
       '--disable-extensions',
       '--use-mock-keychain',
+      '--password-store=basic',
       ...flags,
       'about:blank',
-    ]);
+    ], environment: own);
     unawaited(process.stdout.drain<void>());
     final address = await process.stderr
         .transform(utf8.decoder)
@@ -87,7 +98,7 @@ final class Chrome {
         .timeout(const Duration(seconds: 20));
     // ignore: close_sinks, `close` below does.
     final socket = await WebSocket.connect(address!);
-    final chrome = Chrome._(process, profile, socket);
+    final chrome = Chrome._(process, folder, socket);
     socket.listen((data) {
       final message = jsonDecode(data as String) as Map<String, Object?>;
       if (message['id'] case final int id) {
@@ -146,9 +157,9 @@ final class Chrome {
     );
     await _socket.close();
     await _heard.close();
-    for (var left = 20; _profile.existsSync(); left--) {
+    for (var left = 20; _folder.existsSync(); left--) {
       try {
-        _profile.deleteSync(recursive: true);
+        _folder.deleteSync(recursive: true);
       } on FileSystemException {
         if (left == 0) rethrow; // One of them is still writing its last.
         await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -159,7 +170,7 @@ final class Chrome {
 
 final class Tab {
   Tab._(this._chrome, this._session) {
-    _chrome._heard.stream.where((message) => message['sessionId'] == _session).listen((message) {
+    heard.listen((message) {
       final params = message['params']! as Map<String, Object?>;
       if (message['method'] == 'Runtime.exceptionThrown') errors.add('${params['exceptionDetails']}');
       if (message['method'] == 'Runtime.consoleAPICalled' && params['type'] == 'error') errors.add('${params['args']}');
@@ -172,6 +183,9 @@ final class Tab {
   }
   final Chrome _chrome;
   final String _session;
+
+  /// What the browser tells of the page, for the domains that were enabled.
+  Stream<Map<String, Object?>> get heard => _chrome._heard.stream.where((message) => message['sessionId'] == _session);
 
   /// What went wrong in the page, as its console says it.
   final List<String> errors = [];

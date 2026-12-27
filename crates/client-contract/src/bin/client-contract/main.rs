@@ -895,7 +895,7 @@ mod tests {
         let schema = client_contract::schema();
         let seen = seen(&schema);
         let mut kinds = coverage::Schema::new(&schema).kinds();
-        // No frame holds a close reason. `cases.json` covers each one (`tests/cases.rs`).
+        // No frame holds a close reason. `cases.json` covers each one (`tests/integration/cases.rs`).
         kinds.retain(|kind| !kind.starts_with("CloseReason."));
         let uncovered: Vec<&String> = kinds.difference(&seen.kinds).collect();
         assert!(

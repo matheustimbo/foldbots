@@ -7,9 +7,12 @@
 //! everything after is above.
 
 use crate::bots::Bots;
+use crate::changing;
+use crate::channels;
 use crate::clock::millis;
 use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
+use crate::courier::Held;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
 use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Written};
 use crate::errands::Errand;
@@ -18,10 +21,11 @@ use crate::making::{self, Came};
 use crate::origin::Address;
 use crate::outbox::{Ending, Outbox, Total};
 use crate::queue::Queue;
+use crate::removed;
 use crate::reports;
 use crate::roll::{Authorised, Roll};
 use crate::server::Seat;
-use crate::space::{Done, Facts, Tx, fits, is_full, parse};
+use crate::space::{Done, Facts, OF_CHANNEL, Tx, fits, is_full, json, parse};
 use crate::store::{Store, StoreError};
 use crate::updater::Updater;
 use crate::updates::{self, Watch};
@@ -31,7 +35,7 @@ use client_contract::{
     EntryRefusal, Event, FolderProblem, FolderState, FoldersRead, List, Reply, ReplyEnvelope,
     ServiceFrame, Text, UpdateRunId, bounds::DEVICES_MAX,
 };
-use rusqlite::OptionalExtension;
+use rusqlite::{OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -115,9 +119,14 @@ pub(crate) enum Job {
     Written(BotId, Key, OwnedSemaphorePermit, oneshot::Sender<Written>),
     /// The bot's open requests, with the question's place among its reports. No answer when the store
     /// cannot be read.
-    OpenRequests(BotId, OwnedSemaphorePermit, oneshot::Sender<Vec<Key>>),
-    /// The bot's next delivery. No answer when the store cannot be read.
-    NextDelivery(BotId, oneshot::Sender<Option<Delivery>>),
+    OpenRequests(
+        BotId,
+        ChannelId,
+        OwnedSemaphorePermit,
+        oneshot::Sender<Vec<Key>>,
+    ),
+    /// The bot's next delivery that does not wait behind what is held. No answer when the store cannot be read.
+    NextDelivery(BotId, Held, oneshot::Sender<Option<Delivery>>),
     /// The engine has this delivery for good.
     Delivered(u64, oneshot::Sender<bool>),
     Tick,
@@ -131,6 +140,12 @@ pub(crate) enum Job {
     Made(BotId, Came, oneshot::Sender<bool>),
     /// The computer took back what it did for a bot.
     TakenBack(BotId),
+    /// What the computer said of a bot it was asked to change or to stop. The answer is as that of `Made`.
+    Changed(BotId, changing::Came, oneshot::Sender<bool>),
+    /// The computer went back to how it was before the change of this number.
+    Undone(i64),
+    /// The computer has nothing of a removed bot any more.
+    LetGo(BotId),
     /// What the computer said to a read of folders, by its number. `None` when it said nothing in time.
     Folders(u64, Option<Result<FoldersRead, FolderProblem>>),
     /// A device asks to be let in with a code the door took for a right one. No answer when the store
@@ -139,6 +154,21 @@ pub(crate) enum Job {
     /// The service heard from a device over HTTP. By the answer the roll knows of all that came before.
     Seen(Authorised, oneshot::Sender<()>),
     Control(Control),
+}
+
+/// What the engine hears of a bot, in the order the space came to it.
+#[derive(Debug, PartialEq)]
+pub(crate) enum News {
+    /// A new one of the app: its deliveries begin.
+    Joins(AppBot),
+    /// How one of the app is to run now.
+    Runs(AppBot),
+    /// One of the file was paused, or resumed.
+    Pauses(BotId, bool),
+    /// One was removed. Its deliveries are over.
+    Leaves(AppBot),
+    /// It is in these channels now.
+    Moves(BotId, Vec<ChannelId>),
 }
 
 /// What the tasks around the core share with it.
@@ -154,8 +184,7 @@ pub(crate) struct Shared {
     pub address: Option<Address>,
     /// The devices and links, for the door.
     pub roll: Arc<Roll>,
-    /// The bots the engine hears of. One the owner makes joins them. None leaves, and the channels of each
-    /// stay the same, while the store is open.
+    /// The bots the engine hears of. One the owner makes joins them, and one the owner removes leaves.
     pub served: RwLock<BTreeMap<BotId, Arc<Served>>>,
     /// Something is under way at the updater, which is to be heard again soon.
     pub updating: AtomicBool,
@@ -175,7 +204,7 @@ impl Shared {
 
 /// A bot the engine hears of.
 pub(crate) struct Served {
-    pub channels: Vec<ChannelId>,
+    pub channels: Mutex<Vec<ChannelId>>,
     /// Told when it has a new delivery.
     pub waiting: Notify,
     /// The places of its reports in flight. A bot past them waits, and no other does. It keeps no order:
@@ -189,7 +218,7 @@ pub(crate) struct Served {
 impl Served {
     pub fn new(channels: Vec<ChannelId>, limits: &Limits) -> Arc<Self> {
         Arc::new(Self {
-            channels,
+            channels: Mutex::new(channels),
             waiting: Notify::new(),
             room: Arc::new(Semaphore::new(limits.reports_in_flight)),
             rate: Mutex::new(Bucket::new(limits.reports_per_second)),
@@ -200,9 +229,12 @@ impl Served {
 /// Where the core sends what the tasks around it do.
 pub(crate) struct Around {
     pub errands: mpsc::UnboundedSender<Errand>,
-    /// The bots of the app for the engine to hear of: those there are at the start, and each new one.
-    pub joined: mpsc::UnboundedSender<AppBot>,
+    /// What the engine is to hear: of the bots there are at the start, and then of each change.
+    pub news: mpsc::UnboundedSender<Heard>,
 }
+
+/// Something the engine is to hear, and who waits until it has.
+pub(crate) type Heard = (News, Option<oneshot::Sender<()>>);
 
 /// A command answered once the computer has.
 struct Waits {
@@ -291,12 +323,10 @@ impl Core {
                 reports::fail_silent(tx, None)?;
                 let mut served = BTreeMap::new();
                 for bot in tx.bot_ids()? {
-                    let at_work = tx.bot(&bot)?.is_some_and(|b| {
-                        matches!(
-                            b.activity,
-                            BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
-                        )
-                    });
+                    let at_work = matches!(
+                        reports::activity(tx, &bot)?,
+                        BotActivity::Thinking | BotActivity::Working | BotActivity::Writing
+                    );
                     if at_work {
                         reports::set_activity(tx, &bot, &BotActivity::Paused)?;
                     }
@@ -304,12 +334,24 @@ impl Core {
                     if app.is_some()
                         || bots.is_none_or(|bots| bots.iter().any(|declared| declared.id == bot))
                     {
-                        tx.joined.extend(app);
+                        match app {
+                            Some(app) => tx.news.push(News::Runs(app)),
+                            None if changing::is_paused(tx, &bot)? => {
+                                tx.news.push(News::Pauses(bot.clone(), true));
+                            }
+                            None => {}
+                        }
                         let channels = tx.channels_of(&bot)?;
                         served.insert(bot, Served::new(channels, limits));
                     }
                 }
+                for gone in removed::held(tx)? {
+                    let app = making::app_bot(tx, &gone.bot)?;
+                    tx.news.extend(app.map(News::Leaves));
+                }
                 making::go_on(tx)?;
+                changing::end_those_of_the_gone(tx)?;
+                changing::go_on(tx)?;
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
                 tx.credentials = Some(devices::credentials(tx)?);
                 Ok((Ok((served, left)), true))
@@ -323,8 +365,9 @@ impl Core {
             .roll
             .publish(done.links, done.credentials, now, &limits);
         around.send(done.errands);
-        for bot in done.joined {
-            around.joined.send(bot).ok();
+        for news in done.news {
+            // There is no engine yet. It hears this before anything else.
+            around.news.send((news, None)).ok();
         }
         if left > 0 {
             eprintln!(
@@ -430,13 +473,13 @@ impl Core {
                     Err(e) => log(&e),
                 }
             }
-            Job::OpenRequests(bot, _place, answer) => {
-                match reports::open_requests(&self.store.sql, &bot) {
+            Job::OpenRequests(bot, channel, _place, answer) => {
+                match reports::open_requests(&self.store.sql, &bot, &channel) {
                     Ok(open) => drop(answer.send(open)),
                     Err(e) => log(&e),
                 }
             }
-            Job::NextDelivery(bot, answer) => match next_delivery(&self.store, &bot) {
+            Job::NextDelivery(bot, held, answer) => match next_delivery(&self.store, &bot, &held) {
                 Ok(next) => drop(answer.send(next)),
                 Err(e) => log(&e),
             },
@@ -469,7 +512,26 @@ impl Core {
                     .ok();
                 self.step(Step::Told);
             }
-            Job::Made(bot, came, answer) => self.made(bot, came, answer),
+            Job::Made(bot, came, answer) => {
+                let written = self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true)));
+                self.came(bot, written, answer);
+            }
+            Job::Changed(bot, came, answer) => {
+                let written = self.run_tx(|tx, _| Ok((changing::finish(tx, &bot, came)?, true)));
+                self.came(bot, written, answer);
+            }
+            Job::Undone(change) => {
+                // A failure is logged, and the next meeting asks for it again.
+                self.run_tx(|tx, _| Ok(((), changing::undone(tx, change)?)))
+                    .ok();
+                self.step(Step::Told);
+            }
+            Job::LetGo(bot) => {
+                // The same.
+                self.run_tx(|tx, _| Ok((removed::let_go(tx, &bot)?, true)))
+                    .ok();
+                self.step(Step::Told);
+            }
             Job::TakenBack(bot) => {
                 // A failure is logged, and the next meeting asks for it again.
                 self.run_tx(|tx, _| Ok(((), making::forget(tx, &bot)?)))
@@ -577,9 +639,14 @@ impl Core {
         self.step(Step::Told);
     }
 
-    fn made(&mut self, bot: BotId, came: Came, answer: oneshot::Sender<bool>) {
-        let written = self.run_tx(|tx, _| Ok((making::finish(tx, &bot, came)?, true)));
-        // When it is not, the wish stands and its errand goes on, so whoever waits may send it again.
+    /// What the computer said of a bot is written, or could not be.
+    fn came(
+        &mut self,
+        bot: BotId,
+        written: rusqlite::Result<Option<Reply>>,
+        answer: oneshot::Sender<bool>,
+    ) {
+        // When it is not, what was asked for stands and its errand goes on, so whoever waits may send it again.
         answer.send(written.is_ok()).ok();
         if let Some(reply) = written.unwrap_or_else(|_| Some(busy())) {
             self.answer_waiting(&On::Bot(bot), &reply);
@@ -730,11 +797,13 @@ impl Core {
             Some(_) => updates::is_due(&self.store.sql, age, limits),
             None => Ok(false),
         };
+        let channel = channels::is_due(&self.store.sql);
         // Nothing to do costs no write.
         if !here
             && !link
             && matches!(device, Ok(false))
             && matches!(notice, Ok(false))
+            && matches!(channel, Ok(false))
             && matches!(due, Ok(false))
             && matches!(full, Ok(full) if full == self.full)
         {
@@ -746,6 +815,7 @@ impl Core {
             reports::fail_silent(tx, Some(silent))?;
             commands::forget(tx, old)?;
             devices::tick(tx, &connected, limits)?;
+            channels::sweep(tx)?;
             if tx.facts.updater.is_some() {
                 updates::tick(tx, limits)?;
             }
@@ -919,15 +989,46 @@ impl Core {
         Ok(out)
     }
 
+    /// The engine hears first, and this waits for it. Once a client reads that a bot is paused or asks first,
+    /// the engine sends nothing new to the bot as it was. What was on its way by then can still arrive so: the
+    /// engine puts that right, or stops it when it sees it.
     fn tell(&self, done: Done) {
-        for bot in done.joined {
-            let served = Served::new(bot.channels.clone(), &self.shared.limits);
-            let all = &self.shared.served;
-            all.write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(bot.bot.clone(), served);
+        let mut heard = None;
+        for news in done.news {
+            let all = self.shared.served.write();
+            let mut all = all.unwrap_or_else(PoisonError::into_inner);
+            match &news {
+                News::Joins(bot) => {
+                    let served = Served::new(bot.channels.clone(), &self.shared.limits);
+                    all.insert(bot.bot.clone(), served);
+                }
+                News::Leaves(bot) => {
+                    if let Some(served) = all.remove(&bot.bot) {
+                        // Whoever carries its deliveries sees that it left.
+                        served.waiting.notify_one();
+                    }
+                }
+                News::Moves(bot, channels) => {
+                    if let Some(served) = all.get(bot) {
+                        let mut now = served
+                            .channels
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        now.clone_from(channels);
+                    }
+                    // The engine hears of it with what is delivered.
+                    continue;
+                }
+                News::Runs(_) | News::Pauses(..) => {}
+            }
+            let (hears, last) = oneshot::channel();
             // Refused only when the service is stopping.
-            self.around.joined.send(bot).ok();
+            self.around.news.send((news, Some(hears))).ok();
+            heard = Some(last);
+        }
+        // They are heard in order. When the service is stopping nobody hears, and this ends too.
+        if let Some(heard) = heard {
+            heard.blocking_recv().ok();
         }
         self.around.send(done.errands);
         for event in done.events {
@@ -981,19 +1082,24 @@ fn unit<T>(
     ran.inspect_err(log)
 }
 
-/// How the store writes a [`Body::Answer`].
-const ANSWER: &str = r#"{"Answer":"#;
-
-/// The bot's oldest answer, and with none its oldest message: see [`Engine::deliver`].
+/// The word that the bot was resumed, with none its oldest answer, and with none its oldest message. Nothing
+/// while it is paused. See [`Engine::deliver`].
 ///
 /// [`Engine::deliver`]: crate::engine::Engine::deliver
-fn next_delivery(store: &Store, bot: &BotId) -> rusqlite::Result<Option<Delivery>> {
+fn next_delivery(store: &Store, bot: &BotId, held: &Held) -> rusqlite::Result<Option<Delivery>> {
+    let channels: Vec<&str> = held.channels.iter().map(|c| c.0.as_str()).collect();
     store
         .sql
         .query_row(
-            "SELECT id, body FROM deliveries WHERE bot_id = ?1
-             ORDER BY substr(body, 1, length(?2)) != ?2, id LIMIT 1",
-            [&bot.0, ANSWER],
+            &format!(
+                "SELECT id, body FROM deliveries JOIN bots USING (bot_id)
+                 WHERE bot_id = ?1 AND NOT paused
+                   AND coalesce({OF_CHANNEL}, '') NOT IN (SELECT value FROM json_each(?2))
+                   AND (NOT ?3 OR json_type(body, '$.Answer') IS NOT NULL)
+                 ORDER BY {}, id LIMIT 1",
+                changing::ORDER
+            ),
+            params![bot.0, json(&channels)?, held.resumed],
             |r| {
                 let body: Body = parse(&r.get::<_, String>(1)?)?;
                 Ok(Delivery {
