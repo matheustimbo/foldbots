@@ -47,7 +47,9 @@ final class _Page {
   static Future<_Page> open(Service service) async {
     // A browser of its own: one that has the pages of other flows open may hide this one, and draws nothing of
     // a page that is hidden.
-    final chrome = await Chrome.open();
+    // Without WebGL, Flutter gives a browser the JavaScript build. Chromium draws it by itself where it has no
+    // graphics card to use.
+    final chrome = await Chrome.open(flags: ['--enable-unsafe-swiftshader']);
     addTearDown(chrome.close);
     final page = _Page._(await chrome.tab(width: 1024, height: 1000), service);
     final tab = page._tab;
@@ -197,6 +199,12 @@ final class _Page {
     await _tab.evaluate('$button.click()');
     await _tab.until("document.querySelector('flt-semantics-host *') !== null");
   }
+
+  /// Every page from here on takes this browser for Safari, by the one word that Flutter's loader looks at.
+  Future<void> isSafari() =>
+      _tab.send('Page.addScriptToEvaluateOnNewDocument', {
+        'source': "Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' });",
+      });
 
   /// Has every part that loads late come with this tag.
   Future<void> tagsParts(String tag) {
@@ -408,6 +416,51 @@ void main() {
     await page.load();
     await page.says('Este aparelho foi removido.');
     expect(await page.shows('button', '^Release Bento'), isFalse);
+    page.isClean();
+  });
+
+  // Flutter gives its WebAssembly build to Chromium alone. Safari and Firefox get the other one, with an engine that
+  // no other flow here loads.
+  test('a browser that gets the JavaScript build is let in, sends a message and stays in', () async {
+    final web = await _build('javascript');
+    final service = await Service.start('javascript', web: web.path);
+    final other = await App.paired(service, name: 'Outro');
+    await other.show(_nino);
+    final page = await _Page.open(service);
+    await page.isSafari();
+    void tookJavaScript() {
+      final paths = page.got.map((file) => file.$1).toSet();
+      expect(
+        paths,
+        containsAll(['/main.dart.js', '/canvaskit/canvaskit.wasm']),
+      );
+      expect(
+        paths.where((path) => path.contains(RegExp('main.dart.wasm|skwasm'))),
+        isEmpty,
+      );
+    }
+
+    await page.load(await service.link());
+    await page.press(
+      r'^(Entrar|Abrir o FoldBots)$',
+      () => page.shows('button', '^Release Bento'),
+    );
+    tookJavaScript();
+    const field = r'^Mensagem para Nino$';
+    await page.press(r'^Nino', () => page.shows('textbox', field));
+    await page.write(field, 'Olá, do iPad');
+    await page.enter();
+    const answer =
+        'You said: Olá, do iPad. I am a bot of the lab, and this is all I do.';
+    await page.says(answer);
+    await until(() => expect(other.texts(_nino), ['Olá, do iPad', answer]));
+
+    final device = other.state.devices!.last.clientId;
+    page.got.clear();
+    await page.load();
+    await page.says(answer);
+    tookJavaScript();
+    expect(other.state.devices!.last.clientId, device);
     page.isClean();
   });
 
