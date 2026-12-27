@@ -295,7 +295,7 @@ impl Scene {
     }
 }
 
-fn event(event: Value) -> String {
+pub fn event(event: Value) -> String {
     json!({
         "type": "stream_event", "event": event, "session_id": "@SESSION@",
         "parent_tool_use_id": null, "uuid": "@UUID@"
