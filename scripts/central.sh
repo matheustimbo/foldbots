@@ -10,6 +10,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 # shellcheck source=scripts/leftovers.sh
 source scripts/leftovers.sh
+# shellcheck source=scripts/turn.sh
+source scripts/turn.sh
 
 fail() {
   echo "$1" >&2
@@ -26,6 +28,8 @@ MIN_TESTS=597
 # they did little but wait for that lock: 234 s with failures by time, and 65 s without the count.
 export LIBSQLITE3_FLAGS="${LIBSQLITE3_FLAGS:-} -DSQLITE_DEFAULT_MEMSTATUS=0"
 
+# All of it takes a turn among the heavy suites of this computer. Named tests are a quick look, and take none.
+[ "$#" -gt 0 ] || take_turn central
 cargo test -q -p central --no-run
 LAB="$(mktemp -d "${TMPDIR:-/tmp}/foldbots-central.XXXXXX")"
 OUT="$(mktemp "${TMPDIR:-/tmp}/foldbots-central-out.XXXXXX")"
