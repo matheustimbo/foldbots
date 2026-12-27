@@ -219,15 +219,15 @@ class _PageControlsState extends State<_PageControls> {
           Fold(
             icon: Pic.strength,
             name: 'Força',
-            says: const Text('Mais forte'),
+            says: const Text('Opus 5.6'),
             open: _open,
             onToggle: () => setState(() => _open = !_open),
             child: Picks<int>(
               label: 'Força',
               value: _pick,
               picks: const [
-                Pick(value: 1, name: 'Mais forte', says: 'Pensa mais antes de responder'),
-                Pick(value: 2, name: 'Mais rápido', says: 'Responde antes'),
+                Pick(value: 1, name: 'Opus 5.6', says: 'Pensa mais antes de responder'),
+                Pick(value: 2, name: 'Sonnet 5.6', says: 'Responde antes'),
                 Pick(value: 3, name: 'Outro', says: 'Outra coisa', locked: 'Ainda não dá para escolher.'),
               ],
               onPick: (pick) => setState(() => _pick = pick),

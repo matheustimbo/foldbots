@@ -6,6 +6,7 @@ import '../shell/layout.dart';
 import '../theme/theme.dart';
 import 'icon.dart';
 import 'notice.dart';
+import 'peek.dart';
 import 'press.dart';
 import 'stays_beside.dart';
 
@@ -89,10 +90,11 @@ class _PageFrameState extends State<PageFrame> {
   @override
   void initState() {
     super.initState();
-    if (!widget.focused) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _title.requestFocus();
-    });
+    onceHere(
+      () => WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.focused) _title.requestFocus();
+      }),
+    );
   }
 
   @override
@@ -140,13 +142,7 @@ class _PageFrameState extends State<PageFrame> {
                         if (widget.onBack case final onBack?)
                           Transform.translate(
                             offset: Offset(beside ? -12 : 0, 0),
-                            child: IconButtonOf(
-                              Pic.arrowLeft,
-                              label: widget.back,
-                              onPress: onBack,
-                              size: 23,
-                              width: 46,
-                            ),
+                            child: BackArrow(label: widget.back, onPress: onBack, width: 46),
                           ),
                         Expanded(
                           child: Column(
@@ -279,6 +275,34 @@ class _Columns extends InheritedWidget {
 
   @override
   bool updateShouldNotify(_Columns old) => old.two != two;
+}
+
+/// The way back of a page, in its header. On iOS a drag of the page does the same, and finds it here.
+class BackArrow extends StatelessWidget {
+  const BackArrow({required this.label, required this.onPress, this.width = Sizes.touch, super.key});
+  final String label;
+  final VoidCallback onPress;
+  final double width;
+
+  /// What the arrow of the page in [context] does now. Null: it has none.
+  static VoidCallback? under(BuildContext context) {
+    VoidCallback? found;
+    void look(Element element) {
+      if (found != null) return;
+      if (element.widget case final BackArrow arrow) {
+        found = arrow.onPress;
+      } else {
+        element.visitChildren(look);
+      }
+    }
+
+    context.visitChildElements(look);
+    return found;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      IconButtonOf(Pic.arrowLeft, label: label, onPress: onPress, size: 23, width: width);
 }
 
 /// A button that is only a picture, in the room of a finger. [label] is what it says aloud.

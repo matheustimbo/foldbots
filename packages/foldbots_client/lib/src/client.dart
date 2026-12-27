@@ -39,13 +39,23 @@ typedef SetTimer = Cancel Function(void Function() run, int ms);
 
 /// A text that the device keeps between two runs of the app.
 final class KeptText {
-  const KeptText({required this.read, required this.write, this.watch});
+  const KeptText({
+    required this.read,
+    required this.write,
+    this.written,
+    this.watch,
+  });
 
-  /// What is kept now, which another window may have written since: not a copy of the start.
+  /// What is kept now, which another window may have written since: not a copy of the start. It throws
+  /// when the device cannot say now, which is not the same as nothing. What waits to be [written] counts.
   final String? Function() read;
 
   /// Null: nothing is kept any more.
   final void Function(String? text) write;
+
+  /// Ends when no write waits any more. From then on [read] gives what the device has, which is not what
+  /// was written when it did not take it. Null: a write never waits.
+  final Future<void> Function()? written;
 
   /// Tells when another window of the app wrote.
   final void Function(void Function() changed)? watch;
@@ -81,6 +91,9 @@ const busyFirstMs = 1000;
 /// Reads after lost events: this many at once, then one per refill, however many events are lost.
 const rereads = 3;
 const rereadRefillMs = 10000;
+
+/// After this long the device is asked again what it keeps, when it could not say.
+const claimAgainMs = 1000;
 
 /// Whole requests read at a time.
 const requestReads = 4;
@@ -164,10 +177,8 @@ class FoldClient {
     int Function()? now,
     double Function()? random,
     this._publishMs = publishEveryMs,
-  }) : _newBot = newBot == null ? null : _SharedText(newBot, _holdsBot),
-       _newChannel = newChannel == null
-           ? null
-           : _SharedText(newChannel, _holdsChannel),
+  }) : _newBot = newBot == null ? null : _sharedBot(newBot),
+       _newChannel = newChannel == null ? null : _sharedChannel(newChannel),
        _removed = removed,
        _newCommandId = newCommandId ?? _drawnId,
        _setTimer = setTimer ?? _defaultTimer,
@@ -182,21 +193,25 @@ class FoldClient {
       credential.checkIsFor(door.service);
     }
     _state = ClientState(
-      removed: readRemoved(removed?.read()),
+      removed: readRemoved(removed == null ? null : _thereIn(removed)?.$1),
       update: HeldUpdate(
-        seen: readSeen(_updatesSeen?.read()),
+        seen: readSeen(
+          _updatesSeen == null ? null : _thereIn(_updatesSeen)?.$1,
+        ),
         hasArrived: arrived,
       ),
     );
     _restoreNewBot(_newBot?.takeUp(_canReadBot));
     _restore<MakeChannel>(
-      decodeKeptChannel(_newChannel?.takeUp(_holdsChannel)),
+      decodeKeptChannel(_newChannel?.takeUp(_newChannel.holdsAsked)),
     );
     _store = SliceStore(_state);
     slices = Slices(_store);
     removed?.watch?.call(() {
       // Not by `_set`, which would write it back, over what the other window wrote since.
-      _state = _state.copyWith(removed: readRemoved(removed.read()));
+      final there = _thereIn(removed);
+      if (there == null) return;
+      _state = _state.copyWith(removed: readRemoved(there.$1));
       _publish();
     });
   }
@@ -207,8 +222,8 @@ class FoldClient {
   final String? origin;
   final EntryOptions? _entry;
   final KeptText? _removed;
-  final _SharedText? _newBot;
-  final _SharedText? _newChannel;
+  final _SharedText<MakeBot>? _newBot;
+  final _SharedText<MakeChannel>? _newChannel;
 
   /// The updates whose end the owner saw, so each is told once.
   final KeptText? _updatesSeen;
@@ -287,6 +302,9 @@ class FoldClient {
   /// Who this device was to the service that each command was asked of, for those of an earlier run
   /// of the app. The others were asked as [_seenAs].
   final _askedAs = <CommandId, ClientId>{};
+
+  /// Those of an earlier run that were kept with no word of the service. None goes before [_claim].
+  final _unclaimed = <CommandId>{};
   final _busyTries = <CommandId, int>{};
 
   /// Commands a busy service gets again after a wait.
@@ -914,6 +932,7 @@ class FoldClient {
         ),
         making: (null,),
       ),
+      byOwner: true,
     );
   }
 
@@ -973,7 +992,11 @@ class FoldClient {
     if (asked == null || envelope == null) return;
     final (:text, :clientId) = asked;
     _texts[envelope.commandId] = text;
-    if (clientId != null) _askedAs[envelope.commandId] = clientId;
+    if (clientId == null) {
+      _unclaimed.add(envelope.commandId);
+    } else {
+      _askedAs[envelope.commandId] = clientId;
+    }
     _state = sent(_state, envelope);
   }
 
@@ -1311,8 +1334,9 @@ class FoldClient {
 
   // The state
 
-  /// [soon]: the listeners hear of it with whatever else arrives in the next [publishEveryMs].
-  void _set(ClientState state, {bool soon = false}) {
+  /// [soon]: the listeners hear of it with whatever else arrives in the next [publishEveryMs]. [byOwner]:
+  /// the owner typed or pressed here, so what is kept of it takes the place of another copy's draft.
+  void _set(ClientState state, {bool soon = false, bool byOwner = false}) {
     final before = _state;
     if (identical(state, before)) return;
     if (!identical(state.requests, before.requests)) {
@@ -1325,7 +1349,7 @@ class FoldClient {
       }
     }
     _state = state;
-    _keep(before);
+    _keep(before, byOwner: byOwner);
     _setLinkTimer(before);
     _setChangeTimer(before);
     _setLostTimer();
@@ -1337,14 +1361,17 @@ class FoldClient {
   }
 
   /// What the device keeps of the state, when it changed.
-  void _keep(ClientState before) {
+  void _keep(ClientState before, {required bool byOwner}) {
     final act = _state.channelActs[null];
     if (!identical(act, before.channelActs[null])) {
-      _newChannel?.keep(encodeKeptChannel(_asked(act?.commandId, act?.status)));
+      _newChannel?.keep(
+        encodeKeptChannel(_asked(act?.commandId, act?.status)),
+        byOwner: byOwner,
+      );
     }
     if (!identical(_state.draft, before.draft) ||
         !identical(_state.making, before.making)) {
-      _newBot?.keep(_keptNewBot(_state));
+      _newBot?.keep(_keptNewBot(_state), byOwner: byOwner);
     }
     final removed = _state.removed;
     if (!identical(removed, before.removed) &&

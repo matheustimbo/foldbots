@@ -19,6 +19,7 @@ import 'not_mine/not_mine_screen.dart' deferred as not_mine;
 import 'panel/panel_screen.dart' deferred as panel;
 import 'settings/settings_screen.dart' deferred as settings;
 import 'talk/talk_screen.dart' deferred as talk;
+import 'update/update_screen.dart' deferred as update;
 
 // The first load of the web has the shell, the door and the list. Everything else is a part of its own here, and this
 // is where they are asked for: an import of one in what the first load reaches puts it back there.
@@ -39,6 +40,7 @@ final _refused = Part(refused.loadLibrary);
 final _search = Part(search.loadLibrary);
 final _settings = Part(settings.loadLibrary);
 final _talk = Part(talk.loadLibrary);
+final _update = Part(update.loadLibrary);
 
 /// What one press from the list shows. The shell asks for it once the list is on screen.
 final besideTheList = [_talk, _panel, _search, _settings];
@@ -56,7 +58,7 @@ final everyPart = [
   _look,
   _naming,
   _newBot, //
-  _notMine, _refused,
+  _notMine, _refused, _update,
 ];
 
 /// The one table of screens: the page of each route, or null for the two that stand where the list does.
@@ -67,6 +69,7 @@ Widget? pageOf(AppRoute route) => switch (route) {
   FixedRoute.devices => Deferred(_devices, () => devices.DevicesScreen()),
   FixedRoute.addDevice => Deferred(_addDevice, () => add_device.AddDeviceScreen()),
   FixedRoute.look => Deferred(_look, () => look.LookScreen()),
+  FixedRoute.update => Deferred(_update, () => update.UpdateScreen()),
   FixedRoute.newBot => Deferred(_newBot, () => new_bot.NewBotScreen()),
   FixedRoute.botFace => Deferred(_botFace, () => bot_face.BotFaceScreen()),
   FixedRoute.botFolder => Deferred(_botFolder, () => bot_folder.BotFolderScreen()),

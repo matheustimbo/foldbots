@@ -13,6 +13,7 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/avatar.dart';
 import '../../ui/icon.dart';
+import '../../ui/peek.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../ui/toast.dart';
@@ -56,9 +57,12 @@ class _TalkScreenState extends State<TalkScreen> {
     );
     // Opening a conversation moves the focus to its title, so that who uses the keyboard or a screen reader lands in it.
     // Who comes back from the page that edits its bot lands where they left.
-    final edited = RouterScope.of(context).last is EditBotRoute;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) (edited && _pencil.context != null ? _pencil : _talk.title).requestFocus();
+    onceHere(() {
+      _talk.come();
+      final edited = RouterScope.of(context).last is EditBotRoute;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) (edited && _pencil.context != null ? _pencil : _talk.title).requestFocus();
+      });
     });
   }
 

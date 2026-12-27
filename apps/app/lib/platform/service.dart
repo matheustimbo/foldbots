@@ -11,7 +11,7 @@ import 'kept_text.dart';
 ///
 /// An app may be paired with one service and then with another, so what it keeps is under the name of the service: what
 /// one did not answer is never asked of the other. [named] says another name for it, where something else keeps them
-/// apart.
+/// apart. [arrived]: this page loaded itself again because another version runs.
 Future<FoldClient> clientOf(
   Uri address,
   ThisDevice device,
@@ -20,6 +20,7 @@ Future<FoldClient> clientOf(
   Link? link,
   Future<T> Function<T>(Future<T> Function() run)? inTurn,
   String Function(String name)? named,
+  bool arrived = false,
 }) async {
   final origin = httpOf(address).origin;
   final credential = await DeviceCredential.open(store, address);
@@ -30,6 +31,8 @@ Future<FoldClient> clientOf(
     removed: kept('foldbots.removedDevices'),
     newBot: kept('foldbots.newBot'),
     newChannel: kept('foldbots.newChannel'),
+    updatesSeen: kept('foldbots.seenUpdates'),
+    arrived: arrived,
     entry: EntryOptions(door: httpDoor(address), credential: credential, name: name, link: link, inTurn: inTurn),
   );
 }

@@ -50,7 +50,7 @@ lab() {
   page=$((ports + 2 * $2)) engine=$((ports + 2 * $2 + 1))
 }
 
-# Finds four hundred ports for this run, and keeps them from another run of this check for as long as this
+# Finds five hundred ports for this run, and keeps them from another run of this check for as long as this
 # one goes on: it holds the last of them. They are below those that the kernel gives to whoever asks
 # for any port, so no other program gets one by chance.
 hold_ports() {
@@ -61,12 +61,12 @@ hold_ports() {
       const server = net.createServer().on("error", () => yes(null)).listen(port, "127.0.0.1", () => yes(server));
     });
     (async () => {
-      const first = Math.floor(Math.random() * 50);
-      for (let tried = 0; tried < 50; tried++) {
-        const from = 12000 + 400 * ((first + tried) % 50);
-        const held = await free(from + 399);
+      const first = Math.floor(Math.random() * 40);
+      for (let tried = 0; tried < 40; tried++) {
+        const from = 12000 + 500 * ((first + tried) % 40);
+        const held = await free(from + 499);
         if (!held) continue;
-        const others = await Promise.all(Array.from({ length: 399 }, (_, at) => free(from + at)));
+        const others = await Promise.all(Array.from({ length: 499 }, (_, at) => free(from + at)));
         await Promise.all(others.map((server) => server && new Promise((done) => server.close(done))));
         if (others.every(Boolean)) {
           setInterval(() => process.ppid === parent || process.exit(), 500);
@@ -187,6 +187,7 @@ setup_writes_a_private_folder_and_never_the_login() {
       }],
       app: {
         home: `${test}/app`, never: JSON.parse(require("fs").readFileSync(`${one}/node.json`)).app?.never,
+        not_searched: [],
         models: { strongest: "claude-opus-5-6", fastest: "claude-sonnet-5-6" },
         bot: {
           provider: "claude-code", model_credential: "claude-login-in-jail", claude_config_dir: `${home}/.claude`,
@@ -217,6 +218,11 @@ setup_writes_a_private_folder_and_never_the_login() {
 forbids() {
   # shellcheck disable=SC2016 # It is JavaScript.
   "$node" -e 'const [file, folder] = process.argv.slice(1); process.exit(JSON.parse(require("fs").readFileSync(file)).app?.never.includes(folder) ? 0 : 1)' "$test/v/$1/node.json" "$2"
+}
+# Where version $1 does not search for links, as JSON.
+not_searched() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1])).app?.not_searched))' "$test/v/$1/node.json"
 }
 takes_bots() { grep -q '"app": {' "$test/v/$1/node.json"; }
 
@@ -253,6 +259,27 @@ setup_finds_the_programs_of_every_shell() {
   run setup
   is 0
   [ "$before" = "$(cat "$test/never")" ] || die "the list grew with nothing new to it"
+}
+
+# The folders of the owner's agents, one of them a link to another disk. A test from before gets them with its
+# next update, which the new version's own script makes.
+update_leaves_the_folders_of_the_agents_out_of_the_search() {
+  versions
+  run setup
+  is 0
+  [ "$(not_searched 1)" = "[]" ] || die "it names a folder that is not there"
+  # As a version from before this has it.
+  sed -i '/^    "not_searched": /d' "$test/v/1/node.json"
+  mkdir -p "$at/home/.t3/worktrees" "$at/disk"
+  ln -s "$at/disk" "$at/home/.t3/artifacts"
+  run start
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  [ "$(not_searched 2)" = "[\"$at/home/.t3/artifacts\",\"$at/home/.t3/worktrees\"]" ] || die "the update names $(not_searched 2)"
+  run stop
+  is 0
 }
 
 # bash looks for programs in such a folder too, although the `~` is written as it is.
@@ -1310,15 +1337,134 @@ an_engine_that_fails_is_heard() {
   hides "[31m"
 }
 
+# What T3 Code leaves of provider $1, as the real one writes it: installed or not, its version, its status and
+# its message, each as JSON.
+leaves() {
+  cat >"$at/orders/leaves-$1" <<END
+{
+  "displayName": "MADE-UP-name",
+  "installed": $2,
+  "version": $3,
+  "status": $4,
+  "auth": {
+    "status": "unknown",
+    "email": "MADE-UP-owner@example.invalid"
+  },
+  "checkedAt": "2026-12-24T10:00:00.000Z",
+  "message": $5,
+  "versionAdvisory": {
+    "status": "MADE-UP-advice",
+    "message": null
+  }
+}
+END
+}
+
+# The start that follows stops, says why, and keeps the same words. Nothing of an account is in either.
+stops_for_the_provider() {
+  run start
+  is 1
+  says "The bot did not start"
+  hides MADE-UP-
+  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  [ -e "$test/update/outside" ] || die "the updater would start it again"
+  [ "$(mode "$test/logs/found.log")" = 600 ] || die "others can read the reason"
+  grep -qF "$(grep -F "    claudeAgent: " <<<"$said")" "$test/logs/found.log" || die "the reason was not kept"
+  ! grep -qF MADE-UP- "$test/logs/found.log" || die "it kept what may name an account"
+}
+
 an_engine_that_finds_a_program_of_the_owner_is_stopped() {
   run setup
   is 0
   touch "$at/orders/finds-claudeAgent"
-  run start
-  is 1
+  stops_for_the_provider
   says "outside the bot's walls"
   says "does not prevent"
-  [ -z "$(naming "$test/v/1/engine")" ] || die "the engine still runs"
+  says "    claudeAgent: installed=true status=ready version=2.1.355 checkedAt=2026-12-24T10:00:00.000Z message=(none)"
+  says "    codex: installed=false status=error version=null"
+  hides "did not get an answer in time"
+}
+
+# T3 Code writes `installed` also for a program that it had no answer about.
+an_engine_that_had_no_answer_in_time_is_stopped_and_says_so() {
+  run setup
+  is 0
+  leaves claudeAgent true null '"error"' '"Claude Agent CLI is installed but failed to run. Timed out while running command."'
+  stops_for_the_provider
+  says "did not get an answer in time"
+  says "message=Claude Agent CLI is installed but failed to run. Timed out while running command."
+  hides "It found a Claude Code"
+  leaves codex true null '"error"' '"Timed out while checking Codex app-server provider status."'
+  stops_for_the_provider
+  says "message=Timed out while checking Codex app-server provider status."
+  # One that was found beside one that did not answer is found.
+  leaves codex true '"0.99.0"' '"ready"' '"MADE-UP-words"'
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not get an answer in time"
+}
+
+# A message can quote what a program wrote: only the sentences that are known are shown.
+an_engine_with_words_of_an_account_shows_none() {
+  run setup
+  is 0
+  leaves claudeAgent true '"2.1.355 MADE-UP-version"' '"MADE-UP-status"' \
+    '"Codex app-server provider probe failed: Codex App Server process exited with code 1: \"MADE-UP-person\" at /home/MADE-UP-owner."'
+  stops_for_the_provider
+  says "message=Codex app-server provider probe failed: Codex App Server process exited with code 1 (the rest is cut"
+  says "version=(cut) "
+  says "status=(cut) "
+}
+
+# The sentence of the real one for a Codex that is not there is T3 Code's own: nothing of it is cut. And one that
+# was found is found, whatever is said of the other.
+an_engine_that_found_one_says_so_whatever_it_says_of_the_other() {
+  # shellcheck disable=SC2016 # The backticks are its own.
+  local none='Could not start Codex CLI (`codex`). Check Settings → Providers → Codex → Binary path on the server. Installing ChatGPT or Codex desktop may not add codex to PATH.'
+  run setup
+  is 0
+  touch "$at/orders/finds-claudeAgent"
+  leaves codex false null '"error"' "\"$none\""
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  says "message=$none"
+  hides "the rest is cut"
+  echo MADE-UP-words >"$at/orders/leaves-codex"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  hides "did not say clearly"
+}
+
+# Only a clear "not installed" lets the start go on.
+an_engine_that_does_not_say_clearly_is_stopped() {
+  local odd
+  run setup
+  is 0
+  for odd in 'MADE-UP-words' '{' '[]' $'{\n  "installed": "false"\n}' $'{\n  "status": "error"\n}' \
+    $'{\n  "auth": {\n    "installed": false\n  }\n}' $'{\n  "installed": false,\n  "installed": null\n}' \
+    $'{\n  "installed": false,'; do
+    printf '%s\n' "$odd" >"$at/orders/leaves-claudeAgent"
+    stops_for_the_provider
+    says "did not say clearly"
+  done
+  # Both at once is found.
+  printf '{\n  "installed": false,\n  "installed": true\n}\n' >"$at/orders/leaves-claudeAgent"
+  stops_for_the_provider
+  says "It found a Claude Code or a Codex"
+  leaves claudeAgent false null '"warning"' '"Claude provider status has not been checked in this session yet."'
+  stops_for_the_provider
+  says "did not say clearly"
+  rm "$at/orders/leaves-claudeAgent"
+  touch "$at/orders/locks-claudeAgent"
+  stops_for_the_provider
+  says "did not say clearly"
+  says "    claudeAgent: (its file cannot be read)"
+  rm "$at/orders/locks-claudeAgent"
+  run start
+  is 0
+  [ ! -e "$test/update/outside" ] || die "the updater would not start it again"
+  run stop
+  is 0
 }
 
 clean_asks_and_deletes_only_its_own() {
@@ -3269,6 +3415,202 @@ setup_in_a_path_with_a_colon_takes_nothing_from_a_repository_above() {
   [ -z "$(sed -n 's/^address=//p' "$test/update/from")" ] || die "it took the address of the repository above"
 }
 
+# --- The address that other devices call ------------------------------------------------------------
+
+OUTSIDE=https://machine.example-tailnet.ts.net
+# What version $1 has as its address. It has to be JSON still.
+address_of_version() {
+  # shellcheck disable=SC2016 # It is JavaScript.
+  "$node" -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1])).address ?? "none")' "$test/v/$1/central.json"
+}
+has_address() { [ "$(address_of_version "$1")" = "$2" ] || die "version $1 has the address $(address_of_version "$1"), and not $2"; }
+# As an owner put one in before the script had a word for it: a line of their own, and no answer that is kept.
+by_hand() {
+  sed -i "s#^{\$#{\n  \"address\": \"$2\",#" "$test/v/$1/central.json"
+  sed -i '/^outside_address=/d' "$test/made-by-first-bot"
+}
+# Whether what was said has a link for each: this computer's last, and the other device's at $1, with one code.
+two_links() {
+  local last code
+  last="$(tail -n 1 <<<"$said")"
+  [[ "$last" =~ ^ready:\ http://127\.0\.0\.1:$page/pair#[A-Za-z0-9_-]{22}$ ]] || die "the last line is no link"
+  code="${last#*#}"
+  says "$1/pair#$code"
+  [ "$(grep -c '/pair#' <<<"$said")" = 2 ] || die "there are not two links"
+  says "On another device"
+  hides "ssh -L"
+}
+one_link() {
+  [[ "$(tail -n 1 <<<"$said")" = "ready: http://127.0.0.1:$page/pair#"* ]] || die "the last line is no link"
+  [ "$(grep -c '/pair#' <<<"$said")" = 1 ] || die "there is not one link"
+  says "ssh -L"
+}
+
+an_address_is_set_shown_and_dropped() {
+  talked
+  # A line of the owner's stays.
+  sed -i 's/^  "engine": {$/&\n    "asksFirst": ["lia"],/' "$test/v/1/central.json"
+  local others of_server before wrong
+  others="$(pid engine) $(pid node) $(pid updater)" of_server="$(pid server)"
+  run address
+  is 0
+  says "no address"
+  before="$(cat "$test/v/1/central.json" "$test/made-by-first-bot")"
+  for wrong in machine.example-tailnet.ts.net http://machine.example-tailnet.ts.net "$OUTSIDE/" "$OUTSIDE/path" "$OUTSIDE?a=1" "$OUTSIDE#a" \
+    https://me@machine.example-tailnet.ts.net https://Machine.example-tailnet.ts.net https://machine "$OUTSIDE:443" "$OUTSIDE:0" \
+    "$OUTSIDE:08443" "$OUTSIDE:65536" "$OUTSIDE:" https://100.64.0.1 'https://[::1]' https://machine..ts.net "$OUTSIDE." "$OUTSIDE\"" "$OUTSIDE"$'\n' \
+    "https://$(printf 'a%.0s' {1..260}).net"; do
+    run address "$wrong"
+    is 1
+    says "Write https://"
+  done
+  run address "$OUTSIDE" more
+  is 2
+  [ "$before" = "$(cat "$test/v/1/central.json" "$test/made-by-first-bot")" ] || die "a wrong address changed a file"
+  [ "$(pid server)" = "$of_server" ] || die "a wrong address started the service again"
+  run address "$OUTSIDE:8443"
+  is 0
+  has_address 1 "$OUTSIDE:8443"
+  grep -qxF "outside_address=$OUTSIDE:8443" "$test/made-by-first-bot" || die "it is not kept with the other answers"
+  grep -qF '"asksFirst": ["lia"],' "$test/v/1/central.json" || die "the owner's line is gone"
+  [ "$(mode "$test/v/1/central.json")" = 600 ] || die "central.json is open"
+  [ "$others" = "$(pid engine) $(pid node) $(pid updater)" ] || die "more than the page's service started again"
+  [ "$(pid server)" != "$of_server" ] || die "the page's service did not start again"
+  all_run
+  page_says "{\"version\":\"1\",$all_of_it"
+  run address
+  is 0
+  says "$OUTSIDE:8443"
+  run link
+  is 0
+  two_links "$OUTSIDE:8443"
+  # A link is a secret, at whatever address.
+  run status
+  hides MadeUpCode
+  ! grep -rqF MadeUpCode "$test" || die "a link is in a file"
+  # shellcheck disable=SC2062 # The path is a file to read, not the pattern.
+  [ -z "$(grep -laF -f "$at/orders/code" /proc/[0-9]*/cmdline 2>/dev/null || true)" ] || die "a link is on a command line"
+  # Another in its place, and then none.
+  run address "$OUTSIDE"
+  is 0
+  has_address 1 "$OUTSIDE"
+  run address none
+  is 0
+  has_address 1 none
+  [ -z "$(sed -n 's/^outside_address=//p' "$test/made-by-first-bot")" ] || die "it is still kept"
+  run link
+  is 0
+  one_link
+  # With nothing running it starts nothing, and counts from the next start on.
+  run stop
+  is 0
+  run address "$OUTSIDE:8443"
+  is 0
+  says "next start"
+  [ -z "$(pieces)" ] || die "it started something"
+  run start
+  is 0
+  two_links "$OUTSIDE:8443"
+  run stop
+  is 0
+}
+
+# A line that an owner wrote can be anywhere in the file.
+an_address_put_in_by_hand_can_be_dropped() {
+  versions
+  run setup
+  is 0
+  local line how
+  # The path of the project can hold a byte that is no text, and no answer may be lost for that.
+  LC_ALL=C sed -i 's/^project=.*/project=\xff/' "$test/made-by-first-bot"
+  line="\"address\" : \"$OUTSIDE\""
+  for how in "s#^  \"space\"#  $line,\n&#" "s#^{\$#{ $line,#" "s#^  \"engine\": {#  $line,&#" "s#^}\$#, $line\n}#"; do
+    sed -i "$how" "$test/v/1/central.json"
+    has_address 1 "$OUTSIDE"
+    run address
+    says "$OUTSIDE"
+    run address none
+    is 0
+    has_address 1 none
+    # shellcheck disable=SC2016 # It is JavaScript.
+    "$node" -e 'if (Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1]))).length !== 8) process.exit(1)' "$test/v/1/central.json" ||
+      die "something else went with it"
+    [ "$(sed -n 's/^project=//p' "$test/made-by-first-bot")" = $'\xff' ] || die "an answer of setup is lost"
+  done
+}
+
+update_and_back_keep_the_address() {
+  talked
+  by_hand 1 "$OUTSIDE:8443"
+  run restart-server
+  is 0
+  publish 2
+  run update --yes
+  is 0
+  has_address 2 "$OUTSIDE:8443"
+  grep -qxF "outside_address=$OUTSIDE:8443" "$test/made-by-first-bot" || die "it is not kept with the other answers"
+  run link
+  is 0
+  two_links "$OUTSIDE:8443"
+  # By the app's button, whose updater has nothing of the owner's environment.
+  run address "$OUTSIDE"
+  is 0
+  publish 3
+  looks 1
+  asks 2 start "$(newest)"
+  answers 2 taken
+  rests
+  must_tell last_result updated
+  has_address 3 "$OUTSIDE"
+  # Version 2 had another one when it stopped.
+  has_address 2 "$OUTSIDE"
+  run address "$OUTSIDE:10000"
+  is 0
+  run back --yes
+  is 0
+  [ "$(number)" = 2 ] || die "the version is $(number)"
+  has_address 2 "$OUTSIDE:10000"
+  two_links "$OUTSIDE:10000"
+  # What was closed since stays closed.
+  run update --yes
+  is 0
+  run address none
+  is 0
+  run back --yes
+  is 0
+  has_address 2 none
+  one_link
+  run stop
+  is 0
+}
+
+setup_again_keeps_the_address() {
+  versions
+  run setup
+  is 0
+  by_hand 1 "$OUTSIDE"
+  run setup
+  is 0
+  has_address 2 "$OUTSIDE"
+  # With no version left, the answer that was kept is all there is.
+  rm -r "$test/v" "$test/current"
+  run setup
+  is 0
+  has_address "$(number)" "$OUTSIDE"
+}
+
+# The checkout can be newer than what runs, whose own script has no such command.
+an_address_for_a_version_from_before_it_says_what_to_do() {
+  versions
+  run setup
+  is 0
+  sed -i 's/outside_address/of_a_later_version/g' "$test/v/1/first-bot.sh"
+  run address "$OUTSIDE"
+  is 1
+  says "first-bot.sh update"
+  has_address 1 none
+}
+
 # --- All of them, many at once ---------------------------------------------------------------------
 
 # shellcheck source=scripts/first-bot-updater-cases.sh
@@ -3279,7 +3621,7 @@ wanted="$*"
 hold_ports "$LAB/ports" &
 holder=$!
 until [ -s "$LAB/ports" ]; do
-  kill -0 "$holder" 2>/dev/null || { echo "this computer has no four hundred free ports in a row" >&2; exit 1; }
+  kill -0 "$holder" 2>/dev/null || { echo "this computer has no five hundred free ports in a row" >&2; exit 1; }
   sleep 0.05
 done
 ports="$(cat "$LAB/ports")"
@@ -3299,7 +3641,7 @@ for case in $cases; do
   ) >"$LAB/$case.txt" 2>&1 &
   running[$case]=$!
 done
-[ "${#running[@]}" -lt 200 ] || { echo "there are more cases than ports for them" >&2; exit 1; }
+[ "${#running[@]}" -lt 250 ] || { echo "there are more cases than ports for them" >&2; exit 1; }
 [ "${#running[@]}" -gt 0 ] || { echo "no case is called ${wanted}" >&2; exit 1; }
 failed=0
 for case in $cases; do

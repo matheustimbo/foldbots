@@ -37,28 +37,12 @@ final class Shown implements Listenable {
   @override
   void removeListener(VoidCallback listener) => _heard.remove(listener)?.call();
 
-  final _unsent = <bool Function()>[];
-
   /// [check] says whether what a screen holds would be lost with the app: a text half written, an answer half filled in.
   /// Returns what stops it.
-  Cancel holdsUnsent(bool Function() check) {
-    final stop = client.holdsUnsent(check);
-    _unsent.add(check);
-    return () {
-      _unsent.remove(check);
-      stop();
-    };
-  }
+  Cancel holdsUnsent(bool Function() check) => client.holdsUnsent(check);
 
   /// Whether an app that starts anew loses anything of the owner's that was not sent.
-  bool hasUnsent() {
-    final state = client.state;
-    final channel = state.channelDraft;
-    return _unsent.any((check) => check()) ||
-        hasUnsentText(state) ||
-        hasBotEdit(state) ||
-        channel != null && isChannelChanged(channel);
-  }
+  bool hasUnsent() => client.losesOnClosing;
 
   final _spaces = _Each<SpaceProfile>((space) => SpaceProfile(name: displayName(space.name)));
   final _bots = _Each<Bot>(_bot);

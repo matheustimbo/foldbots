@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { Timestamp } from "@foldbots/client-contract";
 import { expect, it } from "vitest";
 import { addedAt, agoTime, cameIn, cameInAt, dayAdded, dayLabel, lastSeen, minutesLeft, since } from "./time.ts";

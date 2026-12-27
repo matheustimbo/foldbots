@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The pure model against the contract: every recorded sequence replayed to its recorded end, and
 // the rules a sequence does not reach.
 import {

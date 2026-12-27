@@ -2,8 +2,10 @@
 //! command, never answer one, change a text, or name an instance wrongly. It answers the calls
 //! the connector makes, in the shapes the contract suite pins against the real one. How it ends
 //! turns, holds messages, moves a thread and knows a command again is pinned there by
-//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits` and
-//! `a_command_id_is_of_the_thread_it_was_used_in`.
+//! `an_interrupt_ends_one_turn_and_a_stop_holds_what_waits`,
+//! `what_a_stop_held_goes_on_in_order_once_the_queue_is_resumed` and
+//! `a_command_id_is_of_the_thread_it_was_used_in`. What a session of the provider is to a thread is pinned by
+//! `a_bot_in_two_channels_is_at_work_in_one_at_a_time`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,6 +27,9 @@ struct Shared {
     state: Mutex<State>,
     news: broadcast::Sender<News>,
 }
+
+/// Stands for the thread in the news that what was held is answered.
+const HELD: &str = "what was held";
 
 /// An event of a thread, and its place among all.
 #[derive(Clone)]
@@ -57,8 +62,15 @@ pub struct State {
     pub goes_on: bool,
     /// A thread that was deleted still reads, with the time of it.
     pub shows_deleted: bool,
+    /// The turns that began while a session of another thread was open on the same instance. The real
+    /// launcher refuses a bot a second session.
+    pub clashes: Vec<String>,
+    /// Whoever follows a thread is shown it only once a turn there is over.
+    pub shows_late: bool,
     hold: Option<Hold>,
     pub holds: bool,
+    /// The command that was held before it took effect.
+    held: Option<Value>,
     at: u64,
 }
 
@@ -81,6 +93,9 @@ pub struct Thread {
     pub requests: Vec<Value>,
     pub items: Vec<Value>,
     deleted: bool,
+    /// The provider has a session open for it, the `n`th.
+    session: Option<u32>,
+    sessions: u32,
     /// The selection each queued turn moves the thread to when it begins.
     moves: HashMap<String, Value>,
 }
@@ -127,6 +142,11 @@ fn at_the_provider(run: &Value) -> bool {
         .iter()
         .chain(&may_be)
         .any(|status| run["status"] == *status)
+}
+
+/// The id of what T3 Code keeps of a stop at this turn.
+fn stop_of(run: &Value) -> Value {
+    json!(format!("stop-{}", run["id"].as_str().unwrap_or("none")))
 }
 
 fn ended(run: &Value) -> bool {
@@ -213,6 +233,21 @@ impl T3 {
             applied,
             after,
         });
+    }
+
+    /// What was held before it took effect takes effect now.
+    pub fn does_held(&self) {
+        let mut state = self.state();
+        let held = state.held.take().expect("a command is held");
+        let done = self.shared.command(&mut state, &held);
+        done.expect("taken");
+    }
+
+    /// Answers what was held and took effect, late.
+    pub fn answers_held(&self) {
+        let (thread, item) = (HELD.to_owned(), Value::Null);
+        let at = self.state().at;
+        self.shared.news.send(News { at, thread, item }).ok();
     }
 
     /// The commands of `kind` that took effect.
@@ -453,6 +488,7 @@ impl Shared {
             _ => panic!("no such event: {kind}"),
         };
         let mut moves = None;
+        let mut opens = false;
         if kind == "run.updated" {
             let known = records.iter().find(|r| r["id"] == record["id"]);
             for field in ["startedAt", "completedAt"] {
@@ -462,6 +498,11 @@ impl Shared {
             }
             if at_the_provider(&record) && record["startedAt"].is_null() {
                 record["startedAt"] = now.clone();
+            }
+            if began(&record) && !ended(&record) && held.session.is_none() {
+                held.sessions += 1;
+                held.session = Some(held.sessions);
+                opens = true;
             }
             if began(&record) && record["status"] != "cancelled" {
                 moves = held.moves.remove(record["id"].as_str().unwrap_or_default());
@@ -477,6 +518,14 @@ impl Shared {
         match records.iter_mut().find(|r| r["id"] == record["id"]) {
             Some(known) => *known = record.clone(),
             None => records.push(record.clone()),
+        }
+        if opens {
+            let on = |thread: &Thread| thread.about["modelSelection"]["instanceId"].clone();
+            let own = on(&state.threads[thread]);
+            let others = state.threads.iter().filter(|(id, _)| *id != thread);
+            let clash = others.filter(|(_, other)| other.session.is_some() && on(other) == own);
+            let clash: Vec<_> = clash.map(|(id, _)| format!("{thread} and {id}")).collect();
+            state.clashes.extend(clash);
         }
         self.publish(state, thread, kind, record);
         if let Some(selection) = moves {
@@ -511,7 +560,14 @@ impl Shared {
                 let thread = payload["threadId"].as_str().expect("a thread");
                 Some(match state.threads.get(thread) {
                     Some(thread) if !thread.deleted || state.shows_deleted => {
-                        Ok(json!({ "thread": thread.about }))
+                        let sessions = thread
+                            .session
+                            .iter()
+                            .map(|n| json!({ "id": format!("session-{n}"), "status": "ready" }));
+                        Ok(json!({
+                            "thread": thread.about, "runs": thread.runs,
+                            "providerSessions": sessions.collect::<Vec<_>>()
+                        }))
                     }
                     held => {
                         let why = json!({ "name": "ProjectionStoreThreadNotFoundError" });
@@ -534,6 +590,7 @@ impl Shared {
                 });
                 if hold.as_ref().is_some_and(|hold| !hold.applied) {
                     state.holds = true;
+                    state.held = Some(payload.clone());
                     return None;
                 }
                 if state.garbled.as_deref() == Some(kind) {
@@ -572,6 +629,13 @@ impl Shared {
             }
             Some(_) => return Ok(answer),
             None => {}
+        }
+        if !["project.create", "thread.create"].contains(&&*kind)
+            && !state.threads.contains_key(&thread)
+        {
+            let why = format!("No orchestration projection exists for thread {thread}.");
+            state.receipts.insert(id, (thread, Err(why.clone())));
+            return Err(why);
         }
         let refusals = state.refuse.get_mut(&kind);
         if let Some(why) = refusals.and_then(|why| (!why.is_empty()).then(|| why.remove(0))) {
@@ -676,6 +740,13 @@ impl Shared {
                     "providerInstanceId": instance
                 });
                 self.tell(state, &thread, "run.updated", run);
+                // What a stop held goes on behind it. The contract suite pins that in
+                // `a_message_after_a_stop_goes_before_what_the_stop_held`.
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
                 let mut message = json!({
                     "id": command["messageId"], "threadId": thread, "runId": format!("run-{n}"),
                     "role": "user", "text": command["text"], "createdBy": "user",
@@ -687,15 +758,33 @@ impl Shared {
                 self.tell(state, &thread, "message.updated", message);
             }
             "thread.stop" => {
-                self.end_turn(state, &thread, None);
+                if state.threads[&thread].under_way().is_none() {
+                    self.stopped_late(state, &thread, &command["reason"]);
+                }
+                self.end_turn(state, &thread, None, &command["reason"]);
                 let runs = state.threads[&thread].runs.clone();
                 for mut run in runs.into_iter().filter(|run| run["status"] == "queued") {
                     run["queueHeld"] = json!(true);
                     self.tell(state, &thread, "run.updated", run);
                 }
             }
+            "queue.resume" => {
+                let runs = state.threads[&thread].runs.clone();
+                for mut run in runs.into_iter().filter(|run| run["queueHeld"] == true) {
+                    run["queueHeld"] = json!(false);
+                    self.tell(state, &thread, "run.updated", run);
+                }
+                self.begin_next(state, &thread);
+            }
+            "provider-session.detach" => {
+                let held = state.threads.get_mut(&thread).expect("a thread");
+                let own = held.session.map(|n| format!("session-{n}"));
+                assert_eq!(own, Some(text("providerSessionId")), "no such session");
+                held.session = None;
+                self.end_turn(state, &thread, None, &Value::Null);
+            }
             "run.interrupt" => {
-                self.end_turn(state, &thread, Some(&command["runId"]));
+                self.end_turn(state, &thread, Some(&command["runId"]), &command["reason"]);
                 self.begin_next(state, &thread);
             }
             "runtime-request.respond" | "thread.user-input.dismiss" => {
@@ -708,12 +797,38 @@ impl Shared {
 }
 
 impl Shared {
+    /// The reason of a stop stands at the turn it ended. With none under way it stands at the last, unless
+    /// somebody ended that. The contract suite pins it in
+    /// `the_reason_of_a_stop_stands_at_the_turn_it_ended`.
+    fn stopped(&self, state: &mut State, thread: &str, run: &Value, reason: &Value) {
+        let reason = reason.as_str().unwrap_or("Stopped by user");
+        let item = json!({
+            "id": stop_of(run), "threadId": thread, "runId": run["id"], "status": "completed",
+            "type": "run_interrupt_request", "title": "Interrupt requested", "message": reason
+        });
+        self.tell(state, thread, "turn-item.updated", item);
+    }
+
+    fn stopped_late(&self, state: &mut State, thread: &str, reason: &Value) {
+        let held = &state.threads[thread];
+        let over = held.runs.iter().filter(|run| ended(run));
+        let last = over.max_by_key(|run| run["completedAt"].as_str().map(str::to_owned));
+        let told = |run: &&Value| held.items.iter().any(|item| item["id"] == stop_of(run));
+        if let Some(run) = last.filter(|run| !told(run)).cloned() {
+            self.stopped(state, thread, &run, reason);
+        }
+    }
+
     /// The turn under way is over, and so is what runs in the background.
-    fn end_turn(&self, state: &mut State, thread: &str, run: Option<&Value>) {
+    fn end_turn(&self, state: &mut State, thread: &str, run: Option<&Value>, reason: &Value) {
         let held = state.threads.get_mut(thread).expect("a thread");
         held.background = false;
         let of = |under_way: &&Value| run.is_none_or(|run| under_way["id"] == *run);
-        let Some(mut run) = held.under_way().filter(of).cloned() else {
+        let under_way = held.under_way().filter(of).cloned();
+        if let Some(run) = &under_way {
+            self.stopped(state, thread, run, reason);
+        }
+        let Some(mut run) = under_way else {
             return;
         };
         run["status"] = json!("interrupted");
@@ -774,7 +889,7 @@ impl Shared {
         let begins = !dismiss && asked["responseCapability"]["type"] == "message";
         self.tell(state, thread, "runtime-request.updated", asked);
         if of_a_tool && command["decision"] == "cancel" && !state.goes_on {
-            self.end_turn(state, thread, None);
+            self.end_turn(state, thread, None, &Value::Null);
         }
         if begins {
             let held = &state.threads[thread];
@@ -819,10 +934,40 @@ impl Shared {
     }
 }
 
+/// Shows the threads of `late` to who follows them from here on, but for those to be shown later.
+async fn show(
+    shared: &Shared,
+    ws: &mut Socket,
+    late: &mut Vec<(String, String)>,
+    follows: &mut Vec<(String, String, u64)>,
+) {
+    for (id, thread) in std::mem::take(late) {
+        let shown = {
+            let state = shared.state();
+            let held = &state.threads[&thread];
+            let snapshot = json!({ "kind": "snapshot", "projection": {
+                "thread": held.about, "runs": held.runs, "messages": held.messages,
+                "runtimeRequests": held.requests, "turnItems": held.items
+            }});
+            let shows = !state.shows_late || held.runs.iter().any(ended);
+            shows.then_some((snapshot, state.at))
+        };
+        let Some((snapshot, at)) = shown else {
+            late.push((id, thread));
+            continue;
+        };
+        send(ws, chunk(&id, json!([snapshot]))).await;
+        follows.push((id, thread, at));
+    }
+}
+
 async fn speak(shared: Arc<Shared>, mut ws: Socket) {
     let mut news = shared.news.subscribe();
     // The request that follows each thread, and the last event it knows.
     let mut follows: Vec<(String, String, u64)> = Vec::new();
+    // The requests that follow a thread that is not shown yet.
+    let mut late: Vec<(String, String)> = Vec::new();
+    let mut held = Vec::new();
     loop {
         tokio::select! {
             frame = receive(&mut ws) => {
@@ -833,17 +978,8 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                 let id = frame["id"].as_str().expect("an id").to_owned();
                 if frame["tag"] == "orchestration.subscribeThread" {
                     let thread = frame["payload"]["threadId"].as_str().expect("a thread");
-                    let (snapshot, at) = {
-                        let state = shared.state();
-                        let held = &state.threads[thread];
-                        let snapshot = json!({ "kind": "snapshot", "projection": {
-                            "thread": held.about, "runs": held.runs, "messages": held.messages,
-                            "runtimeRequests": held.requests, "turnItems": held.items
-                        }});
-                        (snapshot, state.at)
-                    };
-                    follows.push((id.clone(), thread.to_owned(), at));
-                    send(&mut ws, chunk(&id, json!([snapshot]))).await;
+                    late.push((id, thread.to_owned()));
+                    show(&shared, &mut ws, &mut late, &mut follows).await;
                     continue;
                 }
                 let frame = match shared.call(&frame) {
@@ -851,16 +987,25 @@ async fn speak(shared: Arc<Shared>, mut ws: Socket) {
                     Some(Err(error)) => json!({ "_tag": "Exit", "requestId": id, "exit": {
                         "_tag": "Failure", "cause": [{ "_tag": "Fail", "error": error }]
                     }}),
-                    None => continue,
+                    None => {
+                        held.push(id);
+                        continue;
+                    }
                 };
                 send(&mut ws, frame).await;
             }
             Ok(news) = news.recv() => {
+                if news.thread == HELD {
+                    for id in held.drain(..) {
+                        send(&mut ws, success(&id, json!({ "sequence": 1 }))).await;
+                    }
+                }
                 for (id, thread, known) in &follows {
                     if *thread == news.thread && news.at > *known {
                         send(&mut ws, chunk(id, json!([news.item]))).await;
                     }
                 }
+                show(&shared, &mut ws, &mut late, &mut follows).await;
             }
         }
     }

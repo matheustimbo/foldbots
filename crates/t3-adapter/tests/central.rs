@@ -1,6 +1,10 @@
 //! `foldbots-server` between a client of the owner's and a T3 Code that does on demand what the real
 //! one does not. The contract suite has the same path over the real one, with the bot confined.
 
+#[path = "central/changing.rs"]
+mod changing;
+#[path = "central/channels.rs"]
+mod channels;
 #[path = "central/joined.rs"]
 mod joined;
 #[path = "central/requests.rs"]
@@ -18,9 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use central::engine::{AppBot, Delivery, Engine, EngineError};
-use central::{
-    Bots, Clock, EngineSection, Options, Seed, SeedChannel, Setup, Store, Timing, serve,
-};
+use central::{Bots, Clock, EngineSection, Options, Seed, Setup, Store, Timing, serve};
 use client_contract::bounds::MESSAGE_TEXT_MAX;
 use client_contract::{BotActivity, BotId, EntryRefusal, FailureReason, MessageState};
 use owner::device::{self, knock, token_of};
@@ -285,6 +287,34 @@ async fn a_message_reaches_the_bots_own_instance_and_its_answer_grows_in_the_app
     clean(server.stop().await);
 }
 
+/// The first turn is over before this program was shown the thread: the bot is done all the same. After a
+/// start of this program, or a connection made anew, the same turn is no news.
+#[tokio::test]
+async fn a_turn_over_before_its_thread_was_read_is_told_as_done() {
+    let mut lab = Lab::new().await;
+    lab.t3.state().shows_late = true;
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.write("lia", "go").await;
+    lab.t3.until_asked(1).await;
+    lab.t3.say(1, "m1", "done", false);
+    lab.t3.run(1, "completed");
+    owner.until_reads_just("lia", &[Said::whole("done")]).await;
+    owner.until_it("lia", BotActivity::Done).await;
+    // A connection made anew tells the turn again, and it was told.
+    lab.t3.stop().await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    lab.t3.again().await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    clean(server.stop().await);
+
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.until_it("lia", BotActivity::Idle).await;
+    assert!(!owner.did("lia").contains(&BotActivity::Done));
+    clean(server.stop().await);
+}
+
 #[tokio::test]
 async fn a_second_message_goes_in_while_the_bot_works_and_is_answered_after() {
     let lab = Lab::new().await;
@@ -324,21 +354,24 @@ async fn the_owners_project_is_used_and_the_thread_goes_back_to_full_access() {
     lab.t3.set("runtimeMode", json!("approval-required"));
     owner.write("lia", "two").await;
     lab.t3.until_asked(2).await;
-    let kinds: Vec<Value> = lab
-        .t3
-        .state()
-        .done
+    let done = lab.t3.state().done.clone();
+    // Who follows the thread and who sends to it both put it right, so that can be done twice.
+    let (set, others): (Vec<_>, Vec<_>) = done
         .iter()
-        .map(|c| c["type"].clone())
-        .collect();
+        .map(|c| c["type"].as_str().unwrap_or_default())
+        .enumerate()
+        .partition(|(_, kind)| *kind == "thread.runtime-mode.set");
+    let kinds: Vec<_> = others.iter().map(|(_, kind)| *kind).collect();
     assert_eq!(
         kinds,
-        [
-            "thread.create",
-            "message.dispatch",
-            "thread.runtime-mode.set",
-            "message.dispatch"
-        ]
+        ["thread.create", "message.dispatch", "message.dispatch"]
+    );
+    let sent = others[2].0;
+    assert!(set.first().is_some_and(|(at, _)| *at < sent), "{done:#?}");
+    assert!(set.len() <= 2, "it is set again and again: {done:#?}");
+    assert!(
+        set.iter()
+            .all(|(at, _)| done[*at]["runtimeMode"] == "full-access")
     );
     clean(server.stop().await);
 }
@@ -409,46 +442,6 @@ async fn a_bot_that_is_not_registered_gets_nothing_and_its_message_waits() {
     while let Some(case) = cases.join_next().await {
         case.expect("passed");
     }
-}
-
-/// Two channels in one thread would tell the bot in each what was said in the other. That bot gets
-/// nothing, and the others go on.
-#[tokio::test]
-async fn a_bot_with_two_channels_is_not_run() {
-    let lab = Lab::new().await;
-    let path = lab.at("central/store/central.db");
-    let mut store = Store::open(&path, Clock::system()).expect("a store");
-    let bots: Vec<client_contract::Bot> = serde_json::from_value(json!([{
-        "botId": "lia", "name": "Lia", "role": "Lab", "look": Lab::bots()[0]["look"],
-        "pinned": false, "activity": "idle"
-    }]))
-    .expect("a bot");
-    let channel = |id: &str| SeedChannel {
-        channel_id: ch(id),
-        name: Some(text(id)),
-        bots: vec![BotId("lia".into())],
-        history: vec![],
-        read_up_to: None,
-    };
-    let seed = Seed {
-        bots,
-        channels: vec![channel("c1"), channel("c2")],
-        ..Seed::empty(text("Casa"), text("torre"))
-    };
-    store.seed(&seed).expect("seeded");
-    drop(store);
-
-    let server = lab.server().await;
-    let mut owner = Owner::open(server.addr()).await;
-    owner.until_it("lia", BotActivity::Paused).await;
-    owner.write("lia", "in one of two").await;
-    owner.write("teo", "hello").await;
-    assert_eq!(lab.t3.until_asked(1).await, ["hello"]);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(lab.t3.until_asked(1).await, ["hello"]);
-    let said = clean(server.stop().await);
-    assert!(said.contains("bot lia: it is in 2 channels"), "{said}");
-    assert!(said.contains("declare another bot"), "{said}");
 }
 
 // ---------- what T3 Code refuses or changes ----------

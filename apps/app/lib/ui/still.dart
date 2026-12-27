@@ -206,10 +206,14 @@ class StillPress extends StatefulWidget {
     this.hoverColor,
     this.radius = BorderRadius.zero,
     this.focusNode,
+    this.least = answerGuard,
     super.key,
   });
 
   final String about;
+
+  /// As of [Stillness].
+  final Duration least;
   final VoidCallback onPress;
   final Widget child;
   final String? label;
@@ -223,7 +227,7 @@ class StillPress extends StatefulWidget {
 }
 
 class _StillPressState extends State<StillPress> {
-  final _still = Stillness();
+  late final _still = Stillness(least: widget.least);
   late final _refusal = Refusal(_still);
 
   @override

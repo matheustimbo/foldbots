@@ -1,6 +1,6 @@
 //! Commands for `orchestration.dispatchCommand`, tagged by `type` the way T3 Code reads them.
 
-use crate::ids::{MessageId, ProjectId, ProviderInstanceId, RunId, ThreadId};
+use crate::ids::{MessageId, ProjectId, ProviderInstanceId, ProviderSessionId, RunId, ThreadId};
 use crate::model::{Actor, Attachment, CreationSource};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -13,7 +13,17 @@ pub enum Command {
     #[serde(rename = "message.dispatch")]
     MessageDispatch(MessageDispatch),
     #[serde(rename = "thread.stop", rename_all = "camelCase")]
-    ThreadStop { thread_id: ThreadId },
+    ThreadStop {
+        thread_id: ThreadId,
+        /// T3 Code writes it at the turn that this ends, for whoever reads the thread. Without one it writes
+        /// "Stopped by user".
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<&'static str>,
+    },
+    /// Lets the messages go on that a [`ThreadStop`](Self::ThreadStop) holds, in the order they came. T3
+    /// Code refuses it for a thread that is archived or deleted.
+    #[serde(rename = "queue.resume", rename_all = "camelCase")]
+    QueueResume { thread_id: ThreadId },
     /// Ends one run, and what it left in the background. What waits behind it goes on, which
     /// [`ThreadStop`](Self::ThreadStop) would hold. T3 Code refuses it for a run that waits and for
     /// one that is over.
@@ -44,6 +54,13 @@ pub enum Command {
     /// Takes a message back that waits its turn.
     #[serde(rename = "queued-run.cancel", rename_all = "camelCase")]
     QueuedRunCancel { thread_id: ThreadId, run_id: RunId },
+    /// Ends a session of the provider, and what it left in the background. The thread stays, and its next
+    /// message begins another session that goes on with it.
+    #[serde(rename = "provider-session.detach", rename_all = "camelCase")]
+    ProviderSessionDetach {
+        thread_id: ThreadId,
+        provider_session_id: ProviderSessionId,
+    },
     #[serde(rename = "thread.settle", rename_all = "camelCase")]
     ThreadSettle { thread_id: ThreadId },
     #[serde(rename = "thread.archive", rename_all = "camelCase")]
