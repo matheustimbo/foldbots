@@ -574,7 +574,8 @@ updater_says_that_the_new_version_needs_more_room() {
   [ ! -e "$at/orders/build-began" ] || die "it began to build"
   [ "$running" = "$(pids)" ] || die "something was started again"
   [ "$(cd "$test/v" && echo *)" = 1 ] || die "a part of the new version is there"
-  grep -q "not enough room on the disk" "$test/logs/update.log" || die "the log does not say it"
+  # The state says that it ended before the log says why.
+  until_true grep -q "not enough room on the disk" "$test/logs/update.log"
   rm "$at/path/df"
   asks 3 start "$(newest)"
   answers 3 taken
