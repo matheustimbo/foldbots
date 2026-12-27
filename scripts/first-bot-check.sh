@@ -3697,8 +3697,9 @@ in_the_back() {
   shift
   (
     "$@"
-    echo "$code" >"$at/$name.code"
     printf '%s\n' "$said" >"$at/$name.said"
+    # Last: whoever waits for it reads what was said too.
+    echo "$code" >"$at/$name.code"
   ) >/dev/null 2>&1 &
 }
 
