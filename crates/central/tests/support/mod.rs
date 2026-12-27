@@ -372,6 +372,8 @@ pub struct World {
     pub update_folder: Option<PathBuf>,
     /// The computer it asks, at each start. Without one it has none, as the program has.
     pub tower: Option<Tower>,
+    /// Whether the engine tells of turns, so that the service keeps tasks.
+    pub tasks: bool,
     central: Option<Central>,
 }
 
@@ -430,9 +432,32 @@ impl World {
             desk: None,
             update_folder: None,
             tower: None,
+            tasks: false,
             central: None,
         };
         world.store().seed(&seed).expect("seeded");
+        world
+    }
+
+    /// One whose engine tells of turns, over the space of [`seed`]. With a computer when there is a tower.
+    pub async fn with_tasks(tower: Option<&Tower>) -> Self {
+        let limits = Limits {
+            hello_within: HANG,
+            ..Limits::default()
+        };
+        let timing = Timing {
+            computer: HANG * 2,
+            retry: Duration::from_millis(5),
+            tick: Duration::from_millis(10),
+            // The test's clock jumps hours ahead.
+            silence: Duration::from_secs(1 << 30),
+            ..Timing::default()
+        };
+        let mut world = Self::over(seed(), limits, timing);
+        device::authorise(&world.path(), &GUESTS);
+        world.tower = tower.cloned();
+        world.tasks = true;
+        world.start().await;
         world
     }
 
@@ -547,6 +572,7 @@ impl World {
         }
         new.timing = self.timing.clone();
         new.tower = self.tower.clone();
+        new.tasks = self.tasks;
         new
     }
 
@@ -600,6 +626,7 @@ impl World {
         if let Some(folder) = &self.update_folder {
             options.updater = Some(Box::new(central::UpdateFiles::new(folder.clone())));
         }
+        options.tasks = self.tasks;
         options.limits = self.limits.clone();
         options.timing = self.timing.clone();
         let gate = self.gate.clone();

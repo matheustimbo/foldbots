@@ -22,6 +22,7 @@ mod page;
 mod program;
 mod reconnect;
 mod spaces;
+mod tasks;
 mod update_crash;
 mod updates;
 mod written;

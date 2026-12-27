@@ -230,7 +230,7 @@ Two frames recorded in `golden/v4` date from the withdrawn rule, and stay as the
 - **An older client on a version 7 service** works as before. It keeps `taskChanged` and the ability `tasks` as unknown, and shows no task: the conversation has the messages and the requests all the same. At its largest the event is 28,964 bytes on the wire and within the 16 levels and the 40,000 that such a reader keeps, which `tests/integration/tasks.rs` checks.
 - **A version 7 client on an older service** finds no ability `tasks`, and shows no list. It sends none of the three commands, which that service would answer with `unknownCommand`.
 - **No command, event, reply, or type of an older version gained a field**, so everything else is written byte for byte as version 6 writes it.
-- The service of this repository keeps no tasks yet. It says 5 or 6 as before, lists no `tasks`, and answers `notOffered` to the three commands.
+- The service of this repository keeps tasks once its engine tells it of each turn, and none does yet. Until then it says 5 or 6 as before, lists no `tasks`, and answers `notOffered` to the three commands. With tasks it says 7, also without an updater: then it answers `notOffered` to `lookForUpdate`, `startUpdate` and `leaveUpdate`, and `alreadyApplied` to `dismissUpdateNotice`.
 
 ### Version 5 beside version 6
 

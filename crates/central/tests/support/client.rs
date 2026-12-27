@@ -205,6 +205,8 @@ impl Client {
                     Reply::MessagesRead(p) => p.position.0,
                     Reply::EndedRequestsRead(p) => p.position.0,
                     Reply::RemovedBotNoticesRead(p) => p.position.0,
+                    Reply::TasksRead(p) => p.position.0,
+                    Reply::TaskRead(p) => p.position.0,
                     _ => return,
                 };
                 assert!(

@@ -1,5 +1,5 @@
 //! The central service: it owns the durable state of the owner's spaces, and serves the client contract
-//! (`crates/client-contract`, version 5, or 6 [with an updater](#updates), and from 2 up) to the owner's
+//! (`crates/client-contract`, version 5, 6 [with an updater](#updates), or 7 [with tasks](#tasks), and from 2 up) to the owner's
 //! devices over a WebSocket. It can serve the files of the web app too, over HTTP on the same port. The system
 //! that runs the bots stays behind a port ([`engine`]), so this crate names none, and so do the computer they
 //! work on ([`computer`]) and what brings a newer version ([`updater`]). Of the computer it has one real end,
@@ -358,6 +358,46 @@
 //! is deleted after that, 500 of each at every tick, and a kill only delays the rest. Its text can stay in the
 //! list of recent events until those are dropped.
 //!
+//! # Tasks
+//!
+//! **Off unless [`Options::tasks`] says that the engine tells of turns.** Then the state lists the ability `tasks`,
+//! `welcome` says version 7, and what follows holds. Without it the service writes down none of it, answers
+//! `notOffered` to the three commands, and refuses each [`Began`](engine::Report::Began),
+//! [`Steps`](engine::Report::Steps) and [`Ended`](engine::Report::Ended) as `Unknown`.
+//!
+//! **A message becomes a task** when the bot gives steps in its turn. The service writes down a turn for each bot
+//! that a message goes to, in the unit of work that takes the message, and for each new try, with the delivery of it.
+//! The turn goes once its end is heard. So whatever is said later of an old try, or twice, changes nothing.
+//!
+//! | The turn of the task | What the service does | A try the owner sees |
+//! |---|---|---|
+//! | `Completed`, with no step undone | `done` | |
+//! | `Completed`, with steps undone | Waits for the owner (`stepsLeft`). The turn of their next message there goes on with the task, also when the bot gives no steps in it | No |
+//! | `Failed`, `Cut` | A new try after 1 minute, and after the second one that ends so, after 5 (`task_tries`). After the third the task `failed`: `botFailed` or `interrupted`, by how the last one ended | Yes |
+//! | `Failed`, `Cut`, with the computer out of reach | A new try once it is back (`serverOffline`) | No |
+//! | Any of those or `Stopped`, of a bot that was paused in it, or that the computer was asked to change | A new try once the bot may work | No |
+//! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
+//! | `Limit` | A new try after 1 hour (`task_limit`) | No |
+//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. The turn goes on being the same | |
+//!
+//! **A new try** is a [`Body::GoOn`](engine::Body::GoOn), with the number after the last one used. There is none before
+//! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
+//! [age](#what-it-promises), and goes on after a restart. It counts only while the service runs.
+//!
+//! **The usage limit.** Some engines go on by themselves after it. So the turn stays until the hour is over. When the
+//! engine says meanwhile that it goes on, gave steps, or ended, there is no new try. Otherwise the service stops
+//! that turn ([`Body::Stop`](engine::Body::Stop)) in the same unit of work that makes the try, and hands the stop over
+//! first. After a start the engine has 1 minute (`task_heard`) to say what it did meanwhile.
+//!
+//! **One at a time.** When a bot gives steps in the turn of a later message while its task there waits, that turn is
+//! the task's from then on, and the try that waited is taken back.
+//!
+//! **Cancelled**, a task ends at once. Its turn is stopped or taken back, what the bot asked there ends as
+//! `taskCancelled`, and an approval on its way is dropped. An answer in the owner's own words is not: it goes to the
+//! bot, as with a pause. What another message has the bot do there goes on. The owner's answer
+//! [`CancelTask`](engine::Answer::CancelTask) to a request cancels the task that asked. So do the bot's leaving the
+//! channel and its removal, before any client hears of those.
+//!
 //! # The order of a start
 //!
 //! 1. The configuration is read and judged, the engine is prepared, and the web app is read whole. A refusal here
@@ -501,11 +541,11 @@
 //! | How a client connects | WebSocket at `/service`, one contract frame in each text message, with the subprotocols the contract gives. An upgrade at `/`, where every client of this repository connected before, opens the same. Before, an upgrade at any path opened; another path now gets HTTP 404 |
 //! | Who a client is | A device the owner let in. The service stores the SHA-256 of its key and of its credential. On the loopback neither opens anything alone: 401. By the outside name the credential does. A device let in again with the same key keeps its `clientId` |
 //! | Which origins connect | With `web`, that of the service's own page by the name it was called, compared whole. Without it, none. Another, or two at once, gets HTTP 403. A client that sends none is not a browser, and brings its credential in `Authorization` |
-//! | Versions served | From 2 up. Every client is told the service speaks 5, or 6 with an `update` section, also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
+//! | Versions served | From 2 up. Every client is told the service speaks 5, 6 with an `update` section, or 7 with [tasks](#tasks), also when no computer or no updater can be asked: what is closed is said by `abilities`, which changes with them, and not by the version. What takes an ability that the state does not list is `notOffered`. A second `hello` is welcomed again. An older client is sent the same frames: what it does not know, it ignores |
 //! | A command before `hello` | `helloFirst`. A resend under that id hears it again, after `hello` too, for as long as the id is remembered. A read is not remembered, so the same one sent after `hello` is answered |
 //! | What is wrong with a command, when several things are | `helloFirst`, then `invalid` for a short id, then `idReused`, then what the command itself finds. For an answer to a request: `notFound`, `requestEnded`, `unknownCommand` for an answer it does not know, `notOffered`, `notShown`, then `invalid` when the replies do not fit the questions |
 //! | How long a command id is remembered | 48 hours of the service running, up to 100,000 for one client. A read or a `hello` is not remembered: it changes nothing |
-//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, looks for an update and leaves one, answers requests, and removes a channel or a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a channel or a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new channel or space and the start of an update are `busy`, until the oldest commands are forgotten |
+//! | A client whose memory is full | It still reads, says `hello`, marks as read, dismisses the notice, cancels a task, looks for an update and leaves one, answers requests, and removes a channel or a space. None of these does more when it comes twice, so they apply without being remembered: sent again, an answer finds `requestEnded` in place of `alreadyApplied`, and the removal of a channel or a space `notFound`. A post, a new name, a new bot, an edit, a pause and its end, a new channel or space and the start of an update are `busy`, until the oldest commands are forgotten |
 //! | A resent read | Read again, now |
 //! | The id of a read or a ping, used again for another command | Not noticed, and the contract allows it: neither is remembered, since neither changes anything, so nothing can take effect twice. The other command applies |
 //! | A resent command that was rejected | The same rejection |
@@ -525,7 +565,7 @@
 //! | A paused bot | It shows as `paused`, whatever its engine reports. The text of a turn that ends late is still taken |
 //! | A role, when the job changes | The role goes with it when the two were the same text, and stays when it was another |
 //! | An approval token | 48 bytes: a random nonce, and an HMAC of it with the request's and the client's ids under the store's own key. The service keeps none, and each works until its request ends |
-//! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, requests, and failures since, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
+//! | The notice after time away | Made when the first client is welcomed after none was connected for 30 minutes and something happened. It counts the bots' messages, the tasks done, requests, and failures since, those of messages and of tasks together, and replaces the one before. Dismissing another notice, or one dismissed already, is accepted as `alreadyApplied` |
 //! | Version 1's `answerAuthorization` | `notFound`: no bot opens one |
 //! | An event no client was there for | Never sent later. A client that connects reads the state. The store keeps the newest 10,000 for its own record |
 //! | A reply the store could not record | `busy` |
@@ -976,7 +1016,8 @@
 //! - A bot does not write to another: what one says waits until the owner writes to the other.
 //! - It does not split a channel into segments or switch between them, and it has no library and no
 //!   notes.
-//! - It has no tasks, no routines, and no push notifications.
+//! - No engine it runs with turns its [tasks](#tasks) on yet.
+//! - It has no routines, and no push notifications.
 //! - It is reached from another device through Tailscale alone, by one address, and only a service with `web`
 //!   has the page a link opens.
 
@@ -1021,6 +1062,7 @@ mod server;
 mod space;
 mod spaces;
 mod store;
+mod tasks;
 mod update_files;
 pub mod updater;
 mod updates;
@@ -1029,7 +1071,7 @@ mod web;
 pub use crate::core::Step;
 pub use bots::{BadBots, Bots, DeclaredBot};
 pub use clock::Clock;
-pub use commands::{OLDEST_VERSION, SERVED_VERSION, UPDATES_VERSION};
+pub use commands::{OLDEST_VERSION, SERVED_VERSION, TASKS_VERSION, UPDATES_VERSION};
 pub use config::{Config, ConfigError, EngineSection, UpdateSection};
 pub use courier::Reports;
 pub use limits::{Limits, Timing};

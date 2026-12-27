@@ -1,0 +1,777 @@
+//! The tasks: what each word of an engine on a [`Turn`] does to one, when there is a new try, and what the owner
+//! reads and cancels. The crate's docs say the rules.
+//!
+//! A turn is in the store from when the owner wrote its message, or the service made the try, until its end. So
+//! the word of an old try finds no turn, and changes nothing. All of it happens only when
+//! [`Facts::tasks`](crate::space::Facts) says that the engine tells of turns.
+
+use crate::changing::{end_requests, is_paused};
+use crate::clock::millis;
+use crate::commands::{accepted, rejected};
+use crate::engine::{Body, GivenStep, GoOn, RawText, Refused, Step, Turn, TurnEnd};
+use crate::limits::Timing;
+use crate::space::{OF_CHANNEL, Tx, fits, is_one_line, json, named, new_id, parse, signed};
+use client_contract::bounds::{TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
+use client_contract::*;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+type Sql<T> = rusqlite::Result<T>;
+type Taken = Sql<Result<(), Refused>>;
+
+/// What a task waits for that has no turn at work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Wait {
+    Try,
+    Limit,
+    Away,
+    Steps,
+}
+
+/// A task that did not end, as the store has it.
+struct Held {
+    ord: i64,
+    task: Task,
+    /// As the clients know it. `None` for one they do not.
+    was: Option<Task>,
+    turns: u32,
+    turn: Option<i64>,
+    wait: Option<Wait>,
+    due: Option<i64>,
+}
+
+/// A turn whose end the service did not hear.
+struct Open {
+    ord: i64,
+    channel: ChannelId,
+    turn: Turn,
+    began: bool,
+    paused: bool,
+}
+
+// ---------- the turns ----------
+
+/// Waits for the turn that a message is for this bot.
+pub(crate) fn expect(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId, turn: &Turn) -> Sql<()> {
+    if !tx.facts.tasks {
+        return Ok(());
+    }
+    tx.sql
+        .execute(
+            "INSERT INTO turns (bot_id, channel_id, message_id, attempt) VALUES (?1, ?2, ?3, ?4)",
+            params![bot.0, channel.0, turn.message.0, turn.attempt],
+        )
+        .map(drop)
+}
+
+/// The turns of the bot in this channel whose end was not heard, the oldest first.
+pub(crate) fn open_turns(sql: &Connection, bot: &BotId, channel: &ChannelId) -> Sql<Vec<Turn>> {
+    sql.prepare(
+        "SELECT message_id, attempt FROM turns WHERE bot_id = ?1 AND channel_id = ?2 ORDER BY ord",
+    )?
+    .query_map([&bot.0, &channel.0], |r| {
+        Ok(Turn {
+            message: MessageId(r.get(0)?),
+            attempt: r.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
+    tx.sql
+        .query_row(
+            "SELECT ord, channel_id, began, paused FROM turns
+             WHERE bot_id = ?1 AND message_id = ?2 AND attempt = ?3",
+            params![bot.0, turn.message.0, turn.attempt],
+            |r| {
+                Ok(Open {
+                    ord: r.get(0)?,
+                    channel: ChannelId(r.get(1)?),
+                    turn: turn.clone(),
+                    began: r.get(2)?,
+                    paused: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+}
+
+/// The turn is over for the service: what is still said of it changes nothing.
+fn close(tx: &Tx<'_>, turn: i64) -> Sql<()> {
+    tx.sql
+        .execute("DELETE FROM turns WHERE ord = ?1", [turn])
+        .map(drop)
+}
+
+/// Ends the turn of a task from this side: the engine is not to begin it, or is to stop it.
+fn call_off(tx: &mut Tx<'_>, held: &mut Held) -> Sql<()> {
+    let Some(ord) = held.turn.take() else {
+        return Ok(());
+    };
+    let turn = tx.sql.query_row(
+        "SELECT message_id, attempt FROM turns WHERE ord = ?1",
+        [ord],
+        |r| {
+            Ok(Turn {
+                message: MessageId(r.get(0)?),
+                attempt: r.get(1)?,
+            })
+        },
+    )?;
+    let bot = held.task.bot_id.clone();
+    tx.sql.execute(
+        "DELETE FROM deliveries WHERE bot_id = ?1
+           AND json_extract(body, '$.GoOn.turn.message') = ?2
+           AND json_extract(body, '$.GoOn.turn.attempt') = ?3",
+        params![bot.0, turn.message.0, turn.attempt],
+    )?;
+    close(tx, ord)?;
+    let channel = held.task.channel_id.clone();
+    // Also when it was not handed over: an engine may have it, and its answer was lost.
+    tx.deliver(&bot, &Body::Stop { channel, turn })
+}
+
+// ---------- a task in the store ----------
+
+const TASK: &str =
+    "SELECT tasks.*, message_id, sent_at FROM tasks JOIN messages ON messages.ord = message_ord";
+
+fn read_task(r: &Row<'_>) -> Sql<Task> {
+    let outcome: Option<String> = r.get("outcome")?;
+    Ok(Task {
+        task_id: TaskId(r.get("task_id")?),
+        bot_id: BotId(r.get("bot_id")?),
+        channel_id: ChannelId(r.get("channel_id")?),
+        message_id: MessageId(r.get("message_id")?),
+        origin: TaskOrigin::Message,
+        title: fits(Text::new(r.get::<_, String>("title")?))?,
+        state: parse(&r.get::<_, String>("state")?)?,
+        steps: parse(&r.get::<_, String>("steps")?)?,
+        attempt: r.get("attempt")?,
+        created_at: Timestamp(r.get("sent_at")?),
+        since: Timestamp(r.get("since")?),
+        resumed_at: r.get::<_, Option<String>>("resumed_at")?.map(Timestamp),
+        outcome: outcome.map(|outcome| parse(&outcome)).transpose()?,
+    })
+}
+
+fn read_held(r: &Row<'_>) -> Sql<Held> {
+    let task = read_task(r)?;
+    let wait: Option<String> = r.get("wait")?;
+    Ok(Held {
+        ord: r.get("ord")?,
+        was: Some(task.clone()),
+        task,
+        turns: r.get("turns")?,
+        turn: r.get("turn")?,
+        wait: wait.map(|wait| named(&wait)).transpose()?,
+        due: r.get("due")?,
+    })
+}
+
+/// The task of a bot in a channel that did not end: there is one at most.
+fn held(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<Option<Held>> {
+    let of =
+        format!("{TASK} WHERE tasks.bot_id = ?1 AND tasks.channel_id = ?2 AND outcome IS NULL");
+    tx.sql
+        .query_row(&of, [&bot.0, &channel.0], read_held)
+        .optional()
+}
+
+/// Those of the bot that did not end, in one channel or in all.
+fn all_held(tx: &Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<Vec<Held>> {
+    let of = format!(
+        "{TASK} WHERE tasks.bot_id = ?1 AND (?2 IS NULL OR tasks.channel_id = ?2) AND outcome IS NULL
+         ORDER BY tasks.ord"
+    );
+    tx.sql
+        .prepare(&of)?
+        .query_map(params![bot.0, only.map(|only| &only.0)], read_held)?
+        .collect()
+}
+
+/// Where the task is, by what is known of its bot, its turn and what it waits for.
+fn state(tx: &Tx<'_>, held: &Held) -> Sql<TaskState> {
+    let Task {
+        bot_id: bot,
+        channel_id: channel,
+        outcome,
+        ..
+    } = &held.task;
+    let suspended = |reason| Ok(TaskState::Suspended(Suspension { reason }));
+    if outcome.is_some() {
+        return Ok(TaskState::Finished);
+    }
+    if is_paused(tx, bot)? {
+        return suspended(SuspendReason::BotPaused);
+    }
+    let rests = match (held.wait, held.turn) {
+        (Some(Wait::Limit), _) => return suspended(SuspendReason::RateLimited),
+        (Some(Wait::Away), _) => return suspended(SuspendReason::ServerOffline),
+        (Some(Wait::Try), _) => return Ok(TaskState::Waiting),
+        (Some(Wait::Steps), _) => suspended(SuspendReason::StepsLeft)?,
+        (None, turn) => {
+            let began = "SELECT EXISTS (SELECT 1 FROM turns WHERE ord = ?1 AND began)";
+            if !tx.sql.query_row(began, [turn], |r| r.get::<_, bool>(0))? {
+                return Ok(TaskState::Waiting);
+            }
+            TaskState::Running
+        }
+    };
+    let asks: bool = tx.sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM requests
+         WHERE bot_id = ?1 AND channel_id = ?2 AND resolution IS NULL)",
+        [&bot.0, &channel.0],
+        |r| r.get(0),
+    )?;
+    if asks {
+        return suspended(SuspendReason::AwaitingAuthorization);
+    }
+    Ok(rests)
+}
+
+/// Writes the task, and tells every client when it is not as they know it.
+fn save(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
+    let now = tx.now.timestamp();
+    let state = state(tx, &held)?;
+    if held.was.is_none() || state != held.task.state {
+        held.task.state = state;
+        held.task.since = now;
+    }
+    let mut ended = None;
+    if held.was.as_ref() != Some(&held.task) {
+        let task = Box::new(held.task.clone());
+        let seq = tx.emit(Event::TaskChanged(TaskChanged { task }))?;
+        ended = held.task.outcome.is_some().then(|| signed(seq));
+    }
+    let Task {
+        title,
+        state,
+        steps,
+        attempt,
+        since,
+        resumed_at,
+        outcome,
+        ..
+    } = &held.task;
+    let wait = held
+        .wait
+        .map(|wait| crate::space::word(&wait))
+        .transpose()?;
+    tx.sql.execute(
+        "UPDATE tasks SET title = ?2, steps = ?3, state = ?4, since = ?5, resumed_at = ?6, outcome = ?7,
+           attempt = ?8, turns = ?9, turn = ?10, wait = ?11, due = ?12, ended_seq = ?13
+         WHERE ord = ?1",
+        params![
+            held.ord,
+            title.as_str(),
+            json(steps)?,
+            json(state)?,
+            since.0,
+            resumed_at.as_ref().map(|at| &at.0),
+            outcome.as_ref().map(json).transpose()?,
+            attempt,
+            held.turns,
+            held.turn,
+            wait,
+            held.due,
+            ended
+        ],
+    )?;
+    Ok(())
+}
+
+/// The end of a task, for good.
+fn finish(tx: &mut Tx<'_>, mut held: Held, outcome: TaskOutcome) -> Sql<()> {
+    held.task.outcome = Some(outcome);
+    (held.turn, held.wait, held.due) = (None, None, None);
+    save(tx, held)
+}
+
+/// Brings the tasks of a bot to what became of its requests, or of the bot.
+pub(crate) fn settle(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
+    for held in all_held(tx, bot, only)? {
+        save(tx, held)?;
+    }
+    Ok(())
+}
+
+// ---------- what an engine says ----------
+
+/// The bot is at this turn, which it says by beginning it or by giving steps in it.
+fn begin(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<()> {
+    if !open.began {
+        let paused = is_paused(tx, bot)?;
+        let began = "UPDATE turns SET began = TRUE, paused = ?2 WHERE ord = ?1";
+        tx.sql.execute(began, params![open.ord, paused])?;
+    }
+    Ok(())
+}
+
+impl Held {
+    /// The bot is at the turn of this task. When it ended at the usage limit before, the engine went on with it by
+    /// itself, and there is no new try.
+    fn goes_on(&mut self, tx: &Tx<'_>, open: &Open) {
+        if self.wait == Some(Wait::Limit) || (!open.began && open.turn.attempt > 1) {
+            self.task.resumed_at = Some(tx.now.timestamp());
+        }
+        (self.wait, self.due) = (None, None);
+    }
+}
+
+pub(crate) fn began(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn) -> Taken {
+    let Some(open) = open(tx, bot, turn)? else {
+        return Ok(Err(Refused::Unknown));
+    };
+    begin(tx, bot, &open)?;
+    if let Some(mut held) = held(tx, bot, &open.channel)? {
+        if held.turn == Some(open.ord) {
+            held.goes_on(tx, &open);
+        } else if held.wait == Some(Wait::Steps) {
+            // What the owner wrote after the bot left steps is their word on those.
+            (held.turn, held.wait) = (Some(open.ord), None);
+        }
+        save(tx, held)?;
+    }
+    Ok(Ok(()))
+}
+
+/// One line of the bot's that a client can show.
+fn line<const MOST: usize>(raw: &RawText) -> Option<Text<MOST>> {
+    let line = raw.text().filter(|text| is_one_line(text))?;
+    Text::new(line).ok()
+}
+
+/// Whether steps are small enough to be looked at.
+pub(crate) fn within_size(title: &RawText, steps: &[GivenStep]) -> bool {
+    let fits = |raw: &RawText| raw.bytes().len() <= 4 * TASK_TITLE_MAX;
+    steps.len() <= TASK_STEPS_MAX && fits(title) && steps.iter().all(|step| fits(&step.text))
+}
+
+/// The steps the bot gave now, in place of those it gave before. One that stays done keeps its time.
+fn listed(
+    now: &Timestamp,
+    before: &[TaskStep],
+    given: &[GivenStep],
+) -> Option<List<TaskStep, TASK_STEPS_MAX>> {
+    let steps = given.iter().map(|step| {
+        let text = line(&step.text)?;
+        let same = before
+            .iter()
+            .find(|b| b.text == text && b.done_at.is_some());
+        let done_at = same.and_then(|same| same.done_at.clone());
+        let done_at = step.done.then(|| done_at.unwrap_or_else(|| now.clone()));
+        Some(TaskStep { text, done_at })
+    });
+    List::new(steps.collect::<Option<Vec<_>>>()?).ok()
+}
+
+pub(crate) fn gave_steps(
+    tx: &mut Tx<'_>,
+    bot: &BotId,
+    turn: &Turn,
+    title: &RawText,
+    given: &[GivenStep],
+) -> Taken {
+    let Some(open) = open(tx, bot, turn)? else {
+        return Ok(Err(Refused::Unknown));
+    };
+    let found = held(tx, bot, &open.channel)?;
+    let before = found.as_ref().map_or(&[][..], |held| &held.task.steps);
+    let now = tx.now.timestamp();
+    let (Some(title), Some(steps)) = (line(title), listed(&now, before, given)) else {
+        return Ok(Err(Refused::Invalid));
+    };
+    if found.is_none() && tx.full {
+        return Ok(Err(Refused::Full));
+    }
+    begin(tx, bot, &open)?;
+    let mut held = match found {
+        None => make(tx, bot, &open, title.clone())?,
+        Some(mut held) if held.turn == Some(open.ord) => {
+            held.goes_on(tx, &open);
+            held
+        }
+        Some(mut held) => {
+            // The bot does the same work in this turn: the try that waited would do it a second time.
+            if held.wait != Some(Wait::Steps) {
+                held.task.resumed_at = Some(now);
+            }
+            call_off(tx, &mut held)?;
+            (held.turn, held.wait, held.due) = (Some(open.ord), None, None);
+            held
+        }
+    };
+    (held.task.title, held.task.steps) = (title, steps);
+    save(tx, held)?;
+    Ok(Ok(()))
+}
+
+/// A task that begins with this turn. The clients hear of it once it is [saved](save).
+fn make(tx: &Tx<'_>, bot: &BotId, open: &Open, title: Text<TASK_TITLE_MAX>) -> Sql<Held> {
+    let message = &open.turn.message;
+    let sent = "SELECT ord, sent_at FROM messages WHERE message_id = ?1";
+    let (message_ord, sent_at): (i64, String) = tx
+        .sql
+        .query_row(sent, [&message.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let task = Task {
+        task_id: TaskId(new_id("task")),
+        bot_id: bot.clone(),
+        channel_id: open.channel.clone(),
+        message_id: message.clone(),
+        origin: TaskOrigin::Message,
+        title,
+        state: TaskState::Running,
+        steps: List::default(),
+        attempt: 1,
+        created_at: Timestamp(sent_at),
+        since: tx.now.timestamp(),
+        resumed_at: None,
+        outcome: None,
+    };
+    tx.sql.execute(
+        "INSERT INTO tasks
+           (task_id, bot_id, channel_id, message_ord, title, steps, state, since, attempt, turns, turn)
+         VALUES (?1, ?2, ?3, ?4, ?5, '[]', ?6, ?7, 1, ?8, ?9)",
+        params![
+            task.task_id.0,
+            bot.0,
+            open.channel.0,
+            message_ord,
+            task.title.as_str(),
+            json(&task.state)?,
+            task.since.0,
+            open.turn.attempt,
+            open.ord
+        ],
+    )?;
+    Ok(Held {
+        ord: tx.sql.last_insert_rowid(),
+        task,
+        was: None,
+        turns: open.turn.attempt,
+        turn: Some(open.ord),
+        wait: None,
+        due: None,
+    })
+}
+
+pub(crate) fn ended(
+    tx: &mut Tx<'_>,
+    timing: &Timing,
+    bot: &BotId,
+    turn: &Turn,
+    how: TurnEnd,
+) -> Taken {
+    let Some(open) = open(tx, bot, turn)? else {
+        return Ok(Err(Refused::Unknown));
+    };
+    let of_task = held(tx, bot, &open.channel)?.filter(|held| held.turn == Some(open.ord));
+    let Some(mut held) = of_task else {
+        if how != TurnEnd::Held {
+            close(tx, open.ord)?;
+        }
+        return Ok(Ok(()));
+    };
+    // The owner or the service stopped the bot, and not this work.
+    let stopped = open.paused || is_paused(tx, bot)? || is_changing(tx, bot)?;
+    match how {
+        TurnEnd::Held => {
+            let waits = "SELECT EXISTS (SELECT 1 FROM deliveries WHERE bot_id = ?1 AND body = ?2)";
+            let word = json(&Body::Resumed)?;
+            let waits: bool = tx.sql.query_row(waits, [&bot.0, &word], |r| r.get(0))?;
+            if !waits && !is_paused(tx, bot)? {
+                tx.deliver(bot, &Body::Resumed)?;
+            }
+            return Ok(Ok(()));
+        }
+        TurnEnd::Limit => {
+            // Once more says nothing new. The turn stays: some engines go on with it by themselves.
+            if held.wait != Some(Wait::Limit) {
+                held.wait = Some(Wait::Limit);
+                held.due = Some(tx.age.saturating_add(millis(timing.task_limit)));
+                save(tx, held)?;
+            }
+            return Ok(Ok(()));
+        }
+        TurnEnd::Completed | TurnEnd::Failed | TurnEnd::Cut | TurnEnd::Stopped => {}
+    }
+    close(tx, open.ord)?;
+    (held.turn, held.wait, held.due) = (None, None, None);
+    let why = match how {
+        TurnEnd::Completed => {
+            if held.task.steps.iter().all(|step| step.done_at.is_some()) {
+                finish(tx, held, TaskOutcome::Done)?;
+            } else {
+                held.wait = Some(Wait::Steps);
+                save(tx, held)?;
+            }
+            return Ok(Ok(()));
+        }
+        TurnEnd::Stopped if !stopped => {
+            finish(tx, held, TaskOutcome::Cancelled)?;
+            return Ok(Ok(()));
+        }
+        TurnEnd::Failed => TaskFailure::BotFailed,
+        _ => TaskFailure::Interrupted,
+    };
+    if stopped || is_away(tx) {
+        // No try is counted, and the next one comes as soon as the bot can work.
+        (held.wait, held.due) = (Some(Wait::Try), Some(tx.age));
+    } else {
+        // `attempt` counts from 1, and the first wait is the one after the first try.
+        let wait = timing.task_tries.get(held.task.attempt as usize - 1);
+        let Some(wait) = wait else {
+            finish(tx, held, TaskOutcome::Failed(FailedTask { why }))?;
+            return Ok(Ok(()));
+        };
+        held.task.attempt += 1;
+        (held.wait, held.due) = (Some(Wait::Try), Some(tx.age.saturating_add(millis(*wait))));
+    }
+    if held.due <= Some(tx.age) && !is_paused(tx, bot)? && !is_changing(tx, bot)? {
+        try_again(tx, held)?;
+    } else {
+        save(tx, held)?;
+    }
+    Ok(Ok(()))
+}
+
+/// The computer is asked for something of this bot, for which it may stop it.
+fn is_changing(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
+    let changing = "SELECT EXISTS (SELECT 1 FROM changes WHERE bot_id = ?1)";
+    tx.sql.query_row(changing, [&bot.0], |r| r.get(0))
+}
+
+/// The computer the bots work on is out of reach. A service with no computer to ask knows nothing of that.
+fn is_away(tx: &Tx<'_>) -> bool {
+    !tx.facts.abilities.is_empty() && !tx.facts.near
+}
+
+// ---------- a new try ----------
+
+/// The tasks whose time has come and whose bot can work, by the space's age and by whether the computer is there.
+const DUE: &str = "SELECT tasks.ord FROM tasks JOIN live_bots USING (bot_id)
+  WHERE due <= ?1 AND (wait <> 'away' OR ?2) AND NOT paused
+    AND bot_id NOT IN (SELECT bot_id FROM changes)
+  ORDER BY tasks.ord";
+
+pub(crate) fn is_due(sql: &Connection, age: i64, near: bool) -> Sql<bool> {
+    let due = format!("SELECT EXISTS ({DUE})");
+    sql.query_row(&due, params![age, near], |r| r.get(0))
+}
+
+/// Has the bots go on with every task whose time has come.
+pub(crate) fn go_on(tx: &mut Tx<'_>) -> Sql<()> {
+    let due = tx
+        .sql
+        .prepare(DUE)?
+        .query_map(params![tx.age, !is_away(tx)], |r| r.get(0))?
+        .collect::<Sql<Vec<i64>>>()?;
+    for ord in due {
+        let of = format!("{TASK} WHERE tasks.ord = ?1");
+        let held = tx.sql.query_row(&of, [ord], read_held)?;
+        try_again(tx, held)?;
+    }
+    Ok(())
+}
+
+/// Hands the task to its bot once more, or has it wait for the computer. No turn of it is at work.
+fn try_again(tx: &mut Tx<'_>, mut held: Held) -> Sql<()> {
+    // The one that ended at the usage limit: the engine is not to go on with it beside the new one.
+    call_off(tx, &mut held)?;
+    if is_away(tx) {
+        (held.wait, held.due) = (Some(Wait::Away), Some(tx.age));
+        return save(tx, held);
+    }
+    held.turns += 1;
+    let Task {
+        bot_id: bot,
+        channel_id: channel,
+        message_id: message,
+        steps,
+        ..
+    } = &held.task;
+    let turn = Turn {
+        message: message.clone(),
+        attempt: held.turns,
+    };
+    expect(tx, bot, channel, &turn)?;
+    held.turn = Some(tx.sql.last_insert_rowid());
+    (held.wait, held.due) = (None, None);
+    let steps = steps.iter().map(|step| Step {
+        text: step.text.as_str().to_owned(),
+        done: step.done_at.is_some(),
+    });
+    let go_on = GoOn {
+        channel: channel.clone(),
+        request: request(tx, message)?,
+        steps: steps.collect(),
+        turn,
+    };
+    tx.deliver(&held.task.bot_id, &Body::GoOn(go_on))?;
+    save(tx, held)
+}
+
+/// What the owner wrote.
+fn request(tx: &Tx<'_>, message: &MessageId) -> Sql<String> {
+    let text = "SELECT text FROM messages WHERE message_id = ?1";
+    tx.sql.query_row(text, [&message.0], |r| r.get(0))
+}
+
+/// The service starts. An engine that went on by itself after the usage limit has the time to say so.
+pub(crate) fn start(tx: &Tx<'_>, timing: &Timing) -> Sql<()> {
+    let heard = tx.age.saturating_add(millis(timing.task_heard));
+    let wait = "UPDATE tasks SET due = max(due, ?1) WHERE wait = 'limit'";
+    tx.sql.execute(wait, [heard]).map(drop)
+}
+
+/// The owner paused the bot, or resumed it.
+pub(crate) fn paused(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<()> {
+    if paused {
+        let at_work = "UPDATE turns SET paused = TRUE WHERE bot_id = ?1 AND began";
+        tx.sql.execute(at_work, [&bot.0])?;
+    }
+    settle(tx, bot, None)?;
+    if !paused && tx.facts.tasks {
+        go_on(tx)?;
+    }
+    Ok(())
+}
+
+// ---------- the end from the owner's side ----------
+
+/// The owner answered a request of the bot by stopping the work. The answer itself stops the turn.
+pub(crate) fn stopped(tx: &mut Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<()> {
+    let began = "SELECT EXISTS (SELECT 1 FROM turns WHERE ord = ?1 AND began)";
+    if let Some(held) = held(tx, bot, channel)?
+        && let (Some(turn), None) = (held.turn, held.wait)
+        // Until then another message is at work, and it is the one that asked.
+        && tx.sql.query_row(began, [turn], |r| r.get(0))?
+    {
+        close(tx, turn)?;
+        finish(tx, held, TaskOutcome::Cancelled)?;
+    }
+    Ok(())
+}
+
+/// Ends the tasks of a bot that leaves a channel, or the space, and waits for no turn of it there.
+pub(crate) fn leave(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<()> {
+    for held in all_held(tx, bot, only)? {
+        finish(tx, held, TaskOutcome::Cancelled)?;
+    }
+    let turns = "DELETE FROM turns WHERE bot_id = ?1 AND (?2 IS NULL OR channel_id = ?2)";
+    let row = params![bot.0, only.map(|only| &only.0)];
+    tx.sql.execute(turns, row).map(drop)
+}
+
+pub(crate) fn cancel(tx: &mut Tx<'_>, cancel: &CancelTask) -> Sql<Reply> {
+    let Some(mut held) = by_id(tx, &cancel.task_id, read_held)? else {
+        return Ok(rejected(CommandRejection::TaskNotFound));
+    };
+    match held.task.outcome {
+        None => {}
+        Some(TaskOutcome::Cancelled) => return Ok(accepted(true)),
+        Some(_) => return Ok(rejected(CommandRejection::TaskEnded)),
+    }
+    let (bot, channel) = (held.task.bot_id.clone(), held.task.channel_id.clone());
+    let other: bool = tx.sql.query_row(
+        "SELECT EXISTS (SELECT 1 FROM turns
+         WHERE bot_id = ?1 AND channel_id = ?2 AND began AND ord IS NOT ?3)",
+        params![bot.0, channel.0, held.turn],
+        |r| r.get(0),
+    )?;
+    call_off(tx, &mut held)?;
+    finish(tx, held, TaskOutcome::Cancelled)?;
+    // What the bot asks in the channel is of the message it is at.
+    if !other {
+        // As with a pause: what the owner allowed is not done after, and their words are not dropped.
+        let answers = format!(
+            "DELETE FROM deliveries WHERE bot_id = ?1 AND {OF_CHANNEL} = ?2
+               AND json_extract(body, '$.Answer.answer')
+                 IN ('ApproveOnce', 'ApproveForSession', 'CancelTask')"
+        );
+        tx.sql.execute(&answers, [&bot.0, &channel.0])?;
+        end_requests(tx, &bot, Some(&channel))?;
+    }
+    Ok(accepted(false))
+}
+
+// ---------- the reads ----------
+
+/// A task of a channel that is there.
+fn by_id<T>(tx: &Tx<'_>, task: &TaskId, read: fn(&Row<'_>) -> Sql<T>) -> Sql<Option<T>> {
+    let of = format!(
+        "{TASK} JOIN channels ON channels.channel_id = tasks.channel_id WHERE task_id = ?1 AND NOT gone"
+    );
+    tx.sql.query_row(&of, [&task.0], read).optional()
+}
+
+pub(crate) fn read_page(tx: &Tx<'_>, read: &ReadTasks) -> Sql<Reply> {
+    if let Some(bot) = &read.bot_id {
+        // One that was removed has its tasks still.
+        let known = "SELECT EXISTS (SELECT 1 FROM bots WHERE bot_id = ?1)";
+        if !tx.sql.query_row(known, [&bot.0], |r| r.get::<_, bool>(0))? {
+            return Ok(rejected(CommandRejection::NotFound));
+        }
+    }
+    // Where a task is among those that did not end stays known once it did.
+    let place = |r: &Row<'_>| {
+        let ended: Option<i64> = r.get("ended_seq")?;
+        Ok((
+            r.get("message_ord")?,
+            r.get("ord")?,
+            ended.unwrap_or(i64::MAX),
+        ))
+    };
+    let (message, ord, ended): (i64, i64, i64) = match &read.before {
+        None => (i64::MAX, i64::MAX, i64::MAX),
+        Some(task) => match by_id(tx, task, place)? {
+            None => return Ok(rejected(CommandRejection::TaskNotFound)),
+            Some(place) => place,
+        },
+    };
+    let (which, order) = if read.ended {
+        (
+            "tasks.ended_seq < ?4 AND ?2 = ?2 AND ?3 = ?3",
+            "tasks.ended_seq DESC",
+        )
+    } else {
+        (
+            "outcome IS NULL AND (message_ord, tasks.ord) < (?2, ?3) AND ?4 = ?4",
+            "message_ord DESC, tasks.ord DESC",
+        )
+    };
+    let mut tasks = tx
+        .sql
+        .prepare(&format!(
+            "{TASK} JOIN channels ON channels.channel_id = tasks.channel_id
+             WHERE NOT gone AND (?1 IS NULL OR tasks.bot_id = ?1) AND {which}
+             ORDER BY {order} LIMIT {}",
+            TASKS_PAGE_MAX + 1
+        ))?
+        .query_map(
+            params![read.bot_id.as_ref().map(|bot| &bot.0), message, ord, ended],
+            read_task,
+        )?
+        .collect::<Sql<Vec<_>>>()?;
+    let has_older = tasks.len() > TASKS_PAGE_MAX;
+    tasks.truncate(TASKS_PAGE_MAX);
+    tasks.reverse();
+    Ok(Reply::TasksRead(TasksRead {
+        position: Uint64(tx.position()?.unsigned_abs()),
+        tasks: fits(List::new(tasks))?,
+        has_older,
+    }))
+}
+
+pub(crate) fn read_one(tx: &Tx<'_>, read: &ReadTask) -> Sql<Reply> {
+    let Some(task) = by_id(tx, &read.task_id, read_task)? else {
+        return Ok(rejected(CommandRejection::TaskNotFound));
+    };
+    Ok(Reply::TaskRead(TaskRead {
+        position: Uint64(tx.position()?.unsigned_abs()),
+        request: fits(Text::new(request(tx, &task.message_id)?))?,
+        task,
+    }))
+}

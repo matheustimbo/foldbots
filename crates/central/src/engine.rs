@@ -341,7 +341,8 @@ pub enum Report {
     RequestEnded { request: Key, how: Ended },
     /// The bot is doing something else now.
     Activity(BotActivity),
-    /// The bot began this turn. Once more for the same one, it changes nothing.
+    /// The bot began this turn, or went on with one that had ended at the usage limit. Once more for a turn that is
+    /// at work, it changes nothing.
     Began { turn: Turn },
     /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before.
     Steps {
@@ -372,7 +373,9 @@ pub enum TurnEnd {
     /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
     /// own app.
     Stopped,
-    /// The login the bot works on is at its usage limit. The engine does not go on after it by itself.
+    /// The login the bot works on is at its usage limit. The service makes a new try of a task after a while, and
+    /// tells the engine to [stop](Body::Stop) this turn just before. An engine that goes on with it by itself until
+    /// then says that it [began](Report::Began) again, and there is no new try.
     Limit,
     /// It is **not over**: the bot did not begin it, and the engine holds it with all that waits there until
     /// [`Body::Resumed`]. Then it begins as the same turn.
@@ -538,7 +541,7 @@ pub enum Refused {
     /// was denied.
     #[error("denied: {0}")]
     Denied(Denial),
-    /// An activity or an answer the service does not know.
+    /// An activity or an answer the service does not know, or steps that no client could show.
     #[error("a value the service does not know")]
     Invalid,
     /// The space holds as many bytes as it may, so the service takes no more text and no new

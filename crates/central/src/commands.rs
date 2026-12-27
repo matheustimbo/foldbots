@@ -4,7 +4,7 @@ use crate::changing::{self, Goes};
 use crate::channels;
 use crate::core::News;
 use crate::devices::{self, NoLink, Removal};
-use crate::engine::{self, Body, Key};
+use crate::engine::{self, Body, Key, Turn};
 use crate::limits::{Limits, Timing};
 use crate::making;
 use crate::notices;
@@ -12,6 +12,7 @@ use crate::removed;
 use crate::roll::Authorised;
 use crate::space::{Tx, digest, fits, json, named, new_id, parse, signed, word};
 use crate::spaces;
+use crate::tasks;
 use crate::updates::{self, Heeded};
 use client_contract::*;
 use rusqlite::{OptionalExtension, params};
@@ -24,6 +25,8 @@ pub const OLDEST_VERSION: u32 = 2;
 pub const SERVED_VERSION: u32 = 5;
 /// The one a service with an updater speaks, whether or not the updater is there now.
 pub const UPDATES_VERSION: u32 = 6;
+/// The one a service speaks that keeps tasks, with an updater or without.
+pub const TASKS_VERSION: u32 = 7;
 /// The least characters of a command id. The contract leaves this check to the service.
 const COMMAND_ID_MIN: usize = 22;
 
@@ -372,6 +375,7 @@ fn apply(
         } else {
             Reply::Welcome(Welcome {
                 contract_version: match tx.facts.updater {
+                    _ if tx.facts.tasks => TASKS_VERSION,
                     None => SERVED_VERSION,
                     Some(_) => UPDATES_VERSION,
                 },
@@ -447,6 +451,9 @@ fn apply(
         Command::MakeSpace(make) if offers_spaces => spaces::make(tx, make),
         Command::RenameSpace(rename) if offers_spaces => spaces::rename(tx, rename),
         Command::RemoveSpace(remove) if offers_spaces => spaces::remove(tx, remove),
+        Command::ReadTasks(read) if tx.facts.tasks => tasks::read_page(tx, read),
+        Command::ReadTask(read) if tx.facts.tasks => tasks::read_one(tx, read),
+        Command::CancelTask(cancel) if tx.facts.tasks => tasks::cancel(tx, cancel),
         // Each takes an ability that no state of this service lists, or not now.
         Command::ReadFolders(_)
         | Command::MakeBot(_)
@@ -467,7 +474,14 @@ fn apply(
         Command::DismissUpdateNotice(seen) if tx.facts.updater.is_some() => {
             updates::dismiss(tx, client, seen)
         }
-        // Version 6, which only a service with an updater serves. `answer` has its `leaveUpdate`.
+        // A service that keeps tasks knows version 6 also without an updater, and has no notice to dismiss.
+        Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_)
+            if tx.facts.tasks =>
+        {
+            Ok(rejected(CommandRejection::NotOffered))
+        }
+        Command::DismissUpdateNotice(_) if tx.facts.tasks => Ok(accepted(true)),
+        // Version 6, which another service serves only with an updater. `answer` has its `leaveUpdate`.
         Command::LookForUpdate
         | Command::StartUpdate(_)
         | Command::LeaveUpdate(_)
@@ -585,7 +599,9 @@ fn post_message(
         ],
     )?;
     let ord = tx.sql.last_insert_rowid();
+    let turn = Turn::first(message.message_id.clone());
     for bot in &bots {
+        tasks::expect(tx, bot, &post.channel_id, &turn)?;
         let shared = channels::hears(tx, bot, &post.channel_id)?;
         tx.deliver(
             bot,
@@ -778,6 +794,9 @@ fn answer_request(tx: &mut Tx<'_>, client: &ClientId, sent: &AnswerBotRequest) -
         |r| r.get(0),
     )?;
     let key: Key = named(&key)?;
+    if answer == engine::Answer::CancelTask {
+        tasks::stopped(tx, &request.bot_id, &request.channel_id)?;
+    }
     end_request(
         tx,
         &request.request_id,
@@ -806,16 +825,17 @@ pub(crate) fn end_request(
     channel_id: &ChannelId,
     resolution: Resolution,
 ) -> Sql<()> {
-    tx.sql.execute(
-        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1",
+    let bot = tx.sql.query_row(
+        "UPDATE requests SET request = NULL, resolution = ?2 WHERE request_id = ?1 RETURNING bot_id",
         [&request_id.0, &json(&resolution)?],
+        |r| Ok(BotId(r.get(0)?)),
     )?;
     tx.emit(Event::BotRequestResolved(BotRequestResolved {
         request_id: request_id.clone(),
         channel_id: channel_id.clone(),
         resolution,
-    }))
-    .map(drop)
+    }))?;
+    tasks::settle(tx, &bot, Some(channel_id))
 }
 
 /// Whether there is one reply per question, and each fits its question: options it has, no more

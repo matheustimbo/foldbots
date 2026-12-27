@@ -14,7 +14,7 @@ use crate::commands::{self, Answer, Answered, Sender, rejected};
 use crate::computer::Standing;
 use crate::courier::Held;
 use crate::devices::{self, Asks, NewLink, NoLink, Paired, Removal};
-use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Written};
+use crate::engine::{AppBot, Body, Delivery, Key, Refused, Report, Turn, Written};
 use crate::errands::Errand;
 use crate::limits::{Bucket, Limits, Timing};
 use crate::making::{self, Came};
@@ -27,6 +27,7 @@ use crate::roll::{Authorised, Roll};
 use crate::server::Seat;
 use crate::space::{Done, Facts, OF_CHANNEL, Tx, fits, is_full, json, parse};
 use crate::store::{Store, StoreError};
+use crate::tasks;
 use crate::updater::Updater;
 use crate::updates::{self, Watch};
 use client_contract::{
@@ -124,6 +125,14 @@ pub(crate) enum Job {
         ChannelId,
         OwnedSemaphorePermit,
         oneshot::Sender<Vec<Key>>,
+    ),
+    /// The bot's turns in this channel without an end, with the question's place among its reports. No answer
+    /// when the store cannot be read.
+    OpenTurns(
+        BotId,
+        ChannelId,
+        OwnedSemaphorePermit,
+        oneshot::Sender<Vec<Turn>>,
     ),
     /// The bot's next delivery that does not wait behind what is held. No answer when the store cannot be read.
     NextDelivery(BotId, Held, oneshot::Sender<Option<Delivery>>),
@@ -297,7 +306,7 @@ impl Core {
     pub fn start(
         mut store: Store,
         bots: Option<&Bots>,
-        (abilities, updater): (Vec<Ability>, Option<Box<dyn Updater>>),
+        (abilities, updater, tasks): (Vec<Ability>, Option<Box<dyn Updater>>, bool),
         address: Option<Address>,
         (limits, timing): (Limits, Timing),
         around: Around,
@@ -307,6 +316,7 @@ impl Core {
         facts.updater = updater.is_some().then(Watch::default);
         facts.address.clone_from(&address);
         facts.abilities = abilities;
+        facts.tasks = tasks;
         let mut full = false;
         let started = unit(
             &mut store,
@@ -352,6 +362,7 @@ impl Core {
                 making::go_on(tx)?;
                 changing::end_those_of_the_gone(tx)?;
                 changing::go_on(tx)?;
+                tasks::start(tx, &timing)?;
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
                 tx.credentials = Some(devices::credentials(tx)?);
                 Ok((Ok((served, left)), true))
@@ -449,8 +460,9 @@ impl Core {
                 self.count();
             }
             Job::Report(bot, report, _place, answer) => {
+                let shared = self.shared.clone();
                 let taken = self.run_tx(|tx, limits| {
-                    let taken = reports::take(tx, limits, &bot, &report)?;
+                    let taken = reports::take(tx, (limits, &shared.timing), &bot, &report)?;
                     tx.tell_full(limits.stored_bytes)?;
                     Ok((taken, true))
                 });
@@ -475,6 +487,12 @@ impl Core {
             }
             Job::OpenRequests(bot, channel, _place, answer) => {
                 match reports::open_requests(&self.store.sql, &bot, &channel) {
+                    Ok(open) => drop(answer.send(open)),
+                    Err(e) => log(&e),
+                }
+            }
+            Job::OpenTurns(bot, channel, _place, answer) => {
+                match tasks::open_turns(&self.store.sql, &bot, &channel) {
                     Ok(open) => drop(answer.send(open)),
                     Err(e) => log(&e),
                 }
@@ -633,6 +651,9 @@ impl Core {
         // A failure is logged. A client then hears of it with its next state.
         self.run_tx(|tx, _| {
             tx.emit(Event::ComputerChanged(ComputerChanged { computer }))?;
+            if tx.facts.tasks {
+                tasks::go_on(tx)?;
+            }
             Ok(((), true))
         })
         .ok();
@@ -798,12 +819,18 @@ impl Core {
             None => Ok(false),
         };
         let channel = channels::is_due(&self.store.sql);
+        let near = self.facts.near || self.facts.abilities.is_empty();
+        let task = match self.facts.tasks {
+            true => tasks::is_due(&self.store.sql, age, near),
+            false => Ok(false),
+        };
         // Nothing to do costs no write.
         if !here
             && !link
             && matches!(device, Ok(false))
             && matches!(notice, Ok(false))
             && matches!(channel, Ok(false))
+            && matches!(task, Ok(false))
             && matches!(due, Ok(false))
             && matches!(full, Ok(full) if full == self.full)
         {
@@ -816,6 +843,9 @@ impl Core {
             commands::forget(tx, old)?;
             devices::tick(tx, &connected, limits)?;
             channels::sweep(tx)?;
+            if tx.facts.tasks {
+                tasks::go_on(tx)?;
+            }
             if tx.facts.updater.is_some() {
                 updates::tick(tx, limits)?;
             }

@@ -6,7 +6,7 @@ use client_contract::bounds::ID_MAX;
 use client_contract::{BotId, ChannelId};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
-use tokio::sync::oneshot;
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 /// Where an engine reports what its bots do. Clones share one service.
 #[derive(Clone)]
@@ -83,12 +83,24 @@ impl Reports {
     /// [`Refused::Unknown`] when the engine hears nothing of the bot, [`Refused::Unavailable`] when
     /// the service cannot say now.
     pub async fn message(&self, bot: &BotId, key: &Key) -> Result<Written, Refused> {
+        let job = |place, answer| Job::Written(bot.clone(), key.clone(), place, answer);
+        self.ask(bot, job).await
+    }
+
+    /// Asks the core something of a bot, behind the reports of it that are queued.
+    async fn ask<T>(
+        &self,
+        bot: &BotId,
+        job: impl FnOnce(OwnedSemaphorePermit, oneshot::Sender<T>) -> Job,
+    ) -> Result<T, Refused> {
         let gate = self.shared.served(bot).ok_or(Refused::Unknown)?;
         let room = gate.room.clone().acquire_owned().await;
         let place = room.map_err(|_| Refused::Unavailable)?;
         let (answer, answered) = oneshot::channel();
-        let job = Job::Written(bot.clone(), key.clone(), place, answer);
-        let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
+        let queued = self
+            .shared
+            .queue
+            .push(Lane::Bot(bot.clone()), job(place, answer));
         queued.map_err(|_| Refused::Unavailable)?;
         answered.await.map_err(|_| Refused::Unavailable)
     }
@@ -102,29 +114,20 @@ impl Reports {
         bot: &BotId,
         channel: &ChannelId,
     ) -> Result<Vec<Key>, Refused> {
-        let gate = self.shared.served(bot).ok_or(Refused::Unknown)?;
-        let room = gate.room.clone().acquire_owned().await;
-        let place = room.map_err(|_| Refused::Unavailable)?;
-        let (answer, answered) = oneshot::channel();
-        let job = Job::OpenRequests(bot.clone(), channel.clone(), place, answer);
-        let queued = self.shared.queue.push(Lane::Bot(bot.clone()), job);
-        queued.map_err(|_| Refused::Unavailable)?;
-        answered.await.map_err(|_| Refused::Unavailable)
+        let job = |place, answer| Job::OpenRequests(bot.clone(), channel.clone(), place, answer);
+        self.ask(bot, job).await
     }
 
     /// The bot's turns in this channel whose end the service did not hear, the oldest first: of each message from
     /// when the owner wrote it, and of each new try from when the service made it. An engine that starts, or lost
     /// sight of a bot, reports what became of them meanwhile. What it reports of any other turn is
-    /// [`Refused::Unknown`].
+    /// [`Refused::Unknown`]. The same holds for this as for [`message`](Self::message).
     ///
-    /// Empty until the service keeps tasks.
-    pub async fn open_turns(
-        &self,
-        bot: &BotId,
-        _channel: &ChannelId,
-    ) -> Result<Vec<Turn>, Refused> {
-        self.shared.served(bot).ok_or(Refused::Unknown)?;
-        Ok(Vec::new())
+    /// A turn that ended at the usage limit is among them until the service makes a new try: an engine may go on
+    /// with it by itself. Empty when the service [keeps no tasks](crate::Options::tasks).
+    pub async fn open_turns(&self, bot: &BotId, channel: &ChannelId) -> Result<Vec<Turn>, Refused> {
+        let job = |place, answer| Job::OpenTurns(bot.clone(), channel.clone(), place, answer);
+        self.ask(bot, job).await
     }
 
     /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
@@ -134,8 +137,16 @@ impl Reports {
             Report::Asked(asked) if !crate::admit::within_size(&asked) => {
                 Err(Refused::Denied(Denial::PastABound))
             }
-            // No channel has such an id.
+            // No channel has such an id, and no message.
             Report::Wrote { channel, .. } if channel.0.len() > ID_MAX => Err(Refused::Unknown),
+            Report::Began { turn } | Report::Steps { turn, .. } | Report::Ended { turn, .. }
+                if turn.message.0.len() > ID_MAX =>
+            {
+                Err(Refused::Unknown)
+            }
+            Report::Steps { title, steps, .. } if !crate::tasks::within_size(&title, &steps) => {
+                Err(Refused::Invalid)
+            }
             Report::Wrote {
                 channel,
                 message,

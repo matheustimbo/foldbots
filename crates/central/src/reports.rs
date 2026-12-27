@@ -4,9 +4,10 @@ use crate::admit::{Admitted, admit};
 use crate::changing::is_paused;
 use crate::commands::end_request;
 use crate::engine::{Asked, Denial, Ended, Key, RawText, Refused, Report, Written};
-use crate::limits::Limits;
+use crate::limits::{Limits, Timing};
 use crate::removed;
 use crate::space::{Tx, digest, json, named, new_id, parse, signed, summary};
+use crate::tasks;
 use client_contract::bounds::{MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX};
 use client_contract::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -17,7 +18,7 @@ type Sql<T> = rusqlite::Result<T>;
 /// fails its message.
 pub(crate) fn take(
     tx: &mut Tx<'_>,
-    limits: &Limits,
+    (limits, timing): (&Limits, &Timing),
     bot: &BotId,
     report: &Report,
 ) -> Sql<Result<(), Refused>> {
@@ -38,10 +39,9 @@ pub(crate) fn take(
         Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
         Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
         Report::Activity(activity) => set_activity(tx, bot, activity).map(Ok),
-        // The service keeps no task yet, so it waits for no turn.
-        Report::Began { .. } | Report::Steps { .. } | Report::Ended { .. } => {
-            Ok(Err(Refused::Unknown))
-        }
+        Report::Began { turn } => tasks::began(tx, bot, turn),
+        Report::Steps { turn, title, steps } => tasks::gave_steps(tx, bot, turn, title, steps),
+        Report::Ended { turn, how } => tasks::ended(tx, timing, bot, turn, *how),
     }
 }
 
@@ -509,6 +509,7 @@ fn ask(tx: &mut Tx<'_>, limits: &Limits, bot: &BotId, asked: &Asked) -> Sql<Resu
             shown
         ],
     )?;
+    tasks::settle(tx, bot, Some(&asked.channel))?;
     Ok(Ok(()))
 }
 
