@@ -42,6 +42,7 @@ class LineField extends StatefulWidget {
     this.action,
     this.capitals,
     this.corrects = true,
+    this.keyboard,
     super.key,
   }) : assert(label != null || aloud != null, 'A field has a name');
 
@@ -102,6 +103,9 @@ class LineField extends StatefulWidget {
 
   /// The device corrects the words and suggests others. Not for a path, or what else is no word.
   final bool corrects;
+
+  /// The keyboard of a phone. Null: the one for words.
+  final TextInputType? keyboard;
 
   @override
   State<LineField> createState() => _LineFieldState();
@@ -275,6 +279,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
       showSelectionHandles: phone && _handles,
       rendererIgnoresPointer: true,
       contextMenuBuilder: fieldMenu,
+      keyboardType: widget.keyboard,
       autocorrect: widget.corrects,
       enableSuggestions: widget.corrects,
       smartDashesType: widget.corrects ? null : SmartDashesType.disabled,
