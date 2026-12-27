@@ -1,0 +1,26 @@
+{
+  "seq": "192",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "taskChanged",
+    "task": {
+      "taskId": "task_28",
+      "botId": "bot_pipa",
+      "channelId": "ch_pipa",
+      "messageId": "m_28",
+      "origin": {
+        "kind": "routine",
+        "routineId": "routine_1",
+        "runId": "run_28"
+      },
+      "title": "Resumo da manhã",
+      "state": {
+        "state": "running"
+      },
+      "steps": [],
+      "attempt": 1,
+      "createdAt": "2026-12-28T11:00:00Z",
+      "since": "2026-12-28T11:00:00Z"
+    }
+  }
+}

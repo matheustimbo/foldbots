@@ -81,6 +81,10 @@ With who answers in a channel beside the tasks, on 27/12/2026: the app at 905,38
 that work weighs 2,842 and not the 443 that it shows without them: alone, it moves code of the contract out of the first part,
 and the tasks need that code there.
 
+With version 8 of the contract, the routines, on 27/12/2026: 2,562,847 with WebAssembly, of which the app 910,583, and 2,953,913
+with the JavaScript fallback. The limit of the app is 913,000. No page shows a routine yet: the 5,200 bytes are the reading of
+what the wire gained, which the client takes from the first event on.
+
 - **Deferred parts cost before they pay.** `main.dart.wasm` is 562 KB with
   `--enable-wasm-deferred-loading` and 522 KB without it (gzip -9). Splitting pays once the deferred screens
   weigh more than about 40 KB together. They are empty today.

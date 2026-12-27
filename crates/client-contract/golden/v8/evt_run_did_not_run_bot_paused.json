@@ -1,0 +1,18 @@
+{
+  "seq": "190",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "routineRunChanged",
+    "run": {
+      "runId": "run_25",
+      "routineId": "routine_1",
+      "botId": "bot_pipa",
+      "dueAt": "2026-12-25T11:00:00Z",
+      "cause": "schedule",
+      "progress": {
+        "kind": "didNotRun",
+        "why": "botPaused"
+      }
+    }
+  }
+}

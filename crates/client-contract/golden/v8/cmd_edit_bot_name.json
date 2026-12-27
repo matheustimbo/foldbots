@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_edit_bot_name-0f3a9c2e7b5d",
+  "command": {
+    "type": "editBot",
+    "botId": "bot_pipa",
+    "name": "Pipa da Festa"
+  }
+}

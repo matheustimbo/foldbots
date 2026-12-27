@@ -209,6 +209,9 @@ open_enum!(
         Updates = "updates",
         /// `readTasks`, `readTask`, and `cancelTask`. From version 7.
         Tasks = "tasks",
+        /// Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of
+        /// routines by time alone.
+        Routines = "routines",
     }
 );
 
