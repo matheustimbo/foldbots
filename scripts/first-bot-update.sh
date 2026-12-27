@@ -241,8 +241,8 @@ let_go() {
 
 # The room that an update asks for, in MB, and about twice what it was seen to take: the first one, which
 # builds from nothing, and each one after it.
-FIRST_BUILD=4500
-NEXT_BUILD=1500
+FIRST_BUILD=6000
+NEXT_BUILD=2000
 
 # git in the clone, by https alone, but for a repository on this computer that a test names.
 in_source() {
