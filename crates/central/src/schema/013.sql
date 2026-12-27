@@ -8,8 +8,8 @@ CREATE TABLE turns (
   attempt    INTEGER NOT NULL,
   -- The engine said that the bot began it.
   began      INTEGER NOT NULL DEFAULT FALSE CHECK (began IN (FALSE, TRUE)),
-  -- The newest message there was as it began. Null until then.
-  since_ord  INTEGER CHECK ((since_ord IS NULL) = (began = FALSE)),
+  -- The newest message there was as it began. Null until then, and when the service heard of that only later.
+  since_ord  INTEGER CHECK (since_ord IS NULL OR began),
   -- The owner paused the bot while it was at this, or had something of it changed, for which the computer may stop it.
   -- That it then ends is no fault of anybody's.
   paused     INTEGER NOT NULL DEFAULT FALSE CHECK (paused IN (FALSE, TRUE)),

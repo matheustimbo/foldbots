@@ -376,8 +376,13 @@ pub enum TurnEnd {
     /// it does after all, it says so of the same turn, which counts until the service has made a new try. The service
     /// tells the engine to [stop](Body::Stop) this turn just before that.
     ///
-    /// An engine does not say this of a turn that it knows will go on. Before the first steps the service lets go of a
-    /// turn that was cut, and what the owner asked in it then never becomes a task.
+    /// This says by itself that the turn had begun. An engine that starts and finds a turn so says no
+    /// [`Report::Began`] before.
+    ///
+    /// An engine does not say this of a turn that it knows will go on. It waits a while first, 30 seconds from each
+    /// connection in the one there is. When the turn goes on later than that, this is said and [`Report::Began`]
+    /// follows. Of a turn with no steps the service has let go by then, and what the owner asked in it never becomes
+    /// a task.
     Cut,
     /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
     /// own app.

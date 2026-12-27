@@ -899,6 +899,59 @@ async fn a_turn_that_is_cut_twice_counts_once() {
     }
 }
 
+/// A turn that began and was cut while the engine's side was off is said to be cut, and nothing else.
+#[tokio::test]
+async fn a_turn_that_is_cut_with_no_word_of_its_beginning_had_begun() {
+    // A new try: it counts, and what it wrote is not known.
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let mut handed = lab.handed();
+    let mut last = first.clone();
+    for (attempt, wait) in [(2, MINUTE), (3, MINUTE * 5)] {
+        lab.says(ended(&last, TurnEnd::Cut)).await;
+        let waits = lab.one_open().await;
+        assert_eq!(
+            (&waits.state, waits.attempt),
+            (&TaskState::Waiting, attempt)
+        );
+        lab.world.pass(wait);
+        assert_eq!(lab.next(handed).await, stop(&last));
+        last = lab.tried(handed + 1).await.turn;
+        handed += 2;
+    }
+    lab.world.wrote("why", 0, "The disk is full").await;
+    lab.says(ended(&last, TurnEnd::Cut)).await;
+    let over = lab.over_and_done().await;
+    assert_eq!(over[0].outcome, failed(TaskFailure::Interrupted, None));
+
+    // The owner's answer to the steps left: the task is tried again, and does not wait for them once more.
+    let mut lab = Lab::new().await;
+    let (first, task) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "all of them").await, 1);
+    let handed = lab.handed();
+    lab.says(ended(&answer, TurnEnd::Cut)).await;
+    let waits = lab.one_open().await;
+    assert_eq!(
+        (&waits.task_id, waits.state),
+        (&task.task_id, TaskState::Waiting)
+    );
+    lab.world.pass(MINUTE);
+    assert_eq!(lab.next(handed).await, stop(&answer));
+    assert_eq!(lab.tried(handed + 1).await.turn, turn(&first.message, 2));
+
+    // A first turn with no steps is no task, and is over.
+    let mut lab = Lab::new().await;
+    let plain = turn(&lab.writes("ch_bento", "hello").await, 1);
+    let handed = lab.handed();
+    lab.says(ended(&plain, TurnEnd::Cut)).await;
+    assert_eq!(lab.turns(bento(), "ch_bento").await, []);
+    lab.refuses(began(&plain)).await;
+    lab.world.pass(HOUR);
+    lab.quiet(handed).await;
+    assert_eq!(lab.open().await, []);
+}
+
 /// It ended otherwise after all, while its new try waits.
 #[tokio::test]
 async fn a_cut_turn_can_still_end_before_its_new_try() {

@@ -313,14 +313,24 @@ pub(crate) fn settle(tx: &mut Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> 
 
 // ---------- what an engine says ----------
 
-/// The bot is at this turn, which it says by beginning it or by giving steps in it.
-fn begin(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<()> {
+/// How the service knows that a turn began.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Known {
+    /// As it did.
+    Said,
+    /// By what was said of it later. The bot may have written in it before.
+    Later,
+}
+
+/// The bot is at this turn, or was.
+fn begin(tx: &Tx<'_>, bot: &BotId, open: &Open, known: Known) -> Sql<()> {
     if !open.began {
         let paused = is_paused(tx, bot)?;
         let began = "UPDATE turns SET began = TRUE, paused = ?2,
-                       since_ord = (SELECT coalesce(max(ord), 0) FROM messages)
+                       since_ord = iif(?3, (SELECT coalesce(max(ord), 0) FROM messages), NULL)
                      WHERE ord = ?1";
-        tx.sql.execute(began, params![open.ord, paused])?;
+        tx.sql
+            .execute(began, params![open.ord, paused, known == Known::Said])?;
     }
     Ok(())
 }
@@ -351,10 +361,14 @@ impl Held {
 }
 
 pub(crate) fn began(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn) -> Taken {
+    has_begun(tx, bot, turn, Known::Said)
+}
+
+fn has_begun(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn, known: Known) -> Taken {
     let Some(open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
-    begin(tx, bot, &open)?;
+    begin(tx, bot, &open, known)?;
     if let Some(mut held) = held(tx, bot, &open.channel)? {
         if held.turn == Some(open.ord) {
             held.goes_on(tx, &open);
@@ -415,7 +429,7 @@ pub(crate) fn gave_steps(
     if found.is_none() && tx.full {
         return Ok(Err(Refused::Full));
     }
-    begin(tx, bot, &open)?;
+    begin(tx, bot, &open, Known::Later)?;
     let mut held = match found {
         None => make(tx, bot, &open, title.clone())?,
         Some(mut held) if held.turn == Some(open.ord) => {
@@ -498,10 +512,10 @@ pub(crate) fn ended(
     let Some(open) = open(tx, bot, turn)? else {
         return Ok(Err(Refused::Unknown));
     };
-    let waits = matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld);
-    if waits && !open.began {
+    let was_at_it = matches!(how, TurnEnd::Limit | TurnEnd::LimitHeld | TurnEnd::Cut);
+    if was_at_it && !open.began {
         // The bot was at it: an engine that finds it so as it starts says no more than this.
-        if let Err(refused) = began(tx, bot, turn)? {
+        if let Err(refused) = has_begun(tx, bot, turn, Known::Later)? {
             return Ok(Err(refused));
         }
     }
@@ -608,10 +622,10 @@ pub(crate) fn ended(
     Ok(Ok(()))
 }
 
-/// Whether the bot wrote a message in this turn. `None` when the service did not hear that it began.
+/// Whether the bot wrote a message in this turn. `None` when the service did not hear of its beginning as it began.
 fn wrote(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<Option<bool>> {
     // It is at one turn at a time in a channel, so what it wrote there since is of this one.
-    let wrote = "SELECT CASE WHEN began THEN EXISTS (
+    let wrote = "SELECT CASE WHEN since_ord IS NOT NULL THEN EXISTS (
                    SELECT 1 FROM messages WHERE channel_id = ?2 AND bot_id = ?3 AND ord > since_ord) END
                  FROM turns WHERE ord = ?1";
     let of = params![open.ord, open.channel.0, bot.0];
