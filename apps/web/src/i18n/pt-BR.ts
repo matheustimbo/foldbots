@@ -589,18 +589,18 @@ export const ptBR = {
   /** How a bot works. */
   work: {
     title: "Como trabalha",
-    /** "Mais forte, age direto, pergunta só para enviar". */
+    /** "Opus 5.6, age direto, pergunta só para enviar". */
     all: (strength: string, acts: string, publishes: string) => `${strength}, ${acts.toLowerCase()}, ${publishes.toLowerCase()}`,
     strength: {
       name: "Modelo",
       choices: {
-        strongest: { name: "Mais forte", says: "Opus 5.6. Acerta mais em tarefas longas ou difíceis, e demora mais." },
-        fastest: { name: "Mais rápido", says: "Sonnet 5.6. Responde antes e gasta menos do seu plano." },
+        strongest: { name: "Opus 5.6", says: "Acerta mais em tarefas longas ou difíceis, e demora mais." },
+        fastest: { name: "Sonnet 5.6", says: "Responde antes e gasta menos do seu plano." },
       },
       note: "Usa o Claude Code que já está neste computador, com a sua conta. Não há nada para digitar.",
       phrases: {
-        strongest: { name: "Usa o modelo mais forte", says: "Acerta mais em tarefas difíceis, e demora mais." },
-        fastest: { name: "Usa o modelo mais rápido", says: "Responde antes, e gasta menos do seu plano." },
+        strongest: { name: "Usa o Opus 5.6", says: "Acerta mais em tarefas difíceis, e demora mais." },
+        fastest: { name: "Usa o Sonnet 5.6", says: "Responde antes, e gasta menos do seu plano." },
       },
     },
     acts: {

@@ -8,6 +8,15 @@ use std::time::Duration;
 use super::*;
 use FolderProblem::*;
 
+/// Looks at `home`, and into none of the places `bots`.
+fn look_at(home: &Path, bots: Vec<PathBuf>, bound: links::Bound) -> Found {
+    let but = But {
+        bots,
+        ..But::default()
+    };
+    links::look(home, &but, bound, &Default::default())
+}
+
 /// A made-up home.
 struct Home {
     /// Removes it when dropped.
@@ -93,7 +102,7 @@ impl Home {
             never: self.never.clone(),
             taken: self.taken.clone(),
         };
-        Ground::new(plan, &links::look(&self.home(), &[], bound)).unwrap()
+        Ground::new(plan, &look_at(&self.home(), Vec::new(), bound)).unwrap()
     }
 
     /// How a list of the folder that holds `path` shows it.
@@ -483,16 +492,53 @@ fn what_a_look_found_is_good_for_a_while() {
     let old: Found = Err("the last one".into());
     let links = Links::of(&home.home(), Looks::default());
     for (seconds, used) in [(50, true), (70, false)] {
-        links.found(ago(seconds), old.clone());
+        links.found(ago(seconds), Duration::ZERO, old.clone());
         assert_eq!(*links.by(until()).unwrap() == old, used, "{seconds} s ago");
     }
     for (seconds, used) in [(70, true), (590, true), (610, false)] {
-        links.found(ago(seconds), old.clone());
+        links.found(ago(seconds), Duration::ZERO, old.clone());
         assert_eq!(links.ready().is_some(), used, "{seconds} s ago");
         links.by(until()).unwrap();
     }
-    links.found(ago(70), Ok(BTreeSet::new()));
+    links.found(ago(70), Duration::ZERO, Ok(BTreeSet::new()));
     assert!(links.ready().is_none(), "one that ended well is made again");
+}
+
+/// What a dear look found is used for longer, and never for more than an hour. One that failed is made again
+/// sooner for who asks, who may have cured it.
+#[test]
+fn what_a_dear_look_found_is_good_for_longer() {
+    let home = Home::new();
+    let ago = |seconds| {
+        Instant::now()
+            .checked_sub(Duration::from_secs(seconds))
+            .unwrap()
+    };
+    let until = || Instant::now() + Duration::from_secs(60);
+    let links = Links::of(&home.home(), Looks::default());
+    let well: Found = Ok(BTreeSet::from(["/the/last/one".into()]));
+    let failed: Found = Err("the last one".into());
+    for (found, took, seconds, used) in [
+        (&well, 30, 590, true),
+        (&well, 30, 610, false),
+        (&well, 1000, 3500, true),
+        (&well, 1000, 3700, false),
+        (&failed, 10, 190, true),
+        (&failed, 10, 210, false),
+        (&failed, 1000, 590, true),
+        (&failed, 1000, 610, false),
+    ] {
+        links.found(ago(seconds), Duration::from_secs(took), found.clone());
+        let again = links.by(until()).unwrap();
+        assert_eq!(
+            *again == *found,
+            used,
+            "{took} s, {seconds} s ago: {found:?}"
+        );
+    }
+    // Who asks by itself and again and again does so for a small part of the time.
+    links.found(ago(700), Duration::from_secs(60), failed);
+    assert!(links.ready().is_some());
 }
 
 /// A place a bot writes is known also when it is come to by another name, as on a disk that is mounted
@@ -504,9 +550,112 @@ fn no_look_goes_into_a_bots_place_by_another_name() {
     home.link(".bot/x", &home.at("Projetos"));
     home.link("named", &home.at(".bot"));
     for (but, found) in [(vec![], 1), (vec![home.at("named")], 0)] {
-        let seen = links::look(&home.home(), &but, BOUND).unwrap();
+        let seen = look_at(&home.home(), but, BOUND).unwrap();
         assert_eq!(seen.len(), found, "{seen:?}");
     }
+}
+
+/// Only a path inside a hidden folder of the home, that leads to no settings and through no bot's place, may
+/// be left out of the look.
+#[test]
+fn what_may_be_left_out_of_the_look() {
+    let home = Home::new();
+    for made in [
+        ".config/deep",
+        ".claude",
+        ".agents/worktrees",
+        ".bot/state/big",
+        "x",
+    ] {
+        home.dir(made);
+    }
+    let disk = home.root.join("disk");
+    for made in ["work", "real/ssh", "dots/vim", "bots"] {
+        std::fs::create_dir_all(disk.join(made)).unwrap();
+    }
+    home.link(".ssh", &disk.join("real/ssh"));
+    home.link(".vim", &disk.join("dots/vim"));
+    let bots = [home.at(".bot/state"), disk.join("bots")];
+    let at = |path: &Path| links::may_be_left_out(&home.home(), path, &bots);
+    let refused = |path: &str, why: &str| {
+        let no = at(&home.at(path)).expect_err(path);
+        assert!(no.contains(why), "{path}: {no}");
+    };
+    home.link(".agents/artifacts", &disk.join("work"));
+    for (path, end) in [
+        (".agents/worktrees", home.at(".agents/worktrees")),
+        (".agents/worktrees/", home.at(".agents/worktrees")),
+        (".agents/artifacts", disk.join("work")),
+        (".agents/not-there", home.at(".agents/not-there")),
+    ] {
+        assert_eq!(at(&home.at(path)), Ok(end), "{path}");
+    }
+    for path in [
+        "",
+        "Projetos/cartazes",
+        "bin/x",
+        ".agents",
+        ".agents/",
+        ".agents/../.config/deep",
+    ] {
+        refused(path, "not written as");
+    }
+    for path in [
+        "/",
+        ".agents/worktrees",
+        disk.join("work").to_str().unwrap(),
+    ] {
+        assert!(at(Path::new(path)).is_err(), "{path}");
+    }
+    let settings = "in a folder of settings";
+    for path in [
+        ".config/deep",
+        ".claude/projects",
+        ".local/share",
+        ".local/bin",
+        ".local/share/applications/x",
+        ".ssh/keys",
+    ] {
+        refused(path, settings);
+    }
+    for (name, to, why) in [
+        ("home", home.home(), "leads to the home"),
+        ("above", home.root.clone(), "leads to the home"),
+        ("first", home.at(".agents"), "not inside a hidden one"),
+        ("visible", home.at("Projetos"), "not inside a hidden one"),
+        ("settings", home.at(".config/deep"), settings),
+        ("ssh", disk.join("real/ssh"), settings),
+        ("holds-ssh", disk.join("real"), settings),
+        ("dots", disk.join("dots"), "what a hidden folder"),
+        ("through", home.at(".bot/state/big"), "where a bot writes"),
+        ("in-bots", disk.join("bots/x"), "where a bot writes"),
+    ] {
+        home.link(&format!(".agents/{name}"), &to);
+        refused(&format!(".agents/{name}"), why);
+    }
+    // A folder by another name is the same folder.
+    for (one, other, held) in [
+        ("x/../.config", ".config/deep", true),
+        (".config", "x/../.config/deep", true),
+        ("x/../.config/deep", ".config", false),
+    ] {
+        assert_eq!(links::holds(&home.at(one), &home.at(other)), held, "{one}");
+    }
+}
+
+/// A link into a folder left out closes all of it, and all of the one around it that is left out too: nobody
+/// looked where it goes on in there.
+#[test]
+fn a_link_into_a_folder_left_out_closes_the_outermost() {
+    let home = Home::new();
+    home.dir("work/big/sub/deep");
+    home.link(".config/x", &home.at("work/big/sub/deep"));
+    let but = But {
+        left_out: vec![home.at("work/big"), home.at("work/big/sub")],
+        ..But::default()
+    };
+    let seen = links::look(&home.home(), &but, BOUND, &Default::default());
+    assert_eq!(seen, Ok(BTreeSet::from([home.at("work/big")])));
 }
 
 /// Who asks does not wait longer than it says, and the look it began serves who asks next.

@@ -69,7 +69,7 @@ describe("the page that edits a bot", () => {
   it("keeps the focus in the row whose choices the bot's work took away", async () => {
     const { user, service } = await open({ at: page(IRIS) });
     await user.click(await screen.findByRole("button", { name: /^Modelo/ }));
-    await user.click(screen.getByRole("radio", { name: /^Mais rápido/ }));
+    await user.click(screen.getByRole("radio", { name: /^Sonnet 5\.6/ }));
     works(service);
     await sees("Íris está trabalhando.");
     expect(document.activeElement).toBe(button(/^Modelo/));

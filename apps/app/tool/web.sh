@@ -4,6 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source tool/flutter.sh
+command -v node >/dev/null || { echo "this needs node. Run it with: mise run app-web" >&2; exit 1; }
 
 flutter build web --release --wasm --no-web-resources-cdn --enable-wasm-deferred-loading
+node tool/compress.mjs
 dart run tool/web_budget.dart

@@ -244,6 +244,7 @@ async fn a_message_sent_with_the_cli_shows_up() {
             &client,
             Command::ThreadStop {
                 thread_id: thread.clone(),
+                reason: None,
             },
         )
         .await;
@@ -425,7 +426,7 @@ async fn an_interrupted_call_still_ends_with_its_exit() {
 
 /// A consumer that stops reading pauses the stream, and nothing is lost when it reads again. It
 /// would pass with eager acks too: `a_chunk_is_acked_only_when_the_consumer_takes_it` in
-/// `tests/transport.rs` is the test that guards acking on consume.
+/// `tests/integration/transport.rs` is the test that guards acking on consume.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_slow_consumer_gets_every_item_after_a_pause() {
@@ -549,6 +550,7 @@ async fn search_finds_settled_threads_and_skips_archived_ones() {
             &client,
             Command::ThreadStop {
                 thread_id: thread.clone(),
+                reason: None,
             },
         )
         .await;

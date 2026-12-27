@@ -57,6 +57,45 @@ pub(super) fn way(
     }
 }
 
+/// What the bot reads of an answer that came after nobody waited for it any more. `None` when the owner
+/// neither wrote nor picked anything.
+pub(super) fn in_words(answer: &Said) -> Option<String> {
+    match answer {
+        Said::DenyWithNote(note) if !is_blank(note) => Some(format!(
+            "Your owner refused what you asked, after the turn that asked was over. Nothing was allowed. \
+             Their note: {note}"
+        )),
+        Said::Reply(replies) => {
+            let said: Vec<_> = replies.iter().map(one_in_words).collect();
+            let head = "Your owner answered what you asked, after the turn that asked was over.";
+            match &said[..] {
+                _ if said.iter().all(Option::is_none) => None,
+                [Some(one)] => Some(format!("{head} Their answer: {one}")),
+                several => {
+                    let line = |(n, one): (usize, &Option<String>)| {
+                        let one = one.as_deref().unwrap_or("(no answer)");
+                        format!("\n{}. {one}", n + 1)
+                    };
+                    let lines: String = several.iter().enumerate().map(line).collect();
+                    Some(format!(
+                        "{head} Their answers, in the order you asked:{lines}"
+                    ))
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn one_in_words(reply: &QuestionReply) -> Option<String> {
+    let words = reply.own_words.as_ref().map(|words| words.as_str());
+    let labels = reply.chosen.iter().map(|label| label.as_str());
+    let all: Vec<_> = labels
+        .chain(words.filter(|words| !is_blank(words)))
+        .collect();
+    (!all.is_empty()).then(|| all.join(", "))
+}
+
 /// The answer to one question, or `None` for one the owner left out. T3 Code takes options or own
 /// words: of an owner who gave both, all of it goes as words.
 fn to_one(question: &Question, reply: &QuestionReply) -> Result<Option<Answer>, AnswerError> {
