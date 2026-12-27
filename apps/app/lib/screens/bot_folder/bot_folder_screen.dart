@@ -24,7 +24,7 @@ import '../../ui/press.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
 import '../../ui/toast.dart';
-import '../../words/sentences.dart';
+import '../../words/channel_editor_pt_br.dart';
 import '../../words/words.dart';
 import '../edit_bot/bot_pages.dart';
 import '../new_bot/bot_fields.dart';
@@ -32,6 +32,7 @@ import '../new_bot/controls.dart';
 import '../new_bot/make_frame.dart';
 import '../new_bot/making_words.dart';
 import 'folder_trail.dart';
+import 'folder_why.dart';
 
 /// The folder of a bot, written, or found by going through the owner's: `BotFolder.tsx`. The computer says what serves,
 /// and what it did not say yet is not offered.
@@ -61,7 +62,7 @@ class BotFolderScreen extends StatelessWidget {
   }
 }
 
-typedef _Shows = ({Map<FolderPath, FolderList> folders, Map<BotId, String> names, bool existing});
+typedef _Shows = ({Map<FolderPath, FolderList> folders, Map<BotId, Worker> bots, bool existing});
 
 class _Folder extends StatefulWidget {
   const _Folder({required this.moves, super.key});
@@ -196,13 +197,13 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
   }
 
   static bool _same(_Shows a, _Shows b) =>
-      identical(a.folders, b.folders) && a.existing == b.existing && mapEquals(a.names, b.names);
+      identical(a.folders, b.folders) && a.existing == b.existing && mapEquals(a.bots, b.bots);
 
   @override
   Widget build(BuildContext context) => Select(
     (state) => (
       folders: state.folders,
-      names: {for (final bot in state.bots) bot.botId: bot.name},
+      bots: {for (final bot in state.bots) bot.botId: Worker(bot)},
       existing: offers(state, AbilityKnown.existingFolders),
     ),
     same: _same,
@@ -221,6 +222,7 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
           PlaceKnown(state: FolderStateKnown.free) => shows.existing,
           _ => false,
         };
+    final why = whyNoBot(place, _written, shows.bots, moves: widget.moves);
     final button = usable ? MainButton(words.use(named(lastName(place.open))), onPress: () => _use(place)) : null;
     final state = ClientScope.of(context).state;
     final edit = state.edit;
@@ -239,15 +241,50 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
       scrollFocus: _ground,
       foot: place.noContact
           ? null
+          : why != null && !(_naming && place.trouble == null)
+          ? _steps(why)
           : button ??
                 Text(
                   _then(place),
                   style: TextStyles.hint.copyWith(color: context.talk.support),
                   textAlign: TextAlign.center,
                 ),
-      child: place.noContact ? _noContact() : _folders(context, shows, place),
+      child: place.noContact ? _noContact() : _folders(context, shows, place, why),
     );
     return look == null ? page : TalkGround(paint: paintOf(look), child: page);
+  }
+
+  /// What to do about a folder that serves no bot.
+  Widget _steps(FolderWhy why) {
+    final words = channelEditorWords.folder;
+    (String, VoidCallback) of(FolderStep step) => switch (step) {
+      GoTo(:final path) => (path == homeFolder ? words.home : words.lookIn(named(lastName(path))), () => _go(path)),
+      MakeThis(:final path) => (t.folders.makeWritten(named(lastName(path))), () => _make(path)),
+      NameOne() => (t.folders.make, () => setState(() => _naming = true)),
+      TryAgain() => (
+        words.again,
+        () {
+          ClientScope.of(context).client.forgetFolders();
+          _ground.requestFocus();
+        },
+      ),
+    };
+    final (says, onPress) = of(why.step);
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        if (why.other case final other?)
+          if (of(other) case (final says, final onPress))
+            Press(
+              onPress: onPress,
+              radius: MainFace.radius,
+              child: MainFace(says, look: MainLook.faint),
+            ),
+        MainButton(says, onPress: onPress),
+      ],
+    );
   }
 
   Widget _noContact() {
@@ -269,11 +306,14 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
     );
   }
 
-  Widget _folders(BuildContext context, _Shows shows, Place place) {
+  Widget _folders(BuildContext context, _Shows shows, Place place, FolderWhy? why) {
     final words = t.folders;
-    final Place(:open, :trouble, :list, :state) = place;
-    final atHome = open == homeFolder;
-    final deep = namesIn(open).length;
+    // Where the owner is, though it cannot be opened: the way up is to the nearest that can.
+    final (at, up) = switch (_written) {
+      WrittenPath(:final path) when place.trouble != null => (path, place.open),
+      _ => (place.open, above(place.open)),
+    };
+    final atHome = at == homeFolder;
     final small = TextStyles.hint.copyWith(color: context.talk.support);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -293,7 +333,6 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
           aloud: words.write,
           placeholder: words.example,
           value: _text,
-          wrong: trouble == null ? null : _troubleText(trouble, shows.names),
           capitals: false,
           corrects: false,
           color: context.fold.color.glass,
@@ -307,11 +346,6 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
             _ground.requestFocus();
           },
         ),
-        if (trouble case FolderMissing(:final name, :final make?))
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: SmallButtons(children: [SmallButton(words.makeWritten(named(name)), onPress: () => _make(make))]),
-          ),
         Padding(
           padding: EdgeInsets.fromLTRB(atHome ? 5 : 0, 15, 5, 10),
           child: ConstrainedBox(
@@ -321,8 +355,8 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
               children: [
                 if (!atHome)
                   Press(
-                    onPress: () => _go(above(open)),
-                    label: words.up(deep > 1 ? displayName(lastName(above(open))) : null),
+                    onPress: () => _go(up),
+                    label: words.up(up == homeFolder ? null : displayName(lastName(up))),
                     radius: const BorderRadius.all(Radius.circular(12)),
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: Sizes.touch),
@@ -342,7 +376,7 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
                 Expanded(
                   child: DefaultTextStyle.merge(
                     style: TextStyles.strong,
-                    child: atHome ? Text(words.home) : FolderTrail(open),
+                    child: atHome ? Text(words.home) : FolderTrail(at),
                   ),
                 ),
               ],
@@ -356,27 +390,24 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
             final left = 1 - Motion.reveal.transform(_moves.value);
             return (at: Matrix4.translationValues(15 * _side * left, 0, 0), alpha: 1 - 0.65 * left);
           },
-          child: _inside(context, shows, place),
+          child: _inside(context, shows, place, why),
         ),
       ],
     );
   }
 
   /// What the open folder has.
-  Widget _inside(BuildContext context, _Shows shows, Place place) {
+  Widget _inside(BuildContext context, _Shows shows, Place place, FolderWhy? why) {
     final words = t.folders;
     final Place(:open, :trouble, :list, :state) = place;
+    // Its own way out is at the foot of the page.
+    if (trouble != null) return why == null ? const SizedBox.shrink() : FolderWhyCard(why);
     final atHome = open == homeFolder;
     final small = TextStyles.hint.copyWith(color: context.talk.support);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (namesIn(open).length > 1 && trouble == null)
-          if (state case PlaceKnown(state: (FolderStateKnown.holdsBot || FolderStateKnown.openOnly) && final known))
-            Padding(
-              padding: const EdgeInsets.fromLTRB(5, 0, 5, 10),
-              child: Text(known == FolderStateKnown.holdsBot ? words.inHoldsBot : words.inOpenOnly, style: small),
-            ),
+        if (why != null) FolderWhyCard(why),
         if (list == null)
           Semantics(
             container: true,
@@ -400,7 +431,7 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
                   key: ValueKey(entry.name),
                   entry: entry,
                   first: atHome,
-                  bot: shows.names[entry.botId],
+                  bot: shows.bots[entry.botId]?.name,
                   own: widget.moves != null && entry.botId == widget.moves,
                   onOpen: () => _go(inside(open, entry.name.value) ?? open),
                 ),
@@ -416,7 +447,7 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
                     style: small,
                   ),
                 ),
-              if (!atHome && state != PlaceHere.isNew)
+              if (!atHome && state != PlaceHere.isNew && (_naming || why == null))
                 _naming
                     ? _NameFolder(onName: (name) => _name(place, name))
                     : PlateRow(
@@ -436,30 +467,13 @@ class _FolderState extends State<_Folder> with SingleTickerProviderStateMixin, W
     );
   }
 
-  static String _troubleText(FolderTrouble trouble, Map<BotId, String> names) {
-    final words = t.folders;
-    return switch (trouble) {
-      FolderMissing() => words.wrong(FolderProblemKnown.missing),
-      FolderOfBot(:final botId) => folderText(FolderProblemKnown.takenByBot, names[botId]),
-      FolderClosed.notAllowed => words.wrong(FolderProblemKnown.notAllowed),
-      FolderClosed.othersCanWrite => words.wrong(FolderProblemKnown.othersCanWrite),
-      FolderClosed.cannotWork => words.wrong(FolderProblemKnown.cannotWork),
-      FolderRefused(:final reason) => whyNot(reason),
-    };
-  }
-
-  /// What to do next, while the open folder cannot be used.
+  /// What to do next, while the open folder is not known to serve.
   static String _then(Place place) {
     final then = t.folders.then;
-    return switch (place.trouble) {
-      FolderOfBot() => then.another,
-      FolderMissing(make: _?) => then.makeOrOpen,
-      _? => then.above,
-      null => switch (namesIn(place.open).length) {
-        0 => then.start,
-        1 => then.open,
-        _ => then.another,
-      },
+    return switch (namesIn(place.open).length) {
+      0 => then.start,
+      1 => then.open,
+      _ => then.another,
     };
   }
 }

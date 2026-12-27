@@ -1,0 +1,27 @@
+{
+  "seq": "141",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "botChanged",
+    "bot": {
+      "botId": "bot_pipa",
+      "name": "Pipa",
+      "role": "Invitations",
+      "job": "Invitations",
+      "look": {
+        "shape": "sprout",
+        "color": "iris",
+        "eyes": "sparkle",
+        "mouth": "smile",
+        "cheek": "dashes",
+        "temperament": "calm"
+      },
+      "pinned": false,
+      "activity": "paused",
+      "spaceId": "sp_lume",
+      "paused": true,
+      "madeInFile": false,
+      "trouble": "folderGone"
+    }
+  }
+}

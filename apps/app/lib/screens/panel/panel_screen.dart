@@ -24,6 +24,7 @@ import '../../ui/round_button.dart';
 import '../../ui/said.dart';
 import '../../ui/sign.dart';
 import '../../words/sentences.dart';
+import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 import '../bot_folder/folder_trail.dart';
@@ -509,6 +510,13 @@ class _AboutBotState extends State<_AboutBot> {
           ),
         ),
       ),
+      if (facts.tasks case final open?)
+        _Fact(
+          Pic.tasks,
+          taskWords.all,
+          taskWords.open(open),
+          onPress: _opens(context, TasksRoute(of: facts.bot.botId)),
+        ),
       _Fact(Pic.star, t.profile.favorite, facts.bot.pinned ? t.profile.yes : t.profile.no),
     ],
   );
@@ -530,6 +538,7 @@ class _AboutBotState extends State<_AboutBot> {
             folder: state.settings[bot.botId]?.settings?.folder,
             waitsSince: state.requests.where((request) => request.channelId == widget.channelId).firstOrNull?.openedAt,
             canEdit: removed == null && hasEditPage(state, bot),
+            tasks: hasTasks(state) ? state.tasks.openList.tasks.where((task) => task.botId == bot.botId).length : null,
           );
         },
         same: _sameFacts,
@@ -644,7 +653,8 @@ class _AboutBotState extends State<_AboutBot> {
             identical(a.removed, b.removed) &&
             a.folder == b.folder &&
             a.waitsSince == b.waitsSince &&
-            a.canEdit == b.canEdit;
+            a.canEdit == b.canEdit &&
+            a.tasks == b.tasks;
 
   /// A message that came to one changes nothing here.
   static bool _sameChannels(List<Channel> a, List<Channel> b) =>
@@ -662,6 +672,7 @@ typedef _Facts = ({
   FolderPath? folder,
   Timestamp? waitsSince,
   bool canEdit,
+  int? tasks,
 });
 
 class _Edit extends StatelessWidget {

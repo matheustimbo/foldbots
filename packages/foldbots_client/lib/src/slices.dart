@@ -12,6 +12,7 @@ import 'read.dart';
 import 'state.dart';
 import 'status.dart';
 import 'store.dart';
+import 'tasks.dart';
 import 'update.dart';
 import 'update.dart' as rules show hasNewPage;
 
@@ -52,6 +53,21 @@ typedef RequestView = ({
   /// Why the last read failed.
   Reason? refusal,
   Answer? answer,
+});
+
+/// One task, as its page shows it.
+typedef TaskView = ({
+  /// Null until it is read, and once the service has it no more.
+  Task? task,
+
+  /// The owner's message that began it. Null until it is read.
+  String? request,
+
+  /// Why the last read failed.
+  Reason? refusal,
+
+  /// What came so far of cancelling it.
+  ActStatus? cancel,
 });
 
 /// What the service lets the owner do now.
@@ -245,6 +261,40 @@ final class Slices {
     return bot == null ? null : silentSince(s, bot, id);
   });
 
+  // Tasks
+
+  /// The service tells of tasks: there is a list of them, and a way to it.
+  Slice<bool> get offersTasks => _of(#offersTasks, hasTasks);
+  Slice<TaskView> task(TaskId id) => _of(
+    (#task, id),
+    (s) => (
+      task: s.tasks[id],
+      request: s.tasks.requests[id],
+      refusal: s.tasks.refusals[id],
+      cancel: s.tasks.cancels[id],
+    ),
+  );
+
+  /// Those that did not end.
+  Slice<TaskList> get openTasks => _of(#openTasks, (s) => s.tasks.openList);
+
+  /// Those that ended, of one bot or of all.
+  Slice<TaskList> endedTasks([BotId? of]) =>
+      _of((#endedTasks, of), (s) => s.tasks.endedList(of));
+
+  /// Those of a conversation that did not end.
+  Slice<List<Task>> tasksIn(ChannelId id) =>
+      _of((#tasksIn, id), (s) => s.tasks.openIn(id), isSame: sameList);
+
+  /// The lines of the tasks of a conversation that ended, by the message each goes after; null: before
+  /// them all.
+  Slice<Map<MessageId?, List<Task>>> taskEnds(ChannelId id) => _of(
+    (#taskEnds, id),
+    (s) => taskLines(s, id),
+    inputs: (s) => [shownHistory(s, id)?.order, s.tasks],
+    isSame: _sameLines,
+  );
+
   // What the app tells the owner
 
   Slice<AwayNotice?> get away => _of(#away, (s) => s.away);
@@ -368,8 +418,5 @@ HomeRow? _homeRow(ClientState s, HomeRowId id) {
   );
 }
 
-bool _sameLines(
-  Map<MessageId?, List<EndedLine>> a,
-  Map<MessageId?, List<EndedLine>> b,
-) =>
+bool _sameLines<T>(Map<MessageId?, List<T>> a, Map<MessageId?, List<T>> b) =>
     a.length == b.length && a.entries.every((e) => sameList(e.value, b[e.key]));

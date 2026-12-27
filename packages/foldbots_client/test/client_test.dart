@@ -575,6 +575,36 @@ void main() {
       expect(s.state.outgoing, isEmpty);
     });
 
+    test('is for the bots it names, in every part and each time it is '
+        'sent', () async {
+      final s = await setUpClient();
+      final text = 'a' * textMax + 'b';
+      List<List<BotId>?> asked() => [
+        for (final c in s.service.received<PostMessage>()) c.to,
+      ];
+      s.service.emit(const SpaceFullChanged(full: true));
+      final id = s.client.postMessage(bentoTalk, text, to: [bento]).first;
+      s.client.postMessage(bentoTalk, 'to all');
+      await s.clock.settle();
+      final [chosen, all] = outgoingTexts(s.state, bentoTalk);
+      expect(
+        [chosen.to, all.to],
+        [
+          [bento],
+          null,
+        ],
+      );
+      s.service.emit(const SpaceFullChanged(full: false));
+      final before = asked().length;
+      s.client.retry(id);
+      await s.clock.settle();
+      expect(asked().sublist(before), [
+        [bento],
+        [bento],
+      ]);
+      expect(s.service.texts(bentoTalk).last, 'b');
+    });
+
     test('gives the owner back a text that was not sent', () async {
       final s = await setUpClient();
       s.service.refuseNext(_invalid);

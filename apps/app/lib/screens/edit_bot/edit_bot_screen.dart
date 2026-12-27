@@ -36,6 +36,8 @@ import '../new_bot/work.dart';
 import 'bot_pages.dart';
 import 'removal.dart';
 
+export 'leaving_sheet.dart';
+
 /// Edits, pauses and removes a bot: `EditBot.tsx`. All is in sight, as on the page that makes one. What a bot at work
 /// cannot take now has a lock, and the way to pause it.
 class EditBotScreen extends StatelessWidget {
@@ -87,6 +89,7 @@ class _Editing extends StatefulWidget {
 class _EditingState extends State<_Editing> {
   late final _client = ClientScope.of(context).client;
   late final _open = BotPages.of(context).fold;
+  late final _marksWrong = BotPages.of(context).marksWrong;
   final _name = FocusNode(debugLabel: 'name');
   final _job = FocusNode(debugLabel: 'job');
   final _face = FocusNode(debugLabel: 'change the face');
@@ -116,6 +119,7 @@ class _EditingState extends State<_Editing> {
     for (final each in [_open, _saves, _drops]) {
       each.addListener(_changed);
     }
+    _marksWrong.addListener(_mark);
     onceHere(
       () => setState(() {
         _from = switch (BotPages.of(context).last) {
@@ -128,6 +132,17 @@ class _EditingState extends State<_Editing> {
       }),
     );
     if (_open.value case final fold?) _bringUp(fold);
+    _mark();
+  }
+
+  /// Who was leaving stays to fill in what is missing.
+  void _mark() {
+    if (!_marksWrong.value) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_marksWrong.value) return;
+      _marksWrong.value = false;
+      _save(null);
+    });
   }
 
   void _changed() => setState(() {});
@@ -136,6 +151,7 @@ class _EditingState extends State<_Editing> {
   void dispose() {
     _guard.dispose();
     _open.removeListener(_changed);
+    _marksWrong.removeListener(_mark);
     for (final each in [_saves, _drops, _typing, _name, _job, _face, _folder, _ground]) {
       each.dispose();
     }
@@ -540,12 +556,17 @@ class _EditingState extends State<_Editing> {
     if (isAtWork(shows.bot)) return _lock(shows, BotPart.folder, isSet: changes.folder != null);
     final words = t.editBot.folder;
     final name = isolate(shows.bot.name);
-    final refused = failed?.field == BotField.folder ? failed!.says : null;
+    final refused = failed?.field == BotField.folder ? failed?.says : null;
     if (changes.folder case final folder?) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (refused != null) Padding(padding: const EdgeInsets.only(bottom: 7), child: Trouble(refused)),
+          if (refused != null) ...[
+            Trouble(refused),
+            const SizedBox(height: 7),
+            Hint(failed!.what),
+            const SizedBox(height: 7),
+          ],
           Hint(words.noWayBack, first: words.willForget(name)),
           const SizedBox(height: 7),
           Hint(words.stays),

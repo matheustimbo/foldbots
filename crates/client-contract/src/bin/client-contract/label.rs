@@ -20,8 +20,9 @@ use client_contract::{
     EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
     Look, Message, MessageState, Mouth, NeedsComputer, Publishes, Refusal, RemovedBot,
     RemovedBotNotice, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
-    RequestReply, RequestSummary, Resolution, Shape, Strength, SuspendReason, TaskState,
-    Temperament, Update, UpdatePhase, UpdateProblem, UpdateResult,
+    RequestReply, RequestSummary, Resolution, Shape, Strength, SuspendReason, Task, TaskFailure,
+    TaskOrigin, TaskOutcome, TaskState, Temperament, Update, UpdatePhase, UpdateProblem,
+    UpdateResult,
 };
 use serde_json::{Map, Value};
 
@@ -87,6 +88,9 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::StartUpdate(_) => "startUpdate".into(),
         Command::LeaveUpdate(_) => "leaveUpdate".into(),
         Command::DismissUpdateNotice(_) => "dismissUpdateNotice".into(),
+        Command::ReadTasks(_) => "readTasks".into(),
+        Command::ReadTask(_) => "readTask".into(),
+        Command::CancelTask(_) => "cancelTask".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -132,6 +136,7 @@ pub fn event(envelope: &EventEnvelope) -> String {
             format!("computerChanged {}", computer(&changed.computer))
         }
         Event::UpdateChanged(changed) => format!("updateChanged {}", update(&changed.update)),
+        Event::TaskChanged(changed) => format!("taskChanged {}", task(&changed.task)),
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -213,6 +218,19 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         }
         Reply::ChannelMade(_) => "channelMade".into(),
         Reply::SpaceMade(_) => "spaceMade".into(),
+        Reply::TasksRead(read) => {
+            let mut words = vec!["tasksRead".to_string()];
+            words.extend(read.tasks.iter().map(task));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
+        Reply::TaskRead(read) => {
+            let mut words = vec!["taskRead".to_string(), task(&read.task)];
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -267,6 +285,30 @@ fn task_state(state: &TaskState) -> String {
         TaskState::Suspended(suspension) => format!("suspended {}", reason(&suspension.reason)),
         TaskState::Finished => "finished".into(),
         TaskState::Unknown(raw) => unknown(raw, "state"),
+    }
+}
+
+/// What it came from, its state, and how it ended when it did.
+fn task(task: &Task) -> String {
+    let origin = match &task.origin {
+        TaskOrigin::Message => "message".into(),
+        TaskOrigin::Unknown(raw) => unknown(raw, "kind"),
+    };
+    let mut words = vec!["task".into(), origin, task_state(&task.state)];
+    words.extend(task.outcome.as_ref().map(|outcome| match outcome {
+        TaskOutcome::Done => "done".into(),
+        TaskOutcome::Failed(failed) => format!("failed {}", task_failure(&failed.why)),
+        TaskOutcome::Cancelled => "cancelled".into(),
+        TaskOutcome::Unknown(raw) => unknown(raw, "how"),
+    }));
+    words.join(" ")
+}
+
+fn task_failure(why: &TaskFailure) -> String {
+    match why {
+        TaskFailure::BotFailed => "botFailed".into(),
+        TaskFailure::Interrupted => "interrupted".into(),
+        TaskFailure::Unknown(value) => format!("?{}", value.as_str()),
     }
 }
 
@@ -379,6 +421,7 @@ fn ability(ability: &Ability) -> String {
         Ability::AsksFirst => "asksFirst".into(),
         Ability::PublishOnItsOwn => "publishOnItsOwn".into(),
         Ability::Updates => "updates".into(),
+        Ability::Tasks => "tasks".into(),
         Ability::Unknown(value) => format!("?{}", value.as_str()),
     }
 }
@@ -687,6 +730,8 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::UpdateOpen => "updateOpen".into(),
         CommandRejection::UpdateChanging => "updateChanging".into(),
         CommandRejection::NeedsComputer => "needsComputer".into(),
+        CommandRejection::TaskNotFound => "taskNotFound".into(),
+        CommandRejection::TaskEnded => "taskEnded".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }
@@ -705,6 +750,8 @@ fn reason(reason: &SuspendReason) -> String {
         SuspendReason::AwaitingAuthorization => "awaitingAuthorization".into(),
         SuspendReason::RateLimited => "rateLimited".into(),
         SuspendReason::ServerOffline => "serverOffline".into(),
+        SuspendReason::BotPaused => "botPaused".into(),
+        SuspendReason::StepsLeft => "stepsLeft".into(),
         SuspendReason::Unknown(value) => format!("?{}", value.as_str()),
     }
 }

@@ -1,0 +1,57 @@
+{
+  "commandId": "cmd_read_removed_bot_notices-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "removedBotNoticesRead",
+    "position": "159",
+    "notices": [
+      {
+        "bot": {
+          "botId": "bot_vela",
+          "name": "Vela",
+          "job": "Release",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_2",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 3
+        }
+      },
+      {
+        "bot": {
+          "botId": "bot_gota",
+          "name": "Gota",
+          "job": "Release",
+          "look": {
+            "shape": "cat",
+            "color": "peach",
+            "eyes": "sparkle",
+            "mouth": "double",
+            "cheek": "freckles",
+            "temperament": "calm"
+          }
+        },
+        "notice": {
+          "noticeId": "notice_1",
+          "clientId": "cl_phone",
+          "deviceName": "Safari on iPhone",
+          "folderName": "cartazes",
+          "at": "2026-12-23T09:30:00Z",
+          "waiting": 0
+        }
+      }
+    ],
+    "hasOlder": false
+  }
+}

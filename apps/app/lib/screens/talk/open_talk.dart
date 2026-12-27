@@ -188,7 +188,22 @@ final class OpenTalk {
     field.requestFocus();
   }
 
-  Sent post(String text) {
+  /// Has only these answer from now on, as a tap on their faces does. The field says how while it is there.
+  void Function(List<BotId> bots)? choose;
+
+  /// Writes it in the field for the owner to send, after what they wrote there already. An answer that they write to a
+  /// request stays as it is, and goes where it went.
+  void suggest(Asks asks) {
+    field.requestFocus();
+    if (draft.to is AnswerTo && !isBlank(draft.text)) return;
+    draft.point(const ToTalk());
+    if (asks.only case final only?) choose?.call([only]);
+    final text = asks.text;
+    if (!draft.text.contains(text)) draft.write(isBlank(draft.text) ? text : '${draft.text} $text');
+  }
+
+  /// Only the bots in [to] answer. Null: all of them.
+  Sent post(String text, {List<BotId>? to}) {
     if (isChanging(state)) {
       toaster.say(t.update.cannotSend);
       return const Held('');
@@ -201,7 +216,7 @@ final class OpenTalk {
     log.toEnd();
     var parts = 0;
     motion.sends(() {
-      final ids = client.postMessage(channelId, text);
+      final ids = client.postMessage(channelId, text, to: to);
       parts = ids.length;
       return ids.lastOrNull;
     });
@@ -241,6 +256,24 @@ final class OpenTalk {
       _ended = endedLines(state, channelId);
     }
     return _ended;
+  }
+
+  Map<MessageId?, List<Task>> _taskEnds = const {};
+  (MessageOrder?, bool?, HeldTasks)? _taskEndsOf;
+
+  /// The tasks that ended, by the message that each one's line goes after, kept as [ended] is.
+  Map<MessageId?, List<Task>> taskEnds(ClientState state) {
+    if (!hasTasks(state)) return const {};
+    final shown = shownHistory(state, channelId);
+    final was = _taskEndsOf;
+    if (was == null ||
+        !identical(was.$1, shown?.order) ||
+        was.$2 != shown?.hasOlder ||
+        !identical(was.$3, state.tasks)) {
+      _taskEndsOf = (shown?.order, shown?.hasOlder, state.tasks);
+      _taskEnds = taskLines(state, channelId);
+    }
+    return _taskEnds;
   }
 
   (List<BotRequestId>, MessageId?, bool)? _told;

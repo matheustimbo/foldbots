@@ -130,7 +130,7 @@ Set<({BotId botId, FoldieReaction reaction})> reactionsBetween(ClientState befor
       final now = after.outgoing.where((each) => each.commandId == sent.commandId).firstOrNull;
       if (now != null && now.status is! Accepted) continue;
       final reaction = isThanks(sent.text) ? FoldieReaction.thanked : FoldieReaction.received;
-      for (final botId in channelById(after, sent.channelId)?.botIds ?? const <BotId>[]) {
+      for (final botId in sent.to ?? channelById(after, sent.channelId)?.botIds ?? const <BotId>[]) {
         out.add((botId: botId, reaction: reaction));
       }
     }

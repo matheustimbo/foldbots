@@ -79,7 +79,7 @@ class _Layout extends MultiChildLayoutDelegate {
     final wide = BoxConstraints(minWidth: size.width, maxWidth: size.width, maxHeight: size.height);
     final head = layoutChild(_Part.head, wide).height;
     // The header stays whole in a window with no room for both.
-    final foot = hasChild(_Part.foot) ? layoutChild(_Part.foot, wide).height : 0.0;
+    final foot = hasChild(_Part.foot) ? layoutChild(_Part.foot, _CoveredConstraints.foot(wide, head)).height : 0.0;
     layoutChild(_Part.body, _CoveredConstraints(size, head, foot));
     layoutChild(_Part.headFade, BoxConstraints.tight(Size(size.width, head)));
     if (hasChild(_Part.footFade)) {
@@ -101,6 +101,11 @@ class _Layout extends MultiChildLayoutDelegate {
 /// The whole of the page, and how much of it is covered.
 class _CoveredConstraints extends BoxConstraints {
   _CoveredConstraints(super.size, this.top, this.foot) : super.tight();
+
+  /// For what stands at the foot: as tall as it needs, and the header has [top] of it.
+  _CoveredConstraints.foot(BoxConstraints room, this.top)
+    : foot = 0,
+      super(minWidth: room.minWidth, maxWidth: room.maxWidth, maxHeight: room.maxHeight);
   final double top;
   final double foot;
 
@@ -112,7 +117,8 @@ class _CoveredConstraints extends BoxConstraints {
   int get hashCode => Object.hash(super.hashCode, top, foot);
 }
 
-/// Tells how much of the body of a [CoveredPage] the header and the foot cover, and how tall the page is.
+/// Tells how much of the body of a [CoveredPage] the header and the foot cover, and how tall the page is. The foot learns
+/// of the header by it too.
 class CoveredBy extends StatelessWidget {
   const CoveredBy({required this.builder, super.key});
   final Widget Function(BuildContext context, ({double top, double foot, double height}) room) builder;
