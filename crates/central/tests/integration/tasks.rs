@@ -959,8 +959,10 @@ async fn a_task_that_waits_goes_on_in_the_other_folder() {
         lab.says_of(&pipa, ended(&first, how)).await;
         if waits == Waits::HandedOver {
             lab.world.hand.down(true);
+            // The message was one already.
+            let before = lab.world.hand.tries().len();
             lab.world.pass(MINUTE);
-            lab.world.hand.wait_tries(1).await;
+            lab.world.hand.wait_tries(before + 1).await;
         }
         assert_eq!(lab.client.ask_with(&edit).await, ACCEPTED, "{waits:?}");
         lab.world.hand.down(false);
