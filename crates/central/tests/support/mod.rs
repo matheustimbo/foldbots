@@ -280,10 +280,13 @@ impl Hand {
 }
 
 struct Frozen {
-    at: Step,
+    /// At each step when `None`.
+    at: Option<Step>,
     /// A unit of work began since the test asked for this. The core answers a client before it passes the
     /// last step, so the step of a unit whose answer the test has may still be to come, and is not meant.
     begun: bool,
+    /// Where the core stands, when each step holds it.
+    stands: Option<Step>,
 }
 
 /// Holds the core's thread at one step of its next unit of work, the start of it unless the test says
@@ -307,9 +310,43 @@ impl Gate {
 
     pub fn freeze_at(&self, step: Step) {
         *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = Some(Frozen {
-            at: step,
+            at: Some(step),
             begun: false,
+            stands: None,
         });
+    }
+
+    /// Holds the core at each step from here on, until [`Gate::on`] lets it go to the next.
+    pub fn walk(&self) {
+        *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) = Some(Frozen {
+            at: None,
+            begun: false,
+            stands: None,
+        });
+    }
+
+    /// The step that holds the core on its walk.
+    async fn stands(&self) -> Step {
+        let stands = || {
+            let frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
+            frozen.as_ref().and_then(|frozen| frozen.stands)
+        };
+        soon(async {
+            loop {
+                if let Some(step) = stands() {
+                    return step;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+    }
+
+    fn on(&self) {
+        if let Some(frozen) = &mut *self.frozen.lock().unwrap_or_else(|e| panic!("{e}")) {
+            frozen.stands = None;
+        }
+        self.changed.notify_all();
     }
 
     pub fn thaw(&self) {
@@ -337,9 +374,16 @@ impl Gate {
             witness(step);
         }
         let mut frozen = self.frozen.lock().unwrap_or_else(|e| panic!("{e}"));
-        while let Some(Frozen { at, begun }) = frozen.as_mut() {
+        if let Some(walk) = frozen.as_mut().filter(|frozen| frozen.at.is_none()) {
+            walk.stands = Some(step);
+        }
+        while let Some(Frozen { at, begun, stands }) = frozen.as_mut() {
             *begun |= step == Step::Begun;
-            if !(*begun && *at == step) {
+            let held = match at {
+                Some(at) => *begun && *at == step,
+                None => stands.is_some(),
+            };
+            if !held {
                 break;
             }
             self.holds.store(true, Ordering::SeqCst);
@@ -550,6 +594,28 @@ impl World {
         new
     }
 
+    /// What a process killed at this step of one unit of work leaves: the unit after which the store first has
+    /// what `wrote` counts. The service comes by itself to others meanwhile, as when it notes that the owner is
+    /// here, and those are let by. The test begins the walk of the gate, and then has the unit come.
+    pub async fn killed_at(&self, step: Step, wrote: &str) -> Self {
+        let (mut left, mut written) = (None, false);
+        loop {
+            let at = self.gate.stands().await;
+            if at == Step::Begun {
+                left = None;
+            }
+            if at == step {
+                left = Some(self.as_killed());
+            }
+            written = written || (at == Step::Committed && self.as_killed().count(wrote) > 0);
+            match left.take() {
+                Some(left) if written => return left,
+                still => left = still,
+            }
+            self.gate.on();
+        }
+    }
+
     pub fn connected(&self) -> usize {
         self.central.as_ref().expect("running").connected()
     }
@@ -703,6 +769,12 @@ pub fn updating() -> Timing {
 /// The time of the test's clock, as the service writes it.
 pub fn timestamp(world: &World) -> Timestamp {
     world.clock().timestamp()
+}
+
+/// Counts the command among those that were answered.
+pub fn answered(sent: &CommandEnvelope) -> String {
+    let id = &sent.command_id.0;
+    format!("SELECT count(*) FROM commands WHERE command_id = '{id}'")
 }
 
 pub fn count(path: &std::path::Path, sql: &str) -> i64 {
