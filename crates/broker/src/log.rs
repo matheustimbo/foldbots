@@ -30,6 +30,7 @@ pub enum Operation {
     LaunchThread,
     ImportBranch,
     PublishBranch,
+    TaskSteps,
 }
 
 /// What the bot asked for.
