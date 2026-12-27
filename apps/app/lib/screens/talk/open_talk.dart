@@ -243,6 +243,24 @@ final class OpenTalk {
     return _ended;
   }
 
+  Map<MessageId?, List<Task>> _taskEnds = const {};
+  (MessageOrder?, bool?, HeldTasks)? _taskEndsOf;
+
+  /// The tasks that ended, by the message that each one's line goes after, kept as [ended] is.
+  Map<MessageId?, List<Task>> taskEnds(ClientState state) {
+    if (!hasTasks(state)) return const {};
+    final shown = shownHistory(state, channelId);
+    final was = _taskEndsOf;
+    if (was == null ||
+        !identical(was.$1, shown?.order) ||
+        was.$2 != shown?.hasOlder ||
+        !identical(was.$3, state.tasks)) {
+      _taskEndsOf = (shown?.order, shown?.hasOlder, state.tasks);
+      _taskEnds = taskLines(state, channelId);
+    }
+    return _taskEnds;
+  }
+
   (List<BotRequestId>, MessageId?, bool)? _told;
   bool _gone = false;
 

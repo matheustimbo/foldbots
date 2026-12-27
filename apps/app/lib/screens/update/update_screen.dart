@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
+import '../../routes/route.dart';
 import '../../routes/router.dart';
 import '../../shell/layout.dart';
 import '../../store/channels.dart';
@@ -15,10 +16,12 @@ import '../../ui/avatar.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
 import '../../ui/page_frame.dart';
+import '../../ui/peek.dart';
 import '../../ui/press.dart';
 import '../../ui/said.dart';
 import '../../ui/still.dart';
 import '../../ui/toast.dart';
+import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
 
@@ -695,6 +698,7 @@ class _OfferCardState extends State<_OfferCard> {
           if (moreChanges > 0) _Change(isFirst: changes.isEmpty, child: Text(words.more(moreChanges))),
         ],
         const _AtWork(),
+        const _TasksStop(),
         _Aside(words.then, over: 13),
         if (widget.page.lookFailed) _Aside(words.old),
         if (_refusal case final refusal?) Padding(padding: const EdgeInsets.only(top: 9), child: Trouble(refusal)),
@@ -875,5 +879,74 @@ class _AtWork extends StatelessWidget {
         ),
       );
     },
+  );
+}
+
+/// The tasks that the update would cut, which go on by themselves after it.
+class _TasksStop extends StatefulWidget {
+  const _TasksStop();
+
+  @override
+  State<_TasksStop> createState() => _TasksStopState();
+}
+
+class _TasksStopState extends State<_TasksStop> {
+  Cancel? _release;
+
+  @override
+  void initState() {
+    super.initState();
+    onceHere(() => _release = ClientScope.of(context).client.showOpenTasks());
+  }
+
+  @override
+  void dispose() {
+    _release?.call();
+    super.dispose();
+  }
+
+  /// Those that a bot is at. One that waits already goes on waiting.
+  static int _cut(ClientState state) =>
+      !hasTasks(state) ? 0 : state.tasks.openList.tasks.where((task) => task.state is TaskStateRunning).length;
+
+  @override
+  Widget build(BuildContext context) => Select(
+    _cut,
+    builder: (context, n, _) => n == 0
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 9),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: context.talk.background, borderRadius: ActFace.radius),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 11, 14, 2),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(taskWords.stop(n), style: TextStyles.strong),
+                    const SizedBox(height: 3),
+                    Text(taskWords.goOnAfter(n), style: TextStyles.hint),
+                    Press(
+                      onPress: () => RouterScope.of(context).go(const TasksRoute(), beside: context.shellWidth.beside),
+                      radius: const BorderRadius.all(Radius.circular(8)),
+                      focusOutside: true,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: Sizes.touch),
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Text(
+                            taskWords.seeAll,
+                            style: TextStyles.choice.copyWith(color: context.fold.color.brand),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
   );
 }

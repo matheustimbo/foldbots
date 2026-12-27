@@ -13,6 +13,7 @@ import '../store/select.dart';
 import '../theme/theme.dart';
 import '../ui/icon.dart';
 import '../ui/round_button.dart';
+import '../words/tasks_pt_br.dart';
 import '../words/words.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
@@ -32,6 +33,8 @@ import 'not_mine/not_mine_screen.dart' deferred as not_mine;
 import 'panel/panel_screen.dart' deferred as panel;
 import 'settings/settings_screen.dart' deferred as settings;
 import 'talk/talk_screen.dart' deferred as talk;
+import 'tasks/task_screen.dart' deferred as task;
+import 'tasks/tasks_screen.dart' deferred as tasks;
 import 'update/update_screen.dart' deferred as update;
 
 // The first load of the web has the shell, the door and the list. Everything else is a part of its own here, and this
@@ -56,6 +59,8 @@ final _refused = Part(refused.loadLibrary);
 final _search = Part(search.loadLibrary);
 final _settings = Part(settings.loadLibrary);
 final _talk = Part(talk.loadLibrary);
+final _task = Part(task.loadLibrary);
+final _tasks = Part(tasks.loadLibrary);
 final _update = Part(update.loadLibrary);
 
 /// What one press from the list shows. The shell asks for it once the list is on screen.
@@ -74,13 +79,14 @@ final everyPart = [
   _look,
   _naming,
   _newBot, //
-  _notMine, _refused, _update,
+  _notMine, _refused, _task, _tasks, _update,
 ];
 
-/// The one table of screens: the page of each route, or null for the two that stand where the list does.
+/// The one table of screens: the page of each route, or null for those that stand where the list does.
 /// A route with no line here does not compile.
 Widget? pageOf(AppRoute route) => switch (route) {
-  FixedRoute.home || FixedRoute.settings => null,
+  FixedRoute.home || FixedRoute.settings || TasksRoute() => null,
+  TaskRoute() => Deferred(_task, () => task.TaskScreen(route)),
   TalkRoute(:final channelId) => Deferred(_talk, () => talk.TalkScreen(channelId)),
   FixedRoute.devices => Deferred(_devices, () => devices.DevicesScreen()),
   FixedRoute.addDevice => Deferred(_addDevice, () => add_device.AddDeviceScreen()),
@@ -98,9 +104,14 @@ Widget? pageOf(AppRoute route) => switch (route) {
 };
 
 /// Where the list was.
-Widget settingsPage({@visibleForTesting Part? part}) => Deferred(
-  part ?? _settings,
-  () => settings.SettingsScreen(),
+Widget settingsPage({@visibleForTesting Part? part}) =>
+    _whereListWas(part ?? _settings, () => settings.SettingsScreen(), t.settings.title);
+
+Widget tasksPage() => _whereListWas(_tasks, () => tasks.TasksScreen(), taskWords.all);
+
+Widget _whereListWas(Part part, Widget Function() child, String title) => Deferred(
+  part,
+  child,
   meanwhile: const SizedBox.expand(),
   frame: (context, child) => Spine(
     start: RoundButton(
@@ -108,7 +119,7 @@ Widget settingsPage({@visibleForTesting Part? part}) => Deferred(
       label: t.conversation.back,
       onPress: () => RouterScope.of(context).toBots(beside: context.shellWidth.beside),
     ),
-    title: Semantics(header: true, child: Text(t.settings.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+    title: Semantics(header: true, child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis)),
     child: child,
   ),
 );
@@ -134,10 +145,25 @@ Widget rowMenu(HomeListState list, Bot bot, ChannelId channelId) => _menu(() => 
 
 Widget _menu(Widget Function() child) => Deferred(_menus, child, meanwhile: const SizedBox(height: Sizes.touch));
 
-/// The side beside the list, when no conversation or settings page is open.
-Widget emptySide({required bool inSettings}) => Deferred(
+/// What stands where the list does.
+enum ListPlace {
+  bots,
+  settings,
+  tasks;
+
+  static ListPlace of(AppRoute route) => route.isSettings
+      ? settings
+      : route.isTasks
+      ? tasks
+      : bots;
+}
+
+/// The side beside the list, when nothing of it is open.
+Widget emptySide({required ListPlace beside}) => Deferred(
   _emptySide,
-  () => inSettings
+  () => beside == ListPlace.tasks
+      ? empty_side.SideGround(child: const SizedBox())
+      : beside == ListPlace.settings
       ? empty_side.SideGround(
           child: Builder(
             builder: (context) =>

@@ -36,6 +36,7 @@ import 'talk_frame.dart';
 import 'talk_header.dart';
 import 'talk_log.dart';
 import 'talk_motion.dart';
+import 'task_strip.dart';
 
 /// A conversation: `Conversation.tsx`. Its messages as one scroll, the letters that wait at the end, and the field. A
 /// bot's own conversation shows it at the top only, and wears its colours. A channel shows who says each line.
@@ -387,8 +388,16 @@ class _Writing extends StatelessWidget {
               ),
               Select(
                 (state) => removedIn(state, talk.channelId),
-                builder: (context, removed, _) =>
-                    removed == null ? Composer(key: composer, talk: talk) : _RemovedEnd(talk: talk, bot: removed),
+                builder: (context, removed, _) => removed == null
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TaskStrip(talk.channelId, gap: short ? 4 : 6),
+                          Composer(key: composer, talk: talk),
+                        ],
+                      )
+                    : _RemovedEnd(talk: talk, bot: removed),
               ),
             ],
           ),

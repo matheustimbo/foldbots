@@ -5,6 +5,7 @@ import '../screens/channel/channel_watch.dart';
 import '../screens/edit_bot/bot_watch.dart';
 import '../screens/not_mine/not_mine_watch.dart';
 import '../screens/talk/talk_watch.dart';
+import '../screens/tasks/task_watch.dart';
 import '../screens/update/update_watch.dart';
 import '../store/memory.dart';
 import '../ui/reactions.dart';
@@ -23,7 +24,9 @@ class OverPages extends StatelessWidget {
         child: ChannelWatch(
           child: BotWatch(
             child: NotMineWatch(
-              child: LinkWatch(child: UpdateWatch(child: child)),
+              child: LinkWatch(
+                child: TaskWatch(child: UpdateWatch(child: child)),
+              ),
             ),
           ),
         ),
