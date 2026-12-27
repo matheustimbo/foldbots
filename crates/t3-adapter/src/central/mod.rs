@@ -69,6 +69,7 @@ mod say;
 mod sight;
 mod story;
 mod teller;
+mod turns;
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
@@ -76,7 +77,9 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use central::engine::{Answer, AppBot, Body, Delivery, Engine, EngineError, Key};
+use central::engine::{
+    Answer, AppBot, Body, Delivery, Engine, EngineError, Key, Refused, Report, Turn, TurnEnd,
+};
 use central::node::NodeAt;
 use central::{Prepared, Reports, Setup};
 use client_contract::{Acts, BotActivity, BotId, ChannelId, MessageId, Strength};
@@ -97,6 +100,8 @@ use doing::Doing;
 use follow::Order;
 use link::{Link, Place, Trouble};
 use say::say;
+#[doc(hidden)]
+pub use turns::Hears;
 
 /// The `engine` section of the central service's file.
 #[derive(Deserialize)]
@@ -115,7 +120,22 @@ struct SectionFile {
 pub async fn engine(setup: Setup) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
     let mut plan = Plan::read(setup)?;
     let node = plan.node.take();
-    let engine = |reports| plan.connect(reports);
+    let engine = |reports: Reports| {
+        let service = Arc::new(turns::Service(reports.clone()));
+        plan.connect(reports, service)
+    };
+    Ok(Prepared { engine, node })
+}
+
+/// The same, with `hears` told of the bots' turns in place of the service.
+#[doc(hidden)]
+pub async fn engine_heard_by(
+    setup: Setup,
+    hears: Arc<dyn Hears>,
+) -> Result<Prepared<impl FnOnce(Reports) -> Connector>, String> {
+    let mut plan = Plan::read(setup)?;
+    let node = plan.node.take();
+    let engine = |reports| plan.connect(reports, hears);
     Ok(Prepared { engine, node })
 }
 
@@ -253,9 +273,9 @@ impl Plan {
         })
     }
 
-    fn connect(mut self, reports: Reports) -> Connector {
+    fn connect(mut self, reports: Reports, hears: Arc<dyn Hears>) -> Connector {
         let connector = Connector {
-            link: Arc::new(Link::new(self.endpoint, self.token)),
+            link: Arc::new(Link::new(self.endpoint, self.token, hears)),
             app: self.app,
             bots: Mutex::default(),
             reports,
@@ -585,12 +605,14 @@ impl Connector {
                 shared,
             } => {
                 let at = self.at(&bot, &channel)?;
+                let turn = Turn::first(message.clone());
                 let Some(shared) = shared else {
-                    return self.send(&at, &message, &text).await;
+                    return self.begin(&at, turn, &message, &text).await;
                 };
                 at.place.is_among(&shared.name);
                 let text = hear::words(&shared, &text);
-                self.send(&at, &ids::to_one(&message, &bot), &text).await
+                let message = ids::to_one(&message, &bot);
+                self.begin(&at, turn, &message, &text).await
             }
             Body::Answer {
                 channel,
@@ -600,15 +622,55 @@ impl Connector {
                 let at = self.at(&bot, &channel)?;
                 self.answer(&at, request, answer).await
             }
+            Body::GoOn(task) => {
+                let at = self.at(&bot, &task.channel)?;
+                let text = hear::go_on(&task);
+                let message = ids::new_try(&task.turn, &bot);
+                self.begin(&at, task.turn, &message, &text).await
+            }
+            Body::Stop { channel, turn } => {
+                let at = self.at(&bot, &channel)?;
+                let (done, came) = oneshot::channel();
+                let order = Order::Stop { turn, done };
+                at.orders.send(order).map_err(|_| EngineError)?;
+                came.await.map_err(|_| EngineError)
+            }
             Body::Left { channel } => self.left(&bot, &channel).await,
             Body::Resumed => self.resumed(&bot, id).await,
         }
     }
 
-    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<(), EngineError> {
+    /// Sends the message that begins this turn.
+    async fn begin(
+        &self,
+        at: &At,
+        turn: Turn,
+        message: &MessageId,
+        text: &str,
+    ) -> Result<(), EngineError> {
+        // Until T3 Code answered, or this is given up.
+        let _sending = at.place.sends(ids::message(message));
+        // Before it goes: its run may be read before T3 Code answered.
+        at.place.turns().add(&turn, &at.place.bot);
+        if self.send(at, message, text).await? {
+            return Ok(());
+        }
+        // The thread it went to is no more, and what came of it there cannot be read.
+        let how = TurnEnd::Cut;
+        let cut = Report::Ended { turn, how };
+        match self.link.hears.report(&at.place.bot, cut).await {
+            Err(Refused::Unavailable | Refused::TooMany) => Err(EngineError),
+            _ => Ok(()),
+        }
+    }
+
+    /// `false` when T3 Code had it already in a thread that was deleted.
+    async fn send(&self, at: &At, message: &MessageId, text: &str) -> Result<bool, EngineError> {
         self.is_free(at).await?;
         let sent = self.link.send(&at.place, message, text).await;
-        self.after(&at.place, sent).await
+        let here = *sent.as_ref().unwrap_or(&true);
+        self.after(&at.place, sent.map(drop)).await?;
+        Ok(here)
     }
 
     async fn answer(&self, at: &At, request: Key, answer: Answer) -> Result<(), EngineError> {
@@ -619,14 +681,14 @@ impl Connector {
         // Again for the same request, it is the same message.
         let message = MessageId(format!("answer {}", request.as_str()));
         let (done, came) = oneshot::channel();
-        let order = Order {
+        let order = Order::Answer {
             request,
             answer,
             done,
         };
         at.orders.send(order).map_err(|_| EngineError)?;
         match (came.await.map_err(|_| EngineError)?, words) {
-            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await,
+            (Came::TooLate, Some(words)) => self.send(at, &message, &words).await.map(drop),
             _ => Ok(()),
         }
     }

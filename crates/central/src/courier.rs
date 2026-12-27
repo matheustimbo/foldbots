@@ -1,7 +1,7 @@
 //! Hands the owner's messages and answers to the engine, and the engine's reports to the core.
 
 use crate::core::{Job, Lane, Shared};
-use crate::engine::{Body, Denial, Engine, Key, Refused, Report, Written};
+use crate::engine::{Body, Denial, Engine, GoOn, Key, Refused, Report, Turn, Written};
 use client_contract::bounds::ID_MAX;
 use client_contract::{BotId, ChannelId};
 use std::sync::{Arc, PoisonError};
@@ -112,6 +112,21 @@ impl Reports {
         answered.await.map_err(|_| Refused::Unavailable)
     }
 
+    /// The bot's turns in this channel whose end the service did not hear, the oldest first: of each message from
+    /// when the owner wrote it, and of each new try from when the service made it. An engine that starts, or lost
+    /// sight of a bot, reports what became of them meanwhile. What it reports of any other turn is
+    /// [`Refused::Unknown`].
+    ///
+    /// Empty until the service keeps tasks.
+    pub async fn open_turns(
+        &self,
+        bot: &BotId,
+        _channel: &ChannelId,
+    ) -> Result<Vec<Turn>, Refused> {
+        self.shared.served(bot).ok_or(Refused::Unknown)?;
+        Ok(Vec::new())
+    }
+
     /// Refuses a report past its bounds, or drops its text, before it is queued: so what waits for
     /// the core is bounded, and so is what one report costs it.
     fn within_size(&self, report: Report) -> Result<Report, Refused> {
@@ -144,7 +159,7 @@ pub(crate) struct Held {
     /// Nothing more goes to these for now. What goes to another does not wait: the bot may be at work there
     /// until it has just that.
     pub channels: Vec<ChannelId>,
-    /// The word that the bot was resumed. Only answers pass it, for the same reason.
+    /// The word that the bot was resumed. Only answers pass it, for the same reason, and turns to stop.
     pub resumed: bool,
 }
 
@@ -152,7 +167,10 @@ impl Held {
     /// Counts a delivery the engine did not take. `false` when everything waits behind it.
     fn back(&mut self, body: &Body) -> bool {
         match body {
-            Body::Message { channel, .. } | Body::Answer { channel, .. } => {
+            Body::Message { channel, .. }
+            | Body::Answer { channel, .. }
+            | Body::GoOn(GoOn { channel, .. })
+            | Body::Stop { channel, .. } => {
                 self.channels.push(channel.clone());
             }
             Body::Resumed if !self.resumed => self.resumed = true,

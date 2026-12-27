@@ -38,6 +38,10 @@ pub(crate) fn take(
         Report::RequestEnded { request, how } => request_ended(tx, bot, request, how),
         Report::Activity(BotActivity::Unknown(_)) => Ok(Err(Refused::Invalid)),
         Report::Activity(activity) => set_activity(tx, bot, activity).map(Ok),
+        // The service keeps no task yet, so it waits for no turn.
+        Report::Began { .. } | Report::Steps { .. } | Report::Ended { .. } => {
+            Ok(Err(Refused::Unknown))
+        }
     }
 }
 
