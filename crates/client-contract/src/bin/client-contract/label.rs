@@ -18,10 +18,12 @@ use client_contract::{
     BotTrouble, Channel, Cheek, Command, CommandEnvelope, CommandRejection, ComputerState,
     Decision, Device, DeviceLinkEnding, DeviceWay, EntryRefusal, EntryRefused, Event,
     EventEnvelope, Eyes, FailureReason, FolderChoice, FolderEntry, FolderProblem, FolderState,
-    Look, Message, MessageState, Mouth, NeedsComputer, Publishes, Refusal, RemovedBot,
+    Look, Message, MessageState, Mouth, NeedsComputer, PauseReason, Publishes, Refusal, RemovedBot,
     RemovedBotNotice, Reply, ReplyEnvelope, RequestAnswer, RequestDetail, RequestKind,
-    RequestReply, RequestSummary, Resolution, Shape, Strength, SuspendReason, TaskState,
-    Temperament, Update, UpdatePhase, UpdateProblem, UpdateResult,
+    RequestReply, RequestSummary, Resolution, Routine, RoutinePlan, RoutineRun, RoutineSchedule,
+    RoutineState, RoutineWriting, RunCause, RunObstacle, RunProgress, Shape, Strength,
+    SuspendReason, Task, TaskFailure, TaskOrigin, TaskOutcome, TaskState, Temperament, Update,
+    UpdatePhase, UpdateProblem, UpdateResult, Weekday,
 };
 use serde_json::{Map, Value};
 
@@ -87,6 +89,18 @@ pub fn command(envelope: &CommandEnvelope) -> String {
         Command::StartUpdate(_) => "startUpdate".into(),
         Command::LeaveUpdate(_) => "leaveUpdate".into(),
         Command::DismissUpdateNotice(_) => "dismissUpdateNotice".into(),
+        Command::ReadTasks(_) => "readTasks".into(),
+        Command::ReadTask(_) => "readTask".into(),
+        Command::CancelTask(_) => "cancelTask".into(),
+        Command::CreateRoutine(create) => format!("createRoutine {}", schedule(&create.plan)),
+        Command::ChangeRoutine(change) => format!("changeRoutine {}", schedule(&change.plan)),
+        Command::ReadRoutines(_) => "readRoutines".into(),
+        Command::ReadRoutineRuns(_) => "readRoutineRuns".into(),
+        Command::PauseRoutine(_) => "pauseRoutine".into(),
+        Command::ResumeRoutine(_) => "resumeRoutine".into(),
+        Command::RunRoutine(_) => "runRoutine".into(),
+        Command::RemoveRoutine(_) => "removeRoutine".into(),
+        Command::DismissRoutineNotice(_) => "dismissRoutineNotice".into(),
         Command::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -132,6 +146,10 @@ pub fn event(envelope: &EventEnvelope) -> String {
             format!("computerChanged {}", computer(&changed.computer))
         }
         Event::UpdateChanged(changed) => format!("updateChanged {}", update(&changed.update)),
+        Event::TaskChanged(changed) => format!("taskChanged {}", task(&changed.task)),
+        Event::RoutineChanged(changed) => format!("routineChanged {}", routine(&changed.routine)),
+        Event::RoutineRemoved(_) => "routineRemoved".into(),
+        Event::RoutineRunChanged(changed) => format!("routineRunChanged {}", run(&changed.run)),
         Event::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -213,6 +231,34 @@ pub fn reply(envelope: &ReplyEnvelope) -> String {
         }
         Reply::ChannelMade(_) => "channelMade".into(),
         Reply::SpaceMade(_) => "spaceMade".into(),
+        Reply::TasksRead(read) => {
+            let mut words = vec!["tasksRead".to_string()];
+            words.extend(read.tasks.iter().map(task));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
+        Reply::RoutinesRead(read) => {
+            let mut words = vec!["routinesRead".to_string()];
+            words.extend(read.routines.iter().map(routine));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
+        Reply::RoutineRunsRead(read) => {
+            let mut words = vec!["routineRunsRead".to_string()];
+            words.extend(read.runs.iter().map(run));
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
+        Reply::RoutineCreated(_) => "routineCreated".into(),
+        Reply::TaskRead(read) => {
+            let mut words = vec!["taskRead".to_string(), task(&read.task)];
+            let removed = read.removed_bots.iter().flat_map(|r| r.iter());
+            words.extend(removed.map(|bot| format!("by {}", look(&bot.look))));
+            words.join(" ")
+        }
         Reply::Unknown(raw) => unknown(raw, "type"),
     }
 }
@@ -256,6 +302,7 @@ fn author(author: &Author) -> String {
     match author {
         Author::Person(_) => "person".into(),
         Author::Bot(_) => "bot".into(),
+        Author::Routine(_) => "routine".into(),
         Author::Unknown(raw) => unknown(raw, "kind"),
     }
 }
@@ -267,6 +314,141 @@ fn task_state(state: &TaskState) -> String {
         TaskState::Suspended(suspension) => format!("suspended {}", reason(&suspension.reason)),
         TaskState::Finished => "finished".into(),
         TaskState::Unknown(raw) => unknown(raw, "state"),
+    }
+}
+
+/// What it came from, its state, and how it ended when it did.
+fn task(task: &Task) -> String {
+    let origin = match &task.origin {
+        TaskOrigin::Message => "message".into(),
+        TaskOrigin::Routine(_) => "routine".into(),
+        TaskOrigin::Unknown(raw) => unknown(raw, "kind"),
+    };
+    let mut words = vec!["task".into(), origin, task_state(&task.state)];
+    words.extend(task.outcome.as_ref().map(task_outcome));
+    words.join(" ")
+}
+
+fn task_outcome(outcome: &TaskOutcome) -> String {
+    match outcome {
+        TaskOutcome::Done => "done".into(),
+        TaskOutcome::Failed(failed) => format!("failed {}", task_failure(&failed.why)),
+        TaskOutcome::Cancelled => "cancelled".into(),
+        TaskOutcome::Unknown(raw) => unknown(raw, "how"),
+    }
+}
+
+/// Its days or kind, its state, its last run, and what its notices tell.
+fn routine(routine: &Routine) -> String {
+    let state = match &routine.state {
+        RoutineState::Active => "active".into(),
+        RoutineState::Paused(paused) => format!("paused {}", pause_reason(&paused.why)),
+        RoutineState::Unknown(raw) => unknown(raw, "state"),
+    };
+    let mut words = vec!["routine".into(), schedule(&routine.plan), state];
+    words.extend(routine.last_run.as_ref().map(run));
+    words.extend((routine.open_run.as_ref()).map(|open| format!("open {}", run(open))));
+    let notices = routine.notices.iter();
+    words.extend(notices.map(|notice| format!("notice {}", routine_writing(&notice.what))));
+    words.join(" ")
+}
+
+fn schedule(plan: &RoutinePlan) -> String {
+    match &plan.schedule {
+        RoutineSchedule::Weekly(weekly) => {
+            let days = weekly.days.iter().map(weekday);
+            std::iter::once("weekly".into())
+                .chain(days)
+                .collect::<Vec<String>>()
+                .join(" ")
+        }
+        RoutineSchedule::Unknown(raw) => unknown(raw, "kind"),
+    }
+}
+
+/// What made it, how far it came, and what kept it from its time.
+fn run(run: &RoutineRun) -> String {
+    let progress = match &run.progress {
+        RunProgress::Waiting => "waiting".into(),
+        RunProgress::Began(work) => {
+            let mut words = vec!["began".into(), task_state(&work.state)];
+            words.extend(work.outcome.as_ref().map(task_outcome));
+            words.extend(work.late_why.as_ref().map(late));
+            words.join(" ")
+        }
+        RunProgress::DidNotRun(missed) => format!("didNotRun {}", run_obstacle(&missed.why)),
+        RunProgress::Unknown(raw) => unknown(raw, "kind"),
+    };
+    format!("run {} {progress}", run_cause(&run.cause))
+}
+
+fn late(why: &RunObstacle) -> String {
+    format!("late {}", run_obstacle(why))
+}
+
+fn weekday(value: &Weekday) -> String {
+    match value {
+        Weekday::Monday => "monday".into(),
+        Weekday::Tuesday => "tuesday".into(),
+        Weekday::Wednesday => "wednesday".into(),
+        Weekday::Thursday => "thursday".into(),
+        Weekday::Friday => "friday".into(),
+        Weekday::Saturday => "saturday".into(),
+        Weekday::Sunday => "sunday".into(),
+        Weekday::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn pause_reason(value: &PauseReason) -> String {
+    match value {
+        PauseReason::Owner => "owner".into(),
+        PauseReason::Failures => "failures".into(),
+        PauseReason::BotLeftChannel => "botLeftChannel".into(),
+        PauseReason::ChannelRemoved => "channelRemoved".into(),
+        PauseReason::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn routine_writing(value: &RoutineWriting) -> String {
+    match value {
+        RoutineWriting::Created => "created".into(),
+        RoutineWriting::Changed => "changed".into(),
+        RoutineWriting::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn run_cause(value: &RunCause) -> String {
+    match value {
+        RunCause::Schedule => "schedule".into(),
+        RunCause::Owner => "owner".into(),
+        RunCause::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn run_obstacle(value: &RunObstacle) -> String {
+    match value {
+        RunObstacle::ComputerOff => "computerOff".into(),
+        RunObstacle::BotPaused => "botPaused".into(),
+        RunObstacle::BotBusy => "botBusy".into(),
+        RunObstacle::LastRunAwaitsOwner => "lastRunAwaitsOwner".into(),
+        RunObstacle::LastRunOpen => "lastRunOpen".into(),
+        RunObstacle::OthersRunning => "othersRunning".into(),
+        RunObstacle::UsageLimit => "usageLimit".into(),
+        RunObstacle::SpaceFull => "spaceFull".into(),
+        RunObstacle::RoutinePaused => "routinePaused".into(),
+        RunObstacle::BotLeftChannel => "botLeftChannel".into(),
+        RunObstacle::ChannelRemoved => "channelRemoved".into(),
+        RunObstacle::PlanChanged => "planChanged".into(),
+        RunObstacle::Unknown(value) => format!("?{}", value.as_str()),
+    }
+}
+
+fn task_failure(why: &TaskFailure) -> String {
+    match why {
+        TaskFailure::BotFailed => "botFailed".into(),
+        TaskFailure::Interrupted => "interrupted".into(),
+        TaskFailure::TookTooLong => "tookTooLong".into(),
+        TaskFailure::Unknown(value) => format!("?{}", value.as_str()),
     }
 }
 
@@ -379,6 +561,8 @@ fn ability(ability: &Ability) -> String {
         Ability::AsksFirst => "asksFirst".into(),
         Ability::PublishOnItsOwn => "publishOnItsOwn".into(),
         Ability::Updates => "updates".into(),
+        Ability::Tasks => "tasks".into(),
+        Ability::Routines => "routines".into(),
         Ability::Unknown(value) => format!("?{}", value.as_str()),
     }
 }
@@ -531,7 +715,14 @@ fn message(message: &Message) -> String {
         MessageState::Failed => "failed".into(),
         MessageState::Unknown(value) => format!("?{}", value.as_str()),
     };
-    let words = format!("message {} {state}", author(&message.author));
+    let mut words = format!("message {} {state}", author(&message.author));
+    if let Some(why) = message
+        .routine
+        .as_ref()
+        .and_then(|mark| mark.late_why.as_ref())
+    {
+        words = format!("{words} {}", late(why));
+    }
     with_failure(&words, message.failure.as_ref())
 }
 
@@ -687,6 +878,15 @@ fn rejection(reason: &CommandRejection) -> String {
         CommandRejection::UpdateOpen => "updateOpen".into(),
         CommandRejection::UpdateChanging => "updateChanging".into(),
         CommandRejection::NeedsComputer => "needsComputer".into(),
+        CommandRejection::TaskNotFound => "taskNotFound".into(),
+        CommandRejection::TaskEnded => "taskEnded".into(),
+        CommandRejection::RoutineNotFound => "routineNotFound".into(),
+        CommandRejection::RoutineChangedMeanwhile => "routineChangedMeanwhile".into(),
+        CommandRejection::RoutineRunOpen => "routineRunOpen".into(),
+        CommandRejection::TooManyRoutines => "tooManyRoutines".into(),
+        CommandRejection::UnknownZone => "unknownZone".into(),
+        CommandRejection::NoDays => "noDays".into(),
+        CommandRejection::BotNotInChannel => "botNotInChannel".into(),
         CommandRejection::Busy => "busy".into(),
         CommandRejection::Unknown(value) => format!("?{}", value.as_str()),
     }
@@ -705,6 +905,8 @@ fn reason(reason: &SuspendReason) -> String {
         SuspendReason::AwaitingAuthorization => "awaitingAuthorization".into(),
         SuspendReason::RateLimited => "rateLimited".into(),
         SuspendReason::ServerOffline => "serverOffline".into(),
+        SuspendReason::BotPaused => "botPaused".into(),
+        SuspendReason::StepsLeft => "stepsLeft".into(),
         SuspendReason::Unknown(value) => format!("?{}", value.as_str()),
     }
 }

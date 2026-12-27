@@ -249,6 +249,16 @@ fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
         | Command::StartUpdate(_)
         | Command::LeaveUpdate(_)
         | Command::DismissUpdateNotice(_) => 6,
+        Command::ReadTasks(_) | Command::ReadTask(_) | Command::CancelTask(_) => 7,
+        Command::ReadRoutines(_)
+        | Command::ReadRoutineRuns(_)
+        | Command::CreateRoutine(_)
+        | Command::ChangeRoutine(_)
+        | Command::PauseRoutine(_)
+        | Command::ResumeRoutine(_)
+        | Command::RunRoutine(_)
+        | Command::RemoveRoutine(_)
+        | Command::DismissRoutineNotice(_) => 8,
         _ => 5,
     };
     let taken = match command {
@@ -280,6 +290,18 @@ fn takes(command: &Command) -> Option<(u64, Vec<Ability>)> {
         Command::LookForUpdate | Command::StartUpdate(_) | Command::LeaveUpdate(_) => {
             vec![Ability::Updates]
         }
+        Command::ReadTasks(_) | Command::ReadTask(_) | Command::CancelTask(_) => {
+            vec![Ability::Tasks]
+        }
+        Command::ReadRoutines(_)
+        | Command::ReadRoutineRuns(_)
+        | Command::CreateRoutine(_)
+        | Command::ChangeRoutine(_)
+        | Command::PauseRoutine(_)
+        | Command::ResumeRoutine(_)
+        | Command::RunRoutine(_)
+        | Command::RemoveRoutine(_)
+        | Command::DismissRoutineNotice(_) => vec![Ability::Routines],
         Command::PostMessage(m) if m.to.as_ref().is_some_and(|to| !to.is_empty()) => vec![],
         _ => return None,
     };

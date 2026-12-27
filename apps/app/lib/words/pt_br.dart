@@ -111,7 +111,7 @@ class Words {
     .idReused => 'O serviço confundiu essa ação com outra.',
     .invalid => 'O serviço não aceitou o conteúdo.',
     .busy => 'O serviço está ocupado agora.',
-    .spaceFull => 'O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.',
+    .spaceFull => 'O espaço está cheio. Tente de novo quando houver lugar.',
     .tooManyDevices => 'Já há 32 aparelhos autorizados. Remova um para autorizar outro.',
     .nameTaken => 'Esse nome já está em uso. Escolha outro.',
     .folderRefused => 'Essa pasta não serve para um bot. Escolha outra.',
@@ -122,12 +122,21 @@ class Words {
     .madeInFile => 'Esse bot foi escrito num arquivo do computador e só muda lá.',
     .tooMany => 'Você chegou ao limite.',
     .waitingFull => 'Já há mensagens demais esperando esse bot.',
-    .noticesFull => 'Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.',
+    .noticesFull => 'Há avisos demais esperando. Dispense alguns antes.',
     .spaceNotEmpty => 'Só depois de remover os bots e os canais.',
     .offerGone => 'Essa atualização não está mais disponível. Procure de novo.',
     .updateOpen => 'O FoldBots já está se atualizando.',
     .updateChanging => 'A troca de versão já começou e não dá mais para cancelar.',
     .needsComputer => 'Essa atualização só pode ser feita no computador.',
+    .taskNotFound => 'Essa tarefa não existe mais.',
+    .taskEnded => 'Essa tarefa já terminou.',
+    .routineNotFound => 'Essa rotina não existe mais.',
+    .routineChangedMeanwhile => 'Essa rotina mudou em outro aparelho. Veja como ela ficou antes de salvar.',
+    .routineRunOpen => 'Essa rotina já está rodando ou esperando a vez.',
+    .tooManyRoutines => 'Você chegou ao limite de rotinas.',
+    .unknownZone => 'O serviço não conhece esse fuso horário.',
+    .noDays => 'Escolha pelo menos um dia.',
+    .botNotInChannel => 'O bot não está nessa conversa, ou ela não existe mais.',
   };
   String get refusalUndecodable => 'O serviço não conseguiu ler o que foi enviado.';
   String get refusalUnknownReply => 'O serviço respondeu algo que esta versão não conhece.';
@@ -1559,6 +1568,9 @@ class ConversationWords {
   String get older => 'Ver mensagens anteriores';
   String notRead(String reason) => 'As mensagens não vieram. $reason';
   String notSent(String reason) => 'Não enviada. $reason';
+
+  /// Why, of a message: its text stays in the conversation.
+  String get noRoom => 'O espaço está cheio. O texto continua aqui para você enviar quando houver lugar.';
   String get retry => 'Tentar de novo';
   String get dismiss => 'Descartar';
   String get writing => 'Escrevendo…';
@@ -1769,6 +1781,9 @@ class ProfileWords {
 
 class EditBotWords {
   const EditBotWords();
+
+  /// Of the notices of its folder. This device cannot dismiss its own.
+  String get noticesFull => 'Há avisos demais deste bot esperando. Dispense alguns em outro aparelho.';
   String title(String bot) => 'Editar $bot';
 
   /// The pencil of a conversation.

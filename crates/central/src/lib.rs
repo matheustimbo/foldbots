@@ -217,8 +217,11 @@
 //! bot asks first is for the engine to hold, which hears it before the bot's first message
 //! ([`Engine::runs`](engine::Engine::runs)). `channels` and `spaces` ask nothing of the computer, and come with
 //! `makeBots` all the same: without it no bot can be put in another space. What a channel takes of an engine is
-//! in [`Engine::deliver`](engine::Engine::deliver). `publishOnItsOwn` is not there: the rule has no effect on the
-//! computer yet.
+//! in [`Engine::deliver`](engine::Engine::deliver). The others are not there:
+//!
+//! - `publishOnItsOwn`: the rule has no effect on the computer yet.
+//! - `tasks`: this service keeps none, and the three commands of version 7 are `notOffered`.
+//! - `routines`: this service keeps none, and the nine commands of version 8 are `notOffered`.
 //!
 //! `foldbots-central` has no computer to ask ([`computer::OutOfReach`]), and neither has a program whose
 //! `prepare` names no node service ([`Prepared::node`]), as when that one's file takes no bots from the app. The

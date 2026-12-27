@@ -15,4 +15,10 @@ class MainFlutterWindow: NSWindow {
 
     super.awakeFromNib()
   }
+
+  /// The red button asks the app as Cmd+Q does: the window stays while a page has something to ask.
+  @objc func windowShouldClose(_ sender: NSWindow) -> Bool {
+    NSApp.terminate(nil)
+    return false
+  }
 }

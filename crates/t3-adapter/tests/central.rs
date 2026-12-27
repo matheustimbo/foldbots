@@ -201,6 +201,7 @@ impl Lab {
 }
 
 /// What the program said, which never holds a session token.
+/// It names ports and folders by chance, so what a test looks for in vain there is a word and no number.
 fn clean(said: String) -> String {
     for token in [TOKEN, "tok-of-the-node", "tic-fake"] {
         assert!(!said.contains(token), "a token was printed: {said}");
@@ -665,7 +666,7 @@ async fn a_turn_on_another_instance_is_ended_and_told() {
         (10, "running", json!({ "userMessageId": 7 })),
     ] {
         lab.t3.foreign_run(n, status, over);
-        lab.t3.say(n, &format!("m{n}"), "4711", true);
+        lab.t3.say(n, &format!("m{n}"), "cobalt", true);
         lab.t3
             .until(|state| {
                 let thread = state.threads.values().next().expect("a thread");
@@ -780,7 +781,8 @@ async fn what_names_no_instance_does_not_begin_on_another() {
     let lab = Lab::new().await;
     let (server, _) = lab.at_work().await;
     clean(server.kill().await);
-    let notice = |id: &str| json!({ "type": "message.dispatch", "messageId": id, "text": "4711" });
+    let notice =
+        |id: &str| json!({ "type": "message.dispatch", "messageId": id, "text": "cobalt" });
     lab.t3.other("c1", says("codex", "away")).expect("taken");
     lab.t3.other("c2", notice("notice")).expect("taken");
     lab.t3.run(1, "completed");
@@ -812,7 +814,7 @@ async fn what_names_no_instance_does_not_begin_on_another() {
     let said = clean(server.stop().await);
     assert_eq!(said.matches(line).count(), 1, "{said}");
     assert_eq!(said.matches(RAN_ELSEWHERE).count(), 1, "{said}");
-    assert!(!said.contains("4711"), "{said}");
+    assert!(!said.contains("cobalt"), "{said}");
 }
 
 /// Whatever keeps one that waits from being taken back, the turn that runs elsewhere is stopped. The
@@ -1072,7 +1074,7 @@ async fn ended_unseen(off: bool, status: &'static str, over: Value, times: usize
     owner.until_reads_just("lia", &[Said::whole("mine")]).await;
     let elsewhere = |t3: &T3| {
         t3.foreign_run(2, status, over);
-        t3.say(2, "m2", "4711", false);
+        t3.say(2, "m2", "cobalt", false);
     };
     if off {
         clean(server.kill().await);
@@ -1097,7 +1099,7 @@ async fn ended_unseen(off: bool, status: &'static str, over: Value, times: usize
     assert_eq!(said.matches(LEAKED).count(), times, "{what}: {said}");
     assert_eq!(said.matches(ENDED_BEFORE).count(), times, "{what}");
     assert!(!said.contains(STOPPED_EARLY), "{what}: {said}");
-    assert!(!said.contains("4711"), "{said}");
+    assert!(!said.contains("cobalt"), "{said}");
 
     // The app has something the bot said later, so the terminal told of it before.
     let server = lab.server().await;
@@ -1343,7 +1345,7 @@ async fn a_message_whose_thread_is_gone_is_told_and_the_next_one_goes() {
 async fn what_cannot_be_read_hides_nothing_else_and_nothing_is_sent_blind() {
     let lab = Lab::new().await;
     let (mut server, mut owner) = lab.at_work().await;
-    let strange = json!({ "id": "m1", "runId": "run-1", "role": 7, "text": "4711" });
+    let strange = json!({ "id": "m1", "runId": "run-1", "role": 7, "text": "cobalt" });
     lab.t3.tell("message.updated", strange);
     server
         .says("bot lia: this program cannot read all that T3 Code tells of it")
@@ -1376,7 +1378,7 @@ async fn what_cannot_be_read_hides_nothing_else_and_nothing_is_sent_blind() {
         said.contains("could not read a part of what it said"),
         "{said}"
     );
-    assert!(!said.contains("4711"), "{said}");
+    assert!(!said.contains("cobalt"), "{said}");
 }
 
 /// Nothing the owner read is edited: the text that changed ends as failed, and all of it comes again.
@@ -1454,7 +1456,7 @@ async fn a_turn_that_is_cut_ends_its_message_and_leaves_no_word_of_the_owner_on_
         lab.t3.tell("turn-item.updated", item);
         lab.t3.run(n, "failed");
     };
-    owner.write("lia", "the code of the door is 4711").await;
+    owner.write("lia", "the code of the door is cobalt").await;
     lab.t3.until_asked(1).await;
     lab.t3.run(1, "running");
     lab.t3.say(1, "m1", "Half of", true);
@@ -1463,7 +1465,7 @@ async fn a_turn_that_is_cut_ends_its_message_and_leaves_no_word_of_the_owner_on_
         .await;
     // T3 Code says that the text no longer comes before it says why.
     lab.t3.say(1, "m1", "Half of", false);
-    fail(1, "cannot read 'the code of the door is 4711'");
+    fail(1, "cannot read 'the code of the door is cobalt'");
     let cut = [Said::cut("Half of", FailureReason::Stopped)];
     owner.until_reads_just("lia", &cut).await;
     owner.until_it("lia", BotActivity::Error).await;
@@ -1476,11 +1478,11 @@ async fn a_turn_that_is_cut_ends_its_message_and_leaves_no_word_of_the_owner_on_
     lab.t3.run(2, "running");
     owner.until_it("lia", BotActivity::Working).await;
     // Not a word of the owner's, but T3 Code can quote what they wrote before this message too.
-    fail(2, "the door of 4711\nis away");
+    fail(2, "the door of cobalt\nis away");
     owner.until_it("lia", BotActivity::Error).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     let said = clean(server.stop().await);
-    assert!(!said.contains("4711") && !said.contains("door"), "{said}");
+    assert!(!said.contains("cobalt") && !said.contains("door"), "{said}");
     assert_eq!(said.matches("its turn failed").count(), 2, "{said}");
 }
 

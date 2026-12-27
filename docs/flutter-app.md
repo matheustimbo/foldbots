@@ -216,7 +216,7 @@ shows the page above it. The shell applies it, so a page is built only when it c
 ### What goes on above the pages
 
 A page is gone when the owner leaves it. What still has to happen then goes in the watch of its folder
-(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`), which `shell/over_pages.dart` puts around the
+(`ChannelWatch`, `BotWatch`, `NotMineWatch`, `TalkWatch`, `LinkWatch`, `TaskWatch`), which `shell/over_pages.dart` puts around the
 shell once and for as long as the space is open. A watch listens to the client and the router, and builds only its
 child. On the web a page is fetched late, and the owner may leave before it is there: what has to be ended when they do
 is ended by the watch, unless the page itself is what began it.
@@ -227,6 +227,26 @@ the page's folder and ask for it with `PageMemory.of(context).one(MyClass.new)`.
 
 `NoticesStrip` is the strip of what another device did. The list has it, and a conversation that has the whole screen
 puts it over itself. The shell reads it aloud.
+
+## Tasks
+
+The React app has no tasks. Their pages follow a drawing of their own, and their words are in `words/tasks_pt_br.dart`.
+A service that does not offer the ability `tasks` shows none of it: no route, no strip, no line and no row.
+
+- `screens/tasks/` has the list (`#/tarefas`), one task (`#/tarefas/<id>`) and `TaskCancel`, which asks before it
+  cancels. `TaskLook` in `task_facts.dart` is the one place that reads a state, a reason or an outcome. One that this
+  build does not know says only that the task is stopped, or that it ended.
+- `TaskStrip` is over the field of a conversation. `strip_rows.dart` says what it shows: one task, with its steps, or a
+  `StripRow` for each thing that goes on. A `StripRow` names no task, so something else that a bot goes on with gets a
+  row there too.
+  The field comes first: the strip has the room that the header, the notes and the field leave, closes with less than a
+  row of it, and is not there when its own line does not fit.
+- "Perguntar o que houve" writes in the field and sends nothing. In a channel it chooses that bot in the line of who
+  answers. It leaves an answer that the owner writes to a request as it is.
+- A step is drawn by its own `doneAt`, never by how the task ended.
+- `TalkMemory.asks` is a text that another page has the owner ask. The conversation puts it in its field and does not
+  send it.
+- `scene=tasks` and `scene=tasks-ended` of `test/demo/main.dart` have every state.
 
 ## How to add a screen
 

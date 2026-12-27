@@ -1,0 +1,8 @@
+{
+  "commandId": "cmd_make_channel-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "channelMade",
+    "channelId": "ch_team"
+  }
+}

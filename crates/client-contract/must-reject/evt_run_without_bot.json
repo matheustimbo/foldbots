@@ -1,0 +1,23 @@
+{
+  "seq": "1",
+  "at": "2026-12-28T11:00:00Z",
+  "event": {
+    "type": "routineRunChanged",
+    "run": {
+      "runId": "run_28",
+      "routineId": "routine_1",
+      "dueAt": "2026-12-28T11:00:00Z",
+      "cause": "schedule",
+      "progress": {
+        "kind": "began",
+        "taskId": "task_28",
+        "channelId": "ch_pipa",
+        "messageId": "m_28",
+        "startedAt": "2026-12-28T11:00:00Z",
+        "state": {
+          "state": "running"
+        }
+      }
+    }
+  }
+}

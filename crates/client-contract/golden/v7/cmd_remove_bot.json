@@ -1,0 +1,7 @@
+{
+  "commandId": "cmd_remove_bot-0f3a9c2e7b5d",
+  "command": {
+    "type": "removeBot",
+    "botId": "bot_gota"
+  }
+}

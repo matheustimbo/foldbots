@@ -3,7 +3,9 @@
 
 mod bots;
 mod devices;
+mod routines;
 mod screens;
+mod tasks;
 mod update;
 
 use client_contract::bounds::{EMOJI_MAX, REACTIONS_MAX};
@@ -347,6 +349,8 @@ pub fn all() -> Vec<Fixture> {
     .chain(devices::all())
     .chain(bots::all())
     .chain(update::all())
+    .chain(tasks::all())
+    .chain(routines::all())
     .collect()
 }
 

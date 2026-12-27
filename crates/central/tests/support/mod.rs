@@ -892,6 +892,7 @@ pub fn a_message(id: &str, bot: Option<&str>, body: &str) -> Message {
         command_id: None,
         state: MessageState::Complete,
         failure: None,
+        routine: None,
     }
 }
 

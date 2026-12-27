@@ -1,0 +1,11 @@
+{
+  "commandId": "cmd_answer_bot_request_approve_for_session-0f3a9c2e7b5d",
+  "command": {
+    "type": "answerBotRequest",
+    "requestId": "req_run",
+    "reply": {
+      "answer": "approveForSession",
+      "approvalToken": "Qm90UmVxdWVzdFRva2VuMDAx"
+    }
+  }
+}

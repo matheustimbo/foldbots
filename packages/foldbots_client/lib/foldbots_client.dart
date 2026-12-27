@@ -55,6 +55,17 @@ export 'src/slices.dart';
 export 'src/state.dart';
 export 'src/status.dart';
 export 'src/store.dart' show Slice;
+export 'src/tasks.dart'
+    show
+        HeldTasks,
+        TaskList,
+        TaskPages,
+        hasTasks,
+        isTaskOpen,
+        stepNow,
+        stepsDone,
+        taskLines,
+        waitsForOwner;
 export 'src/text.dart' show codePoints, textMax;
 export 'src/transport.dart';
 export 'src/update.dart'

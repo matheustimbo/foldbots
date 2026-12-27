@@ -130,7 +130,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     if (beside || wasDragged || Motion.isReduced(context)) {
       if (!beside) return;
     } else {
-      final isBack = to == from.parent || to == FixedRoute.home || (from == FixedRoute.look && to is TalkRoute);
+      final isBack =
+          to == from.parent ||
+          to == FixedRoute.home ||
+          (from == FixedRoute.look && to is TalkRoute) ||
+          (from.isTasks && to is TalkRoute && !_router.isForward);
       if (pageOf(to) != null && !isBack) {
         final shell = context.findRenderObject()! as RenderBox;
         final row = pressed?.from.shift(-shell.localToGlobal(Offset.zero));
@@ -263,10 +267,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     switch (_router.value) {
       case FixedRoute.home:
         return KeyEventResult.ignored;
-      case FixedRoute.devices || FixedRoute.look || FixedRoute.update when beside:
+      case FixedRoute.devices || FixedRoute.look || FixedRoute.update || TaskRoute() when beside:
         _router.go(FixedRoute.home, beside: true);
         WidgetsBinding.instance.addPostFrameCallback((_) => _placeHere.requestFocus());
-      case FixedRoute.settings:
+      case FixedRoute.settings || TasksRoute():
         _router.up();
         // What has the focus in the settings goes with them.
         WidgetsBinding.instance.addPostFrameCallback((_) => _placeHere.requestFocus());
@@ -324,10 +328,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
   Widget _body(BuildContext context, AppRoute route) {
     final width = context.shellWidth;
     final page = pageOf(route);
-    final inSettings = route.isSettings;
+    final place = ListPlace.of(route);
     final talk = width == ShellWidth.three && route is TalkRoute ? route : null;
     if (_swipe != null) _checkDrag(route, width);
-    final aloud = !inSettings && (width.beside || page == null || route is TalkRoute);
+    final aloud = place == ListPlace.bots && (width.beside || page == null || route is TalkRoute);
     if (route != _shown) {
       _shown = route;
       // A channel that vanished while opening leaves no turn or veil behind.
@@ -362,7 +366,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
                         valueListenable: _covered,
                         child: _turn.ofList(
                           color: context.fold.color.listBackground,
-                          child: _ListSide(list: _list, inSettings: inSettings, placeHere: _placeHere),
+                          child: _ListSide(list: _list, place: place, placeHere: _placeHere),
                         ),
                         builder: (context, covered, child) {
                           final hidden = covered && !width.beside && page != null;
@@ -384,7 +388,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
                       child: ListenableBuilder(
                         listenable: Listenable.merge([_turn, _below]),
                         builder: (context, _) => page == null && width.beside
-                            ? emptySide(inSettings: inSettings)
+                            ? emptySide(beside: place)
                             : Stack(
                                 key: _pages,
                                 fit: StackFit.expand,
@@ -412,11 +416,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
   }
 }
 
-/// The list or the settings. The list stays under the settings as it was.
+/// The list, or the settings or the tasks in its place. The list stays under them as it was.
 class _ListSide extends StatelessWidget {
-  const _ListSide({required this.list, required this.inSettings, required this.placeHere});
+  const _ListSide({required this.list, required this.place, required this.placeHere});
   final GlobalKey<HomeListState> list;
-  final bool inSettings;
+  final ListPlace place;
   final FocusNode placeHere;
 
   @override
@@ -425,11 +429,11 @@ class _ListSide extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         Offstage(
-          offstage: inSettings,
+          offstage: place != ListPlace.bots,
           child: TickerMode(
-            enabled: !inSettings,
+            enabled: place == ListPlace.bots,
             child: ExcludeFocus(
-              excluding: inSettings,
+              excluding: place != ListPlace.bots,
               child: HomeScreen(
                 list: list,
                 placesNode: placeHere,
@@ -438,7 +442,8 @@ class _ListSide extends StatelessWidget {
             ),
           ),
         ),
-        if (inSettings) settingsPage(),
+        if (place == ListPlace.settings) settingsPage(),
+        if (place == ListPlace.tasks) tasksPage(),
       ],
     ),
   );

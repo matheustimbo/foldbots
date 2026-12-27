@@ -1,0 +1,43 @@
+{
+  "seq": "180",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "routineChanged",
+    "routine": {
+      "routineId": "routine_1",
+      "revision": 1,
+      "plan": {
+        "name": "Resumo da manhã",
+        "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "schedule": {
+          "kind": "weekly",
+          "days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "hour": 8,
+          "minute": 0,
+          "zone": "America/Sao_Paulo"
+        }
+      },
+      "state": {
+        "state": "active"
+      },
+      "nextAt": "2026-12-29T11:00:00Z",
+      "notices": [
+        {
+          "noticeId": "routine_notice_1",
+          "clientId": "client_1",
+          "deviceName": "Notebook",
+          "what": "created",
+          "at": "2026-12-27T12:12:00Z"
+        }
+      ]
+    }
+  }
+}

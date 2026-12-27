@@ -52,7 +52,20 @@ import {
   type Resolution,
   type Shape,
   type Strength,
+  type Routine,
+  type RoutineRun,
+  type RoutineSchedule,
+  type RoutineState,
+  type RunProgress,
+  type Weekday,
+  type PauseReason,
+  type RoutineWriting,
+  type RunCause,
+  type RunObstacle,
   type SuspendReason,
+  type Task,
+  type TaskFailure,
+  type TaskOutcome,
   type TaskState,
   type Temperament,
   type Update,
@@ -111,7 +124,20 @@ export function describeCommand(envelope: CommandEnvelope): string {
     case "startUpdate":
     case "leaveUpdate":
     case "dismissUpdateNotice":
+    case "readTasks":
+    case "readTask":
+    case "cancelTask":
+    case "readRoutines":
+    case "readRoutineRuns":
+    case "pauseRoutine":
+    case "resumeRoutine":
+    case "runRoutine":
+    case "removeRoutine":
+    case "dismissRoutineNotice":
       return command.type;
+    case "createRoutine":
+    case "changeRoutine":
+      return `${command.type} ${schedule(command.plan.schedule)}`;
     case "makeBot":
       return `makeBot ${look(command.look)} ${folderChoice(command.folder)} ${settings(command)}`;
     case "editBot":
@@ -159,6 +185,14 @@ export function describeEvent(envelope: EventEnvelope): string {
       return `computerChanged ${computer(event.computer)}`;
     case "updateChanged":
       return `updateChanged ${update(event.update)}`;
+    case "taskChanged":
+      return `taskChanged ${task(event.task)}`;
+    case "routineChanged":
+      return `routineChanged ${routine(event.routine)}`;
+    case "routineRemoved":
+      return event.type;
+    case "routineRunChanged":
+      return `routineRunChanged ${run(event.run)}`;
     case "deviceLinkEnded":
       return `deviceLinkEnded ${ending(event.ending)}`;
     case "messageFailed":
@@ -191,6 +225,16 @@ export function describeReply(envelope: ReplyEnvelope): string {
     case "channelMade":
     case "spaceMade":
       return reply.type;
+    case "tasksRead":
+      return ["tasksRead", ...reply.tasks.map(task), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
+    case "routinesRead":
+      return ["routinesRead", ...reply.routines.map(routine), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
+    case "routineRunsRead":
+      return ["routineRunsRead", ...reply.runs.map(run), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
+    case "routineCreated":
+      return reply.type;
+    case "taskRead":
+      return ["taskRead", task(reply.task), ...(reply.removedBots ?? []).map((b) => `by ${look(b.look)}`)].join(" ");
     case "stateRead":
       return [
         "stateRead",
@@ -274,11 +318,178 @@ function author(value: Author): string {
   switch (value.kind) {
     case "person":
     case "bot":
+    case "routine":
       return value.kind;
     case "$unknown":
       return unknown(value.raw, "kind");
     default:
       return exhaustive(value);
+  }
+}
+
+/** What it came from, its state, and how it ended when it did. */
+function task({ origin, state, outcome }: Task): string {
+  return ["task", taskOrigin(origin), taskState(state), ...(outcome === undefined ? [] : [taskOutcome(outcome)])].join(" ");
+}
+
+function taskOrigin(origin: Task["origin"]): string {
+  switch (origin.kind) {
+    case "message":
+    case "routine":
+      return origin.kind;
+    case "$unknown":
+      return unknown(origin.raw, "kind");
+    default:
+      return exhaustive(origin);
+  }
+}
+
+function taskOutcome(outcome: TaskOutcome): string {
+  switch (outcome.how) {
+    case "done":
+    case "cancelled":
+      return outcome.how;
+    case "failed":
+      return `failed ${taskFailure(outcome.why)}`;
+    case "$unknown":
+      return unknown(outcome.raw, "how");
+    default:
+      return exhaustive(outcome);
+  }
+}
+
+/** Its days or kind, its state, its last run, and what its notices tell. */
+function routine({ plan, state, lastRun, openRun, notices }: Routine): string {
+  return ["routine", schedule(plan.schedule), routineState(state), ...(lastRun === undefined ? [] : [run(lastRun)]), ...(openRun === undefined ? [] : [`open ${run(openRun)}`]), ...notices.map((n) => `notice ${routineWriting(n.what)}`)].join(" ");
+}
+
+function schedule(value: RoutineSchedule): string {
+  switch (value.kind) {
+    case "weekly":
+      return ["weekly", ...value.days.map(weekday)].join(" ");
+    case "$unknown":
+      return unknown(value.raw, "kind");
+    default:
+      return exhaustive(value);
+  }
+}
+
+function routineState(value: RoutineState): string {
+  switch (value.state) {
+    case "active":
+      return value.state;
+    case "paused":
+      return `paused ${pauseReason(value.why)}`;
+    case "$unknown":
+      return unknown(value.raw, "state");
+    default:
+      return exhaustive(value);
+  }
+}
+
+/** What made it, how far it came, and what kept it from its time. */
+function run({ cause, progress }: RoutineRun): string {
+  return `run ${runCause(cause)} ${runProgress(progress)}`;
+}
+
+function runProgress(value: RunProgress): string {
+  switch (value.kind) {
+    case "waiting":
+      return value.kind;
+    case "began":
+      return ["began", taskState(value.state), ...(value.outcome === undefined ? [] : [taskOutcome(value.outcome)]), ...(value.lateWhy === undefined ? [] : [late(value.lateWhy)])].join(" ");
+    case "didNotRun":
+      return `didNotRun ${runObstacle(value.why)}`;
+    case "$unknown":
+      return unknown(value.raw, "kind");
+    default:
+      return exhaustive(value);
+  }
+}
+
+const late = (why: RunObstacle): string => `late ${runObstacle(why)}`;
+
+function weekday(value: Weekday): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "monday":
+    case "tuesday":
+    case "wednesday":
+    case "thursday":
+    case "friday":
+    case "saturday":
+    case "sunday":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function pauseReason(value: PauseReason): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "owner":
+    case "failures":
+    case "botLeftChannel":
+    case "channelRemoved":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function routineWriting(value: RoutineWriting): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "created":
+    case "changed":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function runCause(value: RunCause): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "schedule":
+    case "owner":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function runObstacle(value: RunObstacle): string {
+  if (typeof value !== "string") return `?${value.raw}`;
+  switch (value) {
+    case "computerOff":
+    case "botPaused":
+    case "botBusy":
+    case "lastRunAwaitsOwner":
+    case "lastRunOpen":
+    case "othersRunning":
+    case "usageLimit":
+    case "spaceFull":
+    case "routinePaused":
+    case "botLeftChannel":
+    case "channelRemoved":
+    case "planChanged":
+      return value;
+    default:
+      return exhaustive(value);
+  }
+}
+
+function taskFailure(why: TaskFailure): string {
+  if (typeof why !== "string") return `?${why.raw}`;
+  switch (why) {
+    case "botFailed":
+    case "interrupted":
+    case "tookTooLong":
+      return why;
+    default:
+      return exhaustive(why);
   }
 }
 
@@ -437,6 +648,8 @@ function ability(value: Ability): string {
     case "asksFirst":
     case "publishOnItsOwn":
     case "updates":
+    case "tasks":
+    case "routines":
       return value;
     default:
       return exhaustive(value);
@@ -643,7 +856,8 @@ function channel(value: Channel): string {
 }
 
 function message(value: Message): string {
-  return withFailure(`message ${author(value.author)} ${messageState(value.state)}`, value.failure);
+  const words = `message ${author(value.author)} ${messageState(value.state)}`;
+  return withFailure(value.routine?.lateWhy === undefined ? words : `${words} ${late(value.routine.lateWhy)}`, value.failure);
 }
 
 function messageState(value: MessageState): string {
@@ -802,6 +1016,15 @@ function rejection(value: CommandRejection): string {
     case "updateOpen":
     case "updateChanging":
     case "needsComputer":
+    case "taskNotFound":
+    case "taskEnded":
+    case "routineNotFound":
+    case "routineChangedMeanwhile":
+    case "routineRunOpen":
+    case "tooManyRoutines":
+    case "unknownZone":
+    case "noDays":
+    case "botNotInChannel":
       return value;
     default:
       return exhaustive(value);
@@ -868,6 +1091,8 @@ function reason(value: SuspendReason): string {
     case "awaitingAuthorization":
     case "rateLimited":
     case "serverOffline":
+    case "botPaused":
+    case "stepsLeft":
       return value;
     default:
       return exhaustive(value);

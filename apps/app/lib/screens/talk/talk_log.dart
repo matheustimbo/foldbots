@@ -25,6 +25,7 @@ import 'log.dart';
 import 'message_row.dart';
 import 'open_talk.dart';
 import 'talk_frame.dart';
+import 'task_strip.dart';
 
 /// Everything a conversation has, as one scroll laid out from its end. Each part reads its own piece of the state: a
 /// text that a bot writes builds its own message again, and nothing else.
@@ -174,7 +175,7 @@ class _Gapped extends StatelessWidget {
   );
 }
 
-typedef _RowView = ({Message? message, bool newDay, Writer? writer, List<EndedLine> ended});
+typedef _RowView = ({Message? message, bool newDay, Writer? writer, List<EndedLine> ended, List<Task> tasks});
 
 /// One message, with the day over it when it is the first of one, and the requests that ended after it.
 class _Row extends StatelessWidget {
@@ -187,13 +188,16 @@ class _Row extends StatelessWidget {
   _RowView _pick(ClientState state) {
     final history = shownHistory(state, talk.channelId);
     final at = history?.order.placeOf(messageId);
-    if (history == null || at == null) return (message: null, newDay: false, writer: null, ended: const []);
+    if (history == null || at == null) {
+      return (message: null, newDay: false, writer: null, ended: const [], tasks: const []);
+    }
     final message = history.messages[at];
     return (
       message: message,
       newDay: at == 0 || !sameDay(history.messages[at - 1].sentAt, message.sentAt),
       writer: writerOf(state, message),
       ended: talk.ended(state)[messageId] ?? const [],
+      tasks: talk.taskEnds(state)[messageId] ?? const [],
     );
   }
 
@@ -203,14 +207,15 @@ class _Row extends StatelessWidget {
       (a.writer == null || b.writer == null
           ? a.writer == b.writer
           : sameWriter(a.writer!, b.writer!, withFace: inChannel)) &&
-      listEquals(a.ended, b.ended);
+      listEquals(a.ended, b.ended) &&
+      listEquals(a.tasks, b.tasks);
 
   @override
   Widget build(BuildContext context) => Select(
     _pick,
     same: _same,
     builder: (context, row, _) {
-      final (:message, :newDay, :writer, :ended) = row;
+      final (:message, :newDay, :writer, :ended, :tasks) = row;
       if (message == null) return const SizedBox.shrink();
       return LogRow(
         log: talk.log,
@@ -228,6 +233,7 @@ class _Row extends StatelessWidget {
             ),
             for (final line in ended)
               EndedLetter(key: ValueKey(line.request.requestId), talk: talk, ended: line, inChannel: inChannel),
+            for (final task in tasks) TaskEnd(task, onAskWhy: talk.suggest, key: ValueKey(task.taskId)),
           ]),
         ),
       );
@@ -286,10 +292,15 @@ class _Start extends StatelessWidget {
         isRead: history != null,
         hasOlder: history?.hasOlder ?? false,
         ended: talk.ended(state)[null] ?? const <EndedLine>[],
+        tasks: talk.taskEnds(state)[null] ?? const <Task>[],
       );
     },
     same: (a, b) =>
-        a.refusal == b.refusal && a.isRead == b.isRead && a.hasOlder == b.hasOlder && listEquals(a.ended, b.ended),
+        a.refusal == b.refusal &&
+        a.isRead == b.isRead &&
+        a.hasOlder == b.hasOlder &&
+        listEquals(a.ended, b.ended) &&
+        listEquals(a.tasks, b.tasks),
     builder: (context, start, _) {
       Widget link(String says) => SelectionContainer.disabled(
         child: WordsLink(
@@ -316,6 +327,7 @@ class _Start extends StatelessWidget {
           Center(heightFactor: 1, child: link(t.conversation.older)),
         for (final line in start.ended)
           EndedLetter(key: ValueKey(line.request.requestId), talk: talk, ended: line, inChannel: inChannel),
+        for (final task in start.tasks) TaskEnd(task, onAskWhy: talk.suggest, key: ValueKey(task.taskId)),
       ]);
     },
   );
@@ -332,7 +344,8 @@ class _Arrival extends StatelessWidget {
         history.messages.isEmpty &&
         !state.requests.any((request) => request.channelId == talk.channelId) &&
         !state.outgoing.any((text) => text.channelId == talk.channelId) &&
-        talk.ended(state).isEmpty;
+        talk.ended(state).isEmpty &&
+        talk.taskEnds(state).isEmpty;
   }
 
   @override

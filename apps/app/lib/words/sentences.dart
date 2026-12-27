@@ -23,6 +23,11 @@ String whyNot(Reason reason) => switch (reason) {
   Unheard.noAnswer || Unheard.neverKnown => t.devices.noAnswer,
 };
 
+/// Why a message was not sent.
+String notSentText(Reason reason) => t.conversation.notSent(
+  reason == const Rejected(CommandRejectionKnown.spaceFull) ? t.conversation.noRoom : whyNot(reason),
+);
+
 /// Why the service keeps closing the connection, when the owner can do something about it.
 String? closedText(CloseReason? reason) =>
     reason == CloseReasonKnown.tooManyConnections ? t.app.tooManyConnections : null;

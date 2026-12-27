@@ -435,6 +435,18 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "readTasks":
+    case "readTask":
+    case "cancelTask":
+    case "readRoutines":
+    case "readRoutineRuns":
+    case "createRoutine":
+    case "changeRoutine":
+    case "pauseRoutine":
+    case "resumeRoutine":
+    case "runRoutine":
+    case "removeRoutine":
+    case "dismissRoutineNotice":
     case "dismissUpdateNotice":
     case "$unknown":
       return next;
@@ -478,7 +490,7 @@ export function sent(state: ClientState, { commandId, command }: CommandEnvelope
   }
 }
 
-const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices"]);
+const readKinds: ReadonlySet<Command["type"]> = new Set(["hello", "ping", "readState", "readMessages", "readEndedRequests", "readRequest", "readFolders", "readBotSettings", "readRemovedBots", "readFolderNotices", "readRemovedBotNotices", "readTasks", "readTask", "readRoutines", "readRoutineRuns"]);
 /** The answer of a read, or of a ping, matters only on the connection that asked. */
 const isRead = (command: Command) => readKinds.has(command.type);
 
@@ -569,6 +581,18 @@ export function refused(state: ClientState, commandId: CommandId, refusal: Refus
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "readTasks":
+    case "readTask":
+    case "cancelTask":
+    case "readRoutines":
+    case "readRoutineRuns":
+    case "createRoutine":
+    case "changeRoutine":
+    case "pauseRoutine":
+    case "resumeRoutine":
+    case "runRoutine":
+    case "removeRoutine":
+    case "dismissRoutineNotice":
     case "dismissUpdateNotice":
     case "$unknown":
       return next;
@@ -676,6 +700,11 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "readBotSettings":
     case "readRemovedBots":
     case "readRemovedBotNotices":
+    case "readTasks":
+    case "readTask":
+    case "readRoutines":
+    case "readRoutineRuns":
+    case "createRoutine":
       return refused(state, commandId, "unknownReply");
     case "hello":
     case "ping":
@@ -691,6 +720,13 @@ function applied(state: ClientState, commandId: CommandId, command: Command): Cl
     case "makeSpace":
     case "renameSpace":
     case "removeSpace":
+    case "cancelTask":
+    case "changeRoutine":
+    case "pauseRoutine":
+    case "resumeRoutine":
+    case "runRoutine":
+    case "removeRoutine":
+    case "dismissRoutineNotice":
     case "dismissUpdateNotice":
     case "$unknown":
       return next;
@@ -837,6 +873,17 @@ function withReply(state: ClientState, commandId: CommandId, command: Command, r
       if (command.before !== state.noticesBefore) return next;
       return { ...next, noticesBefore: reply.hasOlder ? (reply.notices[0]?.bot.botId ?? null) : null };
     }
+    // This build asks for no task and no routine, so it holds none.
+    case "tasksRead":
+      return command.type === "readTasks" ? answered() : applied(state, commandId, command);
+    case "taskRead":
+      return command.type === "readTask" ? answered() : applied(state, commandId, command);
+    case "routinesRead":
+      return command.type === "readRoutines" ? answered() : applied(state, commandId, command);
+    case "routineRunsRead":
+      return command.type === "readRoutineRuns" ? answered() : applied(state, commandId, command);
+    case "routineCreated":
+      return command.type === "createRoutine" ? answered() : applied(state, commandId, command);
     case "commandAccepted":
     case "devicesRemoved":
     case "deviceLinkMade":
@@ -1204,9 +1251,13 @@ function withEvent(state: ClientState, event: Event, at: Timestamp): ClientState
       return { ...state, spaces: event.spaces };
     case "computerChanged":
       return { ...state, computerAway: event.computer === "unreachable", waitingFull: event.computer === "unreachable" ? state.waitingFull : new Set() };
-    // An update, which `received` takes. Version 1 kinds, which a service from version 2 on does not send, and kinds this build
+    // An update, which `received` takes. A task or a routine, of which this build shows none. Version 1 kinds, which a service from version 2 on does not send, and kinds this build
     // does not know.
     case "updateChanged":
+    case "taskChanged":
+    case "routineChanged":
+    case "routineRemoved":
+    case "routineRunChanged":
     case "messageAdded":
     case "messageDelta":
     case "taskStateChanged":
