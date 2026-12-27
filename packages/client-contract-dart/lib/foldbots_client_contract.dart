@@ -4,7 +4,7 @@
 import 'dart:convert';
 
 /// The version of the contract this code was generated from.
-const contractVersion = 7;
+const contractVersion = 8;
 
 /// The most bytes one frame takes, as UTF-8 JSON text. Refuse a longer frame before parsing it.
 const frameMaxBytes = 2097152;
@@ -387,7 +387,7 @@ String _tag(Map<String, Object?> o, String key, String at) =>
 /// - The client picks the command id (see [`CommandId`]). Sending the same envelope again, after
 ///   a lost connection or a timeout, has the effect of sending it once: the service recognizes
 ///   the id and answers `commandAccepted` with `alreadyApplied`, or the read again. `makeBot`,
-///   `makeChannel`, and `makeSpace` are answered whole again, with the id of what they made: without
+///   `makeChannel`, `makeSpace`, and `createRoutine` are answered whole again, with the id of what they made: without
 ///   it, a client that lost the answer could not open it.
 /// - Some commands ask the [Computer](crate#glossary): `readFolders`, `makeBot`, `removeBot`, and an
 ///   `editBot` with `folder` or `publishes`. The service answers each within 20 seconds, and other
@@ -486,6 +486,15 @@ sealed class Command {
       'readTasks' => ReadTasks.fromJson(o, at),
       'readTask' => ReadTask.fromJson(o, at),
       'cancelTask' => CancelTask.fromJson(o, at),
+      'readRoutines' => ReadRoutines.fromJson(o, at),
+      'readRoutineRuns' => ReadRoutineRuns.fromJson(o, at),
+      'createRoutine' => CreateRoutine.fromJson(o, at),
+      'changeRoutine' => ChangeRoutine.fromJson(o, at),
+      'pauseRoutine' => PauseRoutine.fromJson(o, at),
+      'resumeRoutine' => ResumeRoutine.fromJson(o, at),
+      'runRoutine' => RunRoutine.fromJson(o, at),
+      'removeRoutine' => RemoveRoutine.fromJson(o, at),
+      'dismissRoutineNotice' => DismissRoutineNotice.fromJson(o, at),
       _ => CommandUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -1762,6 +1771,287 @@ final class CancelTask extends Command {
   };
 }
 
+/// Read a page of the [routines](crate::Routine). The service answers with `routinesRead`, at most
+/// [`ROUTINES_PAGE_MAX`](crate::bounds::ROUTINES_PAGE_MAX) of them.
+///
+/// They come in the order they were created. Without `before`, it is the newest page. With `before`, it holds the
+/// ones created just before that routine, which is the first of the page the client read last. One that was
+/// removed gets `routineNotFound`, and the client reads the newest page again. A bot that never was gets
+/// `notFound`. There are at most [`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX), so a client that shows them reads
+/// every page.
+///
+/// A client holds each once, by its `routineId`, and the events apply on top of the pages. It drops them all at
+/// a `stateRead`, reads them again, and drops a page it asked for before that state.
+final class ReadRoutines extends Command {
+  const ReadRoutines({this.botId, this.before});
+
+  /// Only the routines of this bot. Absent for those of all.
+  final BotId? botId;
+
+  /// Absent for the newest page.
+  final RoutineId? before;
+  factory ReadRoutines.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readRoutines') {
+      _fail('$at.type', 'expected readRoutines');
+    }
+    return ReadRoutines(
+      botId: switch (o['botId']) {
+        null => null,
+        final v => BotId(_text(v, '$at.botId', 64)),
+      },
+      before: switch (o['before']) {
+        null => null,
+        final v => RoutineId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readRoutines',
+    if (botId case final v?) 'botId': v.value,
+    if (before case final v?) 'before': v.value,
+  };
+}
+
+/// Read a page of the [runs](crate::RoutineRun) of a routine, those that did not happen among them. The
+/// service answers with `routineRunsRead`, at most
+/// [`ROUTINE_RUNS_PAGE_MAX`](crate::bounds::ROUTINE_RUNS_PAGE_MAX) of them, or `routineNotFound`.
+///
+/// They come in the order of their `dueAt`. Without `before`, it is the newest page. With `before`, it holds the
+/// ones just before that run. The service keeps the last
+/// [`ROUTINE_RUNS_MAX`](crate::bounds::ROUTINE_RUNS_MAX): a `before` that it dropped since gets an empty page.
+final class ReadRoutineRuns extends Command {
+  const ReadRoutineRuns({required this.routineId, this.before});
+  final RoutineId routineId;
+
+  /// Absent for the newest page.
+  final RoutineRunId? before;
+  factory ReadRoutineRuns.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'readRoutineRuns') {
+      _fail('$at.type', 'expected readRoutineRuns');
+    }
+    return ReadRoutineRuns(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      before: switch (o['before']) {
+        null => null,
+        final v => RoutineRunId(_text(v, '$at.before', 64)),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'readRoutineRuns',
+    'routineId': routineId.value,
+    if (before case final v?) 'before': v.value,
+  };
+}
+
+/// Create a routine, `active` from the start. The service sends `routineChanged`, and answers with
+/// [`RoutineCreated`](crate::RoutineCreated), whole again to a resend.
+///
+/// It refuses with `tooManyRoutines`, with `notFound` a bot or a channel that is not there, with
+/// `botNotInChannel`, with `noDays`, with `unknownZone`, and with `invalid` a [blank](crate::is_blank) name or
+/// text, a day that comes twice, or a time that no clock shows. A schedule of a kind the service does not know
+/// gets `unknownCommand`.
+final class CreateRoutine extends Command {
+  const CreateRoutine({required this.plan});
+  final RoutinePlan plan;
+  factory CreateRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'createRoutine') {
+      _fail('$at.type', 'expected createRoutine');
+    }
+    return CreateRoutine(
+      plan: RoutinePlan.fromJson(_need(o, 'plan', at), '$at.plan'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'createRoutine',
+    'plan': plan.toJson(),
+  };
+}
+
+/// Put another plan in the place of the one a routine has. It holds from the next time on: a run that began
+/// keeps the text it began with. The service sends `routineChanged`, with the next `revision`.
+///
+/// It gets `routineChangedMeanwhile` when the `revision` is not the one the routine has: the client shows the
+/// newer one and sends nothing by itself. It is refused as [`CreateRoutine`] is too, but for `tooManyRoutines`,
+/// with `routineNotFound`, and with `noticesFull` when as many devices wrote the routine as it holds
+/// [notices](crate::RoutineNotice) of.
+///
+/// A routine that was paused for its place, `botLeftChannel` or `channelRemoved`, is `active` again. One the
+/// owner or its failures paused stays so.
+final class ChangeRoutine extends Command {
+  const ChangeRoutine({
+    required this.routineId,
+    required this.revision,
+    required this.plan,
+  });
+  final RoutineId routineId;
+
+  /// The one of the routine the owner saw.
+  final int revision;
+  final RoutinePlan plan;
+  factory ChangeRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'changeRoutine') {
+      _fail('$at.type', 'expected changeRoutine');
+    }
+    return ChangeRoutine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      revision: _int(_need(o, 'revision', at), '$at.revision', 0, 4294967295),
+      plan: RoutinePlan.fromJson(_need(o, 'plan', at), '$at.plan'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'changeRoutine',
+    'routineId': routineId.value,
+    'revision': revision,
+    'plan': plan.toJson(),
+  };
+}
+
+/// Pause a routine. A run that began goes on, and one that waits to begin does not run. One that is paused
+/// already, for whatever reason, gets `commandAccepted` with `alreadyApplied`, and keeps its reason.
+final class PauseRoutine extends Command {
+  const PauseRoutine({required this.routineId});
+  final RoutineId routineId;
+  factory PauseRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'pauseRoutine') {
+      _fail('$at.type', 'expected pauseRoutine');
+    }
+    return PauseRoutine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'pauseRoutine',
+    'routineId': routineId.value,
+  };
+}
+
+/// Have a paused routine run by itself again, from its next time on. Its failures count from zero. One that is
+/// active gets `commandAccepted` with `alreadyApplied`. One paused for its place gets `botNotInChannel`, and
+/// takes a [`ChangeRoutine`].
+final class ResumeRoutine extends Command {
+  const ResumeRoutine({required this.routineId});
+  final RoutineId routineId;
+  factory ResumeRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'resumeRoutine') {
+      _fail('$at.type', 'expected resumeRoutine');
+    }
+    return ResumeRoutine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'resumeRoutine',
+    'routineId': routineId.value,
+  };
+}
+
+/// Run a routine once, now, whether it is active or paused. The service writes a run whose `cause` is `owner`,
+/// sends `routineRunChanged`, and answers `commandAccepted`.
+///
+/// The run moves neither the `nextAt` nor the state, and counts neither as the one run of its day nor among the
+/// failures that pause a routine. What keeps a run from beginning keeps this one too, and the run then says so:
+/// it waits, or it did not run.
+///
+/// While a run of the routine is open, waiting or begun, it gets `routineRunOpen`. A routine that lost its place
+/// gets `botNotInChannel`, and a full space `spaceFull`.
+final class RunRoutine extends Command {
+  const RunRoutine({required this.routineId});
+  final RoutineId routineId;
+  factory RunRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'runRoutine') {
+      _fail('$at.type', 'expected runRoutine');
+    }
+    return RunRoutine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'runRoutine',
+    'routineId': routineId.value,
+  };
+}
+
+/// Remove a routine, with its history, for good. The service sends [`RoutineRemoved`](crate::RoutineRemoved). A
+/// run that waits to begin does not run. One already removed gets `commandAccepted` with `alreadyApplied`, one
+/// that never was `routineNotFound`.
+final class RemoveRoutine extends Command {
+  const RemoveRoutine({required this.routineId});
+  final RoutineId routineId;
+  factory RemoveRoutine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'removeRoutine') {
+      _fail('$at.type', 'expected removeRoutine');
+    }
+    return RemoveRoutine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'removeRoutine',
+    'routineId': routineId.value,
+  };
+}
+
+/// The owner saw this [notice](crate::RoutineNotice) of a routine. The service dismisses it for every client, and
+/// sends `routineChanged` without it.
+///
+/// The device that left it gets `invalid`: a device cannot dismiss its own notice. One the routine does not have
+/// gets `commandAccepted` with `alreadyApplied`, so one sent again late never dismisses what the owner did not
+/// see. So does one of a routine that was removed.
+final class DismissRoutineNotice extends Command {
+  const DismissRoutineNotice({required this.routineId, required this.noticeId});
+  final RoutineId routineId;
+  final RoutineNoticeId noticeId;
+  factory DismissRoutineNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'dismissRoutineNotice') {
+      _fail('$at.type', 'expected dismissRoutineNotice');
+    }
+    return DismissRoutineNotice(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      noticeId: RoutineNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'dismissRoutineNotice',
+    'routineId': routineId.value,
+    'noticeId': noticeId.value,
+  };
+}
+
 /// A [Channel](crate#glossary).
 extension type const ChannelId(String value) {}
 
@@ -2635,6 +2925,173 @@ extension type const UpdateNoticeId(String value) {}
 /// A [Task](crate#glossary).
 extension type const TaskId(String value) {}
 
+/// A [Routine](crate#glossary).
+extension type const RoutineId(String value) {}
+
+/// One [run](crate::RoutineRun) of a routine.
+extension type const RoutineRunId(String value) {}
+
+/// What the owner writes of a [`Routine`]. It travels whole: a change that gives one part gives them all.
+final class RoutinePlan {
+  const RoutinePlan({
+    required this.name,
+    required this.text,
+    required this.botId,
+    required this.channelId,
+    required this.schedule,
+  });
+
+  /// Not [blank](crate::is_blank), which the service sees to. Two routines can have the same.
+  final String name;
+
+  /// What to do, as the bot gets it. Not [blank](crate::is_blank).
+  final String text;
+  final BotId botId;
+
+  /// Where it runs and tells the result: the bot's own conversation, or a channel the bot is in.
+  final ChannelId channelId;
+  final RoutineSchedule schedule;
+  factory RoutinePlan.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RoutinePlan(
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      text: _text(_need(o, 'text', at), '$at.text', 4000),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      schedule: RoutineSchedule.fromJson(
+        _need(o, 'schedule', at),
+        '$at.schedule',
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'text': text,
+    'botId': botId.value,
+    'channelId': channelId.value,
+    'schedule': schedule.toJson(),
+  };
+}
+
+/// When a [`Routine`] runs. A client shows one it does not know as a routine that runs at times this version
+/// cannot tell, and does not offer to edit it.
+sealed class RoutineSchedule {
+  const RoutineSchedule();
+  factory RoutineSchedule.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'kind', at)) {
+      'weekly' => WeeklySchedule.fromJson(o, at),
+      _ => RoutineScheduleUnknown(_unknown(o, at, 4, 512)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A schedule this build does not know. Keeps every field that arrived.
+final class RoutineScheduleUnknown extends RoutineSchedule {
+  const RoutineScheduleUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// On some days of the week, at one time of the day.
+///
+/// The time is that of a clock on a wall in the `zone`. Where the clock goes forward over it, the routine
+/// runs at the first moment after. Where it happens twice, at the first.
+final class WeeklySchedule extends RoutineSchedule {
+  const WeeklySchedule({
+    required this.days,
+    required this.hour,
+    required this.minute,
+    required this.zone,
+  });
+
+  /// Each at most once. Their order says nothing. The service refuses an empty list with `noDays`.
+  final List<Weekday> days;
+
+  /// 0 to 23. The service refuses another with `invalid`.
+  final int hour;
+
+  /// 0 to 59. The service refuses another with `invalid`.
+  final int minute;
+
+  /// It stays with the routine when the owner travels.
+  final ZoneName zone;
+  factory WeeklySchedule.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'weekly') {
+      _fail('$at.kind', 'expected weekly');
+    }
+    return WeeklySchedule(
+      days: [
+        for (final (i0, x0) in _list(
+          _need(o, 'days', at),
+          '$at.days',
+          7,
+        ).indexed)
+          Weekday.fromJson(x0, '$at.days[$i0]'),
+      ],
+      hour: _int(_need(o, 'hour', at), '$at.hour', 0, 255),
+      minute: _int(_need(o, 'minute', at), '$at.minute', 0, 255),
+      zone: ZoneName(_text(_need(o, 'zone', at), '$at.zone', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'weekly',
+    'days': [for (final x0 in days) x0.toJson()],
+    'hour': hour,
+    'minute': minute,
+    'zone': zone.value,
+  };
+}
+
+sealed class Weekday {
+  static Weekday fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in WeekdayKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return WeekdayUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum WeekdayKnown implements Weekday {
+  monday('monday'),
+  tuesday('tuesday'),
+  wednesday('wednesday'),
+  thursday('thursday'),
+  friday('friday'),
+  saturday('saturday'),
+  sunday('sunday');
+
+  const WeekdayKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class WeekdayUnknown implements Weekday {
+  const WeekdayUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A time zone by its name in the IANA database, as in `America/Sao_Paulo`. The service refuses one it does
+/// not know with `unknownZone`. A client that does not know one shows the name.
+extension type const ZoneName(String value) {}
+
+/// One [notice of a routine](crate::RoutineNotice). The service gives each its own, and never the same
+/// twice.
+extension type const RoutineNoticeId(String value) {}
+
 /// One frame from the service: an event of the space's history, which has a `seq`, or the reply
 /// to a command, which has a `commandId`. A frame with both or neither is refused.
 sealed class ServiceFrame {
@@ -2746,6 +3203,9 @@ sealed class Event {
       'computerChanged' => ComputerChanged.fromJson(o, at),
       'updateChanged' => UpdateChanged.fromJson(o, at),
       'taskChanged' => TaskChanged.fromJson(o, at),
+      'routineChanged' => RoutineChanged.fromJson(o, at),
+      'routineRemoved' => RoutineRemoved.fromJson(o, at),
+      'routineRunChanged' => RoutineRunChanged.fromJson(o, at),
       _ => EventUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -3550,6 +4010,73 @@ final class TaskChanged extends Event {
   };
 }
 
+/// A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and
+/// replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
+/// it did not read: never an event it lost.
+final class RoutineChanged extends Event {
+  const RoutineChanged({required this.routine});
+  final Routine routine;
+  factory RoutineChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routineChanged') {
+      _fail('$at.type', 'expected routineChanged');
+    }
+    return RoutineChanged(
+      routine: Routine.fromJson(_need(o, 'routine', at), '$at.routine'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routineChanged',
+    'routine': routine.toJson(),
+  };
+}
+
+/// A routine was removed, with its history: by the owner, or because its bot was, before the `botRemoved`. The
+/// messages it wrote and their tasks stay, and one that did not end goes on.
+final class RoutineRemoved extends Event {
+  const RoutineRemoved({required this.routineId});
+  final RoutineId routineId;
+  factory RoutineRemoved.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routineRemoved') {
+      _fail('$at.type', 'expected routineRemoved');
+    }
+    return RoutineRemoved(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routineRemoved',
+    'routineId': routineId.value,
+  };
+}
+
+/// A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
+/// client has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is
+/// that one or due later. One of a routine the client does not hold it ignores.
+final class RoutineRunChanged extends Event {
+  const RoutineRunChanged({required this.run});
+  final RoutineRun run;
+  factory RoutineRunChanged.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routineRunChanged') {
+      _fail('$at.type', 'expected routineRunChanged');
+    }
+    return RoutineRunChanged(
+      run: RoutineRun.fromJson(_need(o, 'run', at), '$at.run'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routineRunChanged',
+    'run': run.toJson(),
+  };
+}
+
 /// Who wrote a message.
 sealed class Author {
   const Author();
@@ -3558,6 +4085,7 @@ sealed class Author {
     return switch (_tag(o, 'kind', at)) {
       'person' => PersonAuthor.fromJson(o, at),
       'bot' => BotAuthor.fromJson(o, at),
+      'routine' => RoutineAuthor.fromJson(o, at),
       _ => AuthorUnknown(_unknown(o, at, 4, 128)),
     };
   }
@@ -3605,6 +4133,31 @@ final class BotAuthor extends Author {
   }
   @override
   Map<String, Object?> toJson() => {'kind': 'bot', 'botId': botId.value};
+}
+
+/// A routine, when its time came: the text is what the owner wrote there. The `routine` of the message has
+/// what to show of it. From version 8.
+final class RoutineAuthor extends Author {
+  const RoutineAuthor({required this.routineId});
+
+  /// It may have been removed since.
+  final RoutineId routineId;
+  factory RoutineAuthor.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'routine') {
+      _fail('$at.kind', 'expected routine');
+    }
+    return RoutineAuthor(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'routine',
+    'routineId': routineId.value,
+  };
 }
 
 /// A person who uses the service.
@@ -3771,6 +4324,7 @@ final class Message {
     this.commandId,
     required this.state,
     this.failure,
+    this.routine,
   });
   final MessageId messageId;
   final ChannelId channelId;
@@ -3794,6 +4348,10 @@ final class Message {
   /// Why the bot stopped, in a `failed` message. Absent in every other state, from a service
   /// older than version 3, and in a message that failed under one.
   final FailureReason? failure;
+
+  /// What to show of the routine that wrote it. There when the author is a
+  /// [`Routine`](crate::Author::Routine), and absent otherwise.
+  final RoutineMark? routine;
   factory Message.fromJson(Object? j, [String at = r'$']) {
     final o = _obj(j, at);
     return Message(
@@ -3829,6 +4387,10 @@ final class Message {
         null => null,
         final v => FailureReason.fromJson(v, '$at.failure'),
       },
+      routine: switch (o['routine']) {
+        null => null,
+        final v => RoutineMark.fromJson(v, '$at.routine'),
+      },
     );
   }
   Map<String, Object?> toJson() => {
@@ -3842,6 +4404,7 @@ final class Message {
     if (commandId case final v?) 'commandId': v.value,
     'state': state.toJson(),
     if (failure case final v?) 'failure': v.toJson(),
+    if (routine case final v?) 'routine': v.toJson(),
   };
 }
 
@@ -3923,6 +4486,90 @@ enum FailureReasonKnown implements FailureReason {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class FailureReasonUnknown implements FailureReason {
   const FailureReasonUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// What a message written by a routine shows of it. It is as it was then, and stays when the routine is
+/// changed or removed.
+final class RoutineMark {
+  const RoutineMark({required this.name, required this.dueAt, this.lateWhy});
+  final String name;
+
+  /// The `dueAt` of the run.
+  final Timestamp dueAt;
+
+  /// As in [`RunWork`].
+  final RunObstacle? lateWhy;
+  factory RoutineMark.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RoutineMark(
+      name: _text(_need(o, 'name', at), '$at.name', 40),
+      dueAt: Timestamp(
+        _shaped(_need(o, 'dueAt', at), '$at.dueAt', 0, 40, Timestamp.shape),
+      ),
+      lateWhy: switch (o['lateWhy']) {
+        null => null,
+        final v => RunObstacle.fromJson(v, '$at.lateWhy'),
+      },
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'name': name,
+    'dueAt': dueAt.value,
+    if (lateWhy case final v?) 'lateWhy': v.toJson(),
+  };
+}
+
+/// What kept a run from its time: it began late, or did not run. A client says of one it does not know
+/// only that, and gives no reason.
+sealed class RunObstacle {
+  static RunObstacle fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RunObstacleKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return RunObstacleUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum RunObstacleKnown implements RunObstacle {
+  /// The computer was off or asleep, or FoldBots was not running on it.
+  computerOff('computerOff'),
+
+  /// The owner had paused the bot.
+  botPaused('botPaused'),
+
+  /// The bot was at work elsewhere. In a run that did not happen, until its day ended.
+  botBusy('botBusy'),
+
+  /// The run before was open, and waited for the owner's answer.
+  lastRunAwaitsOwner('lastRunAwaitsOwner'),
+
+  /// The run before was open for any other reason.
+  lastRunOpen('lastRunOpen'),
+
+  /// As many routines ran as the service lets at once.
+  othersRunning('othersRunning'),
+
+  /// The usage limit of the bot's login was reached.
+  usageLimit('usageLimit'),
+
+  /// The space is full, and the run's message had no room.
+  spaceFull('spaceFull');
+
+  const RunObstacleKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RunObstacleUnknown implements RunObstacle {
+  const RunObstacleUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
@@ -5696,6 +6343,7 @@ sealed class TaskOrigin {
     final o = _obj(j, at);
     return switch (_tag(o, 'kind', at)) {
       'message' => TaskOriginMessage.fromJson(o, at),
+      'routine' => RoutineOrigin.fromJson(o, at),
       _ => TaskOriginUnknown(_unknown(o, at, 4, 256)),
     };
   }
@@ -5722,6 +6370,35 @@ final class TaskOriginMessage extends TaskOrigin {
   }
   @override
   Map<String, Object?> toJson() => {'kind': 'message'};
+}
+
+/// A run of a routine, from version 8. It is a task from its start, with or without steps, and its title is the
+/// name of the routine until the bot gives one. It is never `suspended` with `stepsLeft`: the bot that stops
+/// with steps undone ends it as `done`, because nobody may be there to answer.
+final class RoutineOrigin extends TaskOrigin {
+  const RoutineOrigin({required this.routineId, required this.runId});
+
+  /// The routine may have been removed since.
+  final RoutineId routineId;
+  final RoutineRunId runId;
+  factory RoutineOrigin.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'routine') {
+      _fail('$at.kind', 'expected routine');
+    }
+    return RoutineOrigin(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      runId: RoutineRunId(_text(_need(o, 'runId', at), '$at.runId', 64)),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'routine',
+    'routineId': routineId.value,
+    'runId': runId.value,
+  };
 }
 
 /// One step of a [`Task`], in the bot's own words.
@@ -5848,7 +6525,10 @@ enum TaskFailureKnown implements TaskFailure {
   botFailed('botFailed'),
 
   /// Something outside the bot cut its work.
-  interrupted('interrupted');
+  interrupted('interrupted'),
+
+  /// It worked for longer than the service lets a run of a routine, and was stopped. From version 8.
+  tookTooLong('tookTooLong');
 
   const TaskFailureKnown(this.wire);
   final String wire;
@@ -5859,6 +6539,519 @@ enum TaskFailureKnown implements TaskFailure {
 /// A value this build does not know, sent by a newer one. Keeps the value.
 final class TaskFailureUnknown implements TaskFailure {
   const TaskFailureUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// A [Routine](crate#glossary), as it is now.
+///
+/// It runs at most once at each of its times, and never beside itself. A time that passed while the
+/// computer was off runs when it is back, once and for the latest of them, however many days went by. The
+/// ones before are runs that [did not happen](RunProgress::DidNotRun).
+final class Routine {
+  const Routine({
+    required this.routineId,
+    required this.revision,
+    required this.plan,
+    required this.state,
+    this.nextAt,
+    this.lastRun,
+    required this.notices,
+  });
+  final RoutineId routineId;
+
+  /// Which writing of the `plan` this is, from 1. `changeRoutine` names the one the owner saw. A pause, a
+  /// run, or a notice does not move it.
+  final int revision;
+  final RoutinePlan plan;
+  final RoutineState state;
+
+  /// When it runs next by its schedule. There while it is `active`, and absent otherwise. A `runRoutine`
+  /// does not move it.
+  final Timestamp? nextAt;
+
+  /// The run with the latest `dueAt`. Absent when it never had one. `routineRunChanged` alone says that it
+  /// changed: a client that holds the routine takes a run from there when it is this one, or due later.
+  final RoutineRun? lastRun;
+
+  /// Which devices wrote it, of those whose notice was not dismissed. The oldest comes first. Often empty.
+  final List<RoutineNotice> notices;
+  factory Routine.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return Routine(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      revision: _int(_need(o, 'revision', at), '$at.revision', 0, 4294967295),
+      plan: RoutinePlan.fromJson(_need(o, 'plan', at), '$at.plan'),
+      state: RoutineState.fromJson(_need(o, 'state', at), '$at.state'),
+      nextAt: switch (o['nextAt']) {
+        null => null,
+        final v => Timestamp(_shaped(v, '$at.nextAt', 0, 40, Timestamp.shape)),
+      },
+      lastRun: switch (o['lastRun']) {
+        null => null,
+        final v => RoutineRun.fromJson(v, '$at.lastRun'),
+      },
+      notices: [
+        for (final (i0, x0) in _list(
+          _need(o, 'notices', at),
+          '$at.notices',
+          4,
+        ).indexed)
+          RoutineNotice.fromJson(x0, '$at.notices[$i0]'),
+      ],
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'routineId': routineId.value,
+    'revision': revision,
+    'plan': plan.toJson(),
+    'state': state.toJson(),
+    if (nextAt case final v?) 'nextAt': v.value,
+    if (lastRun case final v?) 'lastRun': v.toJson(),
+    'notices': [for (final x0 in notices) x0.toJson()],
+  };
+}
+
+/// Whether a [`Routine`] runs by itself. A client says of a state it does not know nothing but the rest of the
+/// routine, and not that it is active.
+sealed class RoutineState {
+  const RoutineState();
+  factory RoutineState.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'state', at)) {
+      'active' => RoutineStateActive.fromJson(o, at),
+      'paused' => RoutinePause.fromJson(o, at),
+      _ => RoutineStateUnknown(_unknown(o, at, 4, 256)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A state this build does not know. Keeps every field that arrived.
+final class RoutineStateUnknown extends RoutineState {
+  const RoutineStateUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+final class RoutineStateActive extends RoutineState {
+  const RoutineStateActive();
+  factory RoutineStateActive.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'active') {
+      _fail('$at.state', 'expected active');
+    }
+    return RoutineStateActive();
+  }
+  @override
+  Map<String, Object?> toJson() => {'state': 'active'};
+}
+
+/// It does not run by itself until it is active again. The times that pass meanwhile are no runs, and
+/// are not in its history.
+final class RoutinePause extends RoutineState {
+  const RoutinePause({required this.why});
+  final PauseReason why;
+  factory RoutinePause.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'state', at) != 'paused') {
+      _fail('$at.state', 'expected paused');
+    }
+    return RoutinePause(
+      why: PauseReason.fromJson(_need(o, 'why', at), '$at.why'),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {'state': 'paused', 'why': why.toJson()};
+}
+
+/// Why a [`Routine`] is paused. All but `owner` ask something of the owner. A client says of one it does not
+/// know only that the routine is paused, and offers to resume it.
+sealed class PauseReason {
+  static PauseReason fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in PauseReasonKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return PauseReasonUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum PauseReasonKnown implements PauseReason {
+  /// The owner paused it.
+  owner('owner'),
+
+  /// It failed three times in a row. The last runs say how.
+  failures('failures'),
+
+  /// Its bot is no longer in the channel. It takes a `changeRoutine` with another place.
+  botLeftChannel('botLeftChannel'),
+
+  /// The owner removed the channel. It takes a `changeRoutine` with another place.
+  channelRemoved('channelRemoved');
+
+  const PauseReasonKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class PauseReasonUnknown implements PauseReason {
+  const PauseReasonUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// One time a [`Routine`] ran, or should have.
+final class RoutineRun {
+  const RoutineRun({
+    required this.runId,
+    required this.routineId,
+    required this.botId,
+    required this.dueAt,
+    required this.cause,
+    required this.progress,
+  });
+  final RoutineRunId runId;
+  final RoutineId routineId;
+
+  /// The bot it was for, which need not be the one the routine has now, and may have been removed since.
+  final BotId botId;
+
+  /// The time it was for: the planned one, or when the owner asked. It never changes, and orders the runs.
+  final Timestamp dueAt;
+  final RunCause cause;
+  final RunProgress progress;
+  factory RoutineRun.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RoutineRun(
+      runId: RoutineRunId(_text(_need(o, 'runId', at), '$at.runId', 64)),
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      botId: BotId(_text(_need(o, 'botId', at), '$at.botId', 64)),
+      dueAt: Timestamp(
+        _shaped(_need(o, 'dueAt', at), '$at.dueAt', 0, 40, Timestamp.shape),
+      ),
+      cause: RunCause.fromJson(_need(o, 'cause', at), '$at.cause'),
+      progress: RunProgress.fromJson(_need(o, 'progress', at), '$at.progress'),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'runId': runId.value,
+    'routineId': routineId.value,
+    'botId': botId.value,
+    'dueAt': dueAt.value,
+    'cause': cause.toJson(),
+    'progress': progress.toJson(),
+  };
+}
+
+/// What made a [`RoutineRun`]. A client says nothing of one it does not know.
+sealed class RunCause {
+  static RunCause fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RunCauseKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return RunCauseUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum RunCauseKnown implements RunCause {
+  schedule('schedule'),
+
+  /// The owner, with `runRoutine`.
+  owner('owner');
+
+  const RunCauseKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RunCauseUnknown implements RunCause {
+  const RunCauseUnknown(this.raw);
+  final String raw;
+  @override
+  String toJson() => raw;
+}
+
+/// How far a [`RoutineRun`] came. A client shows one it does not know by its time alone.
+sealed class RunProgress {
+  const RunProgress();
+  factory RunProgress.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return switch (_tag(o, 'kind', at)) {
+      'waiting' => RunProgressWaiting.fromJson(o, at),
+      'began' => RunWork.fromJson(o, at),
+      'didNotRun' => MissedRun.fromJson(o, at),
+      _ => RunProgressUnknown(_unknown(o, at, 4, 1024)),
+    };
+  }
+  Map<String, Object?> toJson();
+}
+
+/// A progress this build does not know. Keeps every field that arrived.
+final class RunProgressUnknown extends RunProgress {
+  const RunProgressUnknown(this.raw);
+  final Map<String, Object?> raw;
+  @override
+  Map<String, Object?> toJson() => raw;
+}
+
+/// Its time came and it did not begin yet: the bot is at work elsewhere, or as many routines run as the
+/// service lets at once. It has no message and no task.
+final class RunProgressWaiting extends RunProgress {
+  const RunProgressWaiting();
+  factory RunProgressWaiting.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'waiting') {
+      _fail('$at.kind', 'expected waiting');
+    }
+    return RunProgressWaiting();
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'waiting'};
+}
+
+/// The work of a run: a message in the conversation, by [`Author::Routine`](crate::Author::Routine), and the
+/// [`Task`](crate::Task) it began.
+///
+/// It says of the task what the history shows, so a client reads no task for it. It is over when the
+/// `state` is `finished`, and then never changes again.
+final class RunWork extends RunProgress {
+  const RunWork({
+    required this.taskId,
+    required this.channelId,
+    required this.messageId,
+    required this.startedAt,
+    this.lateWhy,
+    required this.state,
+    this.outcome,
+    this.endedAt,
+    this.workedSeconds,
+    this.steps,
+    this.result,
+  });
+  final TaskId taskId;
+
+  /// Where it ran, which need not be where the routine runs now.
+  final ChannelId channelId;
+
+  /// The message it wrote there.
+  final MessageId messageId;
+
+  /// When it wrote it.
+  final Timestamp startedAt;
+
+  /// What kept it from beginning at its `dueAt`. Absent when it began on time.
+  final RunObstacle? lateWhy;
+
+  /// That of its task.
+  final TaskState state;
+
+  /// That of its task. There when the `state` is `finished`, and absent otherwise.
+  final TaskOutcome? outcome;
+
+  /// There when the `state` is `finished`, and absent otherwise.
+  final Timestamp? endedAt;
+
+  /// How long the bot worked, without the waits for the owner. There when the `state` is `finished`, and
+  /// absent otherwise.
+  final int? workedSeconds;
+
+  /// Absent when the bot gave none. With an `outcome` of `done` some can be left, and a client says so.
+  final RunSteps? steps;
+
+  /// One line of the bot's own words on how it went, or on what went wrong. A client shows it as text, and
+  /// as the bot's. Absent when there is none.
+  final String? result;
+  factory RunWork.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'began') {
+      _fail('$at.kind', 'expected began');
+    }
+    return RunWork(
+      taskId: TaskId(_text(_need(o, 'taskId', at), '$at.taskId', 64)),
+      channelId: ChannelId(
+        _text(_need(o, 'channelId', at), '$at.channelId', 64),
+      ),
+      messageId: MessageId(
+        _text(_need(o, 'messageId', at), '$at.messageId', 64),
+      ),
+      startedAt: Timestamp(
+        _shaped(
+          _need(o, 'startedAt', at),
+          '$at.startedAt',
+          0,
+          40,
+          Timestamp.shape,
+        ),
+      ),
+      lateWhy: switch (o['lateWhy']) {
+        null => null,
+        final v => RunObstacle.fromJson(v, '$at.lateWhy'),
+      },
+      state: TaskState.fromJson(_need(o, 'state', at), '$at.state'),
+      outcome: switch (o['outcome']) {
+        null => null,
+        final v => TaskOutcome.fromJson(v, '$at.outcome'),
+      },
+      endedAt: switch (o['endedAt']) {
+        null => null,
+        final v => Timestamp(_shaped(v, '$at.endedAt', 0, 40, Timestamp.shape)),
+      },
+      workedSeconds: switch (o['workedSeconds']) {
+        null => null,
+        final v => _int(v, '$at.workedSeconds', 0, 4294967295),
+      },
+      steps: switch (o['steps']) {
+        null => null,
+        final v => RunSteps.fromJson(v, '$at.steps'),
+      },
+      result: switch (o['result']) {
+        null => null,
+        final v => _text(v, '$at.result', 120),
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'kind': 'began',
+    'taskId': taskId.value,
+    'channelId': channelId.value,
+    'messageId': messageId.value,
+    'startedAt': startedAt.value,
+    if (lateWhy case final v?) 'lateWhy': v.toJson(),
+    'state': state.toJson(),
+    if (outcome case final v?) 'outcome': v.toJson(),
+    if (endedAt case final v?) 'endedAt': v.value,
+    if (workedSeconds case final v?) 'workedSeconds': v,
+    if (steps case final v?) 'steps': v.toJson(),
+    if (result case final v?) 'result': v,
+  };
+}
+
+/// It will not run. It never becomes anything else.
+final class MissedRun extends RunProgress {
+  const MissedRun({required this.why});
+  final RunObstacle why;
+  factory MissedRun.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'kind', at) != 'didNotRun') {
+      _fail('$at.kind', 'expected didNotRun');
+    }
+    return MissedRun(why: RunObstacle.fromJson(_need(o, 'why', at), '$at.why'));
+  }
+  @override
+  Map<String, Object?> toJson() => {'kind': 'didNotRun', 'why': why.toJson()};
+}
+
+/// How many steps the bot gave, and how many of them it said were done.
+final class RunSteps {
+  const RunSteps({required this.done, required this.total});
+  final int done;
+  final int total;
+  factory RunSteps.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RunSteps(
+      done: _int(_need(o, 'done', at), '$at.done', 0, 4294967295),
+      total: _int(_need(o, 'total', at), '$at.total', 0, 4294967295),
+    );
+  }
+  Map<String, Object?> toJson() => {'done': done, 'total': total};
+}
+
+/// A device created a [`Routine`], or changed its plan. A routine goes on after its device is taken out, so
+/// every other device shows the notice until one of them dismisses it with
+/// [`DismissRoutineNotice`](crate::DismissRoutineNotice). It goes with the routine when that is removed.
+///
+/// No notice takes the place of another device's. The device that left one does not show it, and cannot
+/// dismiss it. A device that writes the routine again while its notice is there has that one still, with a
+/// new `noticeId`: a dismissal of what the owner saw before does not reach what they did not.
+final class RoutineNotice {
+  const RoutineNotice({
+    required this.noticeId,
+    required this.clientId,
+    required this.deviceName,
+    required this.what,
+    required this.at,
+  });
+
+  /// What `dismissRoutineNotice` names it by.
+  final RoutineNoticeId noticeId;
+  final ClientId clientId;
+
+  /// What that device called itself then. It may have left the list of devices since. A claim, as
+  /// in [`Device`](crate::Device).
+  final String deviceName;
+
+  /// The first of what the device did since its last notice was dismissed.
+  final RoutineWriting what;
+
+  /// When it did that.
+  final Timestamp at;
+  factory RoutineNotice.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    return RoutineNotice(
+      noticeId: RoutineNoticeId(
+        _text(_need(o, 'noticeId', at), '$at.noticeId', 64),
+      ),
+      clientId: ClientId(_text(_need(o, 'clientId', at), '$at.clientId', 64)),
+      deviceName: _text(_need(o, 'deviceName', at), '$at.deviceName', 40),
+      what: RoutineWriting.fromJson(_need(o, 'what', at), '$at.what'),
+      at: Timestamp(
+        _shaped(_need(o, 'at', at), '$at.at', 0, 40, Timestamp.shape),
+      ),
+    );
+  }
+  Map<String, Object?> toJson() => {
+    'noticeId': noticeId.value,
+    'clientId': clientId.value,
+    'deviceName': deviceName,
+    'what': what.toJson(),
+    'at': at.value,
+  };
+}
+
+/// What a device did to a [`Routine`]. A client says of one it does not know that the routine was changed.
+sealed class RoutineWriting {
+  static RoutineWriting fromJson(Object? j, [String at = r'$']) {
+    final s = _text(j, at, 64);
+    for (final v in RoutineWritingKnown.values) {
+      if (v.wire == s) return v;
+    }
+    return RoutineWritingUnknown(s);
+  }
+
+  String toJson();
+}
+
+enum RoutineWritingKnown implements RoutineWriting {
+  created('created'),
+  changed('changed');
+
+  const RoutineWritingKnown(this.wire);
+  final String wire;
+  @override
+  String toJson() => wire;
+}
+
+/// A value this build does not know, sent by a newer one. Keeps the value.
+final class RoutineWritingUnknown implements RoutineWriting {
+  const RoutineWritingUnknown(this.raw);
   final String raw;
   @override
   String toJson() => raw;
@@ -5928,6 +7121,9 @@ sealed class Reply {
       'spaceMade' => SpaceMade.fromJson(o, at),
       'tasksRead' => TasksRead.fromJson(o, at),
       'taskRead' => TaskRead.fromJson(o, at),
+      'routinesRead' => RoutinesRead.fromJson(o, at),
+      'routineRunsRead' => RoutineRunsRead.fromJson(o, at),
+      'routineCreated' => RoutineCreated.fromJson(o, at),
       _ => ReplyUnknown(_unknown(o, at, 16, 40000)),
     };
   }
@@ -6949,6 +8145,157 @@ final class TaskRead extends Reply {
   };
 }
 
+/// A page of routines, in answer to `readRoutines`. It holds them as they are at `position`, and the events of
+/// routines apply on top. A client takes them in place of those it holds with the same ids.
+final class RoutinesRead extends Reply {
+  const RoutinesRead({
+    required this.position,
+    required this.routines,
+    required this.hasOlder,
+    required this.zone,
+    this.removedBots,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+
+  /// The one created first comes first.
+  final List<Routine> routines;
+
+  /// There are more before the first one here. A page that says so is not empty.
+  final bool hasOlder;
+
+  /// The time zone of the computer that runs FoldBots, which a client offers first for a new routine.
+  final ZoneName zone;
+
+  /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never
+  /// has a removed bot: it goes with it. Absent when there is none.
+  final List<BotFace>? removedBots;
+  factory RoutinesRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routinesRead') {
+      _fail('$at.type', 'expected routinesRead');
+    }
+    return RoutinesRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      routines: [
+        for (final (i0, x0) in _list(
+          _need(o, 'routines', at),
+          '$at.routines',
+          4,
+        ).indexed)
+          Routine.fromJson(x0, '$at.routines[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+      zone: ZoneName(_text(_need(o, 'zone', at), '$at.zone', 64)),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routinesRead',
+    'position': position.toString(),
+    'routines': [for (final x0 in routines) x0.toJson()],
+    'hasOlder': hasOlder,
+    'zone': zone.value,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
+  };
+}
+
+/// A page of the runs of a routine, in answer to `readRoutineRuns`. It holds them as they are at `position`,
+/// and `routineRunChanged` applies on top.
+final class RoutineRunsRead extends Reply {
+  const RoutineRunsRead({
+    required this.position,
+    required this.routineId,
+    required this.runs,
+    required this.hasOlder,
+    this.removedBots,
+  });
+
+  /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+  final BigInt position;
+  final RoutineId routineId;
+
+  /// The one due first comes first.
+  final List<RoutineRun> runs;
+
+  /// There are more before the first one here. A page that says so is not empty.
+  final bool hasOlder;
+
+  /// Each removed bot that a run of this page was for, once, as in [`TasksRead`]: the owner can have given
+  /// the routine to another one. The service ends a page sooner that would have more of them than this
+  /// holds. Absent when there is none.
+  final List<BotFace>? removedBots;
+  factory RoutineRunsRead.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routineRunsRead') {
+      _fail('$at.type', 'expected routineRunsRead');
+    }
+    return RoutineRunsRead(
+      position: _u64(_need(o, 'position', at), '$at.position'),
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+      runs: [
+        for (final (i0, x0) in _list(
+          _need(o, 'runs', at),
+          '$at.runs',
+          20,
+        ).indexed)
+          RoutineRun.fromJson(x0, '$at.runs[$i0]'),
+      ],
+      hasOlder: _bool(_need(o, 'hasOlder', at), '$at.hasOlder'),
+      removedBots: switch (o['removedBots']) {
+        null => null,
+        final v => [
+          for (final (i0, x0) in _list(v, '$at.removedBots', 4).indexed)
+            BotFace.fromJson(x0, '$at.removedBots[$i0]'),
+        ],
+      },
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routineRunsRead',
+    'position': position.toString(),
+    'routineId': routineId.value,
+    'runs': [for (final x0 in runs) x0.toJson()],
+    'hasOlder': hasOlder,
+    if (removedBots case final v?)
+      'removedBots': [for (final x0 in v) x0.toJson()],
+  };
+}
+
+/// The routine that `createRoutine` created. Its `routineChanged` came before. A resend gets this again.
+final class RoutineCreated extends Reply {
+  const RoutineCreated({required this.routineId});
+  final RoutineId routineId;
+  factory RoutineCreated.fromJson(Object? j, [String at = r'$']) {
+    final o = _obj(j, at);
+    if (_tag(o, 'type', at) != 'routineCreated') {
+      _fail('$at.type', 'expected routineCreated');
+    }
+    return RoutineCreated(
+      routineId: RoutineId(
+        _text(_need(o, 'routineId', at), '$at.routineId', 64),
+      ),
+    );
+  }
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'routineCreated',
+    'routineId': routineId.value,
+  };
+}
+
 /// The [Space](crate#glossary) as its owner sees it.
 final class SpaceProfile {
   const SpaceProfile({required this.name});
@@ -7168,7 +8515,11 @@ enum AbilityKnown implements Ability {
   updates('updates'),
 
   /// `readTasks`, `readTask`, and `cancelTask`. From version 7.
-  tasks('tasks');
+  tasks('tasks'),
+
+  /// Every command about a routine, from `readRoutines` to `dismissRoutineNotice`. From version 8. It is of
+  /// routines by time alone.
+  routines('routines');
 
   const AbilityKnown(this.wire);
   final String wire;
@@ -7879,7 +9230,8 @@ enum CommandRejectionKnown implements CommandRejection {
   waitingFull('waitingFull'),
 
   /// The bot has as many [notices](crate::FolderNotice) that wait as the service keeps
-  /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some
+  /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)), or the routine as many of
+  /// [its own](crate::RoutineNotice) ([`ROUTINE_NOTICES_MAX`](crate::bounds::ROUTINE_NOTICES_MAX)). Another device dismisses some
   /// first.
   noticesFull('noticesFull'),
 
@@ -7903,6 +9255,28 @@ enum CommandRejectionKnown implements CommandRejection {
 
   /// The task ended before it could be cancelled.
   taskEnded('taskEnded'),
+
+  /// The service has no such routine: there never was one, or it was removed.
+  routineNotFound('routineNotFound'),
+
+  /// Another device changed the routine since the owner saw it. The newer one came in a `routineChanged`.
+  routineChangedMeanwhile('routineChangedMeanwhile'),
+
+  /// A run of the routine waits to begin, or did not end.
+  routineRunOpen('routineRunOpen'),
+
+  /// There are as many routines as the owner may have
+  /// ([`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX)).
+  tooManyRoutines('tooManyRoutines'),
+
+  /// The service does not know the time zone.
+  unknownZone('unknownZone'),
+
+  /// The schedule has no day.
+  noDays('noDays'),
+
+  /// The bot of the routine is not in the channel, or the channel is not there any more.
+  botNotInChannel('botNotInChannel'),
 
   /// The service cannot take it now, and recorded nothing. Send the same envelope again
   /// later, with the same `commandId`. The only reason to retry.

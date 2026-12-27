@@ -60,9 +60,89 @@
       "envelope": "command",
       "why": "To cancel a task names it."
     },
+    "cmd_change_routine_without_plan": {
+      "envelope": "command",
+      "why": "A change gives the whole plan."
+    },
+    "cmd_change_routine_without_revision": {
+      "envelope": "command",
+      "why": "A change names the revision the owner saw."
+    },
     "cmd_command_id_twice": {
       "envelope": "command",
       "why": "A key appears once in an object. TypeScript and Dart kept the last command id, which made the answer depend on the parser."
+    },
+    "cmd_create_routine_8_days": {
+      "envelope": "command",
+      "why": "A week has 7 days."
+    },
+    "cmd_create_routine_day_as_number": {
+      "envelope": "command",
+      "why": "A day is a word."
+    },
+    "cmd_create_routine_hour_256": {
+      "envelope": "command",
+      "why": "An hour fits in 8 bits."
+    },
+    "cmd_create_routine_hour_negative": {
+      "envelope": "command",
+      "why": "An hour has no sign."
+    },
+    "cmd_create_routine_minute_as_string": {
+      "envelope": "command",
+      "why": "A minute is a number."
+    },
+    "cmd_create_routine_name_41_characters": {
+      "envelope": "command",
+      "why": "A routine's name holds at most 40 characters."
+    },
+    "cmd_create_routine_schedule_without_kind": {
+      "envelope": "command",
+      "why": "A schedule has its tag."
+    },
+    "cmd_create_routine_text_4001_characters": {
+      "envelope": "command",
+      "why": "What a routine asks holds at most 4,000 characters."
+    },
+    "cmd_create_routine_unknown_schedule_weight_513": {
+      "envelope": "command",
+      "why": "An unknown schedule weighs at most 512."
+    },
+    "cmd_create_routine_without_bot": {
+      "envelope": "command",
+      "why": "A routine is of one bot."
+    },
+    "cmd_create_routine_without_channel": {
+      "envelope": "command",
+      "why": "A routine runs in one conversation."
+    },
+    "cmd_create_routine_without_days": {
+      "envelope": "command",
+      "why": "A weekly schedule has a list of days, also when it is empty."
+    },
+    "cmd_create_routine_without_name": {
+      "envelope": "command",
+      "why": "A routine has a name."
+    },
+    "cmd_create_routine_without_plan": {
+      "envelope": "command",
+      "why": "To create a routine says what it does."
+    },
+    "cmd_create_routine_without_schedule": {
+      "envelope": "command",
+      "why": "A routine says when."
+    },
+    "cmd_create_routine_without_text": {
+      "envelope": "command",
+      "why": "A routine says what to do."
+    },
+    "cmd_create_routine_without_zone": {
+      "envelope": "command",
+      "why": "A time of the day is of a zone."
+    },
+    "cmd_create_routine_zone_65_characters": {
+      "envelope": "command",
+      "why": "The name of a zone holds at most 64 characters."
     },
     "cmd_decision_as_number": {
       "envelope": "command",
@@ -79,6 +159,10 @@
     "cmd_denial_note_4001_characters": {
       "envelope": "command",
       "why": "The owner's note holds at most 4000 code points."
+    },
+    "cmd_dismiss_routine_notice_without_notice": {
+      "envelope": "command",
+      "why": "A dismissal names the notice the owner saw."
     },
     "cmd_dismiss_update_notice_id_65_characters": {
       "envelope": "command",
@@ -272,6 +356,10 @@
       "envelope": "command",
       "why": "A dismissed notice names the device."
     },
+    "cmd_pause_routine_without_routine": {
+      "envelope": "command",
+      "why": "It names the routine."
+    },
     "cmd_post_message_to_9_bots": {
       "envelope": "command",
       "why": "A message names at most 8 bots, as many as a channel holds."
@@ -288,6 +376,10 @@
       "envelope": "command",
       "why": "A folder's path starts at the owner's home, and never at the computer's root."
     },
+    "cmd_read_routine_runs_without_routine": {
+      "envelope": "command",
+      "why": "It names the routine."
+    },
     "cmd_read_task_without_task": {
       "envelope": "command",
       "why": "A read of one task names it."
@@ -300,6 +392,10 @@
       "envelope": "command",
       "why": "A removal names the device."
     },
+    "cmd_remove_routine_without_routine": {
+      "envelope": "command",
+      "why": "It names the routine."
+    },
     "cmd_rename_space_name_61_characters": {
       "envelope": "command",
       "why": "A space's name holds at most 60 characters."
@@ -311,6 +407,18 @@
     "cmd_reply_without_token": {
       "envelope": "command",
       "why": "A reply to the questions approves, so it carries the approval token too."
+    },
+    "cmd_resume_routine_without_routine": {
+      "envelope": "command",
+      "why": "It names the routine."
+    },
+    "cmd_run_routine_65_characters": {
+      "envelope": "command",
+      "why": "An id holds at most 64 characters."
+    },
+    "cmd_run_routine_without_routine": {
+      "envelope": "command",
+      "why": "It names the routine."
     },
     "cmd_size_with_space": {
       "envelope": "command",
@@ -672,9 +780,21 @@
       "envelope": "event",
       "why": "A key appears once in an object, and a lone surrogate is refused in a value a later key would overwrite too. Rust refused it, TypeScript and Dart kept the last value and accepted it."
     },
+    "evt_message_by_routine_without_id": {
+      "envelope": "event",
+      "why": "An author that is a routine says which."
+    },
     "evt_message_id_65_characters": {
       "envelope": "event",
       "why": "An id holds at most 64 code points."
+    },
+    "evt_message_routine_without_due_at": {
+      "envelope": "event",
+      "why": "What a message shows of its routine has the time."
+    },
+    "evt_message_routine_without_name": {
+      "envelope": "event",
+      "why": "What a message shows of its routine has the name."
     },
     "evt_message_without_state": {
       "envelope": "event",
@@ -727,6 +847,118 @@
     "evt_reversed_surrogates_in_key": {
       "envelope": "event",
       "why": "A low surrogate before a high one makes no pair, in a key too."
+    },
+    "evt_routine_5_notices": {
+      "envelope": "event",
+      "why": "A routine has at most 4 notices."
+    },
+    "evt_routine_notice_without_client": {
+      "envelope": "event",
+      "why": "A notice says which device wrote the routine, which cannot dismiss it."
+    },
+    "evt_routine_notice_without_id": {
+      "envelope": "event",
+      "why": "A notice has the id that dismisses it."
+    },
+    "evt_routine_paused_without_why": {
+      "envelope": "event",
+      "why": "A routine that is paused says why."
+    },
+    "evt_routine_removed_without_routine": {
+      "envelope": "event",
+      "why": "It names the routine."
+    },
+    "evt_routine_state_as_string": {
+      "envelope": "event",
+      "why": "The state of a routine is an object with its tag."
+    },
+    "evt_routine_unknown_state_weight_257": {
+      "envelope": "event",
+      "why": "An unknown state weighs at most 256."
+    },
+    "evt_routine_without_id": {
+      "envelope": "event",
+      "why": "A routine always has it."
+    },
+    "evt_routine_without_notices": {
+      "envelope": "event",
+      "why": "A routine always has it."
+    },
+    "evt_routine_without_plan": {
+      "envelope": "event",
+      "why": "A routine always has it."
+    },
+    "evt_routine_without_revision": {
+      "envelope": "event",
+      "why": "A routine always has it."
+    },
+    "evt_routine_without_state": {
+      "envelope": "event",
+      "why": "A routine always has it."
+    },
+    "evt_run_began_without_channel": {
+      "envelope": "event",
+      "why": "A run that began has its work."
+    },
+    "evt_run_began_without_message": {
+      "envelope": "event",
+      "why": "A run that began has its work."
+    },
+    "evt_run_began_without_started_at": {
+      "envelope": "event",
+      "why": "A run that began has its work."
+    },
+    "evt_run_began_without_state": {
+      "envelope": "event",
+      "why": "A run that began has its work."
+    },
+    "evt_run_began_without_task": {
+      "envelope": "event",
+      "why": "A run that began has its work."
+    },
+    "evt_run_did_not_run_without_why": {
+      "envelope": "event",
+      "why": "A run that did not happen says why."
+    },
+    "evt_run_progress_without_kind": {
+      "envelope": "event",
+      "why": "A progress has its tag."
+    },
+    "evt_run_result_121_characters": {
+      "envelope": "event",
+      "why": "What a run says of itself holds at most 120 characters."
+    },
+    "evt_run_steps_without_total": {
+      "envelope": "event",
+      "why": "The steps done are of a total."
+    },
+    "evt_run_unknown_progress_5_levels": {
+      "envelope": "event",
+      "why": "An unknown progress nests at most 4 levels."
+    },
+    "evt_run_without_bot": {
+      "envelope": "event",
+      "why": "A run always has it."
+    },
+    "evt_run_without_cause": {
+      "envelope": "event",
+      "why": "A run always has it."
+    },
+    "evt_run_without_due_at": {
+      "envelope": "event",
+      "why": "A run always has it."
+    },
+    "evt_run_without_id": {
+      "envelope": "event",
+      "why": "A run always has it."
+    },
+    "evt_run_without_progress": {
+      "envelope": "event",
+      "why": "A run always has it."
+    },
+    "evt_run_without_routine": {
+      "envelope": "event",
+      "why": "A run always has it."
     },
     "evt_seq_21_digits_with_leading_zeros": {
       "envelope": "event",
@@ -1387,6 +1619,50 @@
     "rpl_request_read_without_token": {
       "envelope": "reply",
       "why": "A requestRead carries the approval token an approval of what it shows must return."
+    },
+    "rpl_routine_created_without_routine": {
+      "envelope": "reply",
+      "why": "It says which routine was made."
+    },
+    "rpl_routine_runs_21": {
+      "envelope": "reply",
+      "why": "A page holds at most 20 runs."
+    },
+    "rpl_routine_runs_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page names at most 4 removed bots."
+    },
+    "rpl_routine_runs_without_has_older": {
+      "envelope": "reply",
+      "why": "A page of runs says whether there are more."
+    },
+    "rpl_routine_runs_without_position": {
+      "envelope": "reply",
+      "why": "A page of runs says which events it holds."
+    },
+    "rpl_routine_runs_without_routine": {
+      "envelope": "reply",
+      "why": "A page of runs says of which routine."
+    },
+    "rpl_routines_5": {
+      "envelope": "reply",
+      "why": "A page holds at most 4 routines."
+    },
+    "rpl_routines_5_removed_bots": {
+      "envelope": "reply",
+      "why": "A page names at most 4 removed bots."
+    },
+    "rpl_routines_without_has_older": {
+      "envelope": "reply",
+      "why": "A page of routines says whether there are more."
+    },
+    "rpl_routines_without_position": {
+      "envelope": "reply",
+      "why": "A page of routines says which events it holds."
+    },
+    "rpl_routines_without_zone": {
+      "envelope": "reply",
+      "why": "A page of routines says the zone of the computer."
     },
     "rpl_state_read_abilities_33": {
       "envelope": "reply",

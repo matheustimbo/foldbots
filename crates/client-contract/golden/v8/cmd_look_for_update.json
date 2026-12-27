@@ -1,0 +1,6 @@
+{
+  "commandId": "cmd_look_for_update-0f3a9c2e7b5d",
+  "command": {
+    "type": "lookForUpdate"
+  }
+}

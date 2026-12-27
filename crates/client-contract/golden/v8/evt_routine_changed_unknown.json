@@ -1,0 +1,27 @@
+{
+  "seq": "180",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "routineChanged",
+    "routine": {
+      "routineId": "routine_1",
+      "revision": 1,
+      "plan": {
+        "name": "Resumo da manhã",
+        "text": "Resuma o que mudou no projeto desde ontem e diga o que está parado.",
+        "botId": "bot_pipa",
+        "channelId": "ch_pipa",
+        "schedule": {
+          "kind": "x-unknown-schedule",
+          "of": {
+            "project": "p_1"
+          }
+        }
+      },
+      "state": {
+        "state": "x-unknown-state"
+      },
+      "notices": []
+    }
+  }
+}

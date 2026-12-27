@@ -8,7 +8,7 @@ use crate::bounds::{
     ABILITIES_MAX, BOTS_MAX, CHANNELS_MAX, DEVICES_MAX, ENDED_REQUESTS_MAX, FOLDER_NOTICES_MAX,
     FOLDERS_MAX, MESSAGE_TEXT_MAX, OPEN_REQUESTS_MAX, PAGE_MAX, PAGE_REMOVED_BOTS_MAX,
     REMOVED_BOT_NOTICES_MAX, REMOVED_BOT_NOTICES_PAGE_MAX, REMOVED_BOTS_MAX, REMOVED_BOTS_PAGE_MAX,
-    SERVICE_ADDRESS_MAX, SPACES_MAX, TASKS_PAGE_MAX,
+    ROUTINE_RUNS_PAGE_MAX, ROUTINES_PAGE_MAX, SERVICE_ADDRESS_MAX, SPACES_MAX, TASKS_PAGE_MAX,
 };
 use crate::device::Device;
 use crate::event::{AwayNotice, EventEnvelope};
@@ -16,9 +16,10 @@ use crate::folder::{FolderEntry, FolderNotice, FolderProblem, RemovedBotNotice};
 use crate::message::{Channel, Message};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{BotRequest, EndedRequest, RequestSummary};
+use crate::routine::{Routine, RoutineRun};
 use crate::scalar::{
     ApprovalToken, BotId, ChannelId, ClientId, CommandId, DeviceLinkCode, DeviceLinkId, FolderPath,
-    PersonId, SpaceId, Timestamp, Uint64,
+    PersonId, RoutineId, SpaceId, Timestamp, Uint64, ZoneName,
 };
 use crate::task::Task;
 use crate::update::Update;
@@ -113,6 +114,9 @@ pub enum Reply {
     SpaceMade(SpaceMade),
     TasksRead(TasksRead),
     TaskRead(TaskRead),
+    RoutinesRead(RoutinesRead),
+    RoutineRunsRead(RoutineRunsRead),
+    RoutineCreated(RoutineCreated),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The command it answers is answered, and was not rejected.
     #[serde(untagged)]
@@ -449,6 +453,51 @@ pub struct TaskRead {
     pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
 }
 
+/// A page of routines, in answer to `readRoutines`. It holds them as they are at `position`, and the events of
+/// routines apply on top. A client takes them in place of those it holds with the same ids.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutinesRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    /// The one created first comes first.
+    pub routines: List<Routine, ROUTINES_PAGE_MAX>,
+    /// There are more before the first one here. A page that says so is not empty.
+    pub has_older: bool,
+    /// The time zone of the computer that runs FoldBots, which a client offers first for a new routine.
+    pub zone: ZoneName,
+    /// Each removed bot that a `lastRun` of this page was for, once, as in [`TasksRead`]. A routine itself never
+    /// has a removed bot: it goes with it. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
+}
+
+/// A page of the runs of a routine, in answer to `readRoutineRuns`. It holds them as they are at `position`,
+/// and `routineRunChanged` applies on top.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRunsRead {
+    /// As in [`MessagesRead`]: it does not set the last `seq` applied.
+    pub position: Uint64,
+    pub routine_id: RoutineId,
+    /// The one due first comes first.
+    pub runs: List<RoutineRun, ROUTINE_RUNS_PAGE_MAX>,
+    /// There are more before the first one here. A page that says so is not empty.
+    pub has_older: bool,
+    /// Each removed bot that a run of this page was for, once, as in [`TasksRead`]: the owner can have given
+    /// the routine to another one. The service ends a page sooner that would have more of them than this
+    /// holds. Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_bots: Option<List<BotFace, PAGE_REMOVED_BOTS_MAX>>,
+}
+
+/// The routine that `createRoutine` created. Its `routineChanged` came before. A resend gets this again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineCreated {
+    pub routine_id: RoutineId,
+}
+
 /// The service applied the command, or had applied it already.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -539,7 +588,8 @@ open_enum!(
         /// same id stays refused. The text goes again, as a new command, once the bot is back.
         WaitingFull = "waitingFull",
         /// The bot has as many [notices](crate::FolderNotice) that wait as the service keeps
-        /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)). Another device dismisses some
+        /// ([`FOLDER_NOTICES_MAX`](crate::bounds::FOLDER_NOTICES_MAX)), or the routine as many of
+        /// [its own](crate::RoutineNotice) ([`ROUTINE_NOTICES_MAX`](crate::bounds::ROUTINE_NOTICES_MAX)). Another device dismisses some
         /// first.
         NoticesFull = "noticesFull",
         /// The space has a bot or a channel, or is the last one.
@@ -556,6 +606,21 @@ open_enum!(
         TaskNotFound = "taskNotFound",
         /// The task ended before it could be cancelled.
         TaskEnded = "taskEnded",
+        /// The service has no such routine: there never was one, or it was removed.
+        RoutineNotFound = "routineNotFound",
+        /// Another device changed the routine since the owner saw it. The newer one came in a `routineChanged`.
+        RoutineChangedMeanwhile = "routineChangedMeanwhile",
+        /// A run of the routine waits to begin, or did not end.
+        RoutineRunOpen = "routineRunOpen",
+        /// There are as many routines as the owner may have
+        /// ([`ROUTINES_MAX`](crate::bounds::ROUTINES_MAX)).
+        TooManyRoutines = "tooManyRoutines",
+        /// The service does not know the time zone.
+        UnknownZone = "unknownZone",
+        /// The schedule has no day.
+        NoDays = "noDays",
+        /// The bot of the routine is not in the channel, or the channel is not there any more.
+        BotNotInChannel = "botNotInChannel",
         /// The service cannot take it now, and recorded nothing. Send the same envelope again
         /// later, with the same `commandId`. The only reason to retry.
         Busy = "busy",
@@ -614,6 +679,9 @@ impl<'de> Deserialize<'de> for Reply {
             "spaceMade" => Self::SpaceMade(member.known()?),
             "tasksRead" => Self::TasksRead(member.known()?),
             "taskRead" => Self::TaskRead(member.known()?),
+            "routinesRead" => Self::RoutinesRead(member.known()?),
+            "routineRunsRead" => Self::RoutineRunsRead(member.known()?),
+            "routineCreated" => Self::RoutineCreated(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_REPLY)?),
         })
     }

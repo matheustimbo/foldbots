@@ -82,11 +82,12 @@ pub const REMOVED_BOT_NOTICES_MAX: usize = 4;
 /// Notices of removed bots in one page. One at its worst weighs less than [`UNKNOWN_REPLY`] with 36, and
 /// this leaves room for what a later version adds to a notice.
 pub const REMOVED_BOT_NOTICES_PAGE_MAX: usize = 20;
-/// Removed bots named beside one page of a channel's history, of its ended requests, or of tasks. More would fit
+/// Removed bots named beside one page of a channel's history, of its ended requests, of tasks, or of
+/// routines and their runs. More would fit
 /// with a full page of history at its worst, 9 of them. This leaves room for a small field that a later
 /// version adds to each message.
 pub const PAGE_REMOVED_BOTS_MAX: usize = 4;
-/// Parts of the contract a service says it does. There are 12 now, and a reader refuses a longer
+/// Parts of the contract a service says it does. There are 13 now, and a reader refuses a longer
 /// list, so this leaves room for those of later versions.
 pub const ABILITIES_MAX: usize = 32;
 /// A folder's path, from the owner's home on.
@@ -165,6 +166,29 @@ pub const TASK_STEP_MAX: usize = 120;
 /// than [`UNKNOWN_REPLY`], and this leaves room for what a later version adds to a task.
 pub const TASKS_PAGE_MAX: usize = 10;
 
+/// A routine's name.
+pub const ROUTINE_NAME_MAX: usize = 40;
+/// What a routine asks of its bot. Less than a message takes, so that [`ROUTINES_PAGE_MAX`] of them fit.
+pub const ROUTINE_TEXT_MAX: usize = 4_000;
+/// The days of a week.
+pub const WEEKDAYS_MAX: usize = 7;
+/// The name of a time zone. The longest there is takes 32.
+pub const ZONE_NAME_MAX: usize = 64;
+/// Notices of one routine that were not dismissed, one for each device that wrote it. The service refuses the
+/// writing of one more device with `noticesFull`.
+pub const ROUTINE_NOTICES_MAX: usize = 4;
+/// Routines the owner may have, in all the spaces.
+pub const ROUTINES_MAX: usize = 50;
+/// Routines in one page. As an older reader keeps a reply it does not know, a page at its worst weighs
+/// less than [`UNKNOWN_REPLY`], and this leaves room for what a later version adds to a routine.
+pub const ROUTINES_PAGE_MAX: usize = 4;
+/// Runs in one page, by the same rule.
+pub const ROUTINE_RUNS_PAGE_MAX: usize = 20;
+/// Runs the service keeps of one routine, those due last.
+pub const ROUTINE_RUNS_MAX: usize = 100;
+/// The one line a run says of how it went.
+pub const RUN_RESULT_MAX: usize = 120;
+
 /// Kinds counted in one notice after time away.
 pub const AWAY_COUNTS_MAX: usize = 16;
 
@@ -225,6 +249,19 @@ pub const UNKNOWN_TASK_ORIGIN: UnknownBound = UnknownBound {
 pub const UNKNOWN_TASK_OUTCOME: UnknownBound = UnknownBound {
     depth: 4,
     weight: 256,
+};
+/// When a routine runs, whether it does, and how far a run came, of a kind the reader does not know.
+pub const UNKNOWN_ROUTINE_SCHEDULE: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 512,
+};
+pub const UNKNOWN_ROUTINE_STATE: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 256,
+};
+pub const UNKNOWN_RUN_PROGRESS: UnknownBound = UnknownBound {
+    depth: 4,
+    weight: 1_024,
 };
 /// A way a device's link ends the reader does not know.
 pub const UNKNOWN_DEVICE_LINK_ENDING: UnknownBound = UnknownBound {

@@ -1,0 +1,43 @@
+{
+  "seq": "131",
+  "at": "2026-12-19T10:00:00Z",
+  "event": {
+    "type": "devicesChanged",
+    "devices": [
+      {
+        "clientId": "cl_laptop",
+        "name": "Firefox on Linux",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "thisComputer",
+        "noticed": true
+      },
+      {
+        "clientId": "cl_phone",
+        "name": "Safari on iPhone",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": true,
+        "addedBy": "cl_laptop"
+      },
+      {
+        "clientId": "cl_tablet",
+        "name": "Chrome on Android",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "network",
+        "noticed": false,
+        "addedBy": "cl_phone"
+      },
+      {
+        "clientId": "cl_other",
+        "name": "FoldBots",
+        "addedAt": "2026-12-19T09:00:00Z",
+        "lastSeenAt": "2026-12-19T10:00:00Z",
+        "way": "x-unknown-way",
+        "noticed": true
+      }
+    ]
+  }
+}

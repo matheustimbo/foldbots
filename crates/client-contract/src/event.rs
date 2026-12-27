@@ -11,9 +11,10 @@ use crate::device::{Device, DeviceLinkEnding};
 use crate::message::{Channel, FailureReason, Message, MessagePreview};
 use crate::open::{Member, UnknownMember, open_enum};
 use crate::request::{RequestSummary, Resolution};
+use crate::routine::{Routine, RoutineRun};
 use crate::scalar::{
-    AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, TaskId,
-    Timestamp, Uint64,
+    AuthorizationId, BotId, BotRequestId, ChannelId, DeviceLinkId, MessageId, PersonId, RoutineId,
+    TaskId, Timestamp, Uint64,
 };
 use crate::task::Task;
 use crate::update::Update;
@@ -79,6 +80,9 @@ pub enum Event {
     ComputerChanged(ComputerChanged),
     UpdateChanged(UpdateChanged),
     TaskChanged(TaskChanged),
+    RoutineChanged(RoutineChanged),
+    RoutineRemoved(RoutineRemoved),
+    RoutineRunChanged(RoutineRunChanged),
     /// A kind this build does not know, sent by a newer service. Keeps every field that arrived.
     /// The client ignores it.
     #[serde(untagged)]
@@ -115,6 +119,9 @@ pub struct MessageAdded {
 pub enum Author {
     Person(PersonAuthor),
     Bot(BotAuthor),
+    /// A routine, when its time came: the text is what the owner wrote there. The `routine` of the message has
+    /// what to show of it. From version 8.
+    Routine(RoutineAuthor),
     /// A kind of author this build does not know. Keeps every field that arrived.
     #[serde(untagged)]
     Unknown(UnknownMember),
@@ -130,6 +137,13 @@ pub struct PersonAuthor {
 #[serde(rename_all = "camelCase")]
 pub struct BotAuthor {
     pub bot_id: BotId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineAuthor {
+    /// It may have been removed since.
+    pub routine_id: RoutineId,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -484,6 +498,32 @@ pub struct TaskChanged {
     pub task: Box<Task>,
 }
 
+/// A routine was created, or anything it holds changed but its `lastRun` alone. Holds the whole routine, and
+/// replaces the one the client has with that `routineId`. One the client does not hold is new, or of a page
+/// it did not read: never an event it lost.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineChanged {
+    pub routine: Box<Routine>,
+}
+
+/// A routine was removed, with its history: by the owner, or because its bot was, before the `botRemoved`. The
+/// messages it wrote and their tasks stay, and one that did not end goes on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRemoved {
+    pub routine_id: RoutineId,
+}
+
+/// A run came due, went on, or ended, or it did not happen. Holds the whole run, and replaces the one the
+/// client has with that `runId`. A client that holds the routine also takes it as the `lastRun`, when it is
+/// that one or due later. One of a routine the client does not hold it ignores.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRunChanged {
+    pub run: Box<RoutineRun>,
+}
+
 impl EventEnvelope {
     /// Reads an event from its text, as a client reads one: the scan in `frame.rs`, then the types.
     pub fn from_text(text: &str) -> Result<Self, crate::FrameError> {
@@ -534,6 +574,9 @@ impl<'de> Deserialize<'de> for Event {
             "computerChanged" => Self::ComputerChanged(member.known()?),
             "updateChanged" => Self::UpdateChanged(member.known()?),
             "taskChanged" => Self::TaskChanged(member.known()?),
+            "routineChanged" => Self::RoutineChanged(member.known()?),
+            "routineRemoved" => Self::RoutineRemoved(member.known()?),
+            "routineRunChanged" => Self::RoutineRunChanged(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_EVENT)?),
         })
     }
@@ -545,6 +588,7 @@ impl<'de> Deserialize<'de> for Author {
         Ok(match member.kind.as_str() {
             "person" => Self::Person(member.known()?),
             "bot" => Self::Bot(member.known()?),
+            "routine" => Self::Routine(member.known()?),
             _ => Self::Unknown(member.unknown(crate::bounds::UNKNOWN_AUTHOR)?),
         })
     }

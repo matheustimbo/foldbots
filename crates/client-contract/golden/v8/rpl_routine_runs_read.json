@@ -1,0 +1,97 @@
+{
+  "commandId": "cmd_read_routine_runs-0f3a9c2e7b5d",
+  "at": "2026-12-19T10:00:00Z",
+  "reply": {
+    "type": "routineRunsRead",
+    "position": "200",
+    "routineId": "routine_1",
+    "runs": [
+      {
+        "runId": "run_21",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-21T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_21",
+          "channelId": "ch_pipa",
+          "messageId": "m_21",
+          "startedAt": "2026-12-21T11:00:00Z",
+          "state": {
+            "state": "finished"
+          },
+          "outcome": {
+            "how": "done"
+          },
+          "endedAt": "2026-12-21T14:00:00Z",
+          "workedSeconds": 184,
+          "result": "Resumo na conversa"
+        }
+      },
+      {
+        "runId": "run_22",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-22T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "didNotRun",
+          "why": "computerOff"
+        }
+      },
+      {
+        "runId": "run_23",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-23T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "didNotRun",
+          "why": "computerOff"
+        }
+      },
+      {
+        "runId": "run_28",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-28T11:00:00Z",
+        "cause": "schedule",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_28",
+          "channelId": "ch_pipa",
+          "messageId": "m_28",
+          "startedAt": "2026-12-28T13:32:00Z",
+          "lateWhy": "computerOff",
+          "state": {
+            "state": "finished"
+          },
+          "outcome": {
+            "how": "done"
+          },
+          "endedAt": "2026-12-28T14:00:00Z",
+          "workedSeconds": 184
+        }
+      },
+      {
+        "runId": "run_asked",
+        "routineId": "routine_1",
+        "botId": "bot_pipa",
+        "dueAt": "2026-12-28T13:40:00Z",
+        "cause": "owner",
+        "progress": {
+          "kind": "began",
+          "taskId": "task_28",
+          "channelId": "ch_pipa",
+          "messageId": "m_28",
+          "startedAt": "2026-12-28T13:40:00Z",
+          "state": {
+            "state": "running"
+          }
+        }
+      }
+    ],
+    "hasOlder": true
+  }
+}
