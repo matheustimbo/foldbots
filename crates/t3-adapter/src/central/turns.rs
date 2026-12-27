@@ -373,12 +373,16 @@ impl Turns {
                     works || run.status == RunStatus::Completed || run.started_at.is_some()
                 })
             };
-            // Of one that stands at the usage limit, that is told alone: that it began would say that it goes on.
-            let limited = last.is_some_and(|run| {
-                let class = stands.story.failure(&run.id);
-                run.status == RunStatus::Failed && class == Some(&FailureClass::UsageLimit)
+            // Of one that stands at the usage limit, or that a restart cut, that is told alone: that it began would say
+            // that T3 Code went on with it, at each start of this program.
+            let stands_still = last.is_some_and(|run| match run.status {
+                RunStatus::Failed => {
+                    stands.story.failure(&run.id) == Some(&FailureClass::UsageLimit)
+                }
+                RunStatus::Cancelled => !stands.asking.contains(&run.id),
+                _ => false,
             });
-            if told.began || told.over.is_some() || limited || !runs.iter().any(began) {
+            if told.began || told.over.is_some() || stands_still || !runs.iter().any(began) {
                 continue;
             }
             match say(hears, bot, Report::Began { turn: turn.clone() }).await {
@@ -763,8 +767,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_turn_told_as_cut_that_goes_on_is_told_anew() {
         let mut lab = Lab::new();
-        lab.run("r", "cancelled", started());
+        lab.run("r", "running", started());
         assert_eq!(lab.heard().await, [began()]);
+        lab.run("r", "cancelled", started());
+        assert_eq!(lab.heard().await, []);
         tokio::time::advance(GOES_ON).await;
         assert_eq!(lab.heard().await, [ended(TurnEnd::Cut)]);
         let next = json!({ "userMessageId": "own", "restartContinuationOfRunId": "r" });
@@ -930,7 +936,7 @@ mod tests {
     async fn a_connection_gives_t3_code_its_time_again() {
         let mut lab = Lab::new();
         lab.run("r", "cancelled", started());
-        assert_eq!(lab.heard().await, [began()]);
+        assert_eq!(lab.heard().await, []);
         tokio::time::advance(GOES_ON * 2).await;
         lab.turns.connected();
         assert_eq!(lab.heard().await, []);
@@ -956,6 +962,45 @@ mod tests {
                 lab.loose = None;
             }
             assert_eq!(lab.heard().await, [ended(TurnEnd::Stopped)]);
+        }
+    }
+
+    /// For the service, that a turn began after it was cut or met the limit says that T3 Code went on with it. So a
+    /// start of this program does not say it of one that stands still, however often it starts.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_does_not_say_of_a_turn_that_stands_still_that_it_began() {
+        for (status, class, planned, at_once, at_last) in [
+            ("cancelled", "", false, None, Some(TurnEnd::Cut)),
+            ("failed", "usage_limit", false, None, Some(TurnEnd::Limit)),
+            (
+                "failed",
+                "usage_limit",
+                true,
+                Some(TurnEnd::LimitHeld),
+                None,
+            ),
+        ] {
+            let mut lab = Lab::new();
+            lab.run("r", status, started());
+            if !class.is_empty() {
+                lab.fails("r", class);
+            }
+            lab.goes_on = planned.then(|| RunId::new("r"));
+            let told = |how: Option<TurnEnd>| how.map(ended).into_iter().collect::<Vec<_>>();
+            for start in 0..2 {
+                lab.turns = Turns::default();
+                assert_eq!(lab.heard().await, told(at_once), "{status} {start}");
+                tokio::time::advance(PLANS).await;
+                assert_eq!(lab.heard().await, told(at_last), "{status} {start}");
+            }
+            // It goes on after all.
+            let link = match status {
+                "cancelled" => "restartContinuationOfRunId",
+                _ => "usageLimitContinuationOfRunId",
+            };
+            let next = json!({ "userMessageId": "own", link: "r" });
+            lab.run("r2", "running", next);
+            assert_eq!(lab.heard().await, [began()], "{status}");
         }
     }
 }
