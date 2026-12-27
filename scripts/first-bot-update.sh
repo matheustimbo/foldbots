@@ -581,6 +581,11 @@ back() {
   # What was offered to the version that ran is not for this one, and goes here.
   note_state phase=idle || true
   say "Went back. What you left is kept until the next update is done, which brings the newest version again."
+  # The version from before would not write down a `stop`, nor say that this is on.
+  if unit_is_ours && ! grep -q '^autostart()' "$(script_of "$new")"; then
+    remove_unit
+    say "The version you went back to is from before \`autostart\`, so FoldBots does not start by itself any more. After the next update: $ME autostart"
+  fi
   trap - INT TERM HUP PIPE
   exec 9>&-
   exec "$BASH" "$(script_of "$new")" link
