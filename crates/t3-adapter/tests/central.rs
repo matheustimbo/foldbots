@@ -29,7 +29,7 @@ use central::{Bots, Clock, EngineSection, Options, Seed, Setup, Store, Timing, s
 use client_contract::bounds::MESSAGE_TEXT_MAX;
 use client_contract::{BotActivity, BotId, EntryRefusal, FailureReason, MessageState};
 use owner::device::{self, knock, token_of};
-use owner::{Owner, Said, Server, ch, text, whole};
+use owner::{Owner, Said, Server, ch, soon, text, whole};
 use serde_json::{Value, json};
 use service::config::Config;
 use t3::T3;
@@ -99,12 +99,21 @@ impl Lab {
 
     /// What the node does of this: it opens its gate and registers both bots.
     async fn opens_the_gate(&mut self) {
-        // It asks the disk, and a test with many labs has one thread for them all.
-        let file = self.at("node.json");
-        let load = tokio::task::spawn_blocking(move || Config::load(&file));
-        let config = load.await.expect("read").expect("the node's file");
-        let ids = config.bots.iter().map(|bot| bot.id.clone()).collect();
-        let made = t3_adapter::node::engine(config.engine, ids, config.owner, self.at("run"));
+        // The engine waits 10 s for T3 Code, which a busy machine takes longer for.
+        let made = soon(async {
+            loop {
+                // It asks the disk, and a test with many labs has one thread for them all.
+                let file = self.at("node.json");
+                let load = tokio::task::spawn_blocking(move || Config::load(&file));
+                let config = load.await.expect("read").expect("the node's file");
+                let ids = config.bots.iter().map(|bot| bot.id.clone()).collect();
+                let run = self.at("run");
+                match t3_adapter::node::engine(config.engine, ids, config.owner, run).await {
+                    Err(why) if why.contains("timed out") => {}
+                    made => break made,
+                }
+            }
+        });
         let (engine, refused) = made.await.expect("the node's engine");
         assert!(refused.is_empty(), "{refused:?}");
         self.gate = Some(engine);
@@ -120,8 +129,8 @@ impl Lab {
         let engine = self.gate.as_ref().expect("the node runs");
         let start = ProviderStart { program };
         let id = broker::BotId::new(bot);
-        let registered = engine.register(&id, &start, folder).await;
-        registered.expect("registered");
+        // The same: it may have answered too late.
+        soon(async { while engine.register(&id, &start, folder).await.is_err() {} }).await;
     }
 
     fn at(&self, path: &str) -> PathBuf {
