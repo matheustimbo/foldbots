@@ -893,6 +893,7 @@ void main() {
             UpdateBegunNotice(:final notice) => notice.deviceName,
             UpdateEndedNotice(:final how) => how.name,
             FolderNotices() => 'folders',
+            RoutineWrittenNotice() => 'a routine',
           },
       ];
       expect(told(stateOf(null)), ['phone', 'Notebook', 'tv', 'failed']);

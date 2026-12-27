@@ -66,7 +66,6 @@ void main() {
         says('1', 'De outra pessoa', by: const PersonAuthor(personId: PersonId('someone'))),
         says('2', 'Do Coral', by: const BotAuthor(botId: BotId('coral'))),
         says('3', 'De um tipo novo', by: const AuthorUnknown({'kind': 'robot'})),
-        says('5', 'De uma rotina', by: const RoutineAuthor(routineId: RoutineId('routine_1'))),
         says('4', 'Do dono', by: const PersonAuthor(personId: sampleOwner)),
       ],
     );
@@ -76,7 +75,6 @@ void main() {
       ('De outra pessoa', 'Outra pessoa'),
       ('Do Coral', 'Coral'),
       ('De um tipo novo', 'Autor desconhecido'),
-      ('De uma rotina', 'Autor desconhecido'),
     ]) {
       final message = find.ancestor(of: inLog(text), matching: find.byType(MessageView));
       expect(texts(tester, message).first, author);

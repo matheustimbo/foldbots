@@ -474,6 +474,9 @@ void main() {
       talkOfIris.at(EditPart.folder),
       faceOfIris,
       const TaskRoute(TaskId('t1')),
+      const RoutineRoute(RoutineId('r1')),
+      const EditRoutineRoute(RoutineId('r1')),
+      const NewRoutineRoute(),
     ];
 
     /// The app at [page], come to from the home by each page above it, and then something new in every conversation.

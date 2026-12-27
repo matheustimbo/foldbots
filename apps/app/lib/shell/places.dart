@@ -175,9 +175,9 @@ class _MarkPainter extends CustomPainter {
 /// Where a press on a place goes, with the app at [route].
 extension GoToPlace on AppRouter {
   void toBots({required bool beside}) {
-    if (value == FixedRoute.settings || value is TasksRoute) {
+    if (value == FixedRoute.settings || value is TasksRoute || value is RoutinesRoute) {
       up();
-    } else if (value.isSettings || value.isTasks) {
+    } else if (value.isSettings || value.isTasks || value.isRoutines) {
       go(FixedRoute.home, beside: beside);
     }
   }
@@ -188,5 +188,9 @@ extension GoToPlace on AppRouter {
 
   void toTasks({required bool beside}) {
     if (!value.isTasks) go(const TasksRoute(), beside: beside);
+  }
+
+  void toRoutines({required bool beside}) {
+    if (!value.isRoutines) go(const RoutinesRoute(), beside: beside);
   }
 }

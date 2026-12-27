@@ -38,6 +38,6 @@
       "main.dart.mjs",
       "main.dart.wasm"
     ],
-    "limit": 913000
+    "limit": 921000
   }
 }

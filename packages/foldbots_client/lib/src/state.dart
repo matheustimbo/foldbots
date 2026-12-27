@@ -3,6 +3,7 @@
 import 'package:foldbots_client_contract/foldbots_client_contract.dart';
 
 import 'history.dart';
+import 'routines.dart';
 import 'status.dart';
 import 'tasks.dart';
 
@@ -735,6 +736,7 @@ final class ClientState {
     this.channelActs = const {},
     this.update = const HeldUpdate(),
     this.tasks = const HeldTasks(),
+    this.routines = const HeldRoutines(),
   });
 
   final ConnectionStatus status;
@@ -871,6 +873,9 @@ final class ClientState {
   /// Those that the service told of. There is none while it does not offer them.
   final HeldTasks tasks;
 
+  /// The routines of the bots.
+  final HeldRoutines routines;
+
   ClientState copyWith({
     ConnectionStatus? status,
     (Entry?,)? entry,
@@ -927,6 +932,7 @@ final class ClientState {
     Map<ChannelId?, ChannelAct>? channelActs,
     HeldUpdate? update,
     HeldTasks? tasks,
+    HeldRoutines? routines,
   }) => ClientState(
     status: status ?? this.status,
     entry: entry == null ? this.entry : entry.$1,
@@ -987,5 +993,6 @@ final class ClientState {
     channelActs: channelActs ?? this.channelActs,
     update: update ?? this.update,
     tasks: tasks ?? this.tasks,
+    routines: routines ?? this.routines,
   );
 }
