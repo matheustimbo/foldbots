@@ -12,6 +12,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# What Cargo.toml's dev profile says already. The key of rust-cache holds the variables of Cargo and not the
+# profile, so without this it restores what another profile built, builds it all again, and never saves it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   check:
     name: Format, lint, and unit tests
