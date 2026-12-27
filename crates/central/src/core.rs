@@ -535,7 +535,14 @@ impl Core {
                 self.came(bot, written, answer);
             }
             Job::Changed(bot, came, answer) => {
-                let written = self.run_tx(|tx, _| Ok((changing::finish(tx, &bot, came)?, true)));
+                let shared = self.shared.clone();
+                let written = self.run_tx(|tx, _| {
+                    let reply = changing::finish(tx, &bot, came)?;
+                    if tx.facts.tasks {
+                        tasks::changed(tx, &shared.timing, &bot)?;
+                    }
+                    Ok((reply, true))
+                });
                 self.came(bot, written, answer);
             }
             Job::Undone(change) => {

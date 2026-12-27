@@ -5,7 +5,7 @@
 //! the word of an old try finds no turn, and changes nothing. All of it happens only when
 //! [`Facts::tasks`](crate::space::Facts) says that the engine tells of turns.
 
-use crate::changing::{end_requests, is_paused};
+use crate::changing::{IS_ON_ITS_WAY, end_requests, is_paused};
 use crate::clock::millis;
 use crate::commands::{accepted, rejected};
 use crate::engine::{Body, GivenStep, GoOn, RawText, Refused, Step, Turn, TurnEnd};
@@ -543,7 +543,8 @@ pub(crate) fn ended(
         return Ok(Ok(()));
     };
     // The owner or the service stopped the bot, and not this work.
-    let stopped = open.paused || is_paused(tx, bot)? || is_changing(tx, bot)?;
+    let moves = is_moving(tx, bot)?;
+    let stopped = open.paused || is_paused(tx, bot)? || is_changing(tx, bot)? || moves;
     match how {
         TurnEnd::LimitHeld => {
             // No hour of the service's runs beside the engine's own wait.
@@ -569,7 +570,10 @@ pub(crate) fn ended(
         _ => {}
     }
     let said_why = wrote(tx, bot, &open)?;
-    if how != TurnEnd::Cut {
+    // What did not end well as the bot moves can go along, and begin again there as the same turn. So that is stopped
+    // before the new try, as one that was cut.
+    let may_go_on = how == TurnEnd::Cut || moves && how != TurnEnd::Completed;
+    if !may_go_on {
         close(tx, open.ord)?;
         held.turn = None;
     }
@@ -636,6 +640,16 @@ fn wrote(tx: &Tx<'_>, bot: &BotId, open: &Open) -> Sql<Option<bool>> {
 fn is_changing(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
     let changing = "SELECT EXISTS (SELECT 1 FROM changes WHERE bot_id = ?1)";
     tx.sql.query_row(changing, [&bot.0], |r| r.get(0))
+}
+
+/// The bot is on its way to another folder, or its engine did not take the word of that yet.
+fn is_moving(tx: &Tx<'_>, bot: &BotId) -> Sql<bool> {
+    let moving = format!(
+        "SELECT {IS_ON_ITS_WAY} OR EXISTS (SELECT 1 FROM deliveries
+           WHERE deliveries.bot_id = bots.bot_id AND json_type(body, '$.Moved') IS NOT NULL)
+         FROM bots WHERE bot_id = ?1"
+    );
+    tx.sql.query_row(&moving, [&bot.0], |r| r.get(0))
 }
 
 /// The computer the bots work on is out of reach. A service with no computer to ask knows nothing of that.
@@ -718,9 +732,24 @@ fn request(tx: &Tx<'_>, message: &MessageId) -> Sql<String> {
 /// The service starts, or the computer is back. An engine that went on by itself with a turn, or ended it, has the time
 /// to say so before the new try.
 pub(crate) fn listen(tx: &Tx<'_>, timing: &Timing) -> Sql<()> {
+    listen_for(tx, timing, None)
+}
+
+fn listen_for(tx: &Tx<'_>, timing: &Timing, only: Option<&BotId>) -> Sql<()> {
     let heard = tx.age.saturating_add(millis(timing.task_heard));
-    let wait = "UPDATE tasks SET due = max(due, ?1) WHERE due IS NOT NULL AND turn IS NOT NULL";
-    tx.sql.execute(wait, [heard]).map(drop)
+    let wait = "UPDATE tasks SET due = max(due, ?1)
+                WHERE due IS NOT NULL AND turn IS NOT NULL AND (?2 IS NULL OR bot_id = ?2)";
+    let row = params![heard, only.map(|only| &only.0)];
+    tx.sql.execute(wait, row).map(drop)
+}
+
+/// What the computer was asked for this bot is over. When the bot went to another folder, the engine has the time to say
+/// that a turn went along and goes on there.
+pub(crate) fn changed(tx: &Tx<'_>, timing: &Timing, bot: &BotId) -> Sql<()> {
+    if is_moving(tx, bot)? {
+        listen_for(tx, timing, Some(bot))?;
+    }
+    Ok(())
 }
 
 /// The bot may be stopped for something the owner wants of it. That the turns it is at end by that is no fault of theirs,

@@ -425,6 +425,10 @@
 //! **After a start, and once the computer is back,** the engine has 1 minute (`task_heard`) to say what became of such a
 //! turn meanwhile, before its new try.
 //!
+//! **A bot that moves** has its task go on in the new folder. What the bot had not answered goes along, and is the same
+//! turn there. So a turn that ends on the way in any way but `Completed` stays, as one that was cut, counts no try, and
+//! has the same minute once the bot is there. When nothing is heard of it, it is stopped, and then comes the new try.
+//!
 //! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
 //! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`
 //! only by a turn of its own. The turn of what the owner wrote after the bot left steps is one.
