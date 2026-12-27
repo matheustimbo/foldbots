@@ -2,33 +2,78 @@
 import type { Look } from "@foldbots/client-contract";
 import { Foldie, FoldieStill, ptBR as words, type FoldieHandle } from "@foldbots/foldies";
 import { cheeks, eyeStyles, mouths, paints, shapes, temperaments, type Paint } from "@foldbots/foldies/description";
-import { useEffect, useId, useRef, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { t } from "../i18n/index.ts";
 import { colorOf, lookOf } from "./face.ts";
 import { Icon } from "./Icon.tsx";
+import { buzz, morphFacePath, sampleFacePath } from "./motion.ts";
 
 export type FacePart = "shape" | "eyes" | "mouth" | "cheek";
+export type FaceTab = "shape" | "paint" | "eyes" | "mouth" | "cheek" | "temperament";
 export const FACE_PARTS: readonly FacePart[] = ["shape", "eyes", "mouth", "cheek"];
+export const FACE_TABS: readonly FaceTab[] = ["shape", "paint", "eyes", "mouth", "cheek", "temperament"];
 const options: Record<FacePart, readonly string[]> = { shape: shapes, eyes: eyeStyles, mouth: mouths, cheek: cheeks };
 
-export const partTitle = (part: FacePart | "paint" | "temperament"): string => words.partTitles[part];
+export const partTitle = (part: FaceTab): string => words.partTitles[part];
+export const tabTitle = (tab: FaceTab): string => t.face.tabs[FACE_TABS.indexOf(tab)] ?? partTitle(tab);
 const nameOf = (part: FacePart, value: string): string => (words.parts[part] as Readonly<Record<string, string>>)[value] ?? "";
 
 /** "Menta, curioso". */
 export const lookInWords = (look: Look): string => t.face.both(words.parts.paint[lookOf(look).paint], words.temperaments[lookOf(look).temperament].name);
 
-/** The bot over what is said of it, drawn as it will be. `drawn` counts the faces drawn at random: each comes in with a hop. */
-export function BotOnTop({ look, size, thinking = false, paused = false, typing = false, drawn = 0, name, children }: { look: Look; size: number; thinking?: boolean; paused?: boolean; typing?: boolean; drawn?: number; name: ReactNode; children?: ReactNode }) {
+/** The bot over what is said of it, drawn as it will be. Morphs shape/color smoothly via Motion+ when changed. */
+export function BotOnTop({
+  look,
+  size,
+  thinking = false,
+  paused = false,
+  typing = false,
+  drawn = 0,
+  name,
+  children,
+}: {
+  look: Look;
+  size: number;
+  thinking?: boolean;
+  paused?: boolean;
+  typing?: boolean;
+  drawn?: number;
+  name: ReactNode;
+  children?: ReactNode;
+}) {
   const face = useRef<FoldieHandle>(null);
+  const stageRef = useRef<HTMLSpanElement>(null);
   const shown = useRef(look);
-  useEffect(() => {
-    if (shown.current === look) return;
+  const sampleRef = useRef<ReturnType<typeof sampleFacePath>>(null);
+  const cancelMorph = useRef<() => void>(() => {});
+
+  // Keep the latest resting sample captured right after render.
+  useLayoutEffect(() => {
+    const prev = shown.current;
+    if (prev === look) {
+      sampleRef.current = sampleFacePath(stageRef.current);
+      return;
+    }
+    const prevLook = lookOf(prev);
+    const nextLook = lookOf(look);
     shown.current = look;
-    face.current?.react("tap");
+    if (prevLook.shape !== nextLook.shape || prevLook.paint !== nextLook.paint) {
+      cancelMorph.current();
+      const from = sampleRef.current;
+      cancelMorph.current = morphFacePath(stageRef.current, from);
+      sampleRef.current = sampleFacePath(stageRef.current);
+    } else {
+      face.current?.react("tap");
+      buzz();
+      sampleRef.current = sampleFacePath(stageRef.current);
+    }
   }, [look]);
+
+  useEffect(() => () => cancelMorph.current(), []);
+
   return (
     <div className="bot-on-top">
-      <span key={drawn} className={drawn > 0 ? "bot-stage drawn" : "bot-stage"}>
+      <span ref={stageRef} key={drawn} className={drawn > 0 ? "bot-stage drawn" : "bot-stage"}>
         <Foldie
           ref={face}
           className="avatar"
@@ -65,7 +110,7 @@ export function FaceGrid({ part, look, onLook }: { part: FacePart; look: Look; o
       {options[part].map((value) => (
         <label key={value} className="face-option">
           <input type="radio" name={id} value={value} checked={drawn[part] === value} aria-label={nameOf(part, value)} onChange={() => onLook({ ...look, [part]: value })} />
-          <FoldieStill className="avatar" style={{ "--avatar-size": "50px" } as CSSProperties} look={{ ...drawn, [part]: value }} state="idle" name="" size={50} decorative />
+          <FoldieStill className="avatar" style={{ "--avatar-size": "52px" } as CSSProperties} look={{ ...drawn, [part]: value }} state="idle" name="" size={52} decorative />
           <Tick />
         </label>
       ))}
@@ -78,7 +123,7 @@ export function PaintGrid({ look, onLook }: { look: Look; onLook: (look: Look) =
   return (
     <div className="paint-grid" role="radiogroup" aria-label={partTitle("paint")}>
       {paints.map((paint: Paint) => (
-        <label key={paint} className="paint-option">
+        <label key={paint} className="face-option paint-option">
           <input type="radio" name={id} value={paint} checked={colorOf(look) === paint} aria-label={words.parts.paint[paint]} onChange={() => onLook({ ...look, color: paint })} />
           <span className="paint" style={{ "--paint": `var(--fb-bot-${paint})` } as CSSProperties}>
             <Icon name="check" size={17} stroke={3} />
@@ -104,7 +149,7 @@ export function TemperGrid({ look, onLook }: { look: Look; onLook: (look: Look) 
             aria-label={`${words.temperaments[temperament].name}: ${t.face.tempers[temperament]}`}
             onChange={() => onLook({ ...look, temperament })}
           />
-          <FoldieStill className="avatar" style={{ "--avatar-size": "42px" } as CSSProperties} look={{ ...drawn, temperament }} state="idle" name="" size={42} decorative />
+          <FoldieStill className="avatar" style={{ "--avatar-size": "44px" } as CSSProperties} look={{ ...drawn, temperament }} state="idle" name="" size={44} decorative />
           <span>
             <b className="fb-text-strong">{words.temperaments[temperament].name}</b>
             <span className="fb-text-situation">{t.face.tempers[temperament]}</span>

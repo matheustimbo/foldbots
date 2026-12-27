@@ -80,4 +80,16 @@ void main() {
       expect(await after(tester, 'abcdefghij', at('abcdefgij', 7)), 'abcdefgij');
     });
   });
+
+  testWidgets('labels the phone keyboard action as send when Enter submits', (tester) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await showWidget(
+      tester,
+      WordsField(text: '', label: 'Recado', focusNode: focus, onChanged: (_) {}, onSubmit: () {}),
+    );
+    final editable = tester.widget<EditableText>(find.byType(EditableText));
+    expect(editable.textInputAction, TextInputAction.send);
+    expect(editable.onEditingComplete, isNotNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 }

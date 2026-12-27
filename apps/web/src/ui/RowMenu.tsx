@@ -61,9 +61,9 @@ export interface RowAction {
   readonly stays?: boolean;
 }
 
-export function RowMenu({ opener, beside, label, head, actions, onClose }: { opener: () => HTMLElement | null; beside: boolean; label: string; /** Whose row it is. */ head: ReactNode; actions: readonly RowAction[]; onClose: () => void }) {
+export function RowMenu({ opener, label, head, actions, onClose }: { opener: () => HTMLElement | null; label: string; /** Whose row it is. */ head: ReactNode; actions: readonly RowAction[]; onClose: () => void }) {
   return (
-    <Menu opener={opener} beside={beside} right={RIGHT} under={UNDER} label={label} onClose={onClose}>
+    <Menu opener={opener} right={RIGHT} under={UNDER} label={label} onClose={onClose}>
       {(close) => (
         <>
           <div className="menu-head">{head}</div>

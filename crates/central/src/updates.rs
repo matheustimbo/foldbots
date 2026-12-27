@@ -701,6 +701,14 @@ fn go_on(tx: &mut Tx<'_>, state: &State, timing: &Timing) -> Sql<bool> {
                     return refused(tx, open, state, why, timing);
                 }
             }
+            // It was left before the updater was heard to begin it. Until that order is read too, it is still to
+            // be given: nothing is given for one that is taken and being left.
+            _ if under_way
+                && open.phase == UpdatePhase::Leaving
+                && open
+                    .leave
+                    .as_ref()
+                    .is_some_and(|leave| state.order < leave.number) => {}
             _ => {
                 tx.sql.execute("UPDATE update_run SET taken = 1", [])?;
                 open.taken = true;

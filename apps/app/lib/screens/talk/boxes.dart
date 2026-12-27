@@ -1,23 +1,82 @@
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../shell/layout.dart';
 import '../../theme/theme.dart';
 import '../../ui/ring.dart';
 
-/// The height of the log, for the letters in it: a tall one scrolls inside itself.
-class LogHeight extends InheritedWidget {
-  const LogHeight({required this.height, required super.child, super.key});
-  final double height;
+/// The room of the log. What floats over it covers its [top] and its [foot], and what is there is not on screen: a
+/// request behind the glass was not read.
+class LogRoom extends InheritedWidget {
+  const LogRoom({required this.height, required this.top, required this.foot, required super.child, super.key});
 
-  static double of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<LogHeight>()?.height ?? double.infinity;
+  /// Between the two, for the letters: a tall one scrolls inside itself.
+  final double height;
+  final double top;
+  final double foot;
+
+  static LogRoom? maybeOf(BuildContext context) => context.dependOnInheritedWidgetOfExactType<LogRoom>();
+
+  static double heightOf(BuildContext context) => maybeOf(context)?.height ?? double.infinity;
 
   @override
-  bool updateShouldNotify(LogHeight old) => old.height != height;
+  bool updateShouldNotify(LogRoom old) => old.height != height || old.top != top || old.foot != foot;
 }
+
+/// What scrolls under something else, at its top and at its foot.
+abstract interface class Covered {
+  double get coveredTop;
+  double get coveredFoot;
+}
+
+/// A page with another over it. It keeps its places, and nothing in it is seen: see `SeenWhole`.
+class Behind extends SingleChildRenderObjectWidget {
+  const Behind({required this.isBehind, required this.isHidden, required super.child, super.key});
+  final bool isBehind;
+
+  /// The one over it is all there, and hides it.
+  final ValueListenable<bool> isHidden;
+
+  @override
+  RenderBehind createRenderObject(BuildContext context) => RenderBehind(isHidden)..isBehind = isBehind;
+
+  @override
+  void updateRenderObject(BuildContext context, RenderBehind renderObject) => renderObject.isBehind = isBehind;
+}
+
+class RenderBehind extends RenderProxyBox {
+  RenderBehind(this._isHidden);
+  final ValueListenable<bool> _isHidden;
+  bool isBehind = false;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _isHidden.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _isHidden.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  bool paintsChild(RenderBox child) => !_isHidden.value;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (!_isHidden.value) super.paint(context, offset);
+  }
+}
+
+/// At each side of the column of a conversation.
+double columnMargin(BuildContext context) =>
+    context.shellWidth.placesAside ? Sizes.columnMarginWide : Sizes.columnMargin;
 
 /// No wider than a part of its room, and than [max].
 class PartOfWidth extends SingleChildRenderObjectWidget {
@@ -130,6 +189,7 @@ class KeyScroll extends StatefulWidget {
     required this.child,
     this.focusNode,
     this.reverse = false,
+    this.covered,
     super.key,
   });
   final ScrollController scroll;
@@ -140,6 +200,9 @@ class KeyScroll extends StatefulWidget {
 
   /// Its offset grows upwards.
   final bool reverse;
+
+  /// How much of it something else is over.
+  final ValueGetter<double>? covered;
   final Widget child;
 
   @override
@@ -153,7 +216,7 @@ class _KeyScrollState extends State<KeyScroll> {
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent || !node.hasPrimaryFocus || !widget.scroll.hasClients) return KeyEventResult.ignored;
     final at = widget.scroll.position;
-    final page = at.viewportDimension * 0.9;
+    final page = (at.viewportDimension - (widget.covered?.call() ?? 0)) * 0.9;
     final whole = at.maxScrollExtent - at.minScrollExtent;
     final by = switch (event.logicalKey) {
       LogicalKeyboardKey.arrowDown => _step,

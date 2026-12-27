@@ -10,6 +10,43 @@ import 'toast.dart';
 /// How long something was on screen before a press on it counts, when it cannot be taken back.
 const answerGuard = Duration(milliseconds: 1000);
 
+/// A button that takes the place of Done must not receive the rest of a double tap.
+final class ReturnGuard {
+  Timer? _wait;
+  Duration? _shown;
+  bool _blocked = false;
+  bool _gone = false;
+
+  void start() {
+    _blocked = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (_gone) return;
+      _shown = SchedulerBinding.instance.currentSystemFrameTimeStamp;
+      _wait = Timer(answerGuard, () => _blocked = false);
+    });
+  }
+
+  bool _early = false;
+  void began(Duration stamp) {
+    final shown = _shown;
+    _early = _blocked || shown != null && _stampTooSoon(shown, answerGuard, stamp);
+  }
+
+  bool get allows => !_blocked && !_early;
+
+  void dispose() {
+    _gone = true;
+    _wait?.cancel();
+  }
+}
+
+bool _stampTooSoon(Duration since, Duration least, Duration stamp) {
+  if (stamp == Duration.zero) return false;
+  final short = since + least - stamp;
+  // Longer than any question stays: this platform's presses are on a clock of their own.
+  return short > Duration.zero && short < const Duration(seconds: 10);
+}
+
 /// Where [context]'s box is on the screen, or null when it is on none.
 Rect? placeOf(BuildContext? context) {
   final box = context?.findRenderObject();
@@ -136,11 +173,7 @@ final class Stillness extends ChangeNotifier {
 
   bool _tooSoon(Duration stamp) {
     final since = _since;
-    if (since == null) return true;
-    if (stamp == Duration.zero) return false;
-    final short = since + least - stamp;
-    // Longer than any question stays: this platform's presses are on a clock of their own.
-    return short > Duration.zero && short < const Duration(seconds: 10);
+    return since == null || _stampTooSoon(since, least, stamp);
   }
 
   /// Whether the press that is made now is one on what the owner saw.

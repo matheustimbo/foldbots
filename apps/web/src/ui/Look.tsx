@@ -1,27 +1,79 @@
 // "Aparência": the theme of the app in this browser. It follows the device, with the dark the owner prefers at night,
-// or stays in the one the owner fixes. Each press is seen at once: there is nothing to save.
-import { useId, useSyncExternalStore, type ReactNode } from "react";
+// or stays in the one the owner fixes. Each press applies immediately with a radial Motion+ reveal scoped to this pane.
+import { FoldieStill } from "@foldbots/foldies";
+import type { FoldieLook } from "@foldbots/foldies/description";
+import { useEffect, useId, useRef, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { t } from "../i18n/index.ts";
 import { DARKS, THEMES, chooseDark, chooseTheme, darkChoice, subscribeTheme, themeChoice, type Theme } from "../theme/theme.ts";
+import { lookOf } from "./face.ts";
 import { Icon } from "./Icon.tsx";
+import { motion, startThemeWave, stopThemeWave } from "./motion.ts";
 import { Page } from "./Page.tsx";
 
-export function Look({ onBack, notice }: { /** Null: the settings are beside it. */ onBack: (() => void) | null; notice: ReactNode }) {
+const PREVIEW_LOOKS: Record<Theme, FoldieLook> = {
+  dark: lookOf({ shape: "pebble", color: "leaf", eyes: "line", mouth: "none", cheek: "plain", temperament: "calm" }),
+  blue: lookOf({ shape: "kite", color: "sky", eyes: "oval", mouth: "smile", cheek: "plain", temperament: "curious" }),
+  light: lookOf({ shape: "ears", color: "peach", eyes: "round", mouth: "smile", cheek: "plain", temperament: "lively" }),
+};
+
+export function Look({
+  back = t.devices.back,
+  onBack,
+  notice,
+}: {
+  /** Back button label matching the caller. */
+  back?: string;
+  /** Null: the settings are beside it. */
+  onBack: (() => void) | null;
+  notice: ReactNode;
+}) {
   const choice = useSyncExternalStore(subscribeTheme, themeChoice);
   const dark = useSyncExternalStore(subscribeTheme, darkChoice);
+  const pageRef = useRef<HTMLElement>(null);
   const id = useId();
-  const option = (value: Theme | "device") => <input type="radio" name={`${id}-theme`} value={value} checked={choice === value} onChange={() => chooseTheme(value)} />;
+  useEffect(() => () => stopThemeWave(), []);
+
+  const pickTheme = (value: Theme | "device", source: HTMLElement | null) => {
+    const rect = source?.getBoundingClientRect();
+    const origin = rect && rect.width > 0 ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
+    startThemeWave(pageRef.current, origin, () => chooseTheme(value));
+    const sample = source?.closest(".theme-card")?.querySelector(".theme-preview");
+    if (sample) {
+      motion(
+        sample,
+        [{ transform: "none" }, { offset: 0.45, transform: "scale(1.03) translateY(-2px)" }, { transform: "none" }],
+        335,
+      );
+    }
+  };
+
+  const pickDark = (value: (typeof DARKS)[number], source: HTMLElement | null) => {
+    const rect = source?.getBoundingClientRect();
+    const origin = rect && rect.width > 0 ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null;
+    startThemeWave(pageRef.current, origin, () => chooseDark(value));
+  };
+
+  const option = (value: Theme | "device") => (
+    <input
+      type="radio"
+      name={`${id}-theme`}
+      value={value}
+      checked={choice === value}
+      onChange={(e) => pickTheme(value, e.currentTarget.closest("label"))}
+    />
+  );
+
   return (
-    <Page title={t.settings.look} back={t.devices.back} onBack={onBack} notice={notice}>
+    <Page pageRef={pageRef} title={t.settings.look} back={back} onBack={onBack} notice={notice} className="look-page">
       <div className="page-column" role="radiogroup" aria-label={t.theme.label}>
-        <div className="follow">
-          <label className="pick">
+        <div className="follow box">
+          <label className="pick follow-row">
             {option("device")}
-            <span className="pick-mark" />
-            <span>
+            <span className="follow-text">
               <b className="fb-text-strong">{t.theme.follow}</b>
               <span className="pick-says fb-text-hint">{t.theme.followSays}</span>
             </span>
+            <span className="follow-switch" aria-hidden="true" />
           </label>
           {choice === "device" && (
             <div className="night">
@@ -30,8 +82,14 @@ export function Look({ onBack, notice }: { /** Null: the settings are beside it.
               </p>
               <div className="night-darks" role="radiogroup" aria-labelledby={`${id}-night`}>
                 {DARKS.map((each) => (
-                  <label key={each} className="night-dark fb-text-choice">
-                    <input type="radio" name={`${id}-dark`} value={each} checked={dark === each} onChange={() => chooseDark(each)} />
+                  <label key={each} className="night-dark pill fb-text-choice">
+                    <input
+                      type="radio"
+                      name={`${id}-dark`}
+                      value={each}
+                      checked={dark === each}
+                      onChange={(e) => pickDark(each, e.currentTarget.closest("label"))}
+                    />
                     {t.theme[each]}
                   </label>
                 ))}
@@ -39,15 +97,15 @@ export function Look({ onBack, notice }: { /** Null: the settings are beside it.
             </div>
           )}
         </div>
+        <p className="look-cap fb-text-group" aria-hidden="true">
+          {t.theme.label}
+        </p>
         <div className="themes">
           {THEMES.map((theme) => (
             <label key={theme} className="theme-card fb-text-strong">
               {option(theme)}
               <Preview theme={theme} />
-              {t.theme[theme]}
-              <span className="theme-tick">
-                <Icon name="check" size={14} stroke={3} />
-              </span>
+              <span className="theme-label">{t.theme[theme]}</span>
             </label>
           ))}
         </div>
@@ -57,33 +115,25 @@ export function Look({ onBack, notice }: { /** Null: the settings are beside it.
   );
 }
 
-/** Each row of the little home: where it is, whose colour it has and how long its name is. */
-const ROWS = [
-  { y: 32, bot: "sky", name: 28 },
-  { y: 52, bot: "peach", name: 22 },
-  { y: 72, bot: "iris", name: 32 },
-  { y: 92, bot: "leaf", name: 24 },
-] as const;
-const PLACES = ["peach", "sun", "iris", "mint"] as const;
-
-/** The home in that theme, whatever theme the page is in: `data-theme` brings its colours. */
+/** Lume theme card preview with a real 47 px Foldie face in the target theme's palette. */
 const Preview = ({ theme }: { theme: Theme }) => (
-  <svg className="theme-preview" data-theme={theme} viewBox="0 0 100 132" aria-hidden="true">
-    <rect width="100" height="132" fill="var(--fb-color-list-background)" />
-    <rect width="100" height="17" fill="var(--fb-color-top)" />
-    <rect x="7" y="6" width="26" height="6" rx="3" fill="var(--fb-color-top-text)" />
-    <rect x="5" y="24" width="90" height="84" rx="6" fill="var(--fb-color-sheet)" />
-    {ROWS.map(({ y, bot, name }) => (
-      <g key={y}>
-        <path d={`M9 ${y - 2}h9a2 2 0 0 1 2 2v7l-4 4h-7a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z`} fill={`var(--fb-bot-${bot})`} />
-        <rect x="21" y={y} width={name} height="4" rx="2" fill="var(--fb-color-text)" />
-        <rect x="21" y={y + 7} width={name + 14} height="3" rx="1.5" fill="var(--fb-color-faint)" />
-      </g>
-    ))}
-    <rect y="115" width="100" height="17" fill="var(--fb-color-menu-bottom)" />
-    {PLACES.map((bot, i) => (
-      <circle key={bot} cx={14 + 18 * i} cy="123.5" r="3.2" fill={`var(--fb-bot-${bot})`} />
-    ))}
-    <rect x="80" y="118.5" width="14" height="10" rx="3" fill="var(--fb-color-new-background)" />
-  </svg>
+  <span className="theme-preview" data-theme={theme} aria-hidden="true">
+    <span className="theme-tick">
+      <Icon name="check" size={14} stroke={2.4} />
+    </span>
+    <span className="theme-face">
+      <FoldieStill
+        className="avatar"
+        style={{ "--avatar-size": "47px" } as CSSProperties}
+        look={PREVIEW_LOOKS[theme]}
+        state="idle"
+        name=""
+        size={47}
+        decorative
+      />
+    </span>
+    <i />
+    <i />
+    <em />
+  </span>
 );

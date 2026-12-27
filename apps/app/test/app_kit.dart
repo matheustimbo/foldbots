@@ -113,11 +113,10 @@ void resize(WidgetTester tester, Size size) {
   addTearDown(tester.view.reset);
 }
 
-/// Loads the app's own fonts, so that text has its real width. Call it in `setUpAll`.
+/// Loads the letters that the web build brings, in the place of the system's, so that text has a real width. Call it in `setUpAll`.
 Future<void> loadFonts() async {
   const files = {
-    'Figtree': ['figtree-400', 'figtree-600'],
-    'Bricolage Grotesque': ['bricolage-grotesque-800'],
+    'system-ui': ['figtree-400', 'figtree-600'],
     'Geist Mono': ['geist-mono-400'],
   };
   for (final MapEntry(key: family, value: names) in files.entries) {

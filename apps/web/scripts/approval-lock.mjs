@@ -79,10 +79,23 @@ export async function read(page, each) {
       const box = document.querySelector(".request-detail");
       const letter = box.closest(".letter");
       const log = box.closest(".log");
-      log.scrollTop += letter.getBoundingClientRect().top - log.getBoundingClientRect().top - 10;
-      const step = Math.max(8, Math.min(box.clientHeight, letter.clientHeight, log.clientHeight) * 0.45);
-      const past = Math.max(letter.scrollHeight - letter.clientHeight, letter.clientHeight + 20 - log.clientHeight);
-      log.scrollTop += Math.min(y * step, Math.max(0, letter.clientHeight + 20 - log.clientHeight));
+      const logRect = log.getBoundingClientRect();
+      const talk = log.closest(".conversation");
+      const head = talk?.querySelector(".conversation-header");
+      const notices = talk?.querySelector(".conversation-notices");
+      const writing = talk?.querySelector(".writing");
+      const headBottom = head ? Math.max(...[...head.querySelectorAll(".identity, .round")].map((el) => el.getBoundingClientRect().bottom), 0) : 0;
+      const noticesBottom = notices ? notices.getBoundingClientRect().bottom : 0;
+      const clearTop = Math.max(logRect.top + 10, headBottom + 8, noticesBottom + 8);
+      const writingParts = writing
+        ? [...writing.children].filter((el) => !el.classList.contains("visually-hidden") && !el.classList.contains("to-end") && el.getBoundingClientRect().height > 0)
+        : [];
+      const clearBottom = writingParts.length > 0 ? Math.min(logRect.bottom - 10, ...writingParts.map((el) => el.getBoundingClientRect().top - 8)) : logRect.bottom - 10;
+      const visibleHeight = Math.max(40, clearBottom - clearTop);
+      log.scrollTop += letter.getBoundingClientRect().top - clearTop;
+      const step = Math.max(8, Math.min(box.clientHeight, letter.clientHeight, visibleHeight) * 0.45);
+      const past = Math.max(letter.scrollHeight - letter.clientHeight, letter.clientHeight + 20 - visibleHeight);
+      log.scrollTop += Math.min(y * step, Math.max(0, letter.clientHeight + 20 - visibleHeight));
       letter.scrollTop = y * step;
       box.scrollTop = x * step;
       return { outer: y * step < past, inner: x * step < box.scrollHeight - box.clientHeight };

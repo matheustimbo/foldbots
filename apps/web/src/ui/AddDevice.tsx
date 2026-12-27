@@ -8,8 +8,8 @@ import { qrPath } from "../core/qr.ts";
 import { t } from "../i18n/index.ts";
 import { Card, CopyBox, Dots, TimeRing, Wrong, type CardProps } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
-import { Icon } from "./Icon.tsx";
 import { useSecondsLeft } from "./left.ts";
+import { Page } from "./Page.tsx";
 import { useStill } from "./still.ts";
 import { isolate } from "./text.tsx";
 import { clockTime, minutesLeft } from "./time.ts";
@@ -24,10 +24,6 @@ export interface AddDeviceProps {
 }
 
 export function AddDevice({ state, onBack, notice }: AddDeviceProps) {
-  const title = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    title.current?.focus({ preventScroll: true });
-  }, []);
   const say = useToast();
   const cancelled = state.link?.step === "ended" && state.link.ending.how === "cancelledHere";
   const leave = useRef(onBack);
@@ -40,24 +36,11 @@ export function AddDevice({ state, onBack, notice }: AddDeviceProps) {
     say(t.link.ended);
   }, [cancelled, say]);
   return (
-    <section className="page" data-talk="channel" aria-label={t.link.title}>
-      <header className="conversation-header page-header">
-        <button type="button" className="icon-button" onClick={() => onBack()} aria-label={t.link.back}>
-          <Icon name="arrowLeft" size={23} />
-        </button>
-        <span className="conversation-title">
-          <h1 ref={title} tabIndex={-1} className="fb-text-title ellipsis">
-            {t.link.title}
-          </h1>
-        </span>
-      </header>
-      <div className="page-scroll">
-        <div className="page-column page-cards">
-          {notice}
-          {state.link !== null && <LinkCard link={state.link} state={state} onBack={onBack} />}
-        </div>
+    <Page title={t.link.title} back={t.link.back} onBack={() => onBack()} notice={notice}>
+      <div className="page-column page-cards">
+        {state.link !== null && <LinkCard link={state.link} state={state} onBack={onBack} />}
       </div>
-    </section>
+    </Page>
   );
 }
 

@@ -826,13 +826,12 @@ describe("a service that makes no channels", () => {
 });
 
 describe("beside the list", () => {
-  it("has its buttons at the top, and the row of the channel stays marked", async () => {
+  it("keeps its primary actions in the floating footer, and the row of the channel stays marked", async () => {
     const { user } = await open({ at: EDIT, px: 1440 });
     await user.type(name(), "s");
-    const header = document.querySelector<HTMLElement>(".page-header");
-    if (header === null) throw new Error("no header");
-    expect(within(header).getAllByRole("button").map((b) => plain(b.textContent)).filter((text) => text !== "")).toEqual(["Descartar", "Salvar"]);
-    expect(document.querySelector(".page-foot")).toBeNull();
+    const foot = document.querySelector<HTMLElement>(".page-foot");
+    if (foot === null) throw new Error("no foot");
+    expect(within(foot).getAllByRole("button").map((b) => plain(b.textContent)).filter((text) => text !== "")).toEqual(["Descartar", "Salvar"]);
     expect(plain(document.querySelector(".row[aria-current]")?.textContent)).toContain("#site");
   });
 });

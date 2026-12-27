@@ -6,6 +6,7 @@ import { t } from "../i18n/index.ts";
 import { FolderButton, JOB_NEAR, Line, NAME_NEAR, Touches, useFreshFolder, useTyping } from "./BotFields.tsx";
 import { Dots, Wrong } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
+import { colorOf } from "./face.ts";
 import { BotOnTop, FaceGrid, PaintGrid, lookInWords } from "./FaceParts.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
@@ -240,11 +241,21 @@ export function GuidedBot({ state, draft, beside, from, onBack, onFace, onFolder
   const left = stepsLeft(draft);
   const [called, does] = [displayName(tidy(draft.name)), displayName(tidy(draft.job))];
   return (
-    <Page title={words.firstTitle} under={sending ? words.making : undefined} back={words.back} onBack={onBack} notice={notice} focused={false} scroll={scroll} className={`make-page guided${at === "look" ? " face-stays" : ""}`}>
+    <Page
+      title={words.firstTitle}
+      under={sending ? words.making : undefined}
+      back={words.back}
+      onBack={onBack}
+      notice={notice}
+      tint={`var(--fb-bot-${colorOf(draft.look)})`}
+      focused={false}
+      scroll={scroll}
+      className={`make-page guided${at === "look" ? " face-stays" : ""}`}
+    >
       <div className="make-columns">
         <BotOnTop
           look={draft.look}
-          size={96}
+          size={94}
           thinking={sending}
           typing={typing}
           drawn={drawn}

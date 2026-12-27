@@ -8,22 +8,17 @@ import 'package:flutter/widgets.dart';
 import '../routes/router.dart';
 import '../theme/theme.dart';
 import '../words/words.dart';
-import 'icon.dart';
-import 'plate.dart';
-import 'rows.dart';
+import 'glass.dart';
 
 /// Between a menu and what opened it, and between it and the edge of the page.
 const _gap = 8.0;
 const _edge = 12.0;
-const _width = 340.0;
+const _width = 300.0;
 
-/// A small menu over [child]: at the foot of a phone, beside what opened it with more room. What is behind is out of
-/// reach until it closes, and what opened it takes the focus back.
+/// What opens over [child]: a small menu beside its button, or the drawer of the places at the left. What is behind is
+/// out of reach until it closes, and what opened it takes the focus back.
 class MenuLayer extends StatefulWidget {
-  const MenuLayer({required this.beside, required this.child, super.key});
-
-  /// There is room beside what opens a menu.
-  final bool beside;
+  const MenuLayer({required this.child, super.key});
   final Widget child;
 
   static MenuLayerState of(BuildContext context) => context.getInheritedWidgetOfExactType<_MenuScope>()!.layer;
@@ -32,13 +27,30 @@ class MenuLayer extends StatefulWidget {
   State<MenuLayer> createState() => MenuLayerState();
 }
 
-typedef _Menu = ({FocusNode opener, String label, bool over, Offset at, WidgetBuilder rows});
+typedef _Menu = ({FocusNode opener, String label, bool isDrawer, Offset at, WidgetBuilder rows});
 
-class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
+class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   final _sheet = FocusNode(debugLabel: 'the menu', skipTraversal: true);
   final _layer = GlobalKey();
   late final AppRouter _router = RouterScope.of(context);
+
+  /// The last row of a menu comes a little after the menu itself.
+  static const _comes = Duration(milliseconds: 340);
+
+  /// How long a menu takes to open.
+  static const comes = _comes;
+
+  /// Progress of the menu opening or closing.
+  Animation<double> get way => _way;
+
+  late final _way = AnimationController(vsync: this, duration: _comes);
   _Menu? _menu;
+
+  /// One that closed, on its way out: only a picture.
+  _Menu? _gone;
+  double _veilFrom = 1;
+  double _drawerFrom = 1;
+  (double, double, double) _popoverFrom = (1, 1, 1);
   Rect _opener = Rect.zero;
 
   @override
@@ -52,6 +64,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _router.removeListener(leave);
+    _way.dispose();
     _sheet.dispose();
     super.dispose();
   }
@@ -59,6 +72,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
   /// In a window that changed, what opened it stands elsewhere, or is another button.
   @override
   void didChangeMetrics() {
+    if (_gone != null) _dropGone();
     if (_menu == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _menu == null) return;
@@ -66,24 +80,45 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
     });
   }
 
+  @override
+  void didChangeAccessibilityFeatures() => whenReduced(() {
+    _dropGone();
+    if (_menu != null) _way.value = 1;
+  });
+
   void _measure() {
     final layer = _layer.currentContext!.findRenderObject()! as RenderBox;
     _opener = _menu!.opener.rect.shift(-layer.localToGlobal(Offset.zero));
   }
 
-  /// [over]: what opens it, which has [opener], is at the foot of the page. [at]: from the left and from the foot of
-  /// what opens it, with room beside that.
+  /// A menu beside what opens it, which has [opener]. [at]: from the left and from the foot of that, where there is room.
   void open({
     required FocusNode opener,
     required String label,
     required WidgetBuilder rows,
-    bool over = false,
     Offset at = const Offset(0, _gap),
-  }) {
+  }) => _open((opener: opener, label: label, isDrawer: false, at: at, rows: rows));
+
+  /// The drawer at the left, from the top of the page to its foot.
+  void openDrawer({required FocusNode opener, required String label, required WidgetBuilder rows}) =>
+      _open((opener: opener, label: label, isDrawer: true, at: Offset.zero, rows: rows));
+
+  void _open(_Menu menu) {
     setState(() {
-      _menu = (opener: opener, label: label, over: over, at: at, rows: rows);
+      _gone = null;
+      _menu = menu;
+      _veilFrom = 1;
+      _drawerFrom = 1;
+      _popoverFrom = (1, 1, 1);
       _measure();
     });
+    _way.duration = Motion.of(context, menu.isDrawer ? Motion.drawer : _comes);
+    if (_way.duration == Duration.zero) {
+      _way.value = 1;
+    } else {
+      // What is still gets its glass.
+      unawaited(_way.forward(from: 0).then((_) => mounted ? setState(() {}) : null));
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _menu != null) _sheet.requestFocus();
     });
@@ -93,7 +128,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
   void close() {
     final opener = _menu?.opener;
     if (opener == null) return;
-    setState(() => _menu = null);
+    _goes();
     // It cannot take the focus while it is out of reach.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (opener.context?.mounted ?? false) opener.requestFocus();
@@ -102,7 +137,37 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
 
   /// The menu goes, and the focus with it: the owner goes elsewhere, or the page it was over is not there any more.
   void leave() {
-    if (_menu != null) setState(() => _menu = null);
+    if (_menu != null) _goes();
+  }
+
+  void _goes() {
+    final menu = _menu!;
+    final time = Motion.of(context, menu.isDrawer ? Motion.drawerOut : Motion.menuOut);
+    final at = _way.value;
+    final drawerFrom = menu.isDrawer ? Motion.drawerCurve.transform(at) : 1.0;
+    final popoverFrom = menu.isDrawer ? (1.0, 1.0, 1.0) : _FromOpener.openStep(at);
+    final shown = menu.isDrawer ? drawerFrom : popoverFrom.$3;
+    final scaled = time == Duration.zero || shown <= 0
+        ? Duration.zero
+        : Duration(milliseconds: max(1, (time.inMilliseconds * shown).round()));
+    setState(() {
+      _menu = null;
+      _veilFrom = const Interval(0, 0.6).transform(at);
+      _drawerFrom = drawerFrom;
+      _popoverFrom = popoverFrom;
+      _gone = scaled == Duration.zero ? null : menu;
+    });
+    if (_gone == null) return;
+    _way.duration = scaled;
+    unawaited(
+      _way.forward(from: 0).then((_) {
+        if (mounted && _gone == menu) _dropGone();
+      }),
+    );
+  }
+
+  void _dropGone() {
+    if (_gone != null) setState(() => _gone = null);
   }
 
   KeyEventResult _key(FocusNode _, KeyEvent event) {
@@ -124,7 +189,7 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final menu = _menu;
+    final (menu, gone) = (_menu, _gone);
     return _MenuScope(
       layer: this,
       child: Stack(
@@ -132,21 +197,20 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
         fit: StackFit.expand,
         children: [
           ExcludeFocus(excluding: menu != null, child: widget.child),
+          if (gone != null)
+            IgnorePointer(
+              child: ExcludeFocus(child: ExcludeSemantics(child: _over(context, gone, leaves: true))),
+            ),
           if (menu != null)
             BlockSemantics(
-              child: Closes(onClose: close, child: _over(context, menu)),
+              child: Closes(onClose: close, child: _over(context, menu, leaves: false)),
             ),
         ],
       ),
     );
   }
 
-  Widget _over(BuildContext context, _Menu menu) {
-    final beside = widget.beside;
-    final color = context.fold.color;
-    final radius = beside
-        ? const BorderRadius.all(Radius.circular(16))
-        : const BorderRadius.vertical(top: Radius.circular(18));
+  Widget _over(BuildContext context, _Menu menu, {required bool leaves}) {
     final sheet = Semantics(
       container: true,
       explicitChildNodes: true,
@@ -155,29 +219,9 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
       role: SemanticsRole.dialog,
       label: menu.label,
       child: Focus(
-        focusNode: _sheet,
+        focusNode: leaves ? null : _sheet,
         onKeyEvent: _key,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: color.sheet,
-            borderRadius: radius,
-            boxShadow: beside
-                ? [
-                    const BoxShadow(color: Color(0x66000000), offset: Offset(0, 14), blurRadius: 40),
-                    BoxShadow(color: color.line, spreadRadius: 1),
-                  ]
-                : null,
-          ),
-          child: ClipRRect(
-            borderRadius: radius,
-            child: SingleChildScrollView(
-              padding: beside
-                  ? const EdgeInsets.all(6)
-                  : EdgeInsets.fromLTRB(6, 10, 6, 12 + MediaQuery.paddingOf(context).bottom),
-              child: menu.rows(context),
-            ),
-          ),
-        ),
+        child: menu.isDrawer ? _drawer(context, menu) : _popover(context, menu),
       ),
     );
     return Stack(
@@ -192,16 +236,55 @@ class MenuLayerState extends State<MenuLayer> with WidgetsBindingObserver {
             behavior: HitTestBehavior.opaque,
             excludeFromSemantics: true,
             onTap: close,
-            child: beside ? const SizedBox.expand() : ColoredBox(color: color.veil),
+            child: FadeTransition(
+              opacity: _way.drive(leaves ? Tween(begin: _veilFrom, end: 0) : CurveTween(curve: const Interval(0, 0.6))),
+              child: ColoredBox(color: context.fold.color.veil),
+            ),
           ),
         ),
-        CustomSingleChildLayout(
-          delegate: beside ? _Beside(_opener, over: menu.over, at: menu.at) : const _AtFoot(),
-          child: beside ? sheet : _ComesUp(child: sheet),
+        Flow(
+          delegate: menu.isDrawer
+              ? _FromSide(_way, leaves: leaves, from: _drawerFrom)
+              : _FromOpener(
+                  _way,
+                  _opener,
+                  at: menu.at,
+                  leaves: leaves,
+                  from: _popoverFrom,
+                  safe: MediaQuery.paddingOf(context),
+                ),
+          children: [sheet],
         ),
       ],
     );
   }
+
+  Widget _popover(BuildContext context, _Menu menu) {
+    const radius = BorderRadius.all(Radius.circular(Sizes.popoverRadius));
+    return DecoratedBox(
+      decoration: const BoxDecoration(
+        borderRadius: radius,
+        boxShadow: [
+          BoxShadow(color: Color(0x33000000), offset: Offset(0, 10), blurRadius: 40, blurStyle: BlurStyle.outer),
+        ],
+      ),
+      child: Glass(
+        radius: radius,
+        strength: Glass.menu,
+        isStill: _way.isCompleted,
+        child: SingleChildScrollView(padding: const EdgeInsets.all(8), child: menu.rows(context)),
+      ),
+    );
+  }
+
+  Widget _drawer(BuildContext context, _Menu menu) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: context.fold.color.listBackground,
+      borderRadius: const BorderRadius.horizontal(right: Radius.circular(23)),
+      boxShadow: const [BoxShadow(color: Color(0x33000000), offset: Offset(12, 0), blurRadius: 35)],
+    ),
+    child: menu.rows(context),
+  );
 }
 
 class _MenuScope extends InheritedWidget {
@@ -212,89 +295,103 @@ class _MenuScope extends InheritedWidget {
   bool updateShouldNotify(_MenuScope old) => false;
 }
 
-class _AtFoot extends SingleChildLayoutDelegate {
-  const _AtFoot();
+/// The drawer, as tall as the page and most of its width.
+class _FromSide extends FlowDelegate {
+  _FromSide(this.way, {required this.leaves, required this.from}) : super(repaint: way);
+  final Animation<double> way;
+  final bool leaves;
+  final double from;
 
   @override
-  BoxConstraints getConstraintsForChild(BoxConstraints page) =>
-      BoxConstraints(minWidth: page.maxWidth, maxWidth: page.maxWidth, maxHeight: page.maxHeight * 0.86);
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints page) =>
+      BoxConstraints.tight(Size(min(Sizes.drawer, page.maxWidth * 0.83), page.maxHeight));
 
   @override
-  Offset getPositionForChild(Size page, Size menu) => Offset(0, page.height - menu.height);
-
-  @override
-  bool shouldRelayout(_AtFoot old) => false;
-}
-
-class _Beside extends SingleChildLayoutDelegate {
-  const _Beside(this.opener, {required this.over, required this.at});
-  final Rect opener;
-  final bool over;
-  final Offset at;
-
-  @override
-  BoxConstraints getConstraintsForChild(BoxConstraints page) {
-    final width = min(_width, page.maxWidth - 2 * _edge);
-    return BoxConstraints(minWidth: width, maxWidth: width, maxHeight: page.maxHeight - 2 * _edge);
+  void paintChildren(FlowPaintingContext context) {
+    final there = leaves ? from * (1 - Curves.easeIn.transform(way.value)) : Motion.drawerCurve.transform(way.value);
+    context.paintChild(0, transform: Matrix4.translationValues((there - 1) * context.getChildSize(0)!.width, 0, 0));
   }
 
   @override
-  Offset getPositionForChild(Size page, Size menu) {
-    final under = opener.bottom + at.dy;
-    return Offset(
-      max(_edge, min(opener.left + at.dx, page.width - menu.width - _edge)),
-      over || under + menu.height > page.height - _edge ? max(_edge, opener.top - menu.height - _gap) : under,
+  bool shouldRepaint(_FromSide old) => old.way != way || old.leaves != leaves || old.from != from;
+}
+
+/// A menu, which grows out of the button that opened it, and goes back to it.
+class _FromOpener extends FlowDelegate {
+  _FromOpener(this.way, this.opener, {required this.at, required this.leaves, required this.from, required this.safe})
+    : super(repaint: way);
+  final Animation<double> way;
+  final Rect opener;
+  final Offset at;
+  final bool leaves;
+  final (double, double, double) from;
+  final EdgeInsets safe;
+
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints page) {
+    final width = min(_width, page.maxWidth - 2 * _edge);
+    return BoxConstraints(
+      minWidth: width,
+      maxWidth: width,
+      maxHeight: max(0, page.maxHeight - 2 * _edge - safe.vertical),
     );
   }
 
-  @override
-  bool shouldRelayout(_Beside old) => old.opener != opener || old.over != over || old.at != at;
-}
-
-/// At the foot of a phone a menu comes from under.
-class _ComesUp extends StatelessWidget {
-  const _ComesUp({required this.child});
-  final Widget child;
+  Offset _place(Size page, Size menu) {
+    final under = opener.bottom + at.dy;
+    final top = under + menu.height > page.height - _edge - safe.bottom ? opener.top - menu.height - _gap : under;
+    return Offset(max(_edge, min(opener.left + at.dx, page.width - menu.width - _edge)), max(_edge + safe.top, top));
+  }
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder(
-    tween: Tween(begin: 0.0, end: 1.0),
-    duration: Motion.of(context, Motion.menu),
-    curve: Motion.pageCurve,
-    builder: (context, there, child) => Opacity(
-      opacity: there,
-      child: Transform.translate(offset: Offset(0, 40 * (1 - there)), child: child),
-    ),
-    child: child,
-  );
-}
+  void paintChildren(FlowPaintingContext context) {
+    final size = context.getChildSize(0)!;
+    final place = _place(context.size, size);
+    final (x, y, lower, alpha) = _step();
+    final origin = Offset(
+      (opener.center.dx - place.dx).clamp(15, max(15, size.width - 15)),
+      (opener.center.dy - place.dy).clamp(0, size.height),
+    );
+    context.paintChild(
+      0,
+      opacity: alpha,
+      transform: Matrix4.translationValues(place.dx + origin.dx, place.dy + origin.dy + lower, 0)
+        ..scaleByDouble(x, y, 1, 1)
+        ..translateByDouble(-origin.dx, -origin.dy, 0, 1),
+    );
+  }
 
-/// One of the things a menu offers. Give them to a [SheetRows.bare].
-class MenuRow extends StatelessWidget {
-  const MenuRow({
-    required this.icon,
-    required this.name,
-    required this.onPress,
-    this.says,
-    this.off = false,
-    super.key,
-  });
-  final Pic icon;
-  final String name;
-  final String? says;
+  static (double, double, double) openStep(double value) {
+    if (value == 1) return (1, 1, 1);
+    final time = value * MenuLayerState._comes.inMilliseconds / Motion.menu.inMilliseconds;
+    final at = Motion.menuCurve.transform(min(1, time));
+    return (
+      along(at, const [(0, 0.72), (0.72, 1.012), (1, 1)]),
+      along(at, const [(0, 0.56), (0.72, 1.017), (1, 1)]),
+      along(at, const [(0, 0), (0.72, 1), (1, 1)]),
+    );
+  }
 
-  /// Not in this version. A press says so.
-  final bool off;
-  final VoidCallback onPress;
+  /// How large it is, how much lower, and how much of it is seen.
+  (double, double, double, double) _step() {
+    if (leaves) {
+      final at = Curves.easeIn.transform(way.value);
+      final (x, y, alpha) = from;
+      return (x * (1 - 0.16 * at), y * (1 - 0.2 * at), 6 * at, alpha * (1 - at));
+    }
+    final (x, y, alpha) = openStep(way.value);
+    return (x, y, 0, alpha);
+  }
 
   @override
-  Widget build(BuildContext context) => SheetRow(
-    onPress: onPress,
-    dim: off,
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-    lineStart: 67,
-    radius: const BorderRadius.all(Radius.circular(12)),
-    face: Padding(padding: const EdgeInsets.only(left: 3), child: Plate(icon)),
-    child: RowWords(name: name, says: says == null ? null : Text(says!), quiet: off),
-  );
+  bool shouldRelayout(_FromOpener old) => old.safe != safe;
+
+  @override
+  bool shouldRepaint(_FromOpener old) =>
+      old.way != way ||
+      old.opener != opener ||
+      old.at != at ||
+      old.leaves != leaves ||
+      old.from != from ||
+      old.safe != safe;
 }

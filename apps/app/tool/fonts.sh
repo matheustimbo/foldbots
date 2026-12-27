@@ -28,12 +28,10 @@ cut_font() {
 }
 
 get 'figtree/Figtree%5Bwght%5D.ttf' figtree.ttf 26ad3db9b31ff7dde67a91ff515d022d2f495cd506590699cf264f0bfe6fb714
-get 'bricolagegrotesque/BricolageGrotesque%5Bopsz,wdth,wght%5D.ttf' bricolage.ttf 413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682
 get 'geistmono/GeistMono%5Bwght%5D.ttf' geistmono.ttf d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196
 
 cut_font figtree.ttf figtree-400.ttf "$latin" wght=400
 cut_font figtree.ttf figtree-600.ttf "$latin" wght=600
-cut_font bricolage.ttf bricolage-grotesque-800.ttf "$latin" wght=800 wdth=100 opsz=14
 # Code draws trees and tables with lines.
 cut_font geistmono.ttf geist-mono-400.ttf "$latin,U+2500-259F" wght=400
 ls -l assets/fonts

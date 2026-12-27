@@ -1,6 +1,9 @@
 import 'package:app/ui/bot_text.dart';
+import 'package:app/ui/patch.dart';
+import 'package:app/ui/press.dart';
 import 'package:app/ui/scroll_box.dart';
 import 'package:app/ui/selectable.dart';
+import 'package:app/words/words.dart' show t;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -293,6 +296,29 @@ void main() {
         expect(position().pixels, 40);
       }
       semantics.dispose();
+    });
+    testWidgets('a patch keeps its marks and its room, and names a file only when it does', (tester) async {
+      const patch = '--- a/src/pagination.ts\n+++ b/src/pagination.ts\n@@ -1 +1 @@\n-  um\n+  dois\n   fim';
+      for (final (language, text, name) in [
+        ('diff', patch, 'src/pagination.ts'),
+        ('patch', '-  um\n+  dois', t.conversation.patch),
+      ]) {
+        await show(tester, '```$language\n$text\n```');
+        expect(find.text(name), findsOneWidget);
+        expect(find.textContaining(text), findsOneWidget);
+      }
+      await show(tester, '```js\n-um\n+dois\n```');
+      expect(find.byType(PatchView), findsNothing);
+    });
+    testWidgets('a patch closes and opens from the row over it', (tester) async {
+      await show(tester, '```diff\n-um\n+dois\n```');
+      await tester.tap(find.text(t.conversation.patch));
+      await tester.pump();
+      expect(find.textContaining('+dois'), findsNothing);
+      await tester.tap(find.text(t.conversation.patch));
+      await tester.pump();
+      expect(find.textContaining('+dois'), findsOneWidget);
+      expect(tester.getSize(find.byType(Press)).height, greaterThanOrEqualTo(44));
     });
     testWidgets('a table narrows before it scrolls', (tester) async {
       await show(tester, '| a | b |\n|---|---|\n| ${'palavra ' * 12} | ${'outra ' * 12} |');

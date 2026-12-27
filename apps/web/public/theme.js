@@ -9,7 +9,7 @@
       return null; // a browser that keeps nothing follows the device
     }
   };
-  const TOP = { dark: "#F3EFE6", blue: "#161D2B", light: "#EAEBEE" };
+  const TOP = { dark: "#101012", blue: "#0E1621", light: "#F0F3F7" };
   const chosen = read("foldbots.theme");
   const dark = read("foldbots.dark") === "blue" ? "blue" : "dark";
   const theme = Object.keys(TOP).find((name) => name === chosen) ?? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : dark);

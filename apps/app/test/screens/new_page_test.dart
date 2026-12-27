@@ -3,6 +3,7 @@ import 'package:app/routes/route.dart';
 import 'package:app/screens/deferred.dart';
 import 'package:app/screens/home/home_screen.dart';
 import 'package:app/screens/new_bot/controls.dart';
+import 'package:app/screens/talk/talk_screen.dart';
 import 'package:app/screens/update/band.dart';
 import 'package:app/store/memory.dart';
 import 'package:app/ui/line_field.dart';
@@ -350,7 +351,10 @@ void main() {
       client.change((state) => state.copyWith(update: building));
       await open(tester, client, at: '#/c/c1', size: const Size(1000, 1400));
       await talk.steady(tester, client);
-      await tester.enterText(find.byType(EditableText).hitTestable().first, typed);
+      await tester.enterText(
+        find.descendant(of: find.byType(TalkScreen), matching: find.byType(EditableText)).hitTestable().first,
+        typed,
+      );
       await tester.pump();
       await holds(tester, client);
     });

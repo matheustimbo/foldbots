@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
@@ -9,8 +10,11 @@ import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
+import '../../ui/glass.dart';
+import '../../ui/haptics.dart';
 import '../../ui/icon.dart';
 import '../../ui/keyboard.dart';
+import '../../ui/moved.dart';
 import '../../ui/press.dart';
 import '../../ui/reactions.dart';
 import '../../ui/shared_width.dart';
@@ -19,6 +23,7 @@ import 'draft.dart';
 import 'facts.dart';
 import 'lock.dart';
 import 'open_talk.dart';
+import 'talk_motion.dart';
 import 'words_field.dart';
 
 /// The owner stops typing, for the bot's faces, after this long with no keystroke.
@@ -129,6 +134,7 @@ class ComposerState extends State<Composer> {
       _tried = null;
     });
     _talk.log.makeRoom();
+    _talk.motion.types();
     _talk.draft.write(next);
     next.isEmpty ? _stopTyping() : _typed();
   }
@@ -143,11 +149,13 @@ class ComposerState extends State<Composer> {
       case Held(:final why):
         setState(() => _note = why);
       case Went(:final parts):
+        tapBack(context);
         setState(() {
           _note = parts > 1 ? t.conversation.split(parts) : '';
           _tried = null;
         });
         _memory = emptyComposer;
+        _talk.motion.types();
         draft.sent();
         _stopTyping();
     }
@@ -197,6 +205,7 @@ class ComposerState extends State<Composer> {
     // In the field and not over it: a text that starts takes no room from the letters.
     final goesAs = pointed == null && besideRequest && draft.isSettled;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: short ? 4 : 8,
       children: [
@@ -222,79 +231,113 @@ class ComposerState extends State<Composer> {
           listenable: _talk.field,
           builder: (context, child) {
             final focused = _talk.field.hasFocus;
-            return DecoratedBox(
-              decoration: BoxDecoration(
-                color: talk.balloon,
-                borderRadius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
-                border: Border.all(color: focused ? talk.strong : talk.border, width: focused ? 2 : Sizes.border),
+            return Drawing(
+              key: _talk.motion.field,
+              listens: _talk.motion.ofFields,
+              as: _talk.motion.ofField,
+              child: Glass(
+                radius: const BorderRadius.all(Radius.circular(Sizes.fieldRadius)),
+                strength: Glass.field,
+                edge: focused ? talk.strong : null,
+                halo: focused ? talk.strong.withValues(alpha: 0.12) : null,
+                child: child!,
               ),
-              child: child,
             );
           },
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: Sizes.field),
-            child: Padding(
-              padding: const EdgeInsets.only(left: 18, right: 5),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (goesAs)
-                          Semantics(
-                            container: true,
-                            liveRegion: true,
-                            label: '${t.conversation.goesAsMessage} ${t.conversation.notAnAnswer}',
-                            excludeSemantics: true,
-                            child: Text(
-                              t.conversation.goesAsMessage,
-                              style: TextStyles.note.copyWith(color: talk.support),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, _rim, _rim, _rim),
+            child: Row(
+              // The button stays beside the last line.
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Expanded(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: Sizes.touch, maxHeight: _most(context)),
+                    child: Center(
+                      heightFactor: 1,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: goesAs ? 2.5 : 11),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (goesAs)
+                              Semantics(
+                                container: true,
+                                liveRegion: true,
+                                label: '${t.conversation.goesAsMessage} ${t.conversation.notAnAnswer}',
+                                excludeSemantics: true,
+                                child: Text(
+                                  t.conversation.goesAsMessage,
+                                  style: TextStyles.note.copyWith(color: talk.support),
+                                ),
+                              ),
+                            Flexible(
+                              child: WordsField(
+                                key: _words,
+                                text: draft.text,
+                                label: pointed == null
+                                    ? t.conversation.placeholder(name)
+                                    : t.conversation.answerTo(pointed.question),
+                                placeholder: pointed == null
+                                    ? t.conversation.placeholder(isolate(name))
+                                    : t.conversation.orInWords,
+                                focusNode: _talk.field,
+                                style: TextStyles.field,
+                                onChanged: edit,
+                                onSubmit: _submit,
+                              ),
                             ),
-                          ),
-                        WordsField(
-                          key: _words,
-                          text: draft.text,
-                          label: pointed == null
-                              ? t.conversation.placeholder(name)
-                              : t.conversation.answerTo(pointed.question),
-                          placeholder: pointed == null
-                              ? t.conversation.placeholder(isolate(name))
-                              : t.conversation.orInWords,
-                          focusNode: _talk.field,
-                          onChanged: edit,
-                          onSubmit: _submit,
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  _SendButton(isOff: blank, onPress: _submit),
-                ],
-              ),
+                ),
+                const SizedBox(width: 6),
+                _SendButton(isOff: blank, motion: _talk.motion, onPress: _submit),
+              ],
             ),
           ),
         ),
       ],
     );
   }
+
+  /// Between the edge of the field and the room of the button in it.
+  static const _rim = (Sizes.field - Sizes.touch) / 2;
+
+  /// It grows with its text up to here, and then the text scrolls inside: four lines, or less in a window with little room.
+  double _most(BuildContext context) => max(
+    Sizes.touch,
+    min(MediaQuery.textScalerOf(context).scale(110), MediaQuery.heightOf(context) * (isShort(context) ? 0.2 : 0.35)),
+  );
 }
 
 class _SendButton extends StatelessWidget {
-  const _SendButton({required this.isOff, required this.onPress});
+  const _SendButton({required this.isOff, required this.motion, required this.onPress});
   final bool isOff;
+  final TalkMotion motion;
   final VoidCallback onPress;
 
   @override
   Widget build(BuildContext context) {
     final talk = context.talk;
-    final face = DecoratedBox(
-      decoration: BoxDecoration(shape: BoxShape.circle, color: isOff ? talk.answer : talk.strong),
-      child: SizedBox.square(
-        dimension: Sizes.send,
-        child: Center(
-          child: PicIcon(Pic.arrowUp, size: 21, stroke: 2.1, color: isOff ? talk.answerText : talk.strongText),
+    final face = SizedBox.square(
+      dimension: Sizes.touch,
+      child: Center(
+        child: DecoratedBox(
+          decoration: BoxDecoration(shape: BoxShape.circle, color: talk.send),
+          child: SizedBox.square(
+            dimension: Sizes.send,
+            child: Center(
+              child: Drawing(
+                listens: motion.goes,
+                as: motion.ofArrow,
+                child: PicIcon(Pic.arrowUp, size: 21, stroke: 2.1, color: talk.sendText),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -302,8 +345,7 @@ class _SendButton extends StatelessWidget {
     return Press(
       label: t.conversation.send,
       onPress: onPress,
-      radius: const BorderRadius.all(Radius.circular(Sizes.send / 2)),
-      focusOutside: true,
+      radius: const BorderRadius.all(Radius.circular(Sizes.touch / 2)),
       child: face,
     );
   }
