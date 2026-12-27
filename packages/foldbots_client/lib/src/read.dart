@@ -21,6 +21,10 @@ Bot? botById(ClientState state, BotId botId) =>
 Channel? channelById(ClientState state, ChannelId channelId) =>
     state.channels.find((c) => c.channelId == channelId);
 
+/// Whether a message can be for some of the bots of its channel. An older service gives it to all.
+bool sendsToSome(ClientState state) =>
+    (state.serviceVersion ?? 0) >= abilitiesSince;
+
 /// The service does this part of version 5. One of version 4 names no part, and does none.
 bool offers(ClientState state, AbilityKnown ability) =>
     (state.serviceVersion ?? 0) >= abilitiesSince &&
@@ -269,9 +273,13 @@ final class OutgoingText {
     required this.id,
     required this.text,
     required this.status,
+    this.to,
   });
   final CommandId id;
   final String text;
+
+  /// The bots it is for. Null: all of the channel.
+  final List<BotId>? to;
   final Delivery status;
 
   @override
@@ -279,7 +287,8 @@ final class OutgoingText {
       other is OutgoingText &&
       other.id == id &&
       other.text == text &&
-      other.status == status;
+      other.status == status &&
+      sameList(other.to, to);
   @override
   int get hashCode => Object.hash(id, text, status);
 }
@@ -300,6 +309,7 @@ List<OutgoingText> outgoingTexts(ClientState state, ChannelId channelId) {
     texts[part.textId] = OutgoingText(
       id: part.textId,
       text: '${before?.text ?? ''}${part.text}',
+      to: part.to,
       status: status,
     );
   }

@@ -7,7 +7,7 @@ import 'route.dart';
 /// Where the app is, and how it goes elsewhere.
 final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute> {
   AppRouter(this._history) : _now = AppRoute.of(_history.hash) {
-    _history.listen(_moved);
+    _history.listen(_walked);
   }
 
   final PageHistory _history;
@@ -23,6 +23,7 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
   /// On a phone a place is a step, which the device's back undoes. Beside the list it is not: with
   /// [beside], it takes the place of the entry it is on.
   void go(AppRoute to, {required bool beside}) {
+    if (to != _now && holds(to, () => go(to, beside: beside))) return;
     if (beside) {
       _history.replace(to.hash, cameFrom: _history.cameFrom);
     } else {
@@ -41,7 +42,7 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
   /// To the place above, or to where the page was opened from.
   void up() {
     if (_isFromHere) {
-      _history.back();
+      _goBack();
     } else {
       upToParent();
     }
@@ -49,12 +50,39 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
 
   /// To the place above: by the history's own back when that is the entry before this one.
   void upToParent() {
+    if (holds(_now.parent, upToParent)) return;
     final above = _now.parent.hash;
     if (_history.cameFrom == above) {
-      _history.back();
+      _goBack();
       return;
     }
     _history.replace(above, cameFrom: _history.cameFrom);
+    _moved();
+  }
+
+  /// Asked before the app goes [to] another place, or closes when that is null. True: something on the page would be lost,
+  /// and the app stays. It goes with the callback, which asks this again.
+  bool Function(AppRoute? to, VoidCallback go)? guard;
+  bool holds(AppRoute? to, VoidCallback go) => guard?.call(to, go) ?? false;
+
+  /// Nothing holds the step back that is on its way.
+  bool _mayWalk = false;
+
+  void _goBack() {
+    _mayWalk = true;
+    _history.back();
+  }
+
+  /// The browser is in another place already, by its own buttons or by an address. Held, the page is put over that place
+  /// again, and going there is a step back.
+  void _walked() {
+    final mayWalk = _mayWalk;
+    _mayWalk = false;
+    final to = AppRoute.of(_history.hash);
+    if (!mayWalk && to != _now && holds(to, _goBack)) {
+      _history.push(_now.hash, cameFrom: to.hash);
+      return;
+    }
     _moved();
   }
 
