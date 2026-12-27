@@ -59,7 +59,8 @@ pub trait Engine: Send + Sync + 'static {
     /// **Each message, and each [`Body::GoOn`], is a [`Turn`].** The engine says when it begins, which steps the bot
     /// gives in it, and how it ends ([`Report::Began`], [`Report::Steps`], [`Report::Ended`]), each at least once.
     /// An engine that starts, or lost sight of a bot, says so of what happened meanwhile too:
-    /// [`Reports::open_turns`](crate::Reports::open_turns) has the turns whose end the service did not hear.
+    /// [`Reports::open_turns`](crate::Reports::open_turns) has the turns whose end the service did not hear. The service
+    /// gives it a minute for that before it makes a new try of one.
     fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), EngineError>> + Send;
 
     /// Tells the engine of a bot made from the app: of each at the start of the service, of a new one as
@@ -341,8 +342,11 @@ pub enum Report {
     RequestEnded { request: Key, how: Ended },
     /// The bot is doing something else now.
     Activity(BotActivity),
-    /// The bot began this turn, or went on with one that had ended at the usage limit. Once more for a turn that is
-    /// at work, it changes nothing.
+    /// The bot began this turn. Once more for a turn that is at work, it changes nothing.
+    ///
+    /// **After [`TurnEnd::Cut`], [`TurnEnd::Limit`] or [`TurnEnd::LimitHeld`] it means that the bot went on with the turn
+    /// by itself**, and it calls off the new try. So an engine that starts does not say it again of a turn that stands
+    /// still.
     Began { turn: Turn },
     /// The bot gave the steps of what it does in this turn: all of them, in place of those it gave before.
     Steps {
@@ -371,6 +375,9 @@ pub enum TurnEnd {
     /// Something outside the bot cut it, as a restart of the engine, and the engine does not seem to go on with it. When
     /// it does after all, it says so of the same turn, which counts until the service has made a new try. The service
     /// tells the engine to [stop](Body::Stop) this turn just before that.
+    ///
+    /// An engine does not say this of a turn that it knows will go on. Before the first steps the service lets go of a
+    /// turn that was cut, and what the owner asked in it then never becomes a task.
     Cut,
     /// Somebody stopped it: [`Body::Stop`], a pause, the owner's answer to a request, or a person in the engine's
     /// own app.

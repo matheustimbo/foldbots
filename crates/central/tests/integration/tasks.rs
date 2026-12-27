@@ -87,6 +87,19 @@ fn cancel(task: &TaskId) -> Command {
     })
 }
 
+fn an_edit(bot: &BotId) -> EditBot {
+    EditBot {
+        bot_id: bot.clone(),
+        name: None,
+        job: None,
+        look: None,
+        acts: None,
+        publishes: None,
+        strength: None,
+        folder: None,
+    }
+}
+
 fn pause(bot: BotId) -> Command {
     Command::PauseBot(PauseBot { bot_id: bot })
 }
@@ -586,6 +599,30 @@ async fn a_later_message_that_gives_steps_leaves_the_try_that_waits() {
     }
 }
 
+/// The engine holds the owner's answer until it is told that the bot may work, and nobody else would tell it.
+#[tokio::test]
+async fn an_answer_to_the_steps_left_that_the_engine_holds_is_let_go() {
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    let (first, _) = lab.task().await;
+    lab.says(ended(&first, TurnEnd::Completed)).await;
+    let answer = turn(&lab.writes("ch_bento", "all of them").await, 1);
+    let handed = lab.handed();
+    // Not while the owner has the bot paused.
+    assert_eq!(lab.client.ask(pause(bento())).await, ACCEPTED);
+    lab.says(ended(&answer, TurnEnd::Held)).await;
+    lab.quiet(handed).await;
+    assert_eq!(lab.client.ask(resume(bento())).await, ACCEPTED);
+    assert_eq!(lab.next(handed).await, Body::Resumed);
+
+    lab.says(ended(&answer, TurnEnd::Held)).await;
+    assert_eq!(lab.next(handed + 1).await, Body::Resumed);
+    assert_eq!(lab.only_turn().await, answer);
+    lab.says(steps(&answer, 4)).await;
+    lab.says(ended(&answer, TurnEnd::Completed)).await;
+    assert_eq!(lab.over_and_done().await.len(), 1);
+}
+
 /// What the owner wrote before the bot left steps is no word on those.
 #[tokio::test]
 async fn a_message_that_waited_already_is_no_answer_to_the_steps_left() {
@@ -659,6 +696,11 @@ async fn a_task_that_fails_is_tried_three_times_in_all() {
             lab.quiet(handed).await;
             // The wait is on the disk.
             lab.again().await;
+            if how == TurnEnd::Cut {
+                // An engine that starts has the time to say what became of the turn.
+                lab.world.pass(MINUTE - Duration::from_secs(1));
+                lab.quiet(handed).await;
+            }
             lab.world.pass(Duration::from_secs(1));
             if how == TurnEnd::Cut {
                 // An engine that went on with it after all is to stop.
@@ -752,6 +794,82 @@ async fn a_cut_turn_that_the_engine_goes_on_with_gets_no_second_try() {
         lab.world.pass(HOUR);
         lab.quiet(handed).await;
         assert_eq!(lab.turns(bento(), "ch_bento").await, []);
+    }
+}
+
+/// The engine went on with it and ended it where the service could not hear, which is not to be done once more.
+#[tokio::test]
+async fn what_became_of_a_cut_turn_is_heard_before_its_new_try() {
+    let ends = |turn: &Turn| [steps(turn, 4), ended(turn, TurnEnd::Completed)];
+    // The service was down.
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let mut handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::Cut)).await;
+    lab.world.stop().await;
+    lab.world.pass(HOUR);
+    lab.world.start().await;
+    lab.client = lab.world.client("web").await;
+    lab.world.pass(MINUTE - Duration::from_secs(1));
+    lab.quiet(handed).await;
+    for report in ends(&first) {
+        lab.says(report).await;
+    }
+    lab.world.pass(HOUR);
+    lab.quiet(handed).await;
+    assert_eq!(lab.over_and_done().await.len(), 1);
+
+    // The computer was out of reach.
+    let tower = Tower::whole();
+    let mut lab = Lab::with(&tower).await;
+    for is_heard in [true, false] {
+        let (first, _) = lab.task().await;
+        handed = lab.handed();
+        out_of_reach(&tower, &mut lab, false).await;
+        lab.says(ended(&first, TurnEnd::Cut)).await;
+        lab.world.pass(HOUR);
+        out_of_reach(&tower, &mut lab, true).await;
+        lab.world.pass(MINUTE - Duration::from_secs(1));
+        lab.quiet(handed).await;
+        if is_heard {
+            for report in ends(&first) {
+                lab.says(report).await;
+            }
+            assert_eq!(lab.over_and_done().await.len(), 1);
+            continue;
+        }
+        lab.world.pass(Duration::from_secs(1));
+        assert_eq!(lab.next(handed).await, stop(&first));
+        let tried = lab.tried(handed + 1).await.turn;
+        assert_eq!(tried, turn(&first.message, 2));
+        assert_eq!(lab.one_open().await.attempt, 1);
+    }
+}
+
+/// The computer stops a bot for what it changes, and the engine can say so once the change is over.
+#[tokio::test]
+async fn an_edit_of_the_bot_is_no_fault_of_its_task() {
+    for how in [TurnEnd::Stopped, TurnEnd::Cut, TurnEnd::Failed] {
+        let tower = Tower::whole();
+        let mut lab = Lab::with(&tower).await;
+        let pipa = lab.pipa().await;
+        let message = lab.writes(&pipa.channel_id.0, "do it").await;
+        let first = turn(&message, 1);
+        let reports = lab.world.reports();
+        for report in [began(&first), steps(&first, 1)] {
+            assert_eq!(reports.report(&pipa.bot_id, report).await, Ok(()));
+        }
+        let mut handed = lab.handed();
+        let edit = Command::EditBot(EditBot {
+            publishes: Some(Publishes::AsksAlways),
+            ..an_edit(&pipa.bot_id)
+        });
+        assert_eq!(lab.client.ask(edit).await, ACCEPTED);
+        let end = ended(&first, how);
+        assert_eq!(reports.report(&pipa.bot_id, end).await, Ok(()));
+        handed += usize::from(how == TurnEnd::Cut);
+        assert_eq!(lab.tried(handed).await.turn, turn(&message, 2));
+        assert_eq!(lab.one_open().await.attempt, 1);
     }
 }
 
@@ -1026,6 +1144,29 @@ async fn once_the_engine_no_longer_holds_the_turn_the_hour_begins() {
     assert_eq!(lab.one_open().await.attempt, 1);
 }
 
+/// An engine that says at each start that the turn began, and that it is at the limit, does not put the try off.
+#[tokio::test]
+async fn the_hour_at_the_limit_begins_once_for_a_turn() {
+    let mut lab = Lab::new().await;
+    let (first, _) = lab.task().await;
+    let handed = lab.handed();
+    lab.says(ended(&first, TurnEnd::Limit)).await;
+    for _ in 0..3 {
+        lab.world.pass(MINUTE * 20 - Duration::from_secs(1));
+        lab.quiet(handed).await;
+        lab.again().await;
+        lab.says(began(&first)).await;
+        lab.says(ended(&first, TurnEnd::Limit)).await;
+    }
+    lab.world.pass(Duration::from_secs(3));
+    assert_eq!(lab.next(handed).await, stop(&first));
+    let tried = lab.tried(handed + 1).await.turn;
+    // The hour of another turn is its own.
+    lab.says(ended(&tried, TurnEnd::Limit)).await;
+    lab.world.pass(HOUR - Duration::from_secs(1));
+    lab.quiet(handed + 2).await;
+}
+
 #[tokio::test]
 async fn once_the_engine_holds_the_turn_the_hour_is_off() {
     let mut lab = Lab::new().await;
@@ -1129,29 +1270,14 @@ async fn a_task_waits_for_a_computer_out_of_reach_and_that_is_no_try() {
     let mut lab = Lab::with(&tower).await;
     let (first, _) = lab.task().await;
     let mut handed = lab.handed();
-    let out_of_reach = async |lab: &mut Lab, near: bool| {
-        if near {
-            tower.come();
-        } else {
-            tower.go();
-        }
-        let state = if near {
-            ComputerState::Reachable
-        } else {
-            ComputerState::Unreachable
-        };
-        while lab.client.state().await.computer != Some(state.clone()) {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    };
     // It fails while the computer is away.
-    out_of_reach(&mut lab, false).await;
+    out_of_reach(&tower, &mut lab, false).await;
     lab.says(ended(&first, TurnEnd::Failed)).await;
     let away = suspended(SuspendReason::ServerOffline);
     assert_eq!(lab.one_open().await.state, away);
     lab.world.pass(HOUR);
     lab.quiet(handed).await;
-    out_of_reach(&mut lab, true).await;
+    out_of_reach(&tower, &mut lab, true).await;
     let tried = lab.tried(handed).await.turn;
     handed += 1;
     assert_eq!(tried, turn(&first.message, 2));
@@ -1159,25 +1285,25 @@ async fn a_task_waits_for_a_computer_out_of_reach_and_that_is_no_try() {
     lab.says(began(&tried)).await;
 
     // A turn that was cut, and goes on by itself while the computer is away for the service.
-    out_of_reach(&mut lab, false).await;
+    out_of_reach(&tower, &mut lab, false).await;
     lab.says(ended(&tried, TurnEnd::Cut)).await;
     assert_eq!(lab.one_open().await.state, away);
     lab.says(began(&tried)).await;
     assert_eq!(lab.one_open().await.state, TaskState::Running);
-    out_of_reach(&mut lab, true).await;
+    out_of_reach(&tower, &mut lab, true).await;
     lab.world.pass(HOUR);
     lab.quiet(handed).await;
 
     // It failed before, and the computer is away when its time comes.
     lab.says(ended(&tried, TurnEnd::Failed)).await;
-    out_of_reach(&mut lab, false).await;
+    out_of_reach(&tower, &mut lab, false).await;
     assert_eq!(lab.one_open().await.state, TaskState::Waiting);
     lab.world.pass(MINUTE);
     while lab.one_open().await.state != away {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     lab.quiet(handed).await;
-    out_of_reach(&mut lab, true).await;
+    out_of_reach(&tower, &mut lab, true).await;
     assert_eq!(lab.tried(handed).await.turn, turn(&first.message, 3));
     assert_eq!(lab.one_open().await.attempt, 2);
 }
@@ -1234,6 +1360,20 @@ async fn a_turn_that_somebody_stopped_ends_its_task_as_cancelled() {
     assert_eq!(over[0].outcome, Some(TaskOutcome::Cancelled));
     lab.world.pass(HOUR);
     lab.quiet(handed).await;
+}
+
+/// The computer goes, or comes back, and the client knows.
+async fn out_of_reach(tower: &Tower, lab: &mut Lab, near: bool) {
+    let state = if near {
+        tower.come();
+        ComputerState::Reachable
+    } else {
+        tower.go();
+        ComputerState::Unreachable
+    };
+    while lab.client.state().await.computer != Some(state.clone()) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 async fn asks(lab: &mut Lab, name: &str) -> BotRequestId {

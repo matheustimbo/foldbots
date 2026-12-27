@@ -334,6 +334,7 @@ pub(crate) fn ask(
         "INSERT INTO changes (bot_id, client_id, command_id, command) VALUES (?1, ?2, ?3, ?4)",
         [&bot.0, &device.client.0, &id.0, &json(command)?],
     )?;
+    tasks::excuse(tx, bot)?;
     let errand = errand(tx, bot, command)?;
     tx.errands.extend(errand);
     Ok(())

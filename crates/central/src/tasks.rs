@@ -50,6 +50,7 @@ struct Open {
     began: bool,
     paused: bool,
     counted: bool,
+    hour: Option<i64>,
 }
 
 // ---------- the turns ----------
@@ -84,7 +85,7 @@ pub(crate) fn open_turns(sql: &Connection, bot: &BotId, channel: &ChannelId) -> 
 fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
     tx.sql
         .query_row(
-            "SELECT ord, channel_id, began, paused, counted FROM turns
+            "SELECT ord, channel_id, began, paused, counted, hour FROM turns
              WHERE bot_id = ?1 AND message_id = ?2 AND attempt = ?3",
             params![bot.0, turn.message.0, turn.attempt],
             |r| {
@@ -95,6 +96,7 @@ fn open(tx: &Tx<'_>, bot: &BotId, turn: &Turn) -> Sql<Option<Open>> {
                     began: r.get(2)?,
                     paused: r.get(3)?,
                     counted: r.get(4)?,
+                    hour: r.get(5)?,
                 })
             },
         )
@@ -175,23 +177,29 @@ fn read_held(r: &Row<'_>) -> Sql<Held> {
     })
 }
 
+// `ended_seq`, and not `outcome`, is what the index of those that did not end asks.
+fn of_one() -> String {
+    format!("{TASK} WHERE tasks.bot_id = ?1 AND tasks.channel_id = ?2 AND tasks.ended_seq IS NULL")
+}
+
+fn of_all() -> String {
+    format!(
+        "{TASK} WHERE tasks.bot_id = ?1 AND (?2 IS NULL OR tasks.channel_id = ?2) AND tasks.ended_seq IS NULL
+         ORDER BY tasks.ord"
+    )
+}
+
 /// The task of a bot in a channel that did not end: there is one at most.
 fn held(tx: &Tx<'_>, bot: &BotId, channel: &ChannelId) -> Sql<Option<Held>> {
-    let of =
-        format!("{TASK} WHERE tasks.bot_id = ?1 AND tasks.channel_id = ?2 AND outcome IS NULL");
     tx.sql
-        .query_row(&of, [&bot.0, &channel.0], read_held)
+        .query_row(&of_one(), [&bot.0, &channel.0], read_held)
         .optional()
 }
 
 /// Those of the bot that did not end, in one channel or in all.
 fn all_held(tx: &Tx<'_>, bot: &BotId, only: Option<&ChannelId>) -> Sql<Vec<Held>> {
-    let of = format!(
-        "{TASK} WHERE tasks.bot_id = ?1 AND (?2 IS NULL OR tasks.channel_id = ?2) AND outcome IS NULL
-         ORDER BY tasks.ord"
-    );
     tx.sql
-        .prepare(&of)?
+        .prepare(&of_all())?
         .query_map(params![bot.0, only.map(|only| &only.0)], read_held)?
         .collect()
 }
@@ -330,11 +338,15 @@ impl Held {
     /// The turn of what the owner wrote after the bot left steps, which is their word on those, is the task's from now
     /// on. No other is: a task whose own turn is yet to come would end as done, and what it is for would not be done.
     fn takes(&mut self, open: &Open) -> bool {
-        let takes = self.wait == Some(Wait::Steps) && open.ord > self.left;
+        let takes = self.would_take(open);
         if takes {
             (self.turn, self.wait) = (Some(open.ord), None);
         }
         takes
+    }
+
+    fn would_take(&self, open: &Open) -> bool {
+        self.wait == Some(Wait::Steps) && open.ord > self.left
     }
 }
 
@@ -493,9 +505,25 @@ pub(crate) fn ended(
             return Ok(Err(refused));
         }
     }
+    if how == TurnEnd::Held {
+        // Of a task's turn, and of the owner's word on the steps that were left. Any other waits for the owner, as it
+        // does without tasks.
+        let is_of_task = held(tx, bot, &open.channel)?
+            .is_some_and(|held| held.turn == Some(open.ord) || held.would_take(&open));
+        if !is_of_task {
+            return Ok(Ok(()));
+        }
+        let waits = "SELECT EXISTS (SELECT 1 FROM deliveries WHERE bot_id = ?1 AND body = ?2)";
+        let word = json(&Body::Resumed)?;
+        let waits: bool = tx.sql.query_row(waits, [&bot.0, &word], |r| r.get(0))?;
+        if !waits && !is_paused(tx, bot)? {
+            tx.deliver(bot, &Body::Resumed)?;
+        }
+        return Ok(Ok(()));
+    }
     let of_task = held(tx, bot, &open.channel)?.filter(|held| held.turn == Some(open.ord));
     let Some(mut held) = of_task else {
-        if !matches!(how, TurnEnd::Held | TurnEnd::LimitHeld) {
+        if how != TurnEnd::LimitHeld {
             close(tx, open.ord)?;
         }
         return Ok(Ok(()));
@@ -503,31 +531,28 @@ pub(crate) fn ended(
     // The owner or the service stopped the bot, and not this work.
     let stopped = open.paused || is_paused(tx, bot)? || is_changing(tx, bot)?;
     match how {
-        TurnEnd::Held => {
-            let waits = "SELECT EXISTS (SELECT 1 FROM deliveries WHERE bot_id = ?1 AND body = ?2)";
-            let word = json(&Body::Resumed)?;
-            let waits: bool = tx.sql.query_row(waits, [&bot.0, &word], |r| r.get(0))?;
-            if !waits && !is_paused(tx, bot)? {
-                tx.deliver(bot, &Body::Resumed)?;
-            }
-            return Ok(Ok(()));
-        }
         TurnEnd::LimitHeld => {
             // No hour of the service's runs beside the engine's own wait.
+            let hour = "UPDATE turns SET hour = NULL WHERE ord = ?1";
+            tx.sql.execute(hour, [open.ord])?;
             (held.wait, held.due) = (Some(Wait::Limit), None);
             save(tx, held)?;
             return Ok(Ok(()));
         }
         TurnEnd::Limit => {
-            // Once more says nothing new. The turn stays: some engines go on with it by themselves.
+            // Once more says nothing new, and the hour of a turn begins once, or an engine that says at each start that
+            // it began would put the try off for ever. The turn stays: some engines go on with it by themselves.
             if held.wait != Some(Wait::Limit) || held.due.is_none() {
-                held.wait = Some(Wait::Limit);
-                held.due = Some(tx.age.saturating_add(millis(timing.task_limit)));
+                let over = tx.age.saturating_add(millis(timing.task_limit));
+                let over = open.hour.unwrap_or(over);
+                let hour = "UPDATE turns SET hour = ?2 WHERE ord = ?1";
+                tx.sql.execute(hour, params![open.ord, over])?;
+                (held.wait, held.due) = (Some(Wait::Limit), Some(over));
                 save(tx, held)?;
             }
             return Ok(Ok(()));
         }
-        TurnEnd::Completed | TurnEnd::Failed | TurnEnd::Cut | TurnEnd::Stopped => {}
+        _ => {}
     }
     let said_why = wrote(tx, bot, &open)?;
     if how != TurnEnd::Cut {
@@ -679,18 +704,25 @@ fn request(tx: &Tx<'_>, message: &MessageId) -> Sql<String> {
     tx.sql.query_row(text, [&message.0], |r| r.get(0))
 }
 
-/// The service starts. An engine that went on by itself after the usage limit has the time to say so.
-pub(crate) fn start(tx: &Tx<'_>, timing: &Timing) -> Sql<()> {
+/// The service starts, or the computer is back. An engine that went on by itself with a turn, or ended it, has the time
+/// to say so before the new try.
+pub(crate) fn listen(tx: &Tx<'_>, timing: &Timing) -> Sql<()> {
     let heard = tx.age.saturating_add(millis(timing.task_heard));
-    let wait = "UPDATE tasks SET due = max(due, ?1) WHERE wait = 'limit'";
+    let wait = "UPDATE tasks SET due = max(due, ?1) WHERE due IS NOT NULL AND turn IS NOT NULL";
     tx.sql.execute(wait, [heard]).map(drop)
+}
+
+/// The bot may be stopped for something the owner wants of it. That the turns it is at end by that is no fault of theirs,
+/// also when the engine says so later.
+pub(crate) fn excuse(tx: &Tx<'_>, bot: &BotId) -> Sql<()> {
+    let at_work = "UPDATE turns SET paused = TRUE WHERE bot_id = ?1 AND began";
+    tx.sql.execute(at_work, [&bot.0]).map(drop)
 }
 
 /// The owner paused the bot, or resumed it.
 pub(crate) fn paused(tx: &mut Tx<'_>, bot: &BotId, paused: bool) -> Sql<()> {
     if paused {
-        let at_work = "UPDATE turns SET paused = TRUE WHERE bot_id = ?1 AND began";
-        tx.sql.execute(at_work, [&bot.0])?;
+        excuse(tx, bot)?;
     }
     settle(tx, bot, None)?;
     if !paused && tx.facts.tasks {
@@ -798,7 +830,7 @@ pub(crate) fn read_page(tx: &Tx<'_>, read: &ReadTasks) -> Sql<Reply> {
         )
     } else {
         (
-            "outcome IS NULL AND (message_ord, tasks.ord) < (?2, ?3) AND ?4 = ?4",
+            "tasks.ended_seq IS NULL AND (message_ord, tasks.ord) < (?2, ?3) AND ?4 = ?4",
             "message_ord DESC, tasks.ord DESC",
         )
     };
@@ -846,4 +878,34 @@ pub(crate) fn read_one(tx: &Tx<'_>, read: &ReadTask) -> Sql<Reply> {
         task,
         removed_bots: faces.list()?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::store::Store;
+
+    /// It is asked with every word of an engine, so it is not to read the tasks that ended.
+    #[test]
+    fn the_task_that_did_not_end_is_found_by_its_index() {
+        let lab = tempfile::tempdir().expect("a scratch folder");
+        let path = lab.path().join("store/central.db");
+        let store = Store::open(&path, Clock::system()).expect("a store");
+        for (which, of) in [("one", of_one()), ("all", of_all())] {
+            let plan: Vec<String> = store
+                .sql
+                .prepare(&format!("EXPLAIN QUERY PLAN {of}"))
+                .expect("a plan")
+                .query_map(["b", "c"], |r| r.get(3))
+                .expect("asked")
+                .collect::<Sql<_>>()
+                .expect("read");
+            let by_index = "SEARCH tasks USING INDEX tasks_open (bot_id=?";
+            assert!(
+                plan.iter().any(|line| line.starts_with(by_index)),
+                "{which}: {plan:?}"
+            );
+        }
+    }
 }

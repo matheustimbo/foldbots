@@ -362,7 +362,7 @@ impl Core {
                 making::go_on(tx)?;
                 changing::end_those_of_the_gone(tx)?;
                 changing::go_on(tx)?;
-                tasks::start(tx, &timing)?;
+                tasks::listen(tx, &timing)?;
                 tx.full = is_full(&tx.sql, limits.stored_bytes, false)?;
                 tx.credentials = Some(devices::credentials(tx)?);
                 Ok((Ok((served, left)), true))
@@ -648,10 +648,14 @@ impl Core {
         } else {
             ComputerState::Unreachable
         };
+        let shared = self.shared.clone();
         // A failure is logged. A client then hears of it with its next state.
         self.run_tx(|tx, _| {
             tx.emit(Event::ComputerChanged(ComputerChanged { computer }))?;
             if tx.facts.tasks {
+                if near {
+                    tasks::listen(tx, &shared.timing)?;
+                }
                 tasks::go_on(tx)?;
             }
             Ok(((), true))

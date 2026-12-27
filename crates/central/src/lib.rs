@@ -380,7 +380,7 @@
 //! | `Stopped` otherwise | `cancelled`: somebody stopped it on the computer | |
 //! | `Limit` | A new try after 1 hour (`task_limit`) | No |
 //! | `LimitHeld` | Nothing: the engine goes on with the turn by itself, and says `Began` then. A `Limit` after it begins the hour | No |
-//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. The turn goes on being the same | |
+//! | `Held` | The word that the bot may work ([`Body::Resumed`](engine::Body::Resumed)), unless the owner paused it. So it is for what the owner writes after the bot left steps. The turn goes on being the same | |
 //!
 //! **A new try** is a [`Body::GoOn`](engine::Body::GoOn), with the number after the last one used. There is none before
 //! the end of the try before it was heard, so no two are at work. Each wait is written down, is by the space's
@@ -395,7 +395,11 @@
 //! engine says meanwhile that the turn began again, holds it (`LimitHeld`), or ended, there is no new try. Steps alone
 //! do not say that it goes on, because an engine that starts gives them once more. Otherwise the service stops
 //! that turn ([`Body::Stop`](engine::Body::Stop)) in the same unit of work that makes the try, and hands the stop over
-//! first. After a start the engine has 1 minute (`task_heard`) to say what it did meanwhile.
+//! first. The hour of a turn begins once, also when the engine says
+//! again that it began.
+//!
+//! **After a start, and once the computer is back,** the engine has 1 minute (`task_heard`) to say what became of such a
+//! turn meanwhile, before its new try.
 //!
 //! **One at a time.** While a task of the bot in a channel did not end, the steps it gives there in the turn of another
 //! message are taken and change nothing: that is no task, and the try that waits still comes. So a task ends as `done`

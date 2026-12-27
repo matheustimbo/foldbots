@@ -123,8 +123,10 @@ impl Reports {
     /// sight of a bot, reports what became of them meanwhile. What it reports of any other turn is
     /// [`Refused::Unknown`]. The same holds for this as for [`message`](Self::message).
     ///
-    /// A turn that ended at the usage limit is among them until the service makes a new try: an engine may go on
-    /// with it by itself. Empty when the service [keeps no tasks](crate::Options::tasks).
+    /// A turn of a task that was cut, or ended at the usage limit, is among them until the service makes a new try: an
+    /// engine may go on with it by itself. Of one that still stands as it was reported, an engine that starts says
+    /// that end once more or nothing, and **not** that it [began](crate::engine::Report::Began), which would say that
+    /// the bot went on with it. Empty when the service [keeps no tasks](crate::Options::tasks).
     pub async fn open_turns(&self, bot: &BotId, channel: &ChannelId) -> Result<Vec<Turn>, Refused> {
         let job = |place, answer| Job::OpenTurns(bot.clone(), channel.clone(), place, answer);
         self.ask(bot, job).await
