@@ -31,6 +31,9 @@ class WhoAnswersWords {
   String get notSent =>
       'Nada foi enviado. Quem você escolheu saiu do canal. Escolha quem responde ou volte para todos.';
 
+  /// Another window of this device chose, and this one shows it only now.
+  String get changedElsewhere => 'Nada foi enviado. Outra janela mudou quem responde aqui. Confira e envie de novo.';
+
   /// "Pipa", "Pipa e Tomé", "Pipa, Tomé e Íris".
   String listed(List<String> names) => switch (names) {
     [] => '',
@@ -131,8 +134,8 @@ class FolderWhyWords {
   String get home => 'Voltar à sua pasta pessoal';
   String get again => 'Tentar de novo';
 
-  /// The service refused the folder as the changes were saved.
-  String enteredFirst(String bot, String folder) =>
-      '$bot entrou em “$folder” antes de você salvar. Escolha outra pasta.';
+  /// The service refused the folder as the changes were saved: the bot is in it, in one inside it or in one around it.
+  String usesNow(String bot, String folder) =>
+      '$bot agora usa “$folder” ou uma pasta ligada a ela. Escolha outra pasta.';
   String notSaved({required bool more}) => 'Nada foi salvo ainda.${more ? ' As outras mudanças continuam aqui.' : ''}';
 }

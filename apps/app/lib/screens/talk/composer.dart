@@ -113,12 +113,19 @@ class ComposerState extends State<Composer> {
     _talk.log.makeRoom();
     _talk.motion.types();
     setState(() => _note = '');
+    final wasInLine = _line.currentState?.hasFocus ?? false;
     _answerers.choose(_talk.channelId, bots);
+    // The line goes when one bot is left and nobody is chosen.
+    if (wasInLine && _who(_talk.state) == null) _talk.field.requestFocus();
   }
 
   Sent _post(String text) {
+    final shown = _who(_talk.state);
+    _answerers.catchUp();
     final who = _who(_talk.state);
     if (who?.isLost ?? false) return Held(channelEditorWords.who.notSent);
+    // The owner has not seen yet who would get it.
+    if (who != shown) return Held(channelEditorWords.who.changedElsewhere);
     final sent = _talk.post(text, to: who?.to);
     if (sent is Went) _line.currentState?.close();
     return sent;
@@ -211,13 +218,14 @@ class ComposerState extends State<Composer> {
     final to = _talk.draft.to;
     final channel = talkIn(state, _talk.channelId);
     final bot = channel == null ? null : directBot(state, channel);
+    final gone = _goneFor(state, to);
     return (
       name: bot != null ? calledBy(bot) : (channel == null ? '' : channelName(state, channel)),
       to: to,
-      gone: _goneFor(state, to),
+      gone: gone,
       besideRequest: requestsIn(state, _talk.channelId).any((request) => isOpenIn(state, request.requestId)),
-      // An answer goes to the bot that asked.
-      who: to is AnswerTo ? null : _who(state),
+      // An answer goes to the bot that asked. With the question gone, the text can only go as a message.
+      who: to is AnswerTo && gone == null ? null : _who(state),
     );
   }
 

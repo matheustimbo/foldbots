@@ -14,7 +14,8 @@ final class Answering {
   const Answering({required this.all, required this.chosen, required this.isLost});
   final List<Bot> all;
 
-  /// As the channel has them. Empty: all of them answer, unless [isLost].
+  /// As the channel has them. Empty: all of them answer, unless [isLost]. All of [all] when only the chosen are left: a
+  /// bot that comes in later does not answer.
   final List<Bot> chosen;
 
   /// The owner chose some, and none of those is there any more. Nothing goes until they say who answers.
@@ -33,7 +34,8 @@ final class Answering {
 /// kept on this device, by their ids alone.
 final class Answerers extends ChangeNotifier {
   Answerers(this._device) {
-    _chosen = _choicesIn(_device.read(choiceKey));
+    _seen = _device.read(choiceKey);
+    _chosen = _choicesIn(_seen);
     _sent = _sentIn(_device.read(sentKey));
   }
 
@@ -47,9 +49,14 @@ final class Answerers extends ChangeNotifier {
 
   final ThisDevice _device;
   late Map<ChannelId, List<BotId>> _chosen;
+
+  /// The choices as they were kept when this window last looked. A device that refuses to keep has not those of
+  /// [_chosen], so only a change of this one means that another window chose.
+  late String? _seen;
   late Map<CommandId, List<BotId>> _sent;
 
-  /// Null where there is nothing to choose: in the conversation of one bot, and with a service that sends to all.
+  /// Null where there is nothing to choose: in the conversation of one bot, with a service that sends to all, and in a
+  /// channel of one bot with no choice made.
   Answering? among(ClientState state, Channel? channel) {
     if (channel == null || channel.name == null || !sendsToSome(state)) return null;
     final chosen = _chosen[channel.channelId] ?? const [];
@@ -59,17 +66,41 @@ final class Answerers extends ChangeNotifier {
         if (chosen.contains(bot.botId)) bot,
     ];
     final isLost = chosen.isNotEmpty && there.isEmpty;
-    if (all.length < 2 && !isLost) return null;
-    return Answering(all: all, chosen: there.length == all.length ? const [] : there, isLost: isLost);
+    if (all.length < 2 && chosen.isEmpty) return null;
+    return Answering(all: all, chosen: there, isLost: isLost);
   }
 
   /// Only these answer there from now on. Empty: all of them.
   void choose(ChannelId channelId, List<BotId> bots) {
-    // Another tab may have chosen in another channel meanwhile.
-    _chosen = _choicesIn(_storedOr(choiceKey))..remove(channelId);
+    // Another window may have chosen in another channel meanwhile.
+    _takeKept();
+    _chosen = {..._chosen}..remove(channelId);
     if (bots.isNotEmpty) _chosen[channelId] = bots;
     _keep(choiceKey, {for (final MapEntry(:key, :value) in _chosen.entries) key.value: _ids(value)});
+    _seen = _keptNow(_device.read(choiceKey));
     notifyListeners();
+  }
+
+  /// Takes what another window of this device chose since this one looked.
+  void catchUp() {
+    if (_takeKept()) notifyListeners();
+  }
+
+  bool _takeKept() {
+    final now = _keptNow(_seen);
+    if (now == _seen) return false;
+    _seen = now;
+    _chosen = _choicesIn(now);
+    return true;
+  }
+
+  /// [otherwise]: when the device cannot tell now.
+  String? _keptNow(String? otherwise) {
+    try {
+      return _device.stored(choiceKey);
+    } on Object {
+      return otherwise;
+    }
   }
 
   /// For whom a message was. Null: for all, or this device does not know.

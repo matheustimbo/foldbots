@@ -681,7 +681,7 @@ void main() {
       served.refuse<EditBot>(CommandRejectionKnown.folderRefused, problem: FolderProblemKnown.takenByBot, bot: 'Vega');
       await settle(tester, served);
       expect(isOpen(tester, folderRow), isTrue);
-      sees(tester, 'Vega entrou em “cartazes” antes de você salvar. Escolha outra pasta.');
+      sees(tester, 'Vega agora usa “cartazes” ou uma pasta ligada a ela. Escolha outra pasta.');
       sees(tester, 'Nada foi salvo ainda.');
       seesNot(tester, 'As outras mudanças');
     });

@@ -113,7 +113,7 @@ Stopped failedEditText(ClientState state, EditBot asked, Failed failed) {
     Rejected(rejection: CommandRejectionKnown.folderRefused) => (
       field: BotField.folder,
       says: switch ((failed.folderProblem, holder, _pathOf(asked.folder))) {
-        (FolderProblemKnown.takenByBot, final holder?, final path?) => channelEditorWords.folder.enteredFirst(
+        (FolderProblemKnown.takenByBot, final holder?, final path?) => channelEditorWords.folder.usesNow(
           isolate(holder),
           named(lastName(path)),
         ),

@@ -69,6 +69,9 @@ class WhoAnswersState extends State<WhoAnswers> {
     if (_isOpen) setState(() => _isOpen = false);
   }
 
+  /// The keyboard is on something of the line.
+  bool get hasFocus => FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<WhoAnswersState>() == this;
+
   void _toAll() {
     // The button is gone then.
     if (_back.hasFocus) _first.requestFocus();
@@ -157,8 +160,11 @@ class WhoAnswersState extends State<WhoAnswers> {
       for (final bot in all)
         if (!chosen.contains(bot)) bot.name,
     ];
-    String rest(String Function(String) as) => isLost
+    // Null: only the chosen are left in the channel.
+    String? rest(String Function(String) as) => isLost
         ? _words.noneLeftSays
+        : silent.isEmpty
+        ? null
         : silent.length == 1
         ? _words.oneDoesNot(as(silent.single))
         : _words.othersDoNot(silent.length);
@@ -169,7 +175,7 @@ class WhoAnswersState extends State<WhoAnswers> {
       container: true,
       liveRegion: isLost,
       child: Press(
-        label: '${only(aloud, chosen.length)}. ${rest(aloud)}. ${_words.backToAll}',
+        label: [only(aloud, chosen.length), ?rest(aloud), _words.backToAll].join('. '),
         focusNode: _back,
         onPress: _toAll,
         child: Padding(
@@ -184,7 +190,7 @@ class WhoAnswersState extends State<WhoAnswers> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(only(isolate, most), style: TextStyles.choice.copyWith(fontWeight: FontWeight.w600)),
-                    Text(rest(isolate), style: TextStyles.note.copyWith(color: support)),
+                    if (rest(isolate) case final rest?) Text(rest, style: TextStyles.note.copyWith(color: support)),
                   ],
                 ),
               ),
