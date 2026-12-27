@@ -144,8 +144,31 @@ pub struct Project {
     pub id: ProjectId,
 }
 
-/// A project as `GET /api/projects` lists it.
+/// An item of [`SubscribeShell`](crate::rpc::SubscribeShell). Only the first is read.
 #[derive(Clone, Debug, Deserialize)]
+pub struct ShellItem {
+    /// Absent in every item but a snapshot.
+    pub snapshot: Option<ShellSnapshot>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ShellSnapshot {
+    pub projects: Vec<Project>,
+    pub threads: Vec<ShellThread>,
+}
+
+/// A thread as the sidebar has it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellThread {
+    pub id: ThreadId,
+    pub project_id: ProjectId,
+    /// Required, as in a read's summary: T3 Code makes no thread without one.
+    pub title: String,
+}
+
+/// A project as `GET /api/projects` lists it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedProject {
     pub id: ProjectId,

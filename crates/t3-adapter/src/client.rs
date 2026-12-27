@@ -1,4 +1,6 @@
-//! The client: one WebSocket for RPC, plain HTTP for the environment, uploads, and downloads.
+//! The client: one WebSocket for RPC, plain HTTP for the environment, uploads, and downloads. What the
+//! calls need of it is a [`Connection`], which the central service has to the node's gate instead
+//! ([`crate::gate`]).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -194,26 +196,6 @@ pub async fn environment(endpoint: &Endpoint) -> Result<EnvironmentDescriptor> {
     decode_body(CONTEXT, &read_small(CONTEXT, response).await?)
 }
 
-/// What the session behind `token` may do, by T3 Code's names for its scopes. A token T3 Code does
-/// not know has none.
-pub async fn session_scopes(endpoint: &Endpoint, token: &SessionToken) -> Result<Vec<String>> {
-    #[derive(Deserialize)]
-    struct State {
-        #[serde(default)]
-        scopes: Vec<String>,
-    }
-    const CONTEXT: &str = "session";
-    let state: State = ask(
-        endpoint,
-        token,
-        CONTEXT,
-        "/api/auth/session",
-        SMALL_ANSWER_LIMIT,
-    )
-    .await?;
-    Ok(state.scopes)
-}
-
 /// Every project of the server, those deleted too.
 pub async fn projects(endpoint: &Endpoint, token: &SessionToken) -> Result<Vec<ListedProject>> {
     #[derive(Deserialize)]
@@ -244,13 +226,76 @@ async fn ask<T: DeserializeOwned>(
     decode_body(context, &read_within(context, response, limit).await?)
 }
 
+/// A socket that takes T3 Code's calls: T3 Code's own, or the node's gate. Cloning shares it.
+#[derive(Clone)]
+pub(crate) struct Connection {
+    pub(crate) transport: Transport,
+    timeout: Duration,
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
+
+impl Connection {
+    pub(crate) fn new(transport: Transport, timeout: Duration) -> Self {
+        Self { transport, timeout }
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.transport.is_open()
+    }
+
+    pub(crate) async fn call<R: Rpc>(&self, request: R) -> Result<R::Response> {
+        self.call_holding(request, Slot::untracked()).await
+    }
+
+    async fn call_holding<R: Rpc>(&self, request: R, slot: Slot) -> Result<R::Response> {
+        let payload = payload(R::TAG, &request)?;
+        let call = self.transport.unary(R::TAG, payload, slot);
+        let answer = tokio::time::timeout(self.timeout, call)
+            .await
+            .map_err(|_| T3Error::Timeout { tag: R::TAG })?
+            .map_err(|error| call_error(R::TAG, error))?;
+        decode(R::TAG, answer)
+    }
+
+    pub(crate) async fn subscribe<R: StreamRpc>(
+        &self,
+        request: R,
+    ) -> Result<Subscription<R::Item>> {
+        self.subscribe_holding(request, None).await
+    }
+
+    async fn subscribe_holding<R: StreamRpc>(
+        &self,
+        request: R,
+        slot: Option<Slot>,
+    ) -> Result<Subscription<R::Item>> {
+        let mut subscription = Subscription {
+            tag: R::TAG,
+            buffered: VecDeque::new(),
+            ended: false,
+            stream: self
+                .transport
+                .stream(R::TAG, payload(R::TAG, &request)?, slot),
+            item: PhantomData,
+        };
+        tokio::time::timeout(self.timeout, subscription.fill())
+            .await
+            .map_err(|_| T3Error::Timeout { tag: R::TAG })??;
+        Ok(subscription)
+    }
+}
+
 /// A connection to one T3 Code server. Cloning shares the connection.
 #[derive(Clone)]
 pub struct T3Client {
     endpoint: Endpoint,
     http: reqwest::Client,
-    transport: Transport,
-    timeout: Duration,
+    pub(crate) connection: Connection,
 }
 
 impl fmt::Debug for T3Client {
@@ -301,14 +346,13 @@ impl T3Client {
         Ok(Self {
             endpoint: endpoint.clone(),
             http,
-            transport: Transport::spawn(socket),
-            timeout,
+            connection: Connection::new(Transport::spawn(socket), timeout),
         })
     }
 
     /// Whether the socket is still open. One that is not never opens again: connect anew.
     pub fn is_open(&self) -> bool {
-        self.transport.is_open()
+        self.connection.is_open()
     }
 
     /// The environment descriptor of this client's server, read now.
@@ -318,14 +362,14 @@ impl T3Client {
 
     /// How long a call may wait for its answer. Twenty seconds by default.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.connection.timeout = timeout;
         self
     }
 
     /// How long a call this client dropped or timed out keeps its slot while T3 Code has not
     /// answered the interrupt. Ten seconds by default; see [`T3Client::unanswered_interrupts`].
     pub fn with_interrupt_grace(mut self, grace: Duration) -> Self {
-        self.transport.grace = grace;
+        self.connection.transport.grace = grace;
         self
     }
 
@@ -334,39 +378,33 @@ impl T3Client {
     /// Code lost requests or stopped answering, and the bound on a bot's engine calls held less
     /// than it says.
     pub fn unanswered_interrupts(&self) -> u64 {
-        self.transport.unanswered_interrupts()
+        self.connection.transport.unanswered_interrupts()
     }
 
     pub async fn call<R: Rpc>(&self, request: R) -> Result<R::Response> {
-        self.call_holding(request, Slot::untracked()).await
+        self.connection.call(request).await
     }
 
     /// [`T3Client::call`] holding `slot` until T3 Code has ended its work for the request, also
     /// when this future is dropped first.
     pub(crate) async fn call_holding<R: Rpc>(&self, request: R, slot: Slot) -> Result<R::Response> {
-        let payload = payload(R::TAG, &request)?;
-        let call = self.transport.unary(R::TAG, payload, slot);
-        let answer = tokio::time::timeout(self.timeout, call)
-            .await
-            .map_err(|_| T3Error::Timeout { tag: R::TAG })?
-            .map_err(|error| call_error(R::TAG, error))?;
-        decode(R::TAG, answer)
+        self.connection.call_holding(request, slot).await
     }
 
     /// Opens a stream and waits for its first item, so a refusal fails here and not on `next`.
     /// A stream that sends nothing within the timeout is interrupted.
     pub async fn subscribe<R: StreamRpc>(&self, request: R) -> Result<Subscription<R::Item>> {
-        let mut subscription = Subscription {
-            tag: R::TAG,
-            buffered: VecDeque::new(),
-            ended: false,
-            stream: self.transport.stream(R::TAG, payload(R::TAG, &request)?),
-            item: PhantomData,
-        };
-        tokio::time::timeout(self.timeout, subscription.fill())
-            .await
-            .map_err(|_| T3Error::Timeout { tag: R::TAG })??;
-        Ok(subscription)
+        self.connection.subscribe(request).await
+    }
+
+    /// [`T3Client::subscribe`] holding `slot` until T3 Code has ended its work for the stream, also
+    /// when the subscription, or this future, is dropped first.
+    pub(crate) async fn subscribe_holding<R: StreamRpc>(
+        &self,
+        request: R,
+        slot: Slot,
+    ) -> Result<Subscription<R::Item>> {
+        self.connection.subscribe_holding(request, Some(slot)).await
     }
 
     /// Uploads a file the way T3 Code's own clients do. The answer goes on a message's
@@ -392,7 +430,7 @@ impl T3Client {
             .post(self.endpoint.signed(&upload.relative_url, CONTEXT)?)
             .header(CONTENT_TYPE, mime_type)
             .body(bytes)
-            .timeout(self.timeout)
+            .timeout(self.connection.timeout)
             .send()
             .await
             .map_err(|error| http_error(CONTEXT, error))?;
@@ -423,7 +461,7 @@ impl T3Client {
         let response = self
             .http
             .get(self.endpoint.signed(&asset.relative_url, CONTEXT)?)
-            .timeout(self.timeout)
+            .timeout(self.connection.timeout)
             .send()
             .await
             .map_err(|error| http_error(CONTEXT, error))?;

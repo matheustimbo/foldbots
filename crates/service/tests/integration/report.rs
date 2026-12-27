@@ -31,7 +31,7 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
             bot: "b".into(),
             reason: "its work tree is gone".into(),
         };
-        let code = service::run(&PathBuf::from(path), |_, _, _| async move {
+        let code = service::run(&PathBuf::from(path), |_, _, _, _| async move {
             Ok((engine, vec![refused]))
         });
         std::process::exit(i32::from(code != ExitCode::SUCCESS));
@@ -87,7 +87,7 @@ fn the_service_names_what_it_cannot_prove_and_judges_the_policy_on_sighup() {
 fn a_node_with_no_bot_stays_up_only_when_it_may_be_given_one() {
     const NAME: &str = "report::a_node_with_no_bot_stays_up_only_when_it_may_be_given_one";
     if let Some(path) = std::env::var_os(CONFIG) {
-        let code = service::run(&PathBuf::from(path), |engine, _, _| async move {
+        let code = service::run(&PathBuf::from(path), |engine, _, _, _| async move {
             let version = match engine.as_str() {
                 Some("incompatible") => Some(Ok(EngineVersion::Incompatible {
                     version: "0.0.1".into(),

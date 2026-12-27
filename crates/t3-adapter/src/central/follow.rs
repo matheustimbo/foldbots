@@ -57,12 +57,13 @@ use super::link::{Held, Link, Place, Trouble, View};
 use super::sight::{Sight, SubscribeSight};
 use super::story::{Note, Stands, Story, Stranger};
 use super::teller::Teller;
+use crate::T3Error;
+use crate::client::Connection;
 use crate::client::Subscription;
 use crate::ids::{RunId, ThreadId};
 use crate::model::ThreadSummary;
 use crate::requests::ResponseCapability;
 use crate::turn::{FailureClass, RunStatus, TurnWatch};
-use crate::{T3Client, T3Error};
 
 /// How often the connector looks again at what no stream tells: whether the bot is registered, a
 /// thread that may have come to be, and a report the service did not take.
@@ -264,7 +265,7 @@ fn broken(error: T3Error) -> Trouble {
 struct Thread<'a> {
     link: &'a Link,
     place: &'a Place,
-    client: &'a T3Client,
+    client: &'a Connection,
     reports: &'a Reports,
     id: &'a ThreadId,
     /// The thread itself, as it last stood.

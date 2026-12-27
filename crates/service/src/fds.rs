@@ -16,7 +16,8 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 pub const PER_EXIT: usize = 2 * node::MAX_CONNECTIONS + node::IDLE_UPSTREAM_CONNECTIONS + 2;
 
 /// Descriptors kept for the process itself past those open at start: the runtime's, the
-/// engine's connection, the policy and credential files while read.
+/// engine's connections, those it gives the central service among them (24 at most), the policy and
+/// credential files while read.
 pub const RESERVE: usize = 128;
 
 /// One bot's worst case: its exit's, and its engine calls' at the bound.

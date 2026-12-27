@@ -42,13 +42,14 @@ use super::link::{Link, Place, Trouble};
 use super::refuse::{self, Way, Why};
 use super::say::clean;
 use super::story::Story;
+use crate::T3Error;
+use crate::client::Connection;
 use crate::ids::{RunId, RuntimeRequestId, ThreadId};
 use crate::requests::{
     AnswerError, Ask as Asks, CreatedAt, EndedRequest, GivenAnswer, PendingRequest, RequestKind,
     RequestRefusal, RequestStatus, ResponseCapability,
 };
 use crate::turn::{RunStatus, Tool};
-use crate::{T3Client, T3Error};
 
 /// How long a request may stay one the adapter does not read. What it asks can come after it. A
 /// request that reads waits for the owner as long as it takes.
@@ -67,7 +68,7 @@ const ENDS: Duration = Duration::from_secs(3);
 #[derive(Clone, Copy)]
 pub(super) struct At<'a> {
     pub link: &'a Link,
-    pub client: &'a T3Client,
+    pub client: &'a Connection,
     pub place: &'a Place,
     pub thread: &'a ThreadId,
     pub reports: &'a Reports,

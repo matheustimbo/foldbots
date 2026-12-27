@@ -5,6 +5,8 @@
 mod changing;
 #[path = "central/channels.rs"]
 mod channels;
+#[path = "central/gate.rs"]
+mod gate;
 #[path = "central/joined.rs"]
 mod joined;
 #[path = "central/requests.rs"]
@@ -21,6 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use broker::{ProviderStart, Provision};
 use central::engine::{AppBot, Delivery, Engine, EngineError};
 use central::{Bots, Clock, EngineSection, Options, Seed, Setup, Store, Timing, serve};
 use client_contract::bounds::MESSAGE_TEXT_MAX;
@@ -28,13 +31,15 @@ use client_contract::{BotActivity, BotId, EntryRefusal, FailureReason, MessageSt
 use owner::device::{self, knock, token_of};
 use owner::{Owner, Said, Server, ch, text, whole};
 use serde_json::{Value, json};
+use service::config::Config;
 use t3::T3;
+use t3_adapter::T3Engine;
 use t3_adapter::central::Connector;
-
-const TOKEN: &str = "tok-of-the-connector-1f9a";
 
 /// The two services' files over one T3 Code, for the bots `lia` and `teo`.
 struct Lab {
+    /// The node's engine, with its gate, by which the central service speaks to T3 Code.
+    gate: Option<T3Engine>,
     dir: tempfile::TempDir,
     t3: T3,
 }
@@ -57,7 +62,8 @@ impl Lab {
     /// Both bots are registered.
     async fn new() -> Self {
         let dir = tempfile::tempdir().expect("a folder");
-        let lab = Self {
+        let mut lab = Self {
+            gate: None,
             dir,
             t3: T3::start().await,
         };
@@ -68,10 +74,6 @@ impl Lab {
         file(&lab.at("key"), "lab-key\n", 0o600);
         file(&lab.at("policy.json"), "{}", 0o644);
         file(&lab.at("owner/node-session"), "tok-of-the-node\n", 0o600);
-        file(&lab.at("owner/session"), &format!("{TOKEN}\n"), 0o600);
-        let cli = lab.at("owner/t3");
-        std::fs::copy("/usr/bin/true", &cli).expect("copied");
-        std::fs::set_permissions(&cli, PermissionsExt::from_mode(0o700)).expect("chmod");
         let bots: Vec<Value> = ["lia", "teo"].map(|bot| lab.of_node(bot)).into();
         let node = json!({
             "format": 1,
@@ -85,17 +87,41 @@ impl Lab {
             "engine": {
                 "endpoint": format!("http://127.0.0.1:{}", lab.t3.port),
                 "session": lab.at("owner/node-session"),
-                "cli": cli,
                 "base_dir": lab.at("owner/base"),
                 "model": "lab-model",
             },
         });
         file(&lab.at("node.json"), &node.to_string(), 0o600);
-        for bot in ["lia", "teo"] {
-            lab.register(bot);
-        }
+        lab.opens_the_gate().await;
         lab.config(json!({}));
         lab
+    }
+
+    /// What the node does of this: it opens its gate and registers both bots.
+    async fn opens_the_gate(&mut self) {
+        // It asks the disk, and a test with many labs has one thread for them all.
+        let file = self.at("node.json");
+        let load = tokio::task::spawn_blocking(move || Config::load(&file));
+        let config = load.await.expect("read").expect("the node's file");
+        let ids = config.bots.iter().map(|bot| bot.id.clone()).collect();
+        let made = t3_adapter::node::engine(config.engine, ids, config.owner, self.at("run"));
+        let (engine, refused) = made.await.expect("the node's engine");
+        assert!(refused.is_empty(), "{refused:?}");
+        self.gate = Some(engine);
+        for bot in ["lia", "teo"] {
+            self.registers(bot, &self.at(&format!("{bot}-project")))
+                .await;
+        }
+    }
+
+    /// The node registers the bot, which works in `folder`.
+    async fn registers(&self, bot: &str, folder: &Path) {
+        let program = service::bot::program(&self.at("run"), bot);
+        let engine = self.gate.as_ref().expect("the node runs");
+        let start = ProviderStart { program };
+        let id = broker::BotId::new(bot);
+        let registered = engine.register(&id, &start, folder).await;
+        registered.expect("registered");
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -148,7 +174,7 @@ impl Lab {
     }
 
     fn section(&self) -> Value {
-        json!({ "node": self.at("node.json"), "session": self.at("owner/session") })
+        json!({ "node": self.at("node.json") })
     }
 
     /// Writes the central service's file, with these fields over the usual ones.
@@ -200,7 +226,7 @@ impl Lab {
 
 /// What the program said, which never holds a session token.
 fn clean(said: String) -> String {
-    for token in [TOKEN, "tok-of-the-node", "tic-fake"] {
+    for token in ["tok-of-the-node", "tic-fake"] {
         assert!(!said.contains(token), "a token was printed: {said}");
     }
     said
@@ -1167,7 +1193,9 @@ async fn a_thread_someone_put_on_another_instance_is_put_back() {
     lab.t3.run(2, "completed");
     lab.t3.until_asked(3).await;
     let done = lab.t3.state().done.clone();
-    let kinds: Vec<_> = done.iter().filter_map(|c| c["type"].as_str()).collect();
+    let mut kinds: Vec<_> = done.iter().filter_map(|c| c["type"].as_str()).collect();
+    // Who follows the thread and who sends to it both put it right.
+    kinds.dedup();
     assert_eq!(
         kinds[kinds.len() - 3..],
         [set, "thread.runtime-mode.set", "message.dispatch"]
@@ -1848,25 +1876,9 @@ async fn a_bad_file_stops_the_program_and_shows_no_token() {
         section[field] = value;
         section
     };
-    file(&lab.at("owner/open"), &format!("{TOKEN}\n"), 0o644);
-    file(&lab.at("owner/two"), &format!("{TOKEN}\n{TOKEN}\n"), 0o600);
-    file(&lab.at("lia-state/session"), &format!("{TOKEN}\n"), 0o600);
     for (section, why) in [
         (Value::Null, "no `engine` section"),
         (with("more", json!(1)), "unknown field `more`"),
-        (with("session", json!(lab.at("owner/open"))), "session"),
-        (
-            with("session", json!(lab.at("owner/two"))),
-            "one token on one line",
-        ),
-        (
-            with("session", json!(lab.at("lia-state/session"))),
-            "engine.session",
-        ),
-        (
-            with("session", json!(lab.at("owner/node-session"))),
-            "the node service's own session",
-        ),
         (with("node", json!(lab.at("no.json"))), "no.json"),
     ] {
         lab.config(json!({ "engine": section }));
@@ -1881,37 +1893,4 @@ async fn a_bad_file_stops_the_program_and_shows_no_token() {
     let mut server = lab.server().await;
     let said = clean(server.ended().await);
     assert!(said.contains("it has no bot nobody"), "{said}");
-}
-
-/// A session that may do more than the connector needs is not used, nor one that may do less.
-#[tokio::test]
-async fn a_session_with_other_rights_is_not_used() {
-    let lab = Lab::new().await;
-    for scopes in [
-        &["orchestration:read"][..],
-        &[
-            "orchestration:read",
-            "orchestration:operate",
-            "settings:write",
-        ],
-        &[],
-    ] {
-        lab.t3.state().scopes = scopes.iter().map(|s| (*s).to_owned()).collect();
-        let server = lab.server().await;
-        let mut owner = Owner::open(server.addr()).await;
-        owner.until_it("lia", BotActivity::Paused).await;
-        owner.write("lia", "hello").await;
-        // T3 Code says of a session it does not know that it may do nothing.
-        server
-            .says(if scopes.is_empty() {
-                "bot lia: T3 Code does not take the session in the file that `engine.session` \
-                 names: it ended, was taken back, or is of another T3 Code. Make another, put it in \
-                 that file, and start this program again\n"
-            } else {
-                "bot lia: the session may do"
-            })
-            .await;
-        assert!(lab.t3.state().done.is_empty());
-        clean(server.stop().await);
-    }
 }

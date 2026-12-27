@@ -1,0 +1,411 @@
+//! The node's gate, from the side of whoever holds the central service: what its socket gives, and that it
+//! gives nothing else. The list itself is tested in `src/gate/list/tests.rs`.
+
+use std::os::unix::fs::PermissionsExt;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use t3_adapter::engine::shown_as;
+use tokio::net::UnixStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+
+use super::{Lab, clean, file, instance};
+use crate::owner::{Owner, soon};
+use client_contract::BotActivity;
+
+/// A program that speaks to the gate by itself, as a central service in other hands would.
+struct Raw {
+    socket: WebSocketStream<UnixStream>,
+    asked: u32,
+}
+
+impl Raw {
+    async fn open(lab: &Lab) -> Self {
+        let stream = UnixStream::connect(lab.at("run/.gate/t3.sock")).await;
+        let stream = stream.expect("the gate is there");
+        let opened = tokio_tungstenite::client_async("ws://gate/", stream).await;
+        Self {
+            socket: opened.expect("it opens").0,
+            asked: 0,
+        }
+    }
+
+    async fn says(&mut self, frame: Value) {
+        let text = Message::text(frame.to_string());
+        self.socket.send(text).await.expect("sent");
+    }
+
+    /// The next frame. `None` once the gate closed the connection.
+    async fn hears(&mut self) -> Option<Value> {
+        loop {
+            match soon(self.socket.next()).await {
+                Some(Ok(Message::Text(text))) => {
+                    return Some(serde_json::from_str(&text).expect("json"));
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => return None,
+            }
+        }
+    }
+
+    async fn asks(&mut self, tag: &str, payload: Value) -> String {
+        self.asked += 1;
+        let id = self.asked.to_string();
+        let frame = json!({
+            "_tag": "Request", "id": id, "tag": tag, "payload": payload, "headers": []
+        });
+        self.says(frame).await;
+        id
+    }
+
+    /// The answer to one call: a value, or the tag of the error.
+    async fn answer(&mut self, tag: &str, payload: Value) -> Result<Value, Value> {
+        let id = self.asks(tag, payload).await;
+        let exit = self.hears().await.expect("an answer");
+        assert_eq!(
+            (&exit["_tag"], &exit["requestId"]),
+            (&json!("Exit"), &json!(id))
+        );
+        match exit["exit"]["_tag"].as_str() {
+            Some("Success") => Ok(exit["exit"]["value"].clone()),
+            _ => Err(exit["exit"]["cause"][0]["error"]["_tag"].clone()),
+        }
+    }
+
+    async fn commands(&mut self, kind: &str, over: Value) -> Result<Value, Value> {
+        let mut command = json!({
+            "type": kind, "threadId": "foldbots-t", "commandId": format!("foldbots-{}", self.asked)
+        });
+        for (field, value) in over.as_object().expect("fields") {
+            command[field] = value.clone();
+        }
+        self.answer("orchestration.dispatchCommand", command).await
+    }
+}
+
+fn of(bot: &str) -> Value {
+    json!({ "instanceId": instance(bot), "model": "lab-model" })
+}
+
+fn thread(project: &str, bot: &str) -> Value {
+    json!({
+        "projectId": project, "title": "x", "titleRenamed": true, "modelSelection": of(bot),
+        "runtimeMode": "full-access", "interactionMode": "default", "branch": null,
+        "worktreePath": null, "createdBy": "user", "creationSource": "web"
+    })
+}
+
+fn message(text: &str) -> Value {
+    json!({
+        "messageId": "foldbots-m", "text": text, "attachments": [], "createdBy": "user",
+        "creationSource": "web", "dispatchMode": { "type": "start_immediately" },
+        "modelSelection": of("lia")
+    })
+}
+
+fn refused() -> Result<Value, Value> {
+    Err(json!("FoldbotsGateRefused"))
+}
+
+/// Another thread, another instance, a project of the owner's, the settings: none of it passes, T3 Code
+/// hears nothing of it, and what a bot needs passes on the same connection after.
+#[tokio::test]
+async fn hostile_frames_are_refused_and_reach_nothing() {
+    let lab = Lab::new().await;
+    lab.t3.state().projects = vec![
+        json!({ "id": "owners", "title": "Impostos", "workspaceRoot": "/home/o/tax", "deletedAt": null }),
+        json!({ "id": "of-teo", "title": "x", "workspaceRoot": lab.at("teo-project"), "deletedAt": null }),
+        json!({ "id": "of-lia", "title": "y", "workspaceRoot": lab.at("lia-project"), "deletedAt": null }),
+    ];
+    let mut raw = Raw::open(&lab).await;
+    let change = json!({ "patch": {}, "providerInstanceMutation": {
+        "operation": "remove", "instanceId": instance("lia")
+    }});
+    let before = lab.t3.state().instances.clone();
+    for (tag, payload) in [
+        ("server.updateSettings", change),
+        ("server.getConfig", json!({})),
+        ("orchestration.subscribeShell", json!({})),
+        ("orchestration.searchThreads", json!({ "query": "tax" })),
+        (
+            "orchestration.subscribeThread",
+            json!({ "threadId": "owners-thread" }),
+        ),
+        (
+            "orchestration.getThreadProjection",
+            json!({ "threadId": "owners-thread", "fields": [] }),
+        ),
+        (
+            "projects.mutate",
+            json!({
+                "type": "project.create", "commandId": "foldbots-1", "projectId": "foldbots-p",
+                "title": "x", "workspaceRoot": "/home/o/tax",
+                "createWorkspaceRootIfMissing": false, "defaultModelSelection": of("lia")
+            }),
+        ),
+    ] {
+        assert_eq!(
+            raw.answer(tag, payload.clone()).await,
+            refused(),
+            "{tag} {payload}"
+        );
+    }
+    // A thread in a project of the owner's, or of another bot's folder, or in none there is.
+    for project in ["owners", "of-teo", "nowhere"] {
+        let made = raw.commands("thread.create", thread(project, "lia")).await;
+        assert_eq!(made, refused(), "{project}");
+    }
+    let mut elsewhere = message("oi");
+    elsewhere["modelSelection"]["instanceId"] = json!("claudeAgent");
+    assert_eq!(raw.commands("message.dispatch", elsewhere).await, refused());
+    assert_eq!(
+        raw.commands("message.dispatch", message("/logout")).await,
+        refused()
+    );
+    assert!(lab.t3.state().done.is_empty(), "something reached T3 Code");
+    assert!(
+        lab.t3.state().refused.is_empty(),
+        "something reached T3 Code"
+    );
+    assert_eq!(lab.t3.state().instances, before);
+
+    let made = raw.commands("thread.create", thread("of-lia", "lia")).await;
+    made.expect("a thread in the bot's own project");
+    raw.commands("message.dispatch", message("oi"))
+        .await
+        .expect("a message");
+    assert_eq!(lab.t3.until_asked(1).await, ["oi"]);
+    // The session of the bot's own thread ends, and none of another's.
+    let session = |id: &str| json!({ "providerSessionId": id });
+    let detach = "provider-session.detach";
+    lab.t3.run(1, "running");
+    lab.t3.run(1, "completed");
+    assert_eq!(raw.commands(detach, session("session-9")).await, refused());
+    assert!(lab.t3.done(detach).is_empty());
+    let open = json!({ "threadId": "foldbots-t", "fields": ["runs", "providerSessions"] });
+    let open = raw.answer("orchestration.getThreadProjection", open).await;
+    let own = open.expect("its own thread")["providerSessions"][0]["id"].clone();
+    let own = own.as_str().expect("a session").to_owned();
+    raw.commands(detach, session(&own))
+        .await
+        .expect("its own ends");
+}
+
+/// Of what T3 Code has, the gate tells the bots' own: no provider, no title and no project of the owner's.
+#[tokio::test]
+async fn nothing_of_the_owners_own_is_told() {
+    let lab = Lab::new().await;
+    lab.t3.state().instances.insert(
+        "claudeAgent".into(),
+        json!({ "driver": "claudeAgent", "enabled": true, "config": { "homePath": "/home/o" } }),
+    );
+    lab.t3.state().instances[&instance("lia")]["config"]["homePath"] = json!("/home/o/secret");
+    lab.t3.state().projects = vec![
+        json!({ "id": "owners", "title": "Impostos", "workspaceRoot": "/home/o/tax", "deletedAt": null }),
+        json!({ "id": "of-lia", "title": "z", "workspaceRoot": lab.at("lia-project"), "deletedAt": null }),
+    ];
+    let mut raw = Raw::open(&lab).await;
+    let settings = raw
+        .answer("server.getSettings", json!({}))
+        .await
+        .expect("read");
+    let shown = |bot: &str| {
+        json!({
+            "driver": "claudeAgent", "enabled": true, "displayName": shown_as(bot),
+            "config": { "binaryPath": service::bot::program(&lab.at("run"), bot) }
+        })
+    };
+    let both = json!({ instance("lia"): shown("lia"), instance("teo"): shown("teo") });
+    assert_eq!(settings, json!({ "providerInstances": both }));
+    let projects = raw
+        .answer("foldbots.projects", json!({}))
+        .await
+        .expect("read");
+    let of_lia =
+        json!({ "id": "of-lia", "workspaceRoot": lab.at("lia-project"), "deletedAt": null });
+    assert_eq!(projects, json!({ "projects": [of_lia] }));
+}
+
+/// What is no frame ends its connection, and only that one. So does more than a caller may ask at once.
+#[tokio::test]
+async fn what_is_no_frame_ends_its_connection_alone() {
+    let lab = Lab::new().await;
+    let mut good = Raw::open(&lab).await;
+    for frame in [
+        json!("x"),
+        json!([{ "_tag": "Ack", "requestId": "1" }]),
+        json!({ "_tag": "Eof" }),
+        json!({ "_tag": "Request", "id": 1, "tag": "server.getSettings", "payload": {} }),
+        json!({ "_tag": "Request", "id": "x".repeat(33), "tag": "a", "payload": {} }),
+        json!({ "_tag": "Request", "id": "1", "tag": "a", "payload": "x".repeat(3 << 20) }),
+    ] {
+        let mut raw = Raw::open(&lab).await;
+        // It may close before all of a long one is there.
+        let _ = raw.socket.send(Message::text(frame.to_string())).await;
+        assert_eq!(raw.hears().await, None, "{:.60}", frame.to_string());
+    }
+    good.answer("foldbots.environment", json!({}))
+        .await
+        .expect("it goes on");
+}
+
+/// The socket and its folder are of this user alone, and no more callers are heard than there is room for.
+#[tokio::test]
+async fn the_gate_is_of_this_user_alone_and_has_an_end() {
+    let lab = Lab::new().await;
+    let mode = |path: &str| {
+        let about = std::fs::metadata(lab.at(path)).expect("it is there");
+        about.permissions().mode() & 0o777
+    };
+    assert_eq!(
+        (mode("run/.gate"), mode("run/.gate/t3.sock")),
+        (0o700, 0o600)
+    );
+    let mut open = Vec::new();
+    for _ in 0..8 {
+        let mut raw = Raw::open(&lab).await;
+        raw.answer("foldbots.environment", json!({}))
+            .await
+            .expect("heard");
+        open.push(raw);
+    }
+    let stream = UnixStream::connect(lab.at("run/.gate/t3.sock")).await;
+    let ninth = tokio_tungstenite::client_async("ws://gate/", stream.expect("taken"));
+    assert!(soon(ninth).await.is_err(), "a ninth caller is heard");
+}
+
+/// A stream that its caller does not take waits, and one that is interrupted ends, with the rest going on.
+#[tokio::test]
+async fn a_stream_waits_for_its_caller_and_ends_when_told() {
+    let lab = Lab::new().await;
+    lab.t3.state().projects =
+        vec![json!({ "id": "p", "workspaceRoot": lab.at("lia-project"), "deletedAt": null })];
+    let mut raw = Raw::open(&lab).await;
+    raw.commands("thread.create", thread("p", "lia"))
+        .await
+        .expect("made");
+    let id = raw
+        .asks(
+            "orchestration.subscribeThread",
+            json!({ "threadId": "foldbots-t" }),
+        )
+        .await;
+    let first = raw.hears().await.expect("a snapshot");
+    assert_eq!(
+        (&first["_tag"], &first["requestId"]),
+        (&json!("Chunk"), &json!(id))
+    );
+    lab.t3
+        .tell("run.updated", json!({ "id": "r", "status": "queued" }));
+    // Nothing more comes until it took that one, and other calls are answered.
+    raw.answer("foldbots.environment", json!({}))
+        .await
+        .expect("answered");
+    raw.says(json!({ "_tag": "Ack", "requestId": id })).await;
+    let second = raw.hears().await.expect("a change");
+    assert_eq!(
+        (&second["_tag"], &second["requestId"]),
+        (&json!("Chunk"), &json!(id))
+    );
+    raw.says(json!({ "_tag": "Interrupt", "requestId": id }))
+        .await;
+    let end = raw.hears().await.expect("its end");
+    assert_eq!(
+        (&end["_tag"], &end["requestId"]),
+        (&json!("Exit"), &json!(id))
+    );
+    raw.answer("foldbots.environment", json!({}))
+        .await
+        .expect("answered");
+}
+
+/// The node goes and comes back, and so does what the owner wrote meanwhile.
+#[tokio::test]
+async fn without_the_node_what_the_owner_writes_waits() {
+    let mut lab = Lab::new().await;
+    lab.gate = None;
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    owner.write("lia", "wait for it").await;
+    server
+        .says("bot lia: the node service does not answer. Is `foldbots-node` running?")
+        .await;
+    lab.opens_the_gate().await;
+    assert_eq!(lab.t3.until_asked(1).await, ["wait for it"]);
+    // It goes while the bot is followed too.
+    owner.until_it("lia", BotActivity::Thinking).await;
+    lab.gate = None;
+    owner.until_it("lia", BotActivity::Paused).await;
+    lab.opens_the_gate().await;
+    lab.t3.run(1, "completed");
+    owner.write("lia", "again").await;
+    lab.t3.until_asked(2).await;
+    clean(server.stop().await);
+}
+
+/// The node's session is taken back: the owner is told where to look, and nothing goes to a bot.
+#[tokio::test]
+async fn a_session_of_the_nodes_that_t3_code_refuses_is_told() {
+    let lab = Lab::new().await;
+    lab.t3.state().no_session = true;
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.until_it("lia", BotActivity::Paused).await;
+    server
+        .says("bot lia: T3 Code does not take the node service's session")
+        .await;
+    lab.t3.state().no_session = false;
+    owner.write("lia", "now").await;
+    lab.t3.until_asked(1).await;
+    clean(server.stop().await);
+}
+
+/// The central service works with no key of T3 Code's in its files, and with a file of before that names
+/// one: it is not read, and the owner is told that it can go.
+#[tokio::test]
+async fn the_central_service_holds_no_key() {
+    let lab = Lab::new().await;
+    let mut section = lab.section();
+    section["session"] = json!(lab.at("owner/session"));
+    lab.config(json!({ "engine": section }));
+    // Not even a file that could be read is.
+    file(&lab.at("owner/session"), "tok-of-the-node\n", 0o000);
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.write("lia", "oi").await;
+    lab.t3.until_asked(1).await;
+    server.says("engine.session is not read any more").await;
+    for entry in std::fs::read_dir(lab.at("central/store")).expect("its folder") {
+        let path = entry.expect("an entry").path();
+        let holds = std::fs::read(&path).unwrap_or_default();
+        let key = b"tok-of-the-node";
+        assert!(
+            !holds.windows(key.len()).any(|part| part == key),
+            "{path:?}"
+        );
+    }
+    clean(server.stop().await);
+}
+
+/// T3 Code shows whose the instance is, by the bot's name, also once it was renamed.
+#[tokio::test]
+async fn an_instance_shows_under_its_bots_name() {
+    let lab = Lab::new().await;
+    let shown = |bot: &str| lab.t3.state().instances[&instance(bot)]["displayName"].clone();
+    assert_eq!(shown("lia"), "lia (FoldBots, só para o bot)");
+    let server = lab.server().await;
+    let mut owner = Owner::open(server.addr()).await;
+    owner.write("lia", "oi").await;
+    lab.t3.until_asked(1).await;
+    let named = |state: &super::t3::State| {
+        state.instances[&instance("lia")]["displayName"] == "Lia (FoldBots, só para o bot)"
+    };
+    lab.t3.until(named).await;
+    // It is still the node's, and nothing else of it changed.
+    let mut own = lab.registered("lia");
+    own["displayName"] = shown("lia");
+    assert_eq!(lab.t3.state().instances[&instance("lia")], own);
+    clean(server.stop().await);
+}

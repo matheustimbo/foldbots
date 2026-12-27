@@ -41,7 +41,8 @@ struct News {
 
 #[derive(Default)]
 pub struct State {
-    pub scopes: Vec<String>,
+    /// The session of whoever connects is not taken.
+    pub no_session: bool,
     pub instances: serde_json::Map<String, Value>,
     pub projects: Vec<Value>,
     pub threads: BTreeMap<String, Thread>,
@@ -175,10 +176,7 @@ fn moment(n: u64) -> Value {
 impl T3 {
     pub async fn start() -> Self {
         let (news, _) = broadcast::channel(4096);
-        let state = State {
-            scopes: vec!["orchestration:read".into(), "orchestration:operate".into()],
-            ..State::default()
-        };
+        let state = State { ..State::default() };
         let mut t3 = Self {
             port: 0,
             shared: Arc::new(Shared {
@@ -444,10 +442,10 @@ impl Shared {
                 "environmentId": "e", "serverVersion": "0.1.17",
                 "orchestrationProtocolVersion": 2
             })),
-            ("GET", "/api/auth/session") => {
-                Reply::json(json!({ "authenticated": true, "scopes": state.scopes }))
-            }
             ("GET", "/api/projects") => Reply::json(json!({ "projects": state.projects })),
+            ("POST", "/api/auth/websocket-ticket/rpc") if state.no_session => {
+                Reply::Body(401, Vec::new())
+            }
             ("POST", "/api/auth/websocket-ticket/rpc") => {
                 Reply::json(json!({ "ticket": "tic-fake" }))
             }

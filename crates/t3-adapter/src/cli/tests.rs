@@ -169,7 +169,7 @@ async fn a_timed_out_command_is_gone_when_the_call_returns() {
         "trap '' TERM\necho $$ > \"$PID_FILE\"\nexec /usr/bin/sleep 300\n",
     )
     .with_timeout(TIMEOUT);
-    let call = tokio::spawn(async move { cli.stdout("listing", &["x"], Slot::untracked()).await });
+    let call = tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
     let pid = written(dir.path(), "PID_FILE").await;
     pass(TIMEOUT).await;
     let result = ended(call).await;
@@ -212,7 +212,7 @@ async fn standard_error_past_its_bound_fails_the_command() {
     );
     for (bytes, fits) in [(MAX_CLI_STDERR, true), (MAX_CLI_STDERR + 1, false)] {
         let cli = cli.clone().var("STDERR_BYTES", bytes.to_string());
-        let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
+        let result = issue_session(&cli, &[], Duration::from_secs(60)).await;
         assert_eq!(result.is_ok(), fits, "{bytes}: {result:?}");
     }
 }
@@ -239,7 +239,7 @@ async fn output_past_its_bound_stops_the_command_at_once() {
     // Only the test moves the clock: it stands still while a blocking task waits for the
     // command's end. So what the call does late, by the clock, it does not do here.
     tokio::time::pause();
-    let call = tokio::spawn(async move { cli.stdout("listing", &["x"], Slot::untracked()).await });
+    let call = tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
     let pid = written(dir.path(), "PID_FILE").await;
     // Asked to end, with no time passed.
     written(dir.path(), "TERM_FILE").await;
@@ -266,7 +266,7 @@ async fn a_call_dropped_during_its_stop_does_not_stop_the_command_again() {
     // Only the test moves the clock: it stands still while a blocking task waits for the
     // command's end.
     tokio::time::pause();
-    let call = tokio::spawn(async move { cli.stdout("listing", &["x"], Slot::untracked()).await });
+    let call = tokio::spawn(async move { issue_session(&cli, &[], Duration::from_secs(60)).await });
     let pid = written(dir.path(), "PID_FILE").await;
     written(dir.path(), "TERM_FILE").await;
     // The stop's grace runs.
@@ -291,8 +291,8 @@ async fn a_helper_left_behind_by_its_leader_goes_with_the_call() {
         dir.path(),
         "/usr/bin/sleep 300 </dev/null >/dev/null 2>&1 &\necho $! > \"$PID_FILE\"\necho out\n",
     );
-    let result = cli.stdout("listing", &["x"], Slot::untracked()).await;
-    assert_eq!(result.ok().as_deref(), Some(&b"out\n"[..]));
+    let result = issue_session(&cli, &[], Duration::from_secs(60)).await;
+    assert!(result.is_ok(), "{result:?}");
     let helper = written(dir.path(), "PID_FILE").await;
     assert!(
         !outlived(&helper).await,

@@ -54,6 +54,8 @@ raw!(RawCommand, "orchestration.dispatchCommand");
 raw!(RawProject, "projects.mutate");
 raw!(RawThread, "orchestration.getThreadProjection");
 
+#[path = "gate.rs"]
+mod gate;
 // Behind the macro, which it uses.
 #[path = "threads.rs"]
 mod threads;
@@ -126,7 +128,7 @@ struct Talk {
     lab: Lab,
     bot: Bot,
     node: Option<Child>,
-    /// The token `foldbots-server` holds.
+    /// The one session of T3 Code, which `foldbots-node` holds.
     token: String,
     /// The test itself gave the instance outside something to hear.
     outside_may_hear: bool,
@@ -152,7 +154,6 @@ impl Talk {
             Scope::SettingsWrite,
             Scope::ProvidersManage,
         ];
-        let of_server = [Scope::OrchestrationRead, Scope::OrchestrationOperate];
         let at = |path: &str| lab.dir().join(path);
         for folder in ["run", "owner", "stand-in", "central"] {
             private(&at(folder));
@@ -191,8 +192,6 @@ impl Talk {
         let reach = json!({ "launch_budget": 0, "projects": { bot.project.as_str(): ["read"] } });
         let policy = json!({ "format": 1, "revision": 1, "bots": { BOT: reach } });
         write(&at("policy.json"), &policy.to_string(), 0o600);
-        let cli = format!("#!/bin/sh\nexec '{}' \"$@\"\n", lab.bin.path.display());
-        write(&at("owner/t3"), &cli, 0o700);
         let node_token = lab.session_text(&of_node).await;
         write(&at("owner/node-session"), &node_token, 0o600);
         let node = json!({
@@ -208,15 +207,12 @@ impl Talk {
             "engine": {
                 "endpoint": lab.endpoint().url().as_str(),
                 "session": at("owner/node-session"),
-                "cli": at("owner/t3"),
                 "base_dir": lab.profile(),
                 "model": MODEL,
             },
         });
         write(&at("node.json"), &node.to_string(), 0o600);
 
-        let token = lab.session_text(&of_server).await;
-        write(&at("owner/central-session"), &token, 0o600);
         let central = json!({
             "store": at("central/store/central.db"),
             "listen": "127.0.0.1:0",
@@ -229,7 +225,7 @@ impl Talk {
                     "mouth": "smile", "cheek": "spot", "temperament": "calm"
                 }
             }],
-            "engine": { "node": at("node.json"), "session": at("owner/central-session") },
+            "engine": { "node": at("node.json") },
         });
         write(&at("central/central.json"), &central.to_string(), 0o600);
         private(&at("central/store"));
@@ -238,7 +234,7 @@ impl Talk {
             lab,
             bot,
             node: None,
-            token,
+            token: node_token,
             outside_may_hear: false,
         }
     }

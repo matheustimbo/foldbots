@@ -5,13 +5,12 @@
 //! "engine": {
 //!   "endpoint": "http://127.0.0.1:3773",
 //!   "session": "/home/owner/.config/foldbots/t3-session",
-//!   "cli": "/usr/local/bin/t3",
 //!   "base_dir": "/home/owner/.t3",
 //!   "model": "claude-opus-5-5"
 //! }
 //! ```
 //!
-//! `cli`, `session` and `base_dir` are the owner's paths, each checked as the service checks its
+//! `session` and `base_dir` are the owner's paths, each checked as the service checks its
 //! own ([`service::config::Owner::check`]): named as it resolves, in folders only this user or
 //! root can change, and apart from every place of every bot, both ways, but for one: a bot's
 //! project may be a work tree T3 Code made, at `<base_dir>/worktrees/<project>/<tree>`
@@ -21,6 +20,12 @@
 //! that holds one session token on one line. The session needs `orchestration:read`,
 //! `orchestration:operate`, `settings:write` and `providers:manage`. Every bot's threads run on
 //! its own instance ([`crate::engine::instance_for`]) with `model`.
+//!
+//! This is the one session of T3 Code's that this project keeps. The central service comes to T3 Code by
+//! the node's gate (`gate.rs`), which this engine opens.
+//!
+//! `cli` was the `t3` command, which nothing runs any more. A file that still names one is read all the
+//! same.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -31,7 +36,6 @@ use broker::BotId;
 use serde::Deserialize;
 use service::config::{Owner, OwnerKind, OwnerPath, Refusal, WorkTrees};
 
-use crate::cli::T3Cli;
 use crate::command::ModelSelection;
 use crate::engine::instance_for;
 use crate::secret::SessionToken;
@@ -51,7 +55,9 @@ pub const MAX_SESSION_FILE: u64 = 64 * 1024;
 struct SectionFile {
     endpoint: String,
     session: PathBuf,
-    cli: PathBuf,
+    /// Of files written before the listing went through the session.
+    #[serde(default, rename = "cli")]
+    _cli: Option<PathBuf>,
     base_dir: PathBuf,
     model: String,
 }
@@ -60,7 +66,6 @@ struct SectionFile {
 pub struct Section {
     pub endpoint: Endpoint,
     pub session: OwnerPath,
-    pub cli: OwnerPath,
     pub base_dir: OwnerPath,
     pub model: String,
     /// The bots whose project is in a work tree's place in `base_dir` and is not one.
@@ -77,7 +82,6 @@ impl Section {
         Ok(Section {
             endpoint: Endpoint::parse(&file.endpoint).map_err(|e| e.to_string())?,
             session: owner.check("engine.session", &file.session, OwnerKind::Secret)?,
-            cli: owner.check("engine.cli", &file.cli, OwnerKind::Program)?,
             base_dir,
             model: file.model,
             refused,
@@ -86,11 +90,13 @@ impl Section {
 }
 
 /// The engine `foldbots-node` runs: T3 Code at the section's endpoint, every bot of `bots` on
-/// its own instance; and the bots the section refuses.
+/// its own instance, with the gate for the central service in `run`, the node's own folder; and the
+/// bots the section refuses.
 pub async fn engine(
     section: serde_json::Value,
     bots: Vec<BotId>,
     owner: Owner,
+    run: PathBuf,
 ) -> Result<(T3Engine, Vec<Refusal>), String> {
     let section = Section::check(section, &owner)?;
     let token = session(section.session.path())?;
@@ -107,8 +113,10 @@ pub async fn engine(
             (bot, selection)
         })
         .collect::<HashMap<_, _>>();
-    let cli = T3Cli::new(section.cli.path(), section.base_dir.path());
-    Ok((T3Engine::new(client, cli, runs_as), section.refused))
+    let engine = T3Engine::new(client, runs_as)
+        .with_gate(&run, section.endpoint, token)
+        .map_err(|e| format!("the gate for the central service: {e}"))?;
+    Ok((engine, section.refused))
 }
 
 /// The session token in `path`: read without following a link, from a private regular file of

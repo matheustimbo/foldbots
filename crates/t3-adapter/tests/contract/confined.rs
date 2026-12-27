@@ -398,10 +398,10 @@ pub async fn serving(lab: &Lab, client: T3Client, bots: &[Bot]) -> (Node<T3Engin
         let model = MODEL.into();
         runs_as.insert(BotId::new(bot.id), ModelSelection { instance_id, model });
     }
-    let provision = T3Engine::new(client, lab.cli(), runs_as.clone());
+    let provision = T3Engine::new(client, runs_as.clone());
     let node = Node::start(config, provision).await.expect("the node");
     assert!(node.refused().is_empty(), "{:?}", node.refused());
-    let engine = T3Engine::new(lab.operator().await, lab.cli(), runs_as);
+    let engine = T3Engine::new(lab.operator().await, runs_as);
     (node, engine)
 }
 

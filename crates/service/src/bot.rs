@@ -255,7 +255,8 @@ pub async fn start<T: ToolsEndpoint, E: Provision>(
         steps,
     )?;
     let start = ProviderStart { program };
-    if engine.register(&bot.id, &start).await.is_err() {
+    let registered = engine.register(&bot.id, &start, &bot.launch.project);
+    if registered.await.is_err() {
         return Err(Failed::from(
             "the engine refused to register its provider".to_owned(),
         ));

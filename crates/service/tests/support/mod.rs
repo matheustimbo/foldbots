@@ -217,7 +217,12 @@ impl Provision for LabEngine {
         LAB_DESCRIPTORS_PER_CALL
     }
 
-    async fn register(&self, bot: &BotId, start: &ProviderStart) -> Result<(), EngineError> {
+    async fn register(
+        &self,
+        bot: &BotId,
+        start: &ProviderStart,
+        _: &Path,
+    ) -> Result<(), EngineError> {
         self.seen.push(format!("register {bot}"));
         if self.hang_register {
             std::future::pending::<()>().await;

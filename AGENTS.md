@@ -64,6 +64,7 @@ Changes under these paths need a full independent review before push. The list g
 - `crates/claude-login`: reads the owner's own Claude Code login, whose access token some bots get
 - `crates/central`: the service that holds the owner's space; the credential of each device, asked for at the door, keeps others out, with its bind to loopback, the two kinds of name it answers to (this computer's own, and the one outside address), what it refuses from Tailscale's proxy, and the one origin it takes by each (its own page's) beside it. Its settings and steps for the owner are in `docs/install.md`
 - `crates/t3-adapter/src/central`: the engine of `foldbots-server`; every word the owner writes goes through it to a bot, and only the check of the bot's own instance keeps it from a provider that is not confined. Every approval goes through it too, and only its sorting by the tool's own item keeps a claim from being shown as a command
+- `crates/t3-adapter/src/gate.rs` and `src/gate`: the one way of the central service, which faces the network, to the engine. The node service holds the only session, and what is not on the closed list in `gate/list.rs` is refused. A line added there is something an attacker in the central service can do
 - `crates/service`: the node service that runs every bot's exit, the broker and the launcher settings, and keeps bots apart from each other
 - The broker: policy checks, identity, single-use grants
 - The coordinator: leases, fences, the effect ledger

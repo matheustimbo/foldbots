@@ -1820,6 +1820,7 @@ dependencies = [
  "http",
  "launch",
  "node",
+ "private-socket",
  "reqwest",
  "rusqlite",
  "rustix",

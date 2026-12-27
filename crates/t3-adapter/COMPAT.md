@@ -473,10 +473,13 @@ hold back nothing there but what is listed below. The confinement the bot runs i
 
 Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
 
-- `t3 thread list --project=<id> --json` prints an array whose entries name the thread
-  `threadId` (not `id`), with `projectId` and `title` among many other fields, and lists only
-  the project's threads. `--project=<id>` and `--project <id>` read the same. A project id T3 Code
-  does not have exits 1. (`a_listing_has_the_shape_the_engine_reads`)
+- The first item of `orchestration.subscribeShell` is `{ kind: "snapshot", snapshot }`, whose `projects` and
+  `threads` are those of the whole server, each thread with its `id`, `projectId` and `title`. A thread that
+  is archived is not among them. An interrupt ends the stream with its `Exit`.
+  (`a_listing_has_the_shape_the_engine_reads`; the archived ones are read in the source)
+- `displayName` of a provider instance is only shown. A change of it through `providerInstanceMutation`
+  leaves a turn that runs on the instance alone.
+  (`who_takes_the_central_services_place_reaches_the_bot_alone`)
 - `orchestration.getThreadProjection` with `fields: []` answers the thread's summary, its
   `projectId` among it, and every list field empty, `messages` too. An unknown field name fails
   with a `Die` cause listing the known ones. (`locating_answers_the_project_and_no_message`)
@@ -493,7 +496,10 @@ Checked against stable 0.1.17 only (`engine_contract` in `tests/contract.rs`).
 What `foldbots-server` relies on, checked against stable 0.1.17 only, with a confined stand-in for
 Claude Code (`talk` in `tests/contract.rs`).
 
-- `GET /api/auth/session` with the session as a bearer token lists its `scopes`.
+- `foldbots-server` holds no session. All it says goes through the gate of `foldbots-node` (`src/gate.rs`), which
+  speaks to T3 Code with the node's own and passes what is on a closed list.
+- The node's session has `providers:manage`, and with it a message of just `/logout` signs the provider out (read
+  in the source). The gate refuses that one.
 - `GET /api/projects` lists every project with its folder as `workspaceRoot`. T3 Code takes one
   project for a folder, so the bot's thread goes into the one the owner made.
 - `modelSelection` on `message.dispatch` picks the instance that answers, whatever the thread's own
