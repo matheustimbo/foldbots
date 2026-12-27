@@ -11,8 +11,8 @@ To port a screen, read this page and the React screen.
 | Command | What it does |
 |---|---|
 | `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium. The test files share a few isolates, to be compiled fewer times; `CI=1` gives each its own, as CI does |
-| `mise run app-web` | The release web build, its compressed files and its size budget |
-| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
+| `mise run app-web` | The release web build, with the fonts for every other alphabet, its compressed files and its size budget. `scripts/first-bot.sh` builds the page of the owner's test in the same way, with a Flutter that mise brings |
+| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, a newer version, and a browser that came in by the React page |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
@@ -379,8 +379,19 @@ are read and built again.
 
 The bundled fonts have the letters of Latin alphabets. For any other, the emoji included, Flutter's web engine
 asks Google's servers for a font unless it is told otherwise. `web/flutter_bootstrap.js` points it at
-`fallback-fonts/` of the build, which is not there yet, so on the web such a letter shows as a box. The other
-platforms use the fonts of the system.
+`fallback-fonts/` of the build. `tool/web.sh` puts there every font that this Flutter can ask for, from
+`tool/fallback_fonts.txt`: 727 parts of the Noto fonts, 36 MB on the disk. A browser fetches only the parts whose
+letters are on screen, and keeps them. The emoji are ten of the parts, most
+of some 130 KB and the largest of 710.
+
+- **All of them are there, and not a choice.** After ten fonts that do not come, the engine stops looking until the
+  page is loaded again, and then an emoji shows as nothing.
+- The list has the SHA-256 of each. They are downloaded once, into `.cache/fallback-fonts` of the repository, and a
+  font that is not the listed one fails the build. For another Flutter, write the list anew:
+  `cd apps/app && source tool/flutter.sh && node tool/fallback_fonts.mjs --pin`.
+- They are under the SIL Open Font License, which goes with them (`fallback-fonts/OFL.txt`).
+
+The other platforms use the fonts of the system.
 
 ## Budgets
 
