@@ -14,8 +14,6 @@ import '../../ui/icon.dart';
 import '../../ui/menu.dart';
 import '../../ui/menu_row.dart';
 import '../../ui/peek.dart';
-import '../../ui/pill.dart';
-import '../../ui/press.dart';
 import '../../ui/round_button.dart';
 import '../../ui/rows.dart';
 import '../../ui/said.dart';
@@ -23,6 +21,7 @@ import '../../words/sentences.dart';
 import '../../words/tasks_pt_br.dart';
 import '../../words/time.dart';
 import '../../words/words.dart';
+import 'side_list.dart';
 import 'task_facts.dart';
 import 'task_ring.dart';
 
@@ -127,7 +126,7 @@ class _TasksScreenState extends State<TasksScreen> {
       rows: (_) => SheetRows.bare(
         children: [
           MenuRow(icon: Pic.tasks, name: taskWords.allBots, onPress: () => _choose(null)),
-          for (final bot in state.bots) _BotRow(bot, key: ValueKey(bot.botId), onPress: () => _choose(bot.botId)),
+          for (final bot in state.bots) FilterBotRow(bot, key: ValueKey(bot.botId), onPress: () => _choose(bot.botId)),
         ],
       ),
     );
@@ -184,22 +183,22 @@ class _TasksScreenState extends State<TasksScreen> {
         Align(
           alignment: AlignmentDirectional.centerStart,
           heightFactor: 1,
-          child: _Filter(only, focusNode: _filter, onPress: _menu),
+          child: BotFilter(only, all: taskWords.allBots, label: taskWords.filter, focusNode: _filter, onPress: _menu),
         ),
         ..._group(taskWords.waiting, waiting),
         ..._group(taskWords.underWay, underWay),
         ..._group(taskWords.finished, ended),
         if (refusal != null)
-          _Under(
+          UnderList(
             says: taskWords.notRead(whyNot(refusal)),
             isTrouble: true,
             act: t.conversation.retry,
             onPress: _client.readTasksAgain,
           )
         else if (!isWhole)
-          _Under(says: taskWords.loading)
+          UnderList(says: taskWords.loading)
         else if (lists.ended.hasOlder)
-          _Under(
+          UnderList(
             act: taskWords.older,
             onPress: () => _client.readOlderTasks(of: only),
           )
@@ -212,14 +211,7 @@ class _TasksScreenState extends State<TasksScreen> {
   List<Widget> _group(String name, List<Task> tasks) => tasks.isEmpty
       ? const []
       : [
-          Padding(
-            key: ValueKey(name),
-            padding: const EdgeInsets.fromLTRB(4, 20, 4, 9),
-            child: Semantics(
-              header: true,
-              child: Text(name, style: TextStyles.group.copyWith(color: context.fold.color.hint)),
-            ),
-          ),
+          GroupName(name, key: ValueKey(name)),
           SheetRows(
             key: ValueKey('$name.'),
             under: 0,
@@ -238,88 +230,6 @@ class _TasksScreenState extends State<TasksScreen> {
             ],
           ),
         ];
-}
-
-/// Whose tasks the list has. It opens the menu that changes it.
-class _Filter extends StatelessWidget {
-  const _Filter(this.only, {required this.focusNode, required this.onPress});
-  final BotId? only;
-  final FocusNode focusNode;
-  final VoidCallback onPress;
-
-  @override
-  Widget build(BuildContext context) => Select(
-    (state) => only == null ? null : writerIn(state, only!),
-    builder: (context, bot, _) {
-      final color = context.fold.color;
-      final says = bot?.name ?? taskWords.allBots;
-      return Press(
-        onPress: onPress,
-        focusNode: focusNode,
-        label: taskWords.filter(says),
-        radius: PillFace.radius,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: color.wash,
-            borderRadius: PillFace.radius,
-            border: Border.all(color: color.edge),
-          ),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: Sizes.touch),
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(bot == null ? 13 : 9, 6, 13, 6),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                spacing: 8,
-                children: [
-                  if (bot != null) Avatar.still(bot, size: 24),
-                  Flexible(
-                    child: Said(says, lines: 1, style: TextStyles.choice.copyWith(color: color.text)),
-                  ),
-                  PicIcon(Pic.chevronDown, size: 15, color: color.text),
-                ],
-              ),
-            ),
-          ),
-        ),
-      );
-    },
-  );
-}
-
-/// A bot, in the menu of the filter.
-class _BotRow extends StatelessWidget {
-  const _BotRow(this.bot, {required this.onPress, super.key});
-  final Bot bot;
-  final VoidCallback onPress;
-
-  @override
-  Widget build(BuildContext context) => Press(
-    onPress: onPress,
-    label: spokenName(bot),
-    radius: const BorderRadius.all(Radius.circular(14)),
-    hoverColor: context.fold.color.wash,
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 51),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        child: Row(
-          spacing: 11,
-          children: [
-            Avatar.still(bot, size: 30),
-            Expanded(
-              child: Said.bot(
-                bot,
-                lines: 1,
-                style: TextStyles.place.copyWith(color: context.fold.color.text),
-                beside: TextStyles.aside.copyWith(color: context.fold.color.hint),
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
 }
 
 class _Row extends StatelessWidget {
@@ -383,54 +293,6 @@ class _Row extends StatelessWidget {
       );
     },
   );
-}
-
-/// Under the groups: that more is on its way, or did not come, or that there is more to read.
-class _Under extends StatelessWidget {
-  const _Under({this.says, this.act, this.onPress, this.isTrouble = false});
-  final String? says;
-  final String? act;
-  final VoidCallback? onPress;
-  final bool isTrouble;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    return Padding(
-      padding: const EdgeInsets.only(top: 18),
-      child: Column(
-        children: [
-          if (says case final says?)
-            Semantics(
-              container: true,
-              liveRegion: true,
-              child: Text(
-                says,
-                textAlign: TextAlign.center,
-                style: TextStyles.hint.copyWith(color: isTrouble ? color.stoppedTalk : color.hint),
-              ),
-            ),
-          if ((act, onPress) case (final act?, final onPress?))
-            Press(
-              onPress: onPress,
-              radius: PillFace.radius,
-              hoverColor: color.wash,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: Sizes.touch),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                  child: Center(
-                    widthFactor: 1,
-                    heightFactor: 1,
-                    child: Text(act, style: TextStyles.choice.copyWith(color: color.brand)),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
 }
 
 class _Empty extends StatelessWidget {

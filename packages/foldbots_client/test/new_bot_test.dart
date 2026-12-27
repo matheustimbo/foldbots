@@ -493,6 +493,7 @@ void main() {
           DeviceNotice(:final device) => device.name,
           FolderNotices(:final held) => idsIn(held),
           UpdateBegunNotice() || UpdateEndedNotice() => 'an update',
+          RoutineWrittenNotice() => 'a routine',
         },
     ];
 

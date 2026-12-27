@@ -1,7 +1,8 @@
 import 'package:foldbots_client/foldbots_client.dart';
-import 'package:foldbots_client/testing.dart' show aBot, aChannel, aMessage, aState, sampleTime;
+import 'package:foldbots_client/testing.dart' show aBot, aChannel, aMessage, aRoutine, aState, sampleTime;
 
 import '../kit.dart';
+import '../screens/routines/routines_kit.dart';
 import '../screens/tasks/tasks_kit.dart';
 import '../screens/update_kit.dart' show updates;
 
@@ -12,6 +13,8 @@ final Map<String, ClientState Function()> scenes = {
   'many': many,
   'tasks': tasks,
   'tasks-ended': () => tasks(silent: true),
+  'routines': routines,
+  'routines-first': () => withRoutines(const []),
   'none': () => space(const []),
 };
 
@@ -230,6 +233,86 @@ ClientState tasks({bool silent = false}) {
     ],
   );
   return state.copyWith(update: updates['offer']!());
+}
+
+/// The routines of the drawing, by today's clock, and two more: one that runs now, and one whose bot left its channel.
+/// The first wrote in its conversation, and another device made one.
+ClientState routines() {
+  final now = DateTime.now();
+  final runs = runOf(
+    'now',
+    'agora',
+    'Vega',
+    before(2, now: now),
+    work('Vega', before(2, now: now), state: const TaskStateRunning()),
+    cause: RunCauseKnown.owner,
+  );
+  final asks = runOf('asks', 'pergunta', 'Íris', before(50, now: now), asking('Íris', before(50, now: now)));
+  final late = morningRuns(now: now).last;
+  final state = withRoutines(
+    [
+      ...drawnRoutines(now: now),
+      planned('agora', 'Vega', 'Conferir a busca', 'Rode os testes da busca.', weekly(workdays, 13), openRun: runs),
+      planned('pergunta', 'Íris', 'Revisar o que entrou', 'Revise o que entrou.', weekly(workdays, 7), openRun: asks),
+      planned(
+        'saiu',
+        'Tomé',
+        'Avisos da equipe',
+        'Conte o que falta para sexta.',
+        weekly(workdays, 16),
+        channel: entrega,
+        state: const RoutinePause(why: PauseReasonKnown.botLeftChannel),
+      ),
+      aRoutine(
+        'nova',
+        bot: 'bot-Nilo',
+        channel: 'talk-Nilo',
+        name: 'Limpar os rascunhos',
+        text: 'Apague os rascunhos com mais de um mês.',
+        schedule: weekly([WeekdayKnown.sunday], 22, zone: const ZoneName('Europe/Lisbon')),
+        nextAt: dayAt(3, 19, now: now),
+        notices: [
+          RoutineNotice(
+            noticeId: const RoutineNoticeId('n1'),
+            clientId: const ClientId('device-Notebook'),
+            deviceName: 'Notebook',
+            what: RoutineWritingKnown.created,
+            at: before(10, now: now),
+          ),
+        ],
+      ),
+    ],
+    runs: {
+      'manha': morningRuns(now: now),
+      'suite': suiteRuns(now: now),
+      'agora': [runs],
+      'pergunta': [asks],
+    },
+  );
+  final nilo = talkWith('Nilo');
+  final wrote = Message(
+    messageId: const MessageId('r1'),
+    channelId: nilo,
+    author: const RoutineAuthor(routineId: RoutineId('manha')),
+    text: state.routines[const RoutineId('manha')]!.plan.text,
+    sentAt: (late.progress as RunWork).startedAt,
+    state: MessageStateKnown.complete,
+    attachments: const [],
+    routine: RoutineMark(name: 'Resumo da manhã', dueAt: late.dueAt, lateWhy: RunObstacleKnown.computerOff),
+  );
+  final answer = aMessage(
+    'r2',
+    channel: nilo.value,
+    bot: botNamed('Nilo').value,
+    text: 'Duas mudanças entraram ontem: a paginação e a busca. Nada está parado.',
+    sentAt: (late.progress as RunWork).startedAt,
+  );
+  return state.copyWith(
+    histories: {
+      ...state.histories,
+      nilo: History([wrote, answer], hasOlder: false),
+    },
+  );
 }
 
 BotRequest _ask(String id, String prompt, String yes, String no) => BotRequest(

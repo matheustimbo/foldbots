@@ -94,6 +94,7 @@ wakes only the row of its message.
 | `away`, `notices`, `devices`, `link`, `deviceRemoval(id)`, `aftermathOfRemoval` | notices and devices |
 | `draft`, `making`, `edit`, `settings(id)`, `saving(id)`, `pause(id)`, `botRemoval(id)`, `folders`, `channelDraft`, `channelAct(id)` | what the owner makes and changes |
 | `update`, `hasUpdates`, `presses`, `isChangingVersion`, `hasNewPage` | the version that runs, and a newer one: see [Updates](#updates) |
+| `offersRoutines` | the service has routines: see [Routines](#routines) |
 | `offersTasks`, `openTasks`, `endedTasks(bot?)`, `task(id)`, `tasksIn(channel)`, `taskEnds(channel)` | the tasks of the bots: see [Tasks](#tasks) |
 | `select(key, read)` | a part that is not in this list |
 
@@ -186,6 +187,25 @@ only while `slices.offersTasks` is true: before that the client asks for no task
   only that the task is stopped, or that it ended.
 - **`client.cancelTask(taskId)`** does not wait for a connection. What came of it is `task(id).value.cancel`,
   until `client.heardCancel(taskId)`.
+
+## Routines
+
+A service of version 8 that offers `routines` has bots work by themselves at the times the owner chose. Show a
+word of it only while `slices.offersRoutines` is true: before that the client asks for none, and holds none.
+
+- **What is read.** Every routine, always, because what another device wrote of one is told wherever the owner
+  is (`RoutineWrittenNotice` in `slices.notices`, until `client.dismissRoutineNotice`). They are in
+  `state.routines.list`, in the order they were created, and `state.routines[id]` is one. The page of one holds
+  `client.showRoutineRuns(id)`, and its runs are in `state.routines.runs[id]`, the last one last; those before
+  come with `client.readOlderRuns(id)`. After a `refusal`, `client.readRoutinesAgain()` asks again.
+- **The run that waits or goes on** is `openRunOf(routine)`. It can be another than the `lastRun`. While there is
+  one, `client.runRoutine(id)` does nothing.
+- **What the owner asks for** is one thing at a time for each routine. What came of it is in
+  `state.routines.acts[id]`, or under null for one that is created, until `client.heardRoutineAct(id)`. A new one
+  waits for a connection. Everything else fails at once without one, and when its answer was lost the routine
+  says what came of it.
+- **A change** names the `revision` that the owner saw. When another device wrote it meanwhile it fails with
+  `routineChangedMeanwhile`, and `state.routines[id]` has what that device wrote.
 
 ## Updates
 

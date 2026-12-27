@@ -84,6 +84,7 @@ extension _Queue on FoldClient {
         ..addAll(_requestsWanted(commands))
         ..addAll(_botsWanted(commands))
         ..addAll(_tasksWanted(commands))
+        ..addAll(_routinesWanted(commands))
         ..addAll(_updatesWanted());
     }
     for (final MapEntry(key: channelId, value: upTo)
@@ -242,6 +243,28 @@ extension _Queue on FoldClient {
         continue;
       }
       yield ReadTask(taskId: taskId);
+    }
+  }
+
+  /// Every routine, because what another device wrote of one is told wherever the owner is, and the
+  /// last runs of each whose page is open.
+  Iterable<Command> _routinesWanted(List<Command> commands) sync* {
+    if (!hasRoutines(_state)) return;
+    final HeldRoutines(:pages, :runs) = _state.routines;
+    if (pages.hasOlder &&
+        pages.refusal == null &&
+        !commands.any((c) => c is ReadRoutines)) {
+      yield ReadRoutines(before: pages.first);
+    }
+    for (final routineId in _shownRuns.keys) {
+      final held = runs[routineId];
+      if (_state.routines[routineId] != null &&
+          (held == null || !held.isRead && held.refusal == null) &&
+          !commands.any(
+            (c) => c is ReadRoutineRuns && c.routineId == routineId,
+          )) {
+        yield ReadRoutineRuns(routineId: routineId);
+      }
     }
   }
 
