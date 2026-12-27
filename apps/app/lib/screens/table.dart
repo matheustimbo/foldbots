@@ -2,6 +2,18 @@ import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 
 import '../routes/route.dart';
+import '../routes/router.dart';
+import '../shell/empty_side.dart' deferred as empty_side;
+import '../shell/layout.dart';
+import '../shell/menus.dart' deferred as menus;
+import '../shell/notices.dart' deferred as notices;
+import '../shell/places.dart';
+import '../shell/spine.dart';
+import '../store/select.dart';
+import '../theme/theme.dart';
+import '../ui/icon.dart';
+import '../ui/round_button.dart';
+import '../words/words.dart';
 import 'add_device/add_device_screen.dart' deferred as add_device;
 import 'bot_face/bot_face_screen.dart' deferred as bot_face;
 import 'bot_folder/bot_folder_screen.dart' deferred as bot_folder;
@@ -11,6 +23,7 @@ import 'devices/devices_screen.dart' deferred as devices;
 import 'edit_bot/edit_bot_screen.dart' deferred as edit_bot;
 import 'entry/naming.dart' deferred as naming;
 import 'entry/refused.dart' deferred as refused;
+import 'home/home_list.dart' show HomeListState;
 import 'home/search_field.dart' deferred as search;
 import 'look/look_screen.dart' deferred as look;
 import 'new_bot/first_bot.dart' deferred as first_bot;
@@ -19,6 +32,7 @@ import 'not_mine/not_mine_screen.dart' deferred as not_mine;
 import 'panel/panel_screen.dart' deferred as panel;
 import 'settings/settings_screen.dart' deferred as settings;
 import 'talk/talk_screen.dart' deferred as talk;
+import 'update/update_screen.dart' deferred as update;
 
 // The first load of the web has the shell, the door and the list. Everything else is a part of its own here, and this
 // is where they are asked for: an import of one in what the first load reaches puts it back there.
@@ -29,19 +43,23 @@ final _botFolder = Part(bot_folder.loadLibrary);
 final _channel = Part(channel.loadLibrary);
 final _devices = Part(devices.loadLibrary);
 final _editBot = Part(edit_bot.loadLibrary);
+final _emptySide = Part(empty_side.loadLibrary);
 final _firstBot = Part(first_bot.loadLibrary);
 final _look = Part(look.loadLibrary);
+final _menus = Part(menus.loadLibrary);
 final _naming = Part(naming.loadLibrary);
 final _newBot = Part(new_bot.loadLibrary);
 final _notMine = Part(not_mine.loadLibrary);
+final _notices = Part(notices.loadLibrary);
 final _panel = Part(panel.loadLibrary);
 final _refused = Part(refused.loadLibrary);
 final _search = Part(search.loadLibrary);
 final _settings = Part(settings.loadLibrary);
 final _talk = Part(talk.loadLibrary);
+final _update = Part(update.loadLibrary);
 
 /// What one press from the list shows. The shell asks for it once the list is on screen.
-final besideTheList = [_talk, _panel, _search, _settings];
+final besideTheList = [_emptySide, _menus, _notices, _talk, _panel, _search, _settings];
 
 /// For the tests.
 final everyPart = [
@@ -56,7 +74,7 @@ final everyPart = [
   _look,
   _naming,
   _newBot, //
-  _notMine, _refused,
+  _notMine, _refused, _update,
 ];
 
 /// The one table of screens: the page of each route, or null for the two that stand where the list does.
@@ -67,6 +85,7 @@ Widget? pageOf(AppRoute route) => switch (route) {
   FixedRoute.devices => Deferred(_devices, () => devices.DevicesScreen()),
   FixedRoute.addDevice => Deferred(_addDevice, () => add_device.AddDeviceScreen()),
   FixedRoute.look => Deferred(_look, () => look.LookScreen()),
+  FixedRoute.update => Deferred(_update, () => update.UpdateScreen()),
   FixedRoute.newBot => Deferred(_newBot, () => new_bot.NewBotScreen()),
   FixedRoute.botFace => Deferred(_botFace, () => bot_face.BotFaceScreen()),
   FixedRoute.botFolder => Deferred(_botFolder, () => bot_folder.BotFolderScreen()),
@@ -79,22 +98,82 @@ Widget? pageOf(AppRoute route) => switch (route) {
 };
 
 /// Where the list was.
-Widget settingsPage() => Deferred(_settings, () => settings.SettingsScreen(), meanwhile: const SizedBox.expand());
+Widget settingsPage({@visibleForTesting Part? part}) => Deferred(
+  part ?? _settings,
+  () => settings.SettingsScreen(),
+  meanwhile: const SizedBox.expand(),
+  frame: (context, child) => Spine(
+    start: RoundButton(
+      Pic.back,
+      label: t.conversation.back,
+      onPress: () => RouterScope.of(context).toBots(beside: context.shellWidth.beside),
+    ),
+    title: Semantics(header: true, child: Text(t.settings.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+    child: child,
+  ),
+);
 
 /// Beside the conversation, on the widest windows.
 Widget panelOf(ChannelId channelId) =>
     Deferred(_panel, () => panel.PanelScreen(channelId), meanwhile: const SizedBox.expand());
+
+/// Over the conversation, where there is no room beside it. [arrives]: how much of it has come.
+Widget profileOf(ChannelId channelId, {required VoidCallback onClose, required Animation<double> arrives}) =>
+    Deferred(_panel, () => panel.PanelScreen(channelId, over: (onClose: onClose, arrives: arrives)));
 
 /// Before there is a bot: the letter that leads to the first one. On a phone it is in the list, and with [beside] on the
 /// empty side.
 Widget noBotYet({bool beside = false}) =>
     Deferred(_firstBot, () => first_bot.NoBotYet(beside: beside), meanwhile: const SizedBox());
 
-/// In the bar over the list. A field is an eighth of the program, which nobody needs to see the list.
-Widget searchField({required String label, required ValueChanged<String> onChanged}) => Deferred(
+/// What the drawer has, and the menus over the list.
+Widget placesMenu({required void Function(ChannelId channelId) open}) => _menu(() => menus.Places(open: open));
+Widget plusMenu(Makes makes) => _menu(() => menus.PlusMenu(makes));
+Widget actionsMenu(Makes makes) => _menu(() => menus.ActionsMenu(makes));
+Widget rowMenu(HomeListState list, Bot bot, ChannelId channelId) => _menu(() => menus.RowMenu(list, bot, channelId));
+
+Widget _menu(Widget Function() child) => Deferred(_menus, child, meanwhile: const SizedBox(height: Sizes.touch));
+
+/// The side beside the list, when no conversation or settings page is open.
+Widget emptySide({required bool inSettings}) => Deferred(
+  _emptySide,
+  () => inSettings
+      ? empty_side.SideGround(
+          child: Builder(
+            builder: (context) =>
+                Text(t.settings.choose, style: TextStyles.emptySide.copyWith(color: context.fold.color.hint)),
+          ),
+        )
+      : empty_side.EmptySide(),
+  meanwhile: const SizedBox.expand(),
+);
+
+/// What another device did, over the list or conversation. Loads only when there is something to tell.
+Widget noticesStrip({required VoidCallback onLast}) => Select(
+  (state) => noticeQueue(state).isNotEmpty,
+  builder: (context, has, _) => has
+      ? Deferred(_notices, () => notices.NoticesStrip(onLast: onLast), meanwhile: const SizedBox())
+      : const SizedBox(),
+);
+
+/// What another device did, read out once when it arrives.
+Widget noticesAloud({required bool shown}) => Select(
+  (state) => noticeQueue(state).isNotEmpty,
+  builder: (context, has, _) => has
+      ? Deferred(_notices, () => notices.NoticesAloud(shown: shown), meanwhile: const SizedBox())
+      : const SizedBox(),
+);
+
+/// At the foot of the list. A field is an eighth of the program, which nobody needs to see the list.
+Widget searchField({
+  required String label,
+  required String hint,
+  required ValueNotifier<String> query,
+  required FocusNode focusNode,
+}) => Deferred(
   _search,
-  () => search.SearchField(label: label, onChanged: onChanged),
-  meanwhile: const SizedBox(),
+  () => search.SearchField(label: label, hint: hint, query: query, focusNode: focusNode),
+  meanwhile: const SizedBox(height: Sizes.touch),
 );
 
 /// The letter of the door that says why this device is not in, and how it gets in.

@@ -15,7 +15,9 @@
 //!   bot's id, once for as long as the node stays near. Why is on the node's own terminal, which may name the
 //!   owner's folders. This one names none.
 
-use crate::computer::{Asked, Away, BotAt, Cannot, Computer, Made, Make, NotMade, Standing, State};
+use crate::computer::{
+    Asked, Away, BotAt, Cannot, Computer, Made, Make, NotChanged, NotMade, Standing, State,
+};
 use crate::making::say;
 use client_contract::{
     Ability, BotId, FolderChoice, FolderEntry, FolderName, FolderPath, FolderProblem, FolderState,
@@ -142,6 +144,8 @@ async fn watch_it(link: Arc<Link>, places: Vec<PathBuf>) {
                     }
                     wait = FIRST_WAIT;
                     lock(&link.told).clear();
+                    // A word of before this node was told, which would take it away again.
+                    timeout(Duration::ZERO, link.again.notified()).await.ok();
                     link.near.send_replace(true);
                     tokio::select! {
                         () = line.ended() => {}
@@ -314,6 +318,7 @@ impl Link {
         ) else {
             return Ok(Err(cannot));
         };
+        let back = Question::TakeBack(at.clone());
         let question = Question::Make {
             at,
             folder,
@@ -336,6 +341,14 @@ impl Link {
                 return Err(Away);
             }
             no if is_away(&no) => return Err(Away),
+            // What is left of an earlier try, which was cut or could not be undone at once. The node goes on
+            // with it now, and makes the bot once it is gone.
+            No::InState {
+                state: node_protocol::State::Undoing,
+            } => {
+                self.step(bot, back).await.ok();
+                return Err(Away);
+            }
             No::InState { state: is } => NotMade::IsThere(state(is)),
             // Neither says in which state it is, and one made up would have it stopped, or undone.
             No::OtherSettings | No::OtherGeneration { .. } => {
@@ -400,7 +413,7 @@ impl Link {
         }
     }
 
-    /// `keep`, `takeBack` and `stop`.
+    /// `keep`, `takeBack`, `stop` and `forget`.
     async fn does(
         self: Arc<Self>,
         at: BotAt,
@@ -422,6 +435,38 @@ impl Link {
             Answer::No { why } => {
                 self.say(&bot, to, &why);
                 Ok(Err(Cannot))
+            }
+            _ => Err(Away),
+        }
+    }
+
+    async fn change(
+        self: Arc<Self>,
+        at: BotAt,
+        publishes: Option<node_protocol::Publishes>,
+    ) -> Result<Result<(), NotChanged>, Away> {
+        let bot = at.bot.clone();
+        let (Some(at), Some(publishes)) = (self.at(&at, "change"), publishes) else {
+            return Ok(Err(NotChanged::Cannot));
+        };
+        let question = Question::Change {
+            at,
+            folder: None,
+            publishes: Some(publishes),
+        };
+        match self.clone().step(bot.clone(), question).await? {
+            Answer::Placed(_) => Ok(Ok(())),
+            Answer::No {
+                why: No::LoginMayNotPublish,
+            } => Ok(Err(NotChanged::LoginMayNotPublish)),
+            Answer::No { why } if is_away(&why) => Err(Away),
+            // Whoever asks has it kept first, and asks again.
+            Answer::No {
+                why: No::InState { .. },
+            } => Ok(Err(NotChanged::Cannot)),
+            Answer::No { why } => {
+                self.say(&bot, "change", &why);
+                Ok(Err(NotChanged::Cannot))
             }
             _ => Err(Away),
         }
@@ -517,6 +562,9 @@ impl Computer for Node {
         vec![
             Ability::MakeBots,
             Ability::ExistingFolders,
+            Ability::EditBots,
+            Ability::PauseBots,
+            Ability::RemoveBots,
             Ability::AsksFirst,
         ]
     }
@@ -547,6 +595,14 @@ impl Computer for Node {
 
     fn stop(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>> {
         boxed(self.link.clone().does(bot, "stop", Question::Stop))
+    }
+
+    fn change(&self, bot: BotAt, to: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+        boxed(self.link.clone().change(bot, publishes(&to)))
+    }
+
+    fn forget(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        boxed(self.link.clone().does(bot, "forget", Question::Forget))
     }
 }
 

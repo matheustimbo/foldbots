@@ -1,3 +1,4 @@
+// @vitest-environment node
 // The client against the mock service: both speak text frames, so every command and event here
 // crosses the contract's codec.
 import { ApprovalToken, BotRequestId, FRAME_BYTES_MAX, GIVE_UP_AFTER_MAX_MS, GIVE_UP_AFTER_MS, PING_AFTER_MS, ClientId, CommandId, CommandLine, MessageId, Timestamp, decodeServiceFrame, encodeCommandEnvelope, type Command, type Device, type DeviceLinkId, type Event } from "@foldbots/client-contract";

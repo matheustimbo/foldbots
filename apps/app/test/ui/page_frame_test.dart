@@ -2,6 +2,7 @@ import 'package:app/theme/theme.dart';
 import 'package:app/ui/line_field.dart';
 import 'package:app/ui/page_buttons.dart';
 import 'package:app/ui/page_frame.dart';
+import 'package:app/ui/press.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,63 +16,187 @@ void main() {
 
   final client = FakeClient(space([bot('Nina')]).copyWith(status: ConnectionStatus.live));
 
-  Widget page({double topHeight = 120, bool stays = false, FocusNode? scrollFocus, Widget? aside, Widget? child}) =>
-      PageFrame(
-        title: 'Novo bot',
-        back: 'Voltar',
-        onBack: () {},
-        aside: aside,
-        scrollFocus: scrollFocus,
-        top: SizedBox(key: const ValueKey('top'), height: topHeight, child: const Text('o bot')),
-        topStays: stays,
-        child: child ?? const SizedBox(key: ValueKey('child'), height: 2000),
-      );
+  Widget page({FocusNode? scrollFocus, Widget? foot, Widget? child, String? under}) => PageFrame(
+    title: 'Novo bot',
+    under: under,
+    back: 'Voltar',
+    onBack: () {},
+    scrollFocus: scrollFocus,
+    foot: foot,
+    child: child ?? const SizedBox(key: ValueKey('child'), height: 2000),
+  );
 
   Rect at(WidgetTester tester, String key) => tester.getRect(find.byKey(ValueKey(key)));
 
-  testWidgets('with 800 of width the page has two columns, and what it is about stays in sight', (tester) async {
-    await showWidget(tester, page(), size: const Size(1000, 700), client: client);
-    expect(at(tester, 'top').width, 290);
-    expect(at(tester, 'child').width, 560);
-    expect(at(tester, 'child').left - at(tester, 'top').right, 24);
-    // In the middle of the page, after its border.
-    expect(at(tester, 'top').left - 1, moreOrLessEquals(1000 - at(tester, 'child').right, epsilon: 1.1));
-    final header = tester.getRect(find.text('Novo bot')).bottom;
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
+  testWidgets('the header floats over what scrolls, with the title in its middle', (tester) async {
+    await showWidget(tester, page(), client: client);
+    expect(tester.getCenter(find.text('Novo bot')).dx, moreOrLessEquals(phone.width / 2, epsilon: 0.6));
+    expect(tester.getRect(find.byType(BackArrow)), const Rect.fromLTWH(14, 12, 44, 44));
+    expect(at(tester, 'child').top, Sizes.formStart);
+    expect(at(tester, 'child').left, Sizes.formSide);
+    await tester.drag(find.byType(Scrollable), const Offset(0, -500));
     await tester.pump();
     expect(at(tester, 'child').top, lessThan(0));
-    expect(at(tester, 'top').top, inInclusiveRange(header, Sizes.talkTopWide + 1));
+    expect(find.text('Novo bot').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('with less it is over the rest, and stays only when the page says so', (tester) async {
-    for (final stays in [false, true]) {
-      await showWidget(tester, page(stays: stays), client: client);
-      await tester.pump();
-      expect(at(tester, 'child').top, greaterThanOrEqualTo(at(tester, 'top').bottom));
-      await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
-      await tester.pump();
-      expect(find.text('o bot').hitTestable(), stays ? findsOneWidget : findsNothing, reason: 'stays: $stays');
-      await tester.pumpWidget(const SizedBox());
+  testWidgets('what it has is in one column, in its middle, with less room at its sides in a small window', (
+    tester,
+  ) async {
+    await showWidget(tester, page(), size: const Size(1000, 800), client: client);
+    expect(at(tester, 'child').width, Sizes.form);
+    expect(at(tester, 'child').center.dx, moreOrLessEquals(500, epsilon: 1));
+    expect(at(tester, 'child').top, Sizes.formStartWide);
+    resize(tester, const Size(320, 700));
+    await tester.pump();
+    expect((at(tester, 'child').left, at(tester, 'child').right), (14, 306));
+    resize(tester, const Size(390, 600));
+    await tester.pump();
+    expect(at(tester, 'child').top, 65);
+  });
+
+  testWidgets('the title grows with the letters, and what it has starts under it', (tester) async {
+    await showWidget(tester, page(under: 'Fazendo o bot'), client: client, textScale: 3);
+    expect(tester.takeException(), isNull);
+    expect(at(tester, 'child').top, greaterThan(tester.getRect(find.text('Fazendo o bot')).bottom));
+  });
+
+  testWidgets('the button floats over the foot, and the end of the page comes out from under it', (tester) async {
+    await showWidget(
+      tester,
+      page(foot: MainButton('Criar bot', onPress: () {})),
+      client: client,
+    );
+    final button = tester.getRect(find.byType(MainButton));
+    expect(button.height, Sizes.action);
+    expect(button.width, greaterThanOrEqualTo(Sizes.actionWidth));
+    expect(button.width, lessThan(300));
+    expect(button.center.dx, phone.width / 2);
+    expect(button.bottom, phone.height - 16);
+    final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(at(tester, 'child').bottom, lessThan(button.top));
+  });
+
+  testWidgets('what gets the focus comes out from under the header and the button', (tester) async {
+    final nodes = [for (var i = 0; i < 30; i++) FocusNode()];
+    addTearDown(() {
+      for (final node in nodes) {
+        node.dispose();
+      }
+    });
+    await showWidget(
+      tester,
+      page(
+        foot: MainButton('Criar bot', onPress: () {}),
+        child: Column(
+          children: [
+            for (final (i, node) in nodes.indexed)
+              Press(
+                onPress: () {},
+                focusNode: node,
+                child: SizedBox(height: 60, child: Text('$i')),
+              ),
+          ],
+        ),
+      ),
+      client: client,
+    );
+    final header = tester.getRect(find.byType(BackArrow)).bottom;
+    final button = tester.getRect(find.byType(MainButton)).top;
+    void seen(int i) {
+      final row = tester.getRect(find.text('$i'));
+      expect(row.top, greaterThanOrEqualTo(header), reason: 'row $i');
+      expect(row.bottom, lessThanOrEqualTo(button), reason: 'row $i');
+    }
+
+    nodes.first.requestFocus();
+    await tester.pump();
+    for (var i = 1; i < 20; i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(nodes[i].hasPrimaryFocus, isTrue);
+      seen(i);
+    }
+    for (var i = 18; i >= 0; i--) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      seen(i);
     }
   });
 
-  testWidgets('what was written stays as the page goes from one column to two', (tester) async {
-    const written = _Written();
-    await showWidget(tester, page(child: written), client: client);
-    await tester.enterText(find.byType(EditableText), 'Íris');
-    resize(tester, const Size(1000, 700));
-    await tester.pump();
-    expect(at(tester, 'top').width, 290);
-    expect(find.text('Íris'), findsOneWidget);
+  testWidgets('a field that is written in comes out from under the button', (tester) async {
+    await showWidget(
+      tester,
+      page(
+        foot: MainButton('Criar bot', onPress: () {}),
+        child: const Column(children: [SizedBox(height: 700), _Written(), SizedBox(height: 700)]),
+      ),
+      client: client,
+    );
+    tester.widget<EditableText>(find.byType(EditableText)).focusNode.requestFocus();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(find.byType(EditableText)).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(MainButton)).top),
+    );
   });
 
-  testWidgets('what is in it knows whether there are two columns', (tester) async {
-    Widget child() => Builder(builder: (context) => Text('${PageFrame.hasTwoColumns(context)}'));
-    await showWidget(tester, page(child: child()), client: client);
-    expect(find.text('false'), findsOneWidget);
-    resize(tester, const Size(1000, 700));
+  testWidgets('what was written stays as the page gets a button, and loses it', (tester) async {
+    final has = ValueNotifier(false);
+    addTearDown(has.dispose);
+    await showWidget(
+      tester,
+      ValueListenableBuilder(
+        valueListenable: has,
+        builder: (context, has, _) => page(
+          foot: has ? MainButton('Salvar', onPress: () {}) : null,
+          child: const _Written(),
+        ),
+      ),
+      client: client,
+    );
+    await tester.enterText(find.byType(EditableText), 'Íris');
+    for (final now in [true, false]) {
+      has.value = now;
+      await tester.pump();
+      expect(find.text('Salvar'), now ? findsOneWidget : findsNothing);
+      expect(find.text('Íris'), findsOneWidget, reason: 'has: $now');
+    }
+  });
+
+  testWidgets('ensureVisible brings a row out from under the floating header and footer', (tester) async {
+    await showWidget(
+      tester,
+      page(
+        foot: MainButton('Criar bot', onPress: () {}),
+        child: Column(
+          children: [
+            for (var i = 0; i < 30; i++)
+              Press(
+                onPress: () {},
+                child: SizedBox(height: 60, child: Text('row-$i')),
+              ),
+          ],
+        ),
+      ),
+      client: client,
+    );
+    final header = tester.getRect(find.byType(BackArrow)).bottom;
+    final button = tester.getRect(find.byType(MainButton)).top;
+    await tester.ensureVisible(find.text('row-25'));
     await tester.pump();
-    expect(find.text('true'), findsOneWidget);
+    final low = tester.getRect(find.text('row-25'));
+    expect(low.top, greaterThanOrEqualTo(header));
+    expect(low.bottom, lessThanOrEqualTo(button));
+    await tester.ensureVisible(find.text('row-2'));
+    await tester.pump();
+    final high = tester.getRect(find.text('row-2'));
+    expect(high.top, greaterThanOrEqualTo(header));
+    expect(high.bottom, lessThanOrEqualTo(button));
   });
 
   testWidgets('what scrolls takes the focus, and then the keyboard scrolls it', (tester) async {
@@ -85,65 +210,6 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
     await tester.pumpAndSettle();
     expect(at(tester, 'child').top, lessThan(before));
-  });
-
-  testWidgets('a button in the header leaves room for the title, at 200% too', (tester) async {
-    await showWidget(
-      tester,
-      page(aside: MainButton('Salvar o que mudou', inHeader: true, onPress: () {})),
-      client: client,
-      textScale: 2,
-    );
-    expect(tester.takeException(), isNull);
-    expect(tester.getSize(find.byType(MainButton)).width, lessThanOrEqualTo(phone.width * 0.6));
-  });
-
-  testWidgets('beside the rest, the end of what is taller than the page comes into view', (tester) async {
-    for (final rest in [100.0, 2000.0]) {
-      final child = SizedBox(key: const ValueKey('child'), height: rest);
-      await showWidget(
-        tester,
-        page(topHeight: 600, child: child),
-        size: const Size(900, 390),
-        client: client,
-      );
-      await tester.pump();
-      tester.state<ScrollableState>(find.byType(Scrollable)).position.jumpTo(100);
-      await tester.pump();
-      final pinned = at(tester, 'top').top;
-      final position = tester.state<ScrollableState>(find.byType(Scrollable)).position;
-      position.jumpTo(position.maxScrollExtent);
-      await tester.pump();
-      expect(at(tester, 'top').bottom, lessThanOrEqualTo(390), reason: 'beside $rest');
-      expect(at(tester, 'top').top, lessThan(pinned));
-      await tester.pumpWidget(const SizedBox());
-    }
-  });
-
-  testWidgets('what was written stays as the page gets what it is about, and loses it', (tester) async {
-    final top = ValueNotifier(false);
-    addTearDown(top.dispose);
-    await showWidget(
-      tester,
-      ValueListenableBuilder(
-        valueListenable: top,
-        builder: (context, has, _) => PageFrame(
-          title: 'Novo bot',
-          back: 'Voltar',
-          onBack: () {},
-          top: has ? const Text('o bot') : null,
-          child: const _Written(),
-        ),
-      ),
-      client: client,
-    );
-    await tester.enterText(find.byType(EditableText), 'Íris');
-    for (final has in [true, false]) {
-      top.value = has;
-      await tester.pump();
-      expect(find.text('o bot'), has ? findsOneWidget : findsNothing);
-      expect(find.text('Íris'), findsOneWidget, reason: 'has: $has');
-    }
   });
 }
 

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { BotId, ChannelId, type Bot, type BotActivity } from "@foldbots/client-contract";
 import { describe, expect, it } from "vitest";
 import { BENTO, CORAL, PIPA, TEAM, channelOf, scenario, type ScenarioName } from "../../mock/scenario.ts";

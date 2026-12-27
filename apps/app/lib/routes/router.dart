@@ -31,9 +31,16 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
     _moved();
   }
 
-  /// To the place above, or to the list that the page of a channel was opened from.
+  bool get _isFromHere =>
+      (_now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash) ||
+      (_now == FixedRoute.look && _history.cameFrom != null && _history.cameFrom != FixedRoute.settings.hash);
+
+  /// Where [up] leads.
+  AppRoute get above => _isFromHere ? AppRoute.of(_history.cameFrom!) : _now.parent;
+
+  /// To the place above, or to where the page was opened from.
   void up() {
-    if (_now is EditChannelRoute && _history.cameFrom == FixedRoute.home.hash) {
+    if (_isFromHere) {
       _history.back();
     } else {
       upToParent();
@@ -60,10 +67,13 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
 
   /// What is open over the page, the newest last. Escape and the device's back close it before they
   /// leave the page.
-  final List<VoidCallback> _open = [];
+  final List<(Object?, VoidCallback)> _open = [];
 
-  void opened(VoidCallback close) => _changeOpen(() => _open.add(close));
-  void closed(VoidCallback close) => _changeOpen(() => _open.remove(close));
+  void opened(VoidCallback close, {Object? tag}) => _changeOpen(() => _open.add((tag, close)));
+  void closed(VoidCallback close) => _changeOpen(() => _open.removeWhere((each) => each.$2 == close));
+
+  /// Whether [tag] is the newest thing open over the page.
+  bool isTopOpen(Object tag) => _open.isNotEmpty && identical(_open.last.$1, tag);
 
   /// Whether anything is.
   ValueListenable<bool> get hasOpen => _hasOpen;
@@ -77,7 +87,7 @@ final class AppRouter extends ChangeNotifier implements ValueListenable<AppRoute
   /// Closes the newest of what is open over the page. False when nothing is.
   bool closeTop() {
     if (_open.isEmpty) return false;
-    _open.last();
+    _open.last.$2();
     return true;
   }
 
@@ -104,8 +114,9 @@ class RouterScope extends InheritedWidget {
 
 /// While it is on screen, Escape and the device's back call [onClose] and not the page's own way back.
 class Closes extends StatefulWidget {
-  const Closes({required this.onClose, required this.child, super.key});
+  const Closes({required this.onClose, required this.child, this.tag, super.key});
   final VoidCallback onClose;
+  final Object? tag;
   final Widget child;
 
   @override
@@ -118,7 +129,7 @@ class _ClosesState extends State<Closes> {
   @override
   void initState() {
     super.initState();
-    _router.opened(_close);
+    _router.opened(_close, tag: widget.tag);
   }
 
   @override

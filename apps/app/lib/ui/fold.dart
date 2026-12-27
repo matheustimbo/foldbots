@@ -2,7 +2,8 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import 'icon.dart';
-import 'plate.dart';
+import 'moved.dart';
+
 import 'rows.dart';
 
 /// A row of a [SheetRows] that opens on what is under it. Opened, it comes into view, and when what has the focus in it
@@ -48,8 +49,6 @@ class Fold extends StatefulWidget {
 }
 
 class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
-  static const _turns = Duration(milliseconds: 180);
-
   late final _arrow = AnimationController(vsync: this, value: widget.open ? 1 : 0);
   late final _angle = _arrow.drive(CurveTween(curve: Curves.ease)).drive(Tween<double>(begin: 0, end: 0.25));
   FocusNode? _own;
@@ -71,7 +70,7 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
     super.didUpdateWidget(old);
     if (widget.open == old.open) return;
     final to = widget.open ? 1.0 : 0.0;
-    _arrow.animateTo(to, duration: Motion.of(context, _turns));
+    _arrow.animateTo(to, duration: Motion.of(context, Motion.unfold));
     if (widget.open) WidgetsBinding.instance.addPostFrameCallback((_) => _show());
   }
 
@@ -105,12 +104,11 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
-    final color = context.fold.color;
     final talk = context.talk;
-    final inCard = RowPlace.maybeOf(context)?.inCard ?? false;
+    final side = RowPlace.maybeOf(context)?.inCard ?? false ? 18.0 : SheetRow.side;
     final arrow = RotationTransition(
       turns: _angle,
-      child: PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: talk.support),
+      child: PicIcon(Pic.chevronRight, size: 17, color: talk.support),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -122,10 +120,9 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
           focusNode: _row,
           dim: widget.dim,
           lights: !widget.dim,
-          faceWidth: inCard ? 50 : 57,
-          padding: inCard ? const EdgeInsets.fromLTRB(18, 7, 14, 7) : const EdgeInsets.fromLTRB(10, 7, 12, 7),
-          lineStart: inCard ? 68 : Sizes.rowTextStart,
-          face: Padding(padding: const EdgeInsets.only(left: 3), child: Plate(widget.icon)),
+          padding: EdgeInsets.symmetric(horizontal: side, vertical: 9),
+          lineStart: side,
+          face: RowPic(widget.icon),
           end: Padding(
             padding: const EdgeInsets.only(left: 10),
             child: widget.locked
@@ -143,16 +140,15 @@ class _FoldState extends State<Fold> with SingleTickerProviderStateMixin {
         ),
         if (widget.child case final child? when widget.open)
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: inCard ? talk.background : color.hover,
-                borderRadius: const BorderRadius.all(Radius.circular(12)),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-                child: Focus(focusNode: _inside, includeSemantics: false, child: child),
-              ),
+            padding: EdgeInsets.fromLTRB(side, 0, side, 13),
+            child: Drawing(
+              listens: _arrow,
+              as: (_) {
+                if (!_arrow.isAnimating) return null;
+                final left = 1 - Curves.easeOut.transform(_arrow.value);
+                return (at: Matrix4.translationValues(0, -6 * left, 0), alpha: 1 - 0.9 * left);
+              },
+              child: Focus(focusNode: _inside, includeSemantics: false, child: child),
             ),
           ),
       ],

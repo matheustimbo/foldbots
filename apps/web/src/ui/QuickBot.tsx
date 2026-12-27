@@ -6,9 +6,11 @@ import { t } from "../i18n/index.ts";
 import { FolderButton, JOB_NEAR, Line, NAME_NEAR, Touches, useFreshFolder, useTyping } from "./BotFields.tsx";
 import { Dots, Wrong as WrongLine } from "./Card.tsx";
 import { useClient } from "./client-context.ts";
+import { colorOf } from "./face.ts";
 import { BotOnTop } from "./FaceParts.tsx";
 import { FolderTrail } from "./FolderPath.tsx";
 import { Icon } from "./Icon.tsx";
+import { useReturnGuard } from "./lock.ts";
 import { failedText, ideaOf, wrongText } from "./making.ts";
 import type { NewBotProps } from "./NewBot.tsx";
 import { Page } from "./Page.tsx";
@@ -18,7 +20,7 @@ import { Fold, WorkFolds, workInShort, type WorkPart } from "./Work.tsx";
 
 type Field = Wrong["field"];
 
-export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, notice }: NewBotProps & { draft: BotDraft }) {
+export function QuickBot({ state, draft, from, onBack, onFace, onFolder, notice }: NewBotProps & { draft: BotDraft }) {
   const client = useClient();
   const { typing, typed } = useTyping();
   const [drawn, setDrawn] = useState(0);
@@ -34,6 +36,7 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
   const sending = state.making?.status === "sending";
   const failed = state.making?.status === "failed" ? failedText(state, state.making, draft) : null;
   const [arrivedFrom] = useState(from);
+  const canSubmit = useReturnGuard(arrivedFrom !== null);
   useEffect(() => {
     if (arrivedFrom === "botFace") face.current?.focus();
     else if (arrivedFrom === "botFolder") folder.current?.focus();
@@ -57,6 +60,7 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
     return wrong === undefined ? null : wrongText(wrong, "quick");
   };
   const make = () => {
+    if (!canSubmit()) return;
     const [first] = wrongs;
     if (first !== undefined) {
       setTried(new Set(wrongs.map((w) => w.field)));
@@ -71,7 +75,7 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
   const empty = emptyFields(draft);
   const missing = empty.length === 0 ? "" : t.newBot.missing(t.newBot.list(empty.map((field) => t.newBot.things[field])), empty.length);
   const button = (
-    <button type="button" className={`main-button fb-text-strong${missing === "" ? "" : " main-button-faint"}`} aria-disabled={sending || undefined} onClick={() => !sending && make()}>
+    <button type="button" className={`main-button cta fb-text-strong${missing === "" ? "" : " main-button-faint"}`} aria-disabled={sending || undefined} onClick={() => !sending && make()}>
       {sending ? (
         <>
           <Dots />
@@ -96,23 +100,14 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
       back={words.back}
       onBack={onBack}
       notice={notice}
+      tint={`var(--fb-bot-${colorOf(draft.look)})`}
       className="make-page"
       focused={from === null}
-      aside={
-        side && (
-          <>
-            {missingLine}
-            {button}
-          </>
-        )
-      }
       foot={
-        !side && (
-          <>
-            {missing !== "" && missingLine}
-            {button}
-          </>
-        )
+        <>
+          {missing !== "" && missingLine}
+          {button}
+        </>
       }
     >
       {failed?.field === null && (
@@ -124,7 +119,7 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
       <div className="make-columns">
         <BotOnTop
           look={draft.look}
-          size={104}
+          size={78}
           thinking={sending}
           typing={typing}
           drawn={drawn}
@@ -135,13 +130,13 @@ export function QuickBot({ state, draft, side, from, onBack, onFace, onFolder, n
           }
         >
           <div className="small-buttons">
-            <button ref={face} type="button" className="fb-text-strong" aria-disabled={sending || undefined} onClick={() => !sending && onFace()}>
+            <button ref={face} type="button" className="pill fb-text-strong" aria-disabled={sending || undefined} onClick={() => !sending && onFace()}>
               <Icon name="pencil" size={18} />
               {words.look.change}
             </button>
             <button
               type="button"
-              className="fb-text-strong"
+              className="pill fb-text-strong"
               aria-disabled={sending || undefined}
               onClick={() => {
                 if (sending) return;

@@ -8,9 +8,10 @@ import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/answer.dart';
 import '../../ui/avatar.dart';
-import '../../ui/card.dart';
 import '../../ui/folded.dart';
+import '../../ui/haptics.dart';
 import '../../ui/icon.dart';
+import '../../ui/peek.dart';
 import '../../ui/said.dart';
 import '../../words/sentences.dart';
 import '../../words/time.dart';
@@ -31,10 +32,9 @@ import 'seen.dart';
 // it asks, and the answers, of equal weight. Only an answer the bot recommends stands out, and an approval never does.
 // An approval is offered only under the whole of what it approves.
 
-/// Above this many characters the question takes the smaller type: the large one would fill a phone.
-const _largeQuestion = 140;
-
-const _side = EdgeInsets.symmetric(horizontal: 18);
+/// Between the edges of a letter and what is in it.
+const _in = 15.0;
+const _side = EdgeInsets.symmetric(horizontal: _in);
 
 bool _isStopped(Bot bot) => bot.activity == BotActivityKnown.error;
 
@@ -75,8 +75,7 @@ class _Sheet extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: Sizes.letterMax),
             child: Folded(
               color: talk.balloon,
-              line: talk.border,
-              flap: isStopped ? SignColors.stopped : talk.fold,
+              flap: isStopped ? SignColors.stopped : null,
               child: SizedBox(width: double.infinity, child: child),
             ),
           ),
@@ -99,22 +98,16 @@ class _Head extends StatelessWidget {
     final color = isStopped ? context.fold.color.stoppedTalk : talk.letterTitle;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: CustomPaint(
-        painter: DashedUnder(talk.border),
-        child: Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
-            spacing: 7,
-            children: [
-              PicIcon(pic, size: 17, stroke: 1.9, color: color),
-              Expanded(
-                child: Text.rich(says, style: TextStyles.noteStrong.copyWith(color: color)),
-              ),
-              if (time case final time?)
-                Now((context, now) => Text(agoTime(time, now), style: TextStyles.note.copyWith(color: talk.support))),
-            ],
+      child: Row(
+        spacing: 7,
+        children: [
+          PicIcon(pic, size: 16, stroke: 1.9, color: color),
+          Expanded(
+            child: Text.rich(says, style: TextStyles.noteStrong.copyWith(color: color)),
           ),
-        ),
+          if (time case final time?)
+            Now((context, now) => Text(agoTime(time, now), style: TextStyles.note.copyWith(color: talk.support))),
+        ],
       ),
     );
   }
@@ -142,13 +135,10 @@ class _Title extends StatelessWidget {
   final String text;
 
   @override
-  Widget build(BuildContext context) {
-    final style = codePoints(text) > _largeQuestion ? TextStyles.answered : TextStyles.question;
-    return Semantics(
-      header: true,
-      child: Said(text, style: style.copyWith(color: context.fold.color.text)),
-    );
-  }
+  Widget build(BuildContext context) => Semantics(
+    header: true,
+    child: Said(text, style: TextStyles.question.copyWith(color: context.fold.color.text)),
+  );
 }
 
 /// A letter that waits, or whose answer is on its way.
@@ -210,6 +200,7 @@ class _LetterState extends State<_Letter> {
     super.didUpdateWidget(old);
     // Answering removes the buttons. When that leaves the focus nowhere, it goes to the letter, which now says where the
     // answer stands.
+    if (!widget.isAnswered && old.isAnswered) widget.talk.motion.unfolds(widget.request.requestId);
     if (widget.isAnswered && !old.isAnswered) {
       _afterFrame(() {
         if (focusIsLost()) _focus.requestFocus();
@@ -239,19 +230,22 @@ class _LetterState extends State<_Letter> {
         key: talk.letterKey(requestId),
         log: talk.log,
         requestId: requestId,
-        child: _Sheet(
-          label: '${_fromText(bot, stopped: stopped, named: inChannel)}. ${questionOf(request)}',
-          isStopped: stopped,
-          child: _Ask(
-            talk: talk,
-            request: request,
-            bot: bot,
-            answer: answer,
-            head: _Head(
-              pic: stopped ? Pic.stop : Pic.letter,
-              says: _from(bot, stopped: stopped, named: inChannel),
-              time: request.openedAt,
-              isStopped: stopped,
+        child: RepaintBoundary(
+          key: talk.pictureKey(requestId),
+          child: _Sheet(
+            label: '${_fromText(bot, stopped: stopped, named: inChannel)}. ${questionOf(request)}',
+            isStopped: stopped,
+            child: _Ask(
+              talk: talk,
+              request: request,
+              bot: bot,
+              answer: answer,
+              head: _Head(
+                pic: stopped ? Pic.stop : Pic.letter,
+                says: _from(bot, stopped: stopped, named: inChannel),
+                time: request.openedAt,
+                isStopped: stopped,
+              ),
             ),
           ),
         ),
@@ -265,7 +259,7 @@ class _LetterState extends State<_Letter> {
         spacing: Sizes.talkGap,
         children: [
           Focus(focusNode: _focus, child: sheet),
-          if (words != null && isAnswered) OwnBalloon(words),
+          if (words != null && isAnswered) OwnBalloon(words, id: requestId),
           // One the service refused stays only when it left the conversation's field: a letter keeps its own.
           if (words != null && !isAnswered && only && _isTyped(reply)) OwnBalloon(words, isFailed: true),
         ],
@@ -318,7 +312,7 @@ class ClosedLetter extends StatelessWidget {
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: Sizes.answer),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 12, 22, 12),
+                        padding: const EdgeInsets.fromLTRB(_in, 12, 22, 12),
                         child: Row(
                           spacing: 7,
                           children: [
@@ -382,10 +376,10 @@ class _Shrunk extends StatelessWidget {
         explicitChildNodes: true,
         liveRegion: isLive,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 15),
+          padding: const EdgeInsets.fromLTRB(_in, 14, _in, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 11,
+            spacing: 8,
             children: [
               _Head(
                 pic: isAnswered ? Pic.check : Pic.letter,
@@ -394,7 +388,7 @@ class _Shrunk extends StatelessWidget {
               ),
               Semantics(
                 header: true,
-                child: Said(question, style: TextStyles.answered.copyWith(color: context.fold.color.text)),
+                child: Said(question, style: TextStyles.question.copyWith(color: context.fold.color.text)),
               ),
             ],
           ),
@@ -476,7 +470,7 @@ class StoppedLetter extends StatelessWidget {
     label: '${t.request.stopped}. ${t.stopped.title}',
     isStopped: true,
     child: Padding(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+      padding: const EdgeInsets.fromLTRB(_in, 14, _in, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -485,7 +479,7 @@ class StoppedLetter extends StatelessWidget {
             says: TextSpan(text: t.request.stopped),
             isStopped: true,
           ),
-          const SizedBox(height: 13),
+          const SizedBox(height: 10),
           _Title(t.stopped.title),
           const SizedBox(height: 8),
           Text(t.stopped.next, style: TextStyles.body),
@@ -495,7 +489,7 @@ class StoppedLetter extends StatelessWidget {
   );
 }
 
-typedef _Read = ({RequestDetailRead? fresh, BotRequest? request, Reason? refusal, bool isLive});
+typedef _Read = ({RequestDetailRead? fresh, BotRequest? request, Reason? refusal, bool isLive, bool isChanging});
 
 /// The whole request, read from the service while this is on screen, and under it the answers it takes. The detail
 /// scrolls in its own region, before the answers in reading and keyboard order; an approval stays off until all of it
@@ -515,7 +509,7 @@ class _Ask extends StatefulWidget {
 class _AskState extends State<_Ask> {
   OpenTalk get _talk => widget.talk;
   BotRequestId get _id => widget.request.requestId;
-  late final Cancel _release;
+  Cancel? _release;
   final _seen = SeenWhole();
   final _scroll = ScrollController();
   final _noteButton = FocusNode(debugLabel: 'the button of a note');
@@ -531,14 +525,14 @@ class _AskState extends State<_Ask> {
   @override
   void initState() {
     super.initState();
-    _release = _talk.client.showRequest(_id);
+    onceHere(() => _release = _talk.client.showRequest(_id));
     _talk.takes(_id, _answerFromField);
   }
 
   @override
   void dispose() {
     _talk.takesNoMore(_id, _answerFromField);
-    _release();
+    _release?.call();
     _seen.dispose();
     _scroll.dispose();
     _noteButton.dispose();
@@ -565,6 +559,7 @@ class _AskState extends State<_Ask> {
 
   /// What an approval still waits for.
   String _waiting(ClientState state) {
+    if (isChanging(state)) return t.update.cannotAnswer;
     final asks = _questions.isNotEmpty;
     if (state.status != ConnectionStatus.live) return asks ? t.request.offlineReply : t.request.offline;
     if (state.details.containsKey(_id)) return asks ? t.request.answerToEnd : t.request.readToEnd;
@@ -574,8 +569,13 @@ class _AskState extends State<_Ask> {
 
   bool _send(Choice choice) {
     final client = _talk.client;
+    if (isChanging(client.state)) {
+      _talk.toaster.say(t.update.cannotAnswer);
+      return false;
+    }
     final question = _question;
-    if (!client.answer(_id, choice, pressedAt: _talk.lock.pressedAt)) {
+    final pressedAt = _talk.lock.pressedAt;
+    if (!_talk.motion.folds(_id, _talk.pictureKey(_id), () => client.answer(_id, choice, pressedAt: pressedAt))) {
       _talk.tell(t.refused.notTaken);
       return false;
     }
@@ -585,10 +585,12 @@ class _AskState extends State<_Ask> {
       words: reply == null ? null : replyText(reply),
       at: Timestamp(deviceNow().toUtc().toIso8601String()),
     );
+    tapBack(context);
     return true;
   }
 
   String? _answerFromField(String text) {
+    if (isChanging(_talk.state)) return t.update.cannotSend;
     if (!_seen.isWhole) return _waiting(_talk.state);
     if (codePoints(text) > noteMax) return t.conversation.tooLongAnswer('4.000');
     return _send(OwnReplies([QuestionReply(chosen: const [], ownWords: text)])) ? null : t.conversation.answerAgain;
@@ -639,12 +641,14 @@ class _AskState extends State<_Ask> {
       request: readOf(state, _id),
       refusal: state.requestRefusals[_id],
       isLive: state.status == ConnectionStatus.live,
+      isChanging: isChanging(state),
     ),
     same: (a, b) =>
         identical(a.fresh, b.fresh) &&
         identical(a.request, b.request) &&
         a.refusal == b.refusal &&
-        a.isLive == b.isLive,
+        a.isLive == b.isLive &&
+        a.isChanging == b.isChanging,
     builder: (context, read, _) {
       final request = read.request;
       if (!identical(request, _request)) {
@@ -652,19 +656,19 @@ class _AskState extends State<_Ask> {
         _about = '${_id.value} ${request == null ? '' : jsonEncode(request.toJson())}';
       }
       _seen.watch(read.fresh);
-      final log = LogHeight.of(context);
+      final log = LogRoom.heightOf(context);
       // Little height, as at 200% zoom or on a phone on its side: the letter scrolls with the conversation.
       final room = log < 360 ? double.infinity : log - 36;
       return ConstrainedBox(
         constraints: BoxConstraints(maxHeight: room),
         child: SingleChildScrollView(
           child: Padding(
-            padding: const EdgeInsets.only(top: 16, bottom: 18),
+            padding: const EdgeInsets.symmetric(vertical: 14),
             child: request == null
                 ? _unread(read)
                 : ListenableBuilder(
                     listenable: _seen,
-                    builder: (context, _) => _whole(context, read, request, room - 16 - 18),
+                    builder: (context, _) => _whole(context, read, request, room - 28),
                   ),
           ),
         ),
@@ -678,7 +682,7 @@ class _AskState extends State<_Ask> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         widget.head,
-        const SizedBox(height: 13),
+        const SizedBox(height: 10),
         _Title(questionOf(widget.request)),
         const SizedBox(height: 12),
         if (read.refusal case final refusal?) ...[
@@ -716,7 +720,7 @@ class _AskState extends State<_Ask> {
       // Over the request and not under it: a letter is held by its foot, and this comes and goes with the connection.
       if (isOpen && approves && waits != null)
         Padding(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+          padding: const EdgeInsets.fromLTRB(_in, 12, _in, 0),
           child: Text(waits, style: TextStyles.note.copyWith(color: context.talk.support)),
         ),
     ];
@@ -728,13 +732,13 @@ class _AskState extends State<_Ask> {
       children: [
         ...said,
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 7),
           child: KeyScroll(
             scroll: _scroll,
             label: t.request.detail(spokenName(bot)),
             child: SingleChildScrollView(
               controller: _scroll,
-              padding: const EdgeInsets.fromLTRB(8, 13, 8, 0),
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
               child: Column(
                 key: _seen.region,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -746,12 +750,12 @@ class _AskState extends State<_Ask> {
         ),
         if (answer?.status case Failed(:final reason))
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+            padding: const EdgeInsets.fromLTRB(_in, 12, _in, 0),
             child: _Status(t.request.notAnswered(whyNot(reason)), isTrouble: true),
           ),
         if (isOpen)
           Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
+            padding: const EdgeInsets.fromLTRB(_in, 14, _in, 0),
             child: LogAnswers(
               log: talk.log,
               requestId: _id,

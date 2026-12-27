@@ -6,8 +6,8 @@ import '../../store/select.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
 import '../../ui/icon.dart';
-import '../../ui/plate.dart';
-import '../../ui/press.dart';
+import '../../ui/peek.dart';
+import '../../ui/rows.dart';
 import '../../words/words.dart';
 import '../bot_folder/folder_trail.dart';
 import 'controls.dart';
@@ -15,41 +15,6 @@ import 'controls.dart';
 /// From this many letters on the field says how many there are.
 const nameNear = 30;
 const jobNear = 16;
-
-const _radius = BorderRadius.all(Radius.circular(12));
-
-/// The box of something the owner fills in. [ring]: it has the focus, or something is wrong with it.
-class FieldBox extends StatelessWidget {
-  const FieldBox({required this.child, this.ground, this.isFocused = false, this.isWrong = false, super.key});
-  final Widget child;
-  final Color? ground;
-  final bool isFocused;
-  final bool isWrong;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = context.fold.color;
-    return DecoratedBox(
-      decoration: BoxDecoration(color: ground ?? color.sheet, borderRadius: _radius),
-      position: DecorationPosition.background,
-      child: DecoratedBox(
-        position: DecorationPosition.foreground,
-        decoration: BoxDecoration(
-          borderRadius: _radius,
-          border: Border.all(
-            color: isWrong
-                ? color.stoppedTalk
-                : isFocused
-                ? context.talk.strong
-                : color.line,
-            width: isWrong || isFocused ? 2 : 1,
-          ),
-        ),
-        child: child,
-      ),
-    );
-  }
-}
 
 /// Keeps the lists of [paths] read while it is on screen. They are read again as it opens: no event tells of a new
 /// folder.
@@ -69,16 +34,18 @@ class _ReadsFoldersState extends State<ReadsFolders> {
   @override
   void initState() {
     super.initState();
-    _after(() {
-      _shown.client.forgetFolders();
-      _hold();
-    });
+    onceHere(
+      () => _after(() {
+        _shown.client.forgetFolders();
+        _hold();
+      }),
+    );
   }
 
   @override
   void didUpdateWidget(ReadsFolders old) {
     super.didUpdateWidget(old);
-    _after(_hold);
+    onceHere(() => _after(_hold));
   }
 
   /// Asking is telling whoever listens, which a build may not do.
@@ -112,72 +79,69 @@ FolderPath freshFolder(ClientState state, String job) {
   return inside(botsFolder, expectedFolderName(job, there.map((folder) => folder.name.value))) ?? botsFolder;
 }
 
-/// The folder that was chosen, and the way to choose another. Without [onChoose] there is none.
-class FolderButton extends StatelessWidget {
-  const FolderButton({
-    required this.child,
+/// The row of the folder that was chosen, and the way to choose another. Without [onChoose] there is none.
+class FolderRow extends StatelessWidget {
+  const FolderRow({
+    required this.says,
     required this.label,
     required this.onChoose,
     this.wrong,
-    this.ground,
     this.focusNode,
+    this.under,
     super.key,
   });
-  final Widget child;
+  final Widget says;
   final String label;
   final VoidCallback? onChoose;
   final String? wrong;
-  final Color? ground;
   final FocusNode? focusNode;
 
+  /// What there is to say or do about that folder.
+  final Widget? under;
+
   @override
-  Widget build(BuildContext context) {
-    final box = FieldBox(
-      ground: ground,
-      isWrong: wrong != null,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: Sizes.field),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(9, 8, 12, 8),
-          child: Row(
-            spacing: 12,
-            children: [
-              const Plate(Pic.folder),
-              Expanded(child: child),
-              if (onChoose != null) PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: context.talk.support),
-            ],
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      SheetRow(
+        onPress: onChoose,
+        label: label,
+        focusNode: focusNode,
+        face: const RowPic(Pic.folder),
+        end: onChoose == null
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(left: 10),
+                child: PicIcon(Pic.chevronRight, size: 17, color: context.talk.support),
+              ),
+        child: RowWords(name: t.newBot.folder.label, says: says),
+      ),
+      if (wrong != null || under != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(SheetRow.side, 0, SheetRow.side, 13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: [if (wrong case final wrong?) Trouble(wrong), ?under],
           ),
         ),
-      ),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (onChoose case final onChoose?)
-          Press(onPress: onChoose, label: label, focusNode: focusNode, radius: _radius, child: box)
-        else
-          box,
-        if (wrong case final wrong?) Padding(padding: const EdgeInsets.only(top: 7), child: Trouble(wrong)),
-      ],
-    );
-  }
+    ],
+  );
 }
 
 /// What it means to work where the owner's own files are.
 class Touches extends StatelessWidget {
-  const Touches(this.pick, {this.ground, this.top = 10, super.key});
+  const Touches(this.pick, {super.key});
   final FolderPick? pick;
-  final Color? ground;
-  final double top;
 
   @override
   Widget build(BuildContext context) {
     final words = t.newBot.folder;
     return switch (pick) {
       PlacePick(isNew: false, :final git) => Padding(
-        padding: EdgeInsets.only(top: top),
-        child: SoftBox(
-          color: ground,
+        padding: const EdgeInsets.only(bottom: 10),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: context.talk.support),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 7,

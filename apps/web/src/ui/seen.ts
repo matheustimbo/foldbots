@@ -22,8 +22,9 @@ function around(el: Element): Element[] {
   return boxes;
 }
 
-/** The part of the window, top to bottom, where `box` can show: a keyboard and a pinch make it smaller. */
+/** The part of the window, top to bottom, where `box` can show: a keyboard, a floating header/footer, notices, an inert overlay, and a pinch make it smaller. */
 function windowOnto(box: Element): [top: number, bottom: number] {
+  if (box.closest("[inert]") !== null) return [0, 0];
   const view = window.visualViewport;
   let top = view?.offsetTop ?? 0;
   let bottom = top + (view?.height ?? window.innerHeight);
@@ -32,6 +33,32 @@ function windowOnto(box: Element): [top: number, bottom: number] {
     const start = el.getBoundingClientRect().top + el.clientTop;
     top = Math.max(top, start);
     bottom = Math.min(bottom, start + el.clientHeight);
+  }
+  const talk = box.closest(".conversation");
+  const header = talk?.querySelector<HTMLElement>(".conversation-header");
+  if (header != null) {
+    const controls = [...header.querySelectorAll<HTMLElement>(".identity, .round")];
+    const covered = controls.reduce((max, el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 ? Math.max(max, r.bottom) : max;
+    }, 0);
+    if (covered > top) top = covered;
+  }
+  const notices = talk?.querySelector<HTMLElement>(".conversation-notices");
+  if (notices != null) {
+    const r = notices.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > top) top = r.bottom;
+  }
+  const writing = talk?.querySelector<HTMLElement>(".writing");
+  if (writing != null) {
+    const parts = [...writing.children].filter(
+      (el): el is HTMLElement => el instanceof HTMLElement && !el.classList.contains("visually-hidden") && !el.classList.contains("to-end"),
+    );
+    const covered = parts.reduce((min, el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 0 ? Math.min(min, r.top) : min;
+    }, bottom);
+    if (covered < bottom) bottom = covered;
   }
   return [top, bottom];
 }
@@ -92,7 +119,13 @@ export function useSeenWhole(region: RefObject<HTMLElement | null>, subject: obj
       });
     };
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(soon);
-    for (const el of [...around(box), ...box.children]) sizes?.observe(el);
+    const talk = box.closest(".conversation");
+    const chrome = [
+      talk?.querySelector(".conversation-header"),
+      talk?.querySelector(".conversation-notices"),
+      talk?.querySelector(".writing"),
+    ].filter((el): el is Element => el != null);
+    for (const el of [...around(box), ...box.children, ...chrome]) sizes?.observe(el);
     const stop = () => {
       stopping.abort();
       sizes?.disconnect();

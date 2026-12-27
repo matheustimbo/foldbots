@@ -244,7 +244,7 @@ This is an update that goes well, with the service away in the middle.
 - **The update is killed, and the updater lives.** The updater sees it within some seconds. Before the change it writes `failed` and `interrupted`. In the change it first starts what `current` names, and then writes `updated` or `wentBack`, by the version that runs.
 - **Everything is killed.** `state` stays as it was. `scripts/first-bot.sh start` starts a whole version, and then writes the same as the updater would.
 
-`state` ends with `phase=idle` only after the version it speaks of runs. If neither version starts, it stays `changing`, and no service runs. The updater tries again after half a minute, and then after longer and longer, ten minutes at most. It does not try again when T3 Code found a Claude Code or a Codex outside the bot's walls, since each start would run that program again. Then `phase` stays `changing` until the owner types `scripts/first-bot.sh start`.
+`state` ends with `phase=idle` only after the version it speaks of runs. If neither version starts, it stays `changing`, and no service runs. The updater tries again after half a minute, and then after longer and longer, ten minutes at most. It does not try again when T3 Code found a Claude Code or a Codex outside the bot's walls, or did not say clearly that it found none, since each start would run that program again. Then `phase` stays `changing` until the owner types `scripts/first-bot.sh start`.
 
 The service reads `state` once a second while an order of its own has no answer, and while `phase` is anything but `idle`. An update typed on the computer changes `state` too, so read it also when a client reads the state and before you give an order.
 

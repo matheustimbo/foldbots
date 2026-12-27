@@ -1,6 +1,6 @@
 //! The port to the computer the bots work on: what the service asks of it, and what it may answer.
 //!
-//! The service asks it for folders, and to make a bot that the owner made from the app. Its answers
+//! The service asks it for folders, and to make, change, stop and remove a bot of the app. Its answers
 //! may be long in coming, or never come, so nothing that serves the owner waits for one: see the crate's
 //! docs for what is written before and after.
 //!
@@ -20,14 +20,14 @@
 //!
 //! What it does with a bot depends on the state it has it in, and it refuses ([`Cannot`]) the rest:
 //!
-//! | It has the bot | `make` | `keep` | `take_back` | `stop` |
-//! |---|---|---|---|---|
-//! | Not at all | `Held` | Refused | Done | Refused |
-//! | `Held` | Done, or [`IsThere`](NotMade::IsThere) if it is asked for another way | `Kept` | Goes, or refused while something of it stays: it is then `Undoing` | Refused |
-//! | `Kept` | Done if it runs and is asked for as it is, else [`IsThere`](NotMade::IsThere) | Done | Done, **and it stays** | `Leaving` |
-//! | `Changing` | [`IsThere`](NotMade::IsThere) | `Kept`, as changed | `Kept`, as before, or refused | Refused |
-//! | `Leaving` | [`IsThere`](NotMade::IsThere) | Refused | `Kept`, or refused once it is removed for good | Done |
-//! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes, or refused while something of it stays | Refused |
+//! | It has the bot | `make` | `keep` | `take_back` | `stop` | `change` | `forget` |
+//! |---|---|---|---|---|---|---|
+//! | Not at all | `Held` | Refused | Done | Refused | Refused | Done |
+//! | `Held` | Done, or [`IsThere`](NotMade::IsThere) if it is asked for another way | `Kept` | Goes, or refused while something of it stays: it is then `Undoing` | Refused | Refused | Refused |
+//! | `Kept` | Done if it runs and is asked for as it is, else [`IsThere`](NotMade::IsThere) | Done | Done, **and it stays** | `Leaving` | `Changing` | Refused |
+//! | `Changing` | [`IsThere`](NotMade::IsThere) | `Kept`, as changed | `Kept`, as before, or refused | Refused | Done if it is the same change, else refused | Refused |
+//! | `Leaving` | [`IsThere`](NotMade::IsThere) | Refused | `Kept`, or refused once it is removed for good | Done | Refused | Goes for good, and its folder stays |
+//! | `Undoing` | [`IsThere`](NotMade::IsThere) | Refused | Goes, or refused while something of it stays | Refused | Refused | Refused |
 //!
 //! It refuses all of them of a bot it has in another generation.
 
@@ -73,6 +73,14 @@ pub trait Computer: Send + Sync + 'static {
 
     /// Stops a bot, which can come back. Nothing of it is deleted.
     fn stop(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>>;
+
+    /// Changes what a kept bot publishes by itself, and holds the change until it is told to
+    /// [`keep`](Self::keep) it.
+    fn change(&self, bot: BotAt, publishes: Publishes) -> Asked<'_, Result<(), NotChanged>>;
+
+    /// Removes a stopped bot for good, with what the computer made for it. The folder it worked in stays,
+    /// with all that is in it. [`Away`] while something of it does not go yet: asked again, it goes on.
+    fn forget(&self, bot: BotAt) -> Asked<'_, Result<(), Cannot>>;
 }
 
 /// A bot, and which of its places are meant.
@@ -125,6 +133,15 @@ pub enum NotMade {
 /// The computer will not do that to this bot in the state it has it in. It says why on its own terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cannot;
+
+/// Why the computer did not change a bot, which is as it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotChanged {
+    /// The bot works on the owner's own login, and may then not publish by itself.
+    LoginMayNotPublish,
+    /// As [`Cannot`].
+    Cannot,
+}
 
 /// A bot of the app, as the computer has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,6 +201,14 @@ impl Computer for OutOfReach {
     }
 
     fn stop(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
+        away()
+    }
+
+    fn change(&self, _: BotAt, _: Publishes) -> Asked<'_, Result<(), NotChanged>> {
+        away()
+    }
+
+    fn forget(&self, _: BotAt) -> Asked<'_, Result<(), Cannot>> {
         away()
     }
 }

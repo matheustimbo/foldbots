@@ -1,5 +1,6 @@
 // The states of the design of editing, pausing and removing a bot, by the design's own names: the address of each in
 // the mock build, and what brings the page to it. After them, those that the contract brings and the design does not draw.
+import { pressSeen } from "./designed.mjs";
 const press = (page, name) => page.getByRole("button", { name }).first().click();
 const says = (page, text) => page.getByText(text).first().waitFor();
 const service = (page, does, arg) => page.evaluate(does, arg);
@@ -32,7 +33,7 @@ async function moves(page, ...path) {
 }
 const FREE = "scenario=busy&idle=iris";
 const writes = async (page, text) => {
-  await page.locator(".composer input").fill(text);
+  await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
   await says(page, /mensagens esperando, o máximo\./);
   await page.locator(".toast").waitFor({ state: "hidden" }); // it stands over the sentence for a while
@@ -58,13 +59,13 @@ export const editings = [
   editing("editar-pasta", FREE, "iris", (page) => moves(page, "Documentos", "Contratos")),
   editing("editar-pasta-confirma", FREE, "iris", async (page) => {
     await moves(page, "Documentos", "Contratos");
-    await save(page);
+    await pressSeen(page, "Salvar");
     await page.getByRole("button", { name: "Confirmar: trocar a pasta" }).waitFor();
   }),
   editing("editar-longo", `${FREE}&long`, "iris"),
   editing("pausado", "scenario=busy&paused=vega", "vega"),
   { name: "pausado-conversa", query: "scenario=busy&paused=vega", hash: talk("vega"), ready: (page) => says(page, /^Em pausa\. O que/) },
-  editing("remover", "scenario=busy", "vega", removal),
+  editing("remover-bot", "scenario=busy", "vega", removal),
   editing("remover-confirma", "scenario=busy", "vega", async (page) => {
     await removal(page);
     await press(page, REMOVE);
@@ -81,7 +82,7 @@ export const editings = [
   { name: "fila-cheia", query: "scenario=busy&paused=vega&waiting=vega", hash: talk("vega"), ready: (page) => writes(page, "E as legendas da sala 3?") },
   { name: "fila-sem-contato", query: `${FREE}&computerAway&waiting=iris`, hash: talk("iris"), ready: (page) => writes(page, "Revise também o texto da entrada") },
   { name: "sem-pasta", query: "scenario=busy&folderGone=kiko", ready: (page) => says(page, "Sem pasta no computador") },
-  { name: "sem-pasta-conversa", query: "scenario=busy&folderGone=kiko", hash: talk("kiko"), ready: (page) => page.locator(".folder-trail").waitFor() },
+  { name: "sem-pasta-conversa", query: "scenario=busy&folderGone=kiko", hash: talk("kiko"), ready: (page) => page.locator(".log .folder-trail").waitFor() },
   { name: "sem-resposta", query: "scenario=busy&asked=3", hash: talk("coral"), ready: (page) => says(page, /ainda não respondeu\.$/) },
   editing("av-proprio", "scenario=busy&devices=blue&this=blue&placed=1", "nuno", (page) => press(page, FOLDER)),
 
@@ -120,7 +121,7 @@ export const editings = [
   editing("x-folder-refused", FREE, "iris", async (page) => {
     await service(page, () => globalThis.mock.service.refuseNext("folderRefused", "editBot", { folderProblem: "othersCanWrite" }));
     await moves(page, "Documentos", "Contratos");
-    await save(page);
+    await pressSeen(page, "Salvar");
     await page.waitForTimeout(ARMED);
     await press(page, "Confirmar: trocar a pasta");
     await says(page, /^Outras pessoas deste computador/);
@@ -143,7 +144,7 @@ export const editings = [
   }),
   editing("x-set-aside", FREE, "iris", async (page) => {
     await press(page, /^Modelo/);
-    await page.getByRole("radio", { name: /^Mais rápido/ }).check();
+    await page.getByRole("radio", { name: /^Sonnet 5\.6/ }).check();
     await job(page, "Revisão final");
     await service(page, () => globalThis.mock.service.emit({ type: "botActivityChanged", botId: "bot-iris", activity: "working" }));
     await says(page, /^O que você escolheu aqui fica de lado/);
@@ -161,7 +162,7 @@ export const editings = [
     query: FREE,
     hash: talk("iris"),
     ready: async (page) => {
-      await page.locator(".composer input").fill("Revise também o texto da entrada, e me diga o que mudou na sala 3");
+      await page.locator(".composer textarea").fill("Revise também o texto da entrada, e me diga o que mudou na sala 3");
       await service(page, () => globalThis.mock.service.removeBot("bot-iris"));
       await says(page, "Você escreveu isto e não enviou:");
     },

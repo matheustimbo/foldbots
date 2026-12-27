@@ -1,11 +1,13 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'boxes.dart';
+
 /// What of something was on screen: stretches of its height, apart and in order. They hold while its size does.
 typedef _Shown = ({Size size, List<(double, double)> stretches});
 
 /// Whether the owner had the whole of something on screen: every part of it, at some moment, inside the window and
-/// inside every box that scrolls around it.
+/// inside every box that scrolls around it, with nothing over it.
 final class SeenWhole extends ChangeNotifier {
   /// Goes on what is to be seen.
   final region = GlobalKey();
@@ -61,10 +63,14 @@ final class SeenWhole extends ChangeNotifier {
     var top = 0.0;
     var bottom = (view.physicalSize.height - view.viewInsets.bottom) / view.devicePixelRatio;
     for (RenderObject? around = box; around != null; around = around.parent) {
+      if (around is RenderBehind && around.isBehind) return false;
       if (around is! RenderAbstractViewport || around is! RenderBox) continue;
       final at = _heightOf(around as RenderBox);
-      if (at.$1 > top) top = at.$1;
-      if (at.$2 < bottom) bottom = at.$2;
+      final (over, under) = around is Covered
+          ? ((around as Covered).coveredTop, (around as Covered).coveredFoot)
+          : (0.0, 0.0);
+      if (at.$1 + over > top) top = at.$1 + over;
+      if (at.$2 - under < bottom) bottom = at.$2 - under;
     }
     var whole = true;
     void look(RenderObject each) {

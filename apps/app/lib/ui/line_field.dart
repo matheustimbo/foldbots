@@ -9,6 +9,8 @@ import 'package:foldbots_client/foldbots_client.dart' show codePoints;
 import '../theme/theme.dart';
 import '../words/words.dart';
 import 'card.dart';
+import 'keyboard.dart';
+import 'rows.dart';
 import 'selectable.dart';
 
 /// One line of the owner's, with how much of it there is room for. The space above it is the page's.
@@ -34,6 +36,9 @@ class LineField extends StatefulWidget {
     this.autofocus = false,
     this.color,
     this.height = 54,
+    this.isEntry = false,
+    this.before,
+    this.radius = const BorderRadius.all(Radius.circular(12)),
     this.action,
     this.capitals,
     this.corrects = true,
@@ -82,6 +87,13 @@ class LineField extends StatefulWidget {
   final Color? color;
   final double height;
 
+  /// It is a line of [Entries], with its [label] before what is written.
+  final bool isEntry;
+
+  /// A picture at its start.
+  final Widget? before;
+  final BorderRadius radius;
+
   /// The key of a phone's keyboard. Null: the next field, or done after a [prefix].
   final TextInputAction? action;
 
@@ -96,8 +108,6 @@ class LineField extends StatefulWidget {
 }
 
 class _LineFieldState extends State<LineField> implements TextSelectionGestureDetectorBuilderDelegate {
-  static const _radius = BorderRadius.all(Radius.circular(12));
-
   late final _text = TextEditingController(text: widget.value);
   FocusNode? _own;
   FocusNode get _node => widget.focusNode ?? (_own ??= FocusNode(debugLabel: widget.label ?? widget.aloud));
@@ -146,6 +156,96 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
     if (cause == SelectionChangedCause.longPress) editableTextKey.currentState?.bringIntoView(selection.base);
   }
 
+  Widget? _prefix(BuildContext context) => switch (widget.prefix) {
+    null => null,
+    final prefix => Padding(
+      padding: const EdgeInsets.only(right: 3),
+      child: ExcludeSemantics(
+        child: Text(prefix, style: TextStyles.field.copyWith(color: context.talk.support)),
+      ),
+    ),
+  };
+
+  /// The room of the name of an entry, and the size of the letters from which on it goes over what is written.
+  static const _labelRoom = 63.0;
+  static const _large = 1.5;
+
+  Widget _entry(BuildContext context, Widget field, Widget count, {required bool isCounted}) {
+    final support = context.talk.support;
+    final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+    final label = ExcludeSemantics(
+      child: ListenableBuilder(
+        listenable: _node,
+        builder: (context, _) => Text(
+          widget.label!,
+          style: TextStyles.choice.copyWith(
+            fontWeight: FontWeight.w400,
+            color: widget.wrong != null
+                ? context.fold.color.stoppedTalk
+                : _node.hasFocus
+                ? context.tint
+                : support,
+          ),
+        ),
+      ),
+    );
+    final line = Row(
+      children: [
+        ?_prefix(context),
+        Expanded(child: field),
+        if (isCounted)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: ExcludeSemantics(child: count),
+          ),
+      ],
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FieldGround(
+          child: _gestures.buildGestureDetector(
+            behavior: HitTestBehavior.opaque,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.text,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: Sizes.entry),
+                child: Center(
+                  heightFactor: 1,
+                  child: scale > _large
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 9),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [label, line],
+                          ),
+                        )
+                      : Row(
+                          spacing: 12,
+                          children: [
+                            ConstrainedBox(
+                              constraints: BoxConstraints(minWidth: _labelRoom * scale),
+                              child: label,
+                            ),
+                            Expanded(child: line),
+                          ],
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (widget.wrong case final wrong?)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 13),
+            child: Trouble(wrong, live: widget.wrongLive),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final color = context.fold.color;
@@ -167,8 +267,8 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
       focusNode: _node,
       autofocus: widget.autofocus,
       readOnly: widget.fixed,
-      style: TextStyles.body.copyWith(color: color.text),
-      cursorColor: color.text,
+      style: TextStyles.field.copyWith(color: color.text),
+      cursorColor: widget.isEntry ? color.brand : color.text,
       backgroundCursorColor: color.hint,
       selectionColor: color.focus.withValues(alpha: 0.35),
       selectionControls: phone ? SelectionHandles(color.focus) : emptyTextSelectionControls,
@@ -191,6 +291,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
 
     final field = Semantics(
       container: true,
+      enabled: true,
       label: [?widget.label ?? widget.aloud, if (widget.label != null && counted != '') counted].join(' '),
       hint: widget.wrong ?? widget.described ?? widget.hint ?? placeholder,
       validationResult: widget.wrong == null ? SemanticsValidationResult.none : SemanticsValidationResult.invalid,
@@ -207,7 +308,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
                   placeholder,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyles.body.copyWith(color: talk.support),
+                  style: TextStyles.field.copyWith(color: talk.support),
                 ),
               ),
             ),
@@ -216,12 +317,14 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
       ),
     );
 
+    if (widget.isEntry) return _entry(context, field, count, isCounted: counted != '');
+
     final box = ListenableBuilder(
       listenable: _node,
       builder: (context, child) => DecoratedBox(
         decoration: BoxDecoration(
           color: widget.color ?? color.sheet,
-          borderRadius: _radius,
+          borderRadius: widget.radius,
           border: widget.wrong != null
               ? Border.all(color: color.stoppedTalk, width: 2)
               : _node.hasFocus
@@ -240,13 +343,9 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: [
-                  if (prefix != null)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 3),
-                      child: ExcludeSemantics(
-                        child: Text(prefix, style: TextStyles.strong.copyWith(color: talk.support)),
-                      ),
-                    ),
+                  if (widget.before case final before?)
+                    Padding(padding: const EdgeInsets.only(right: 8), child: before),
+                  ?_prefix(context),
                   Expanded(child: field),
                 ],
               ),
@@ -282,7 +381,7 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
               ),
             ),
           ),
-        box,
+        FieldGround(child: box),
         if (widget.wrong case final wrong?)
           Padding(
             padding: const EdgeInsets.only(top: 7),
@@ -308,6 +407,34 @@ class _LineFieldState extends State<LineField> implements TextSelectionGestureDe
       ],
     );
   }
+}
+
+/// Fields that belong together, one under the other in one box, with a line between each two.
+class Entries extends StatelessWidget {
+  const Entries({required this.children, super.key});
+
+  /// Each a [LineField] that is an entry.
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => WashBox(
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: SheetRow.side),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, child) in children.indexed) ...[
+            if (i > 0)
+              ColoredBox(
+                color: context.fold.color.divider,
+                child: const SizedBox(height: Sizes.border),
+              ),
+            child,
+          ],
+        ],
+      ),
+    ),
+  );
 }
 
 /// Takes of what is written only what there is room for, and keeps all that was there. Letters are counted as the service

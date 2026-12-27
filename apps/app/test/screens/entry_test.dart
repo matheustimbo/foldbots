@@ -511,6 +511,8 @@ void main() {
     testWidgets('nor what the app was saying in passing', (tester) async {
       final client = FakeClient(space([bot('Musgo')]));
       await showApp(tester, client: client);
+      await tester.tap(button(t.places.label));
+      await tester.pumpAndSettle();
       await tester.tap(button(t.places.tasks));
       await tester.pump();
       expect(find.text(t.places.notYet(t.places.tasks)), findsOneWidget);
@@ -598,9 +600,11 @@ final class _Browser implements ThisDevice {
   @override
   String? read(String key) => null;
   @override
+  String? stored(String key) => null;
+  @override
   void keep(String key, String value) {}
   @override
-  void forget(String key) {}
+  void forget(String key, {String? ifIs}) {}
   @override
   Future<void> get written => Future.value();
   @override
@@ -611,6 +615,10 @@ final class _Browser implements ThisDevice {
   void showTheme(FoldTheme theme) {}
   @override
   void open(String address) {}
+  @override
+  void note(String key, String value) {}
+  @override
+  String? takeNote(String key) => null;
   @override
   void Function()? get reload =>
       () => reloads++;

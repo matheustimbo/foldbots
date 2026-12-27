@@ -1,5 +1,3 @@
-import 'dart:math';
-
 import 'package:flutter/widgets.dart';
 import 'package:foldbots_client/foldbots_client.dart';
 import 'package:foldies_flutter/foldies_flutter.dart' show FoldieState;
@@ -11,10 +9,12 @@ import '../../store/select.dart';
 import '../../text/names.dart';
 import '../../theme/theme.dart';
 import '../../ui/card.dart';
+import '../../ui/carry.dart';
 import '../../ui/folded.dart';
 import '../../ui/icon.dart';
 import '../../ui/line_field.dart';
 import '../../ui/page_buttons.dart';
+import '../../ui/peek.dart';
 import '../../ui/picks.dart';
 import '../../ui/press.dart';
 import '../../ui/rows.dart';
@@ -61,9 +61,7 @@ class _GuidedBotState extends State<GuidedBot> {
   final _face = FocusNode(debugLabel: 'more of the face');
   final _scroll = ScrollController();
   final _card = GlobalKey();
-  final _bot = GlobalKey();
   final _typing = Typing();
-  int _drawn = 0;
 
   /// The owner tried to go on from this question without what it needs.
   MakeStep? _tried;
@@ -97,15 +95,17 @@ class _GuidedBotState extends State<GuidedBot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (opens) {
-        final from = _from;
-        _from = null;
-        final node = switch (from) {
-          FixedRoute.botFace when at == MakeStep.look => _face,
-          FixedRoute.botFolder when at == MakeStep.folder && _folder.context != null => _folder,
-          _ when context.shellWidth.beside && _hasLine(at) && hasPointer() => _line,
-          _ => _question,
-        };
-        node.requestFocus();
+        onceHere(() {
+          final from = _from;
+          _from = null;
+          final node = switch (from) {
+            FixedRoute.botFace when at == MakeStep.look => _face,
+            FixedRoute.botFolder when at == MakeStep.folder && _folder.context != null => _folder,
+            _ when context.shellWidth.beside && _hasLine(at) && hasPointer() => _line,
+            _ => _question,
+          };
+          node.requestFocus();
+        });
       }
       _bringCard();
     });
@@ -113,24 +113,8 @@ class _GuidedBotState extends State<GuidedBot> {
 
   static bool _hasLine(MakeStep step) => step == MakeStep.name || step == MakeStep.job;
 
-  /// The open question whole on screen, or its start when it is taller than that. The bot stays over it while its face
-  /// is chosen.
-  void _bringCard() {
-    final card = _card.currentContext?.findRenderObject();
-    if (card is! RenderBox || !card.hasSize || !_scroll.hasClients) return;
-    final box = _scroll.position.context.storageContext.findRenderObject()! as RenderBox;
-    final top = card.localToGlobal(Offset.zero, ancestor: box).dy;
-    final bottom = top + card.size.height;
-    final bot = _bot.currentContext?.findRenderObject();
-    final over = _at == MakeStep.look && !_isBeside && bot is RenderBox ? bot.size.height : 0.0;
-    final foot = box.size.height;
-    if (bottom <= foot - 12 && top >= over) return;
-    final by = min(bottom - foot + 44, top - over - 8);
-    final position = _scroll.position;
-    position.jumpTo((position.pixels + by).clamp(position.minScrollExtent, position.maxScrollExtent));
-  }
-
-  bool _isBeside = false;
+  /// The open question whole on screen, or its start when it is taller than that.
+  void _bringCard() => _card.currentContext?.findRenderObject()?.showOnScreen();
 
   void _change(BotDraft Function(BotDraft draft, double Function() random) next) {
     _client.changeDraft(next);
@@ -214,7 +198,6 @@ class _GuidedBotState extends State<GuidedBot> {
   Widget _page(BuildContext context, _Shows shows) {
     final draft = shows.draft;
     final isSending = shows.isSending;
-    final stays = draft.at == MakeStep.look;
     return MakeFrame(
       title: t.newBot.firstTitle,
       under: isSending ? t.newBot.making : null,
@@ -222,39 +205,20 @@ class _GuidedBotState extends State<GuidedBot> {
       onBack: widget.onBack,
       focused: false,
       scroll: _scroll,
-      stays: stays,
-      stage: stays ? (width: 104, height: 104, face: 96) : (width: 112, height: 100, face: 96),
-      bot: (context, stage, {required two}) {
-        _isBeside = two;
-        return BotOnTop(
-          key: _bot,
-          look: draft.look,
-          stage: stage,
-          drawn: _drawn,
-          state: isSending ? FoldieState.thinking : FoldieState.idle,
-          typing: _typing,
-          space: two
-              ? const EdgeInsets.only(top: 8)
-              : stays
-              ? const EdgeInsets.fromLTRB(16, 6, 16, 8)
-              : const EdgeInsets.fromLTRB(16, 2, 16, 12),
-          name: BotCalled(name: draft.name, job: draft.job),
-        );
-      },
-      fields: (context, {required two}) => Padding(
-        padding: EdgeInsets.symmetric(horizontal: two ? 0 : 16),
-        child: Center(
-          heightFactor: 1,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: _questions(context, shows, two: two),
-          ),
-        ),
+      look: draft.look,
+      stays: draft.at == MakeStep.look,
+      bot: BotOnTop(
+        look: draft.look,
+        carries: (id: newBotFace, place: FacePlace.form),
+        state: isSending ? FoldieState.thinking : FoldieState.idle,
+        typing: _typing,
+        under: BotCalled(name: draft.name, job: draft.job),
       ),
+      fields: _questions(context, shows),
     );
   }
 
-  Widget _questions(BuildContext context, _Shows shows, {required bool two}) {
+  Widget _questions(BuildContext context, _Shows shows) {
     final draft = shows.draft;
     final at = draft.at;
     final words = t.newBot;
@@ -275,12 +239,7 @@ class _GuidedBotState extends State<GuidedBot> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (before.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 12), child: _answered(shows, before)),
-        _Card(
-          key: _card,
-          shows: shows,
-          question: _question,
-          children: _answers(context, shows, two: two),
-        ),
+        _Card(key: _card, shows: shows, question: _question, children: _answers(context, shows)),
         if (at != MakeStep.rest)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
@@ -307,14 +266,14 @@ class _GuidedBotState extends State<GuidedBot> {
   );
 
   /// The answers of the open question, and the button that goes on. Each brings its own room at the sides.
-  List<Widget> _answers(BuildContext context, _Shows shows, {required bool two}) {
+  List<Widget> _answers(BuildContext context, _Shows shows) {
     final (:draft, :isSending, :stopped, :wrong, fresh: _, existing: _, edits: _, :can) = shows;
     final words = t.newBot;
     final at = draft.at;
     final name = spokenOf(draft);
     return [
       ...switch (at) {
-        MakeStep.look => [_look(context, draft, two: two)],
+        MakeStep.look => [_look(context, draft)],
         MakeStep.name => [
           _ideas(words.name.ideas, draft.name, (idea) => _change((draft, _) => draft.copyWith(name: idea))),
           _inCard(
@@ -378,7 +337,6 @@ class _GuidedBotState extends State<GuidedBot> {
                 open: _part,
                 onOpen: _open,
                 onChange: (work) => _change((draft, _) => draft.copyWith(work: work)),
-                ground: context.talk.balloon,
               ),
             ),
           ),
@@ -413,41 +371,34 @@ class _GuidedBotState extends State<GuidedBot> {
   static Widget _inCard(Widget child, {required double top}) =>
       Padding(padding: EdgeInsets.fromLTRB(18, top, 18, 0), child: child);
 
-  Widget _look(BuildContext context, BotDraft draft, {required bool two}) {
+  Widget _look(BuildContext context, BotDraft draft) {
     void take(Look look) => _change((draft, _) => draft.copyWith(look: look));
     return _inCard(
       top: 14,
-      FaceGround(
-        option: context.talk.background,
-        under: context.talk.balloon,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          spacing: 8,
-          children: [
-            FaceGrid(part: FacePart.shape, look: draft.look, onLook: take, wide: two),
-            PaintGrid(look: draft.look, onLook: take, wide: two),
-            SharedWidth(
-              gap: 8,
-              children: [
-                SmallButton(
-                  t.newBot.look.draw,
-                  pic: Pic.die,
-                  sides: 12,
-                  onPress: () {
-                    _change((draft, random) => draft.copyWith(look: drawnLook(draft.look, random)));
-                    setState(() => _drawn++);
-                  },
-                ),
-                SmallButton(
-                  t.newBot.look.more,
-                  sides: 12,
-                  focusNode: _face,
-                  onPress: () => RouterScope.of(context).go(FixedRoute.botFace, beside: context.shellWidth.beside),
-                ),
-              ],
-            ),
-          ],
-        ),
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 9,
+        children: [
+          FaceGrid(part: FacePart.shape, look: draft.look, onLook: take),
+          FaceGrid(part: FacePart.paint, look: draft.look, onLook: take),
+          SharedWidth(
+            gap: 8,
+            children: [
+              SmallButton(
+                t.newBot.look.draw,
+                pic: Pic.die,
+                sides: 12,
+                onPress: () => _change((draft, random) => draft.copyWith(look: drawnLook(draft.look, random))),
+              ),
+              SmallButton(
+                t.newBot.look.more,
+                sides: 12,
+                focusNode: _face,
+                onPress: () => RouterScope.of(context).go(FixedRoute.botFace, beside: context.shellWidth.beside),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -471,14 +422,12 @@ class _GuidedBotState extends State<GuidedBot> {
     final words = t.newBot.folder;
     final folder = shows.draft.folder;
     final wrong = shows.wrong;
-    final ground = context.talk.background;
     return [
       Padding(
-        padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
+        padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
         child: Picks<bool>(
           label: words.asks(spokenOf(shows.draft)),
           value: folder is FreshPick,
-          chosenColor: ground,
           picks: [
             Pick(value: true, name: words.fresh, says: writtenPath(shows.fresh)),
             if (shows.existing) Pick(value: false, name: words.existing, says: words.existingHint),
@@ -491,21 +440,17 @@ class _GuidedBotState extends State<GuidedBot> {
       ] else
         _inCard(
           top: 10,
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FolderButton(
-                focusNode: _folder,
-                label: words.chosen(pickedAloud(folder)),
-                wrong: wrong,
-                ground: ground,
-                onChoose: () => shows.isSending
-                    ? null
-                    : RouterScope.of(context).go(FixedRoute.botFolder, beside: context.shellWidth.beside),
-                child: pickedFolder(folder),
-              ),
-              if (wrong == null) Touches(folder, ground: ground),
-            ],
+          WashBox(
+            child: FolderRow(
+              focusNode: _folder,
+              label: words.chosen(pickedAloud(folder)),
+              wrong: wrong,
+              onChoose: () => shows.isSending
+                  ? null
+                  : RouterScope.of(context).go(FixedRoute.botFolder, beside: context.shellWidth.beside),
+              says: pickedFolder(folder),
+              under: wrong == null && folder is PlacePick && !folder.isNew ? Touches(folder) : null,
+            ),
           ),
         ),
     ];
@@ -543,8 +488,6 @@ class _Card extends StatelessWidget {
     final talk = context.talk;
     return Folded(
       color: talk.balloon,
-      line: talk.border,
-      flap: talk.fold,
       child: Padding(
         padding: const EdgeInsets.only(top: 16, bottom: 18),
         child: Column(
@@ -595,23 +538,19 @@ class _Answered extends StatelessWidget {
       container: true,
       explicitChildNodes: true,
       label: t.newBot.answered,
-      child: ClipRRect(
-        borderRadius: const BorderRadius.all(Radius.circular(14)),
-        child: ColoredBox(
-          color: color.sheet,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final (i, step) in steps.indexed) ...[
-                if (i > 0)
-                  ColoredBox(
-                    color: color.divider,
-                    child: const SizedBox(height: Sizes.border),
-                  ),
-                _row(context, step),
-              ],
+      child: WashBox(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (i, step) in steps.indexed) ...[
+              if (i > 0)
+                ColoredBox(
+                  color: color.divider,
+                  child: const SizedBox(height: Sizes.border),
+                ),
+              _row(context, step),
             ],
-          ),
+          ],
         ),
       ),
     );

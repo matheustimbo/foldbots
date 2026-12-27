@@ -136,6 +136,9 @@ class Words {
   String get unknownRefusal => 'O serviço recusou por um motivo que esta versão não conhece.';
   BotWords get bot => const BotWords();
 
+  /// Who the owner talks to, on a page of its own.
+  ProfileWords get profile => const ProfileWords();
+
   /// The page that edits a bot. A `name` arrives isolated.
   EditBotWords get editBot => const EditBotWords();
 
@@ -900,6 +903,8 @@ class PlacesWords {
   String get routines => 'Rotinas';
   String get library => 'Biblioteca';
   String get settings => 'Ajustes';
+  String get favorites => 'Favoritos';
+  String get actions => 'Ações';
   String get newRequest => 'Novo pedido';
   String waiting(int n) => '$n ${_plural(n, 'precisa', 'precisam')} de você';
   String notYet(String place) => '$place: ainda não existe nesta versão.';
@@ -1034,6 +1039,7 @@ class NewBotNameWords {
   String get hint => 'É assim que você vai chamar por ele nas conversas.';
   List<String> get ideas => const ['Nuno', 'Mel', 'Zeca', 'Lina'];
   String get other => 'Outro nome';
+  String get example => 'Ex.: Lina';
   String get label => 'Nome';
 }
 
@@ -1042,6 +1048,7 @@ class NewBotJobWords {
   String asks(String? name) => 'O que ${name ?? 'este bot'} vai fazer?';
   String get hint => 'Escolha uma ideia, ou escreva a sua em uma ou duas palavras.';
   String get other => 'Outra coisa';
+  String get example => 'Ex.: Integrações';
   String get label => 'Função';
 
   /// `does` goes to the service as what the bot is for, in the words the owner saw. `requests` are the
@@ -1237,6 +1244,9 @@ class FaceWords {
   String get title => 'Rosto';
   String get done => 'Pronto';
   String get parts => 'Partes do rosto';
+
+  /// The parts, as their tabs say them.
+  List<String> get tabs => const ['Forma', 'Cor', 'Olhos', 'Boca', 'Detalhe', 'Jeito'];
   String tempers(TemperamentKnown of) => switch (of) {
     .calm => 'Mexe pouco',
     .shy => 'Desvia o olhar',
@@ -1252,7 +1262,7 @@ class WorkWords {
   const WorkWords();
   String get title => 'Como trabalha';
 
-  /// "Mais forte, age direto, pergunta só para enviar".
+  /// "Opus 5.6, age direto, pergunta só para enviar".
   String all(String strength, String acts, String publishes) =>
       '$strength, ${acts.toLowerCase()}, ${publishes.toLowerCase()}';
   WorkStrengthWords get strength => const WorkStrengthWords();
@@ -1264,13 +1274,13 @@ class WorkStrengthWords {
   const WorkStrengthWords();
   String get name => 'Modelo';
   ({String name, String says}) choices(StrengthKnown of) => switch (of) {
-    .strongest => (name: 'Mais forte', says: 'Opus 5.6. Acerta mais em tarefas longas ou difíceis, e demora mais.'),
-    .fastest => (name: 'Mais rápido', says: 'Sonnet 5.6. Responde antes e gasta menos do seu plano.'),
+    .strongest => (name: 'Opus 5.6', says: 'Acerta mais em tarefas longas ou difíceis, e demora mais.'),
+    .fastest => (name: 'Sonnet 5.6', says: 'Responde antes e gasta menos do seu plano.'),
   };
   String get note => 'Usa o Claude Code que já está neste computador, com a sua conta. Não há nada para digitar.';
   ({String name, String says}) phrases(StrengthKnown of) => switch (of) {
-    .strongest => (name: 'Usa o modelo mais forte', says: 'Acerta mais em tarefas difíceis, e demora mais.'),
-    .fastest => (name: 'Usa o modelo mais rápido', says: 'Responde antes, e gasta menos do seu plano.'),
+    .strongest => (name: 'Usa o Opus 5.6', says: 'Acerta mais em tarefas difíceis, e demora mais.'),
+    .fastest => (name: 'Usa o Sonnet 5.6', says: 'Responde antes, e gasta menos do seu plano.'),
   };
 }
 
@@ -1324,6 +1334,7 @@ class FoldersWords {
   String get write => 'Escreva o caminho ou escolha abaixo';
   String get example => 'Projetos/cartazes';
   String get home => 'Sua pasta pessoal';
+  String get above => 'Subir';
   String up(String? to) => 'Subir para ${to ?? 'sua pasta pessoal'}';
 
   /// While the list is on its way.
@@ -1509,6 +1520,7 @@ class ConversationWords {
   const ConversationWords();
   String get back => 'Voltar ao início';
   String messages(String name) => 'Mensagens com $name';
+  String get toEnd => 'Ir para o fim da conversa';
   String get orInWords => 'Ou responda com suas palavras';
 
   /// The field's name, while what is written in it answers this question.
@@ -1554,6 +1566,9 @@ class ConversationWords {
   /// What a screen reader calls the parts of a message that scroll by themselves.
   String get code => 'Código';
   String get table => 'Tabela';
+
+  /// Over a patch that names no file.
+  String get patch => 'Alterações';
 
   /// Also for a reason this build does not know, or that the service did not say.
   String get failed => 'Parou antes de terminar esta mensagem.';
@@ -1740,6 +1755,16 @@ class BotWords {
   String get request => 'Este pedido';
   String get answers => 'O que cada resposta faz';
   String get channels => 'Nos canais';
+}
+
+class ProfileWords {
+  const ProfileWords();
+  String get close => 'Fechar perfil';
+  String get folder => 'Pasta';
+  String get state => 'Estado';
+  String get favorite => 'Favorito';
+  String get yes => 'Sim';
+  String get no => 'Não';
 }
 
 class EditBotWords {

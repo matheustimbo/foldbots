@@ -21,7 +21,7 @@ use central::{
 use client_contract::*;
 use computer::{Question, Tower};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::Notify;
@@ -43,6 +43,26 @@ pub async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
     let ended = tokio::time::timeout(HANG, what).await;
     ended.unwrap_or_else(|_| panic!("nothing came for {HANG:?}"))
 }
+
+/// Runs `each` for every item, at most [`SIDE_BY_SIDE`] at once, each on a thread and a runtime of its own.
+/// A test opens its stores on its own thread, and waits there for the disk. On one thread, what one run
+/// waits for in time would wait for the disk of all the others too.
+pub fn side_by_side<T: Sync>(items: &[T], each: impl AsyncFn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..SIDE_BY_SIDE.min(items.len()) {
+            threads.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut runtime = tokio::runtime::Builder::new_current_thread();
+                    let runtime = runtime.enable_all().build().expect("a runtime");
+                    runtime.block_on(each(item));
+                }
+            });
+        }
+    });
+}
+
+const SIDE_BY_SIDE: usize = 8;
 
 pub fn text<const N: usize>(s: &str) -> Text<N> {
     Text::new(s).expect("within its bound")
@@ -78,12 +98,38 @@ struct HandState {
     tries: Mutex<Vec<u64>>,
     down: AtomicBool,
     hangs: AtomicBool,
+    /// The channel it never answers for.
+    hangs_in: Mutex<Option<ChannelId>>,
+    /// The one channel it takes something for, while it is at work there.
+    at_work: Mutex<Option<ChannelId>>,
+    slow: AtomicBool,
+    breaks: AtomicBool,
     told: Mutex<Vec<(AppBot, usize)>>,
+    heard: Mutex<Vec<Word>>,
     changed: Notify,
 }
 
+/// What the engine heard of a bot, but for [`Engine::runs`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Word {
+    Pauses(BotId, bool),
+    Leaves(BotId),
+}
+
 impl Engine for Hand {
+    fn pauses(&self, bot: BotId, paused: bool) {
+        self.hears(Word::Pauses(bot, paused));
+    }
+
+    fn leaves(&self, bot: AppBot) {
+        self.hears(Word::Leaves(bot.bot));
+    }
+
     fn runs(&self, bot: AppBot) {
+        if self.0.slow.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert!(!self.0.breaks.load(Ordering::SeqCst), "a bug of the engine");
         let tries = self.tries().len();
         let mut told = self.0.told.lock().unwrap_or_else(|e| panic!("{e}"));
         told.push((bot, tries));
@@ -99,7 +145,15 @@ impl Engine for Hand {
         if self.0.down.load(Ordering::SeqCst) {
             return Err(EngineError);
         }
-        if self.0.hangs.load(Ordering::SeqCst) {
+        let at_work = self.0.at_work.lock();
+        let at_work = at_work.unwrap_or_else(|e| panic!("{e}")).clone();
+        if at_work.is_some() && at_work.as_ref() != delivery.channel() {
+            return Err(EngineError);
+        }
+        let hangs_in = self.0.hangs_in.lock();
+        let hangs_in = hangs_in.unwrap_or_else(|e| panic!("{e}")).clone();
+        let hangs_here = hangs_in.is_some() && hangs_in.as_ref() == delivery.channel();
+        if hangs_here || self.0.hangs.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
         self.0
@@ -113,6 +167,38 @@ impl Engine for Hand {
 }
 
 impl Hand {
+    fn hears(&self, word: Word) {
+        let mut heard = self.0.heard.lock().unwrap_or_else(|e| panic!("{e}"));
+        heard.push(word);
+        self.0.changed.notify_waiters();
+    }
+
+    /// Waits until it heard this.
+    pub async fn until_heard(&self, word: &Word) {
+        self.until(|hand| hand.heard().contains(word)).await;
+    }
+
+    pub fn heard(&self) -> Vec<Word> {
+        let heard = self.0.heard.lock();
+        heard.unwrap_or_else(|e| panic!("{e}")).clone()
+    }
+
+    /// Waits until the last it was told of this bot of the app is so.
+    pub async fn until_runs(&self, bot: &BotId, so: impl Fn(&AppBot) -> bool) {
+        let last = |hand: &Self| hand.told().into_iter().rfind(|(told, _)| told.bot == *bot);
+        self.until(|hand| last(hand).is_some_and(|(told, _)| so(&told)))
+            .await;
+    }
+
+    async fn until(&self, there: impl Fn(&Self) -> bool) {
+        soon(async {
+            while !there(self) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+    }
+
     /// The bots of the app it was told of, each with how many deliveries it had been handed before.
     pub fn told(&self) -> Vec<(AppBot, usize)> {
         let told = self.0.told.lock();
@@ -121,6 +207,26 @@ impl Hand {
 
     pub fn down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// It takes only what is for this channel, or everything again.
+    pub fn busy_but_for(&self, channel: Option<ChannelId>) {
+        *self.0.at_work.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
+    }
+
+    /// It never answers for what is for this channel, or answers for everything again.
+    pub fn hangs_in(&self, channel: Option<ChannelId>) {
+        *self.0.hangs_in.lock().unwrap_or_else(|e| panic!("{e}")) = channel;
+    }
+
+    /// Whether it takes a while to hear of a bot of the app.
+    pub fn slow(&self, slow: bool) {
+        self.0.slow.store(slow, Ordering::SeqCst);
+    }
+
+    /// It panics when it hears of a bot of the app.
+    pub fn breaks(&self) {
+        self.0.breaks.store(true, Ordering::SeqCst);
     }
 
     /// Whether it takes deliveries and never answers for them.
@@ -547,6 +653,12 @@ impl World {
         Client::connect(self.addr(), name).await
     }
 
+    /// Waits until the service failed on its own.
+    pub async fn until_failed(&mut self) {
+        let central = self.central.as_mut().expect("it runs");
+        soon(central.failed()).await;
+    }
+
     pub async fn report(&self, report: Report) -> Result<(), central::engine::Refused> {
         soon(self.reports().report(&bento(), report)).await
     }
@@ -629,7 +741,9 @@ pub fn push_request(name: &str) -> Asked {
 /// The answer in a delivery, with the key of its request.
 pub fn answer_in(delivery: &Delivery) -> (String, central::engine::Answer) {
     match &delivery.body {
-        Body::Answer { request, answer } => (request.as_str().to_owned(), answer.clone()),
+        Body::Answer {
+            request, answer, ..
+        } => (request.as_str().to_owned(), answer.clone()),
         other => panic!("not an answer: {other:?}"),
     }
 }

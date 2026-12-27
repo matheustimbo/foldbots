@@ -56,16 +56,17 @@ void main() {
   }
 
   /// Another folder is chosen, on its own page.
-  Future<void> moves(WidgetTester tester, Served served) async {
+  Future<void> moves(WidgetTester tester, Served served, {bool wait = true}) async {
     if (!isOpen(tester, folderRow)) await tester.does(button(folderRow), served);
     await tester.does(button('Trocar a pasta'), served);
     await tester.does(button('cartazes'), served);
     await tester.does(button('Usar “cartazes”'), served);
+    if (wait) await tester.pump(const Duration(seconds: 1));
   }
 
   Future<void> faster(WidgetTester tester) async {
     await tester.does(button(modelRow));
-    await tester.does(button(RegExp('^Mais rápido')));
+    await tester.does(button(RegExp(r'^Sonnet 5\.6')));
   }
 
   group('the page that edits a bot', () {
@@ -231,9 +232,13 @@ void main() {
     testWidgets('changes the face on its own page', (tester) async {
       final (served, _) = await open(tester);
       await tester.does(button('Mudar o rosto'));
+      await tester.does(button('Jeito'));
       await tester.does(button(RegExp('^Calmo')));
       await tester.does(button('Pronto'));
       expect(isFocused(tester, button('Mudar o rosto')), isTrue);
+      await tester.entersOn(button('Salvar'));
+      expect(asked(served), isEmpty);
+      await tester.pump(const Duration(seconds: 1));
       await tester.does(button('Salvar'));
       expect(asked(served).single.look!.temperament, TemperamentKnown.calm);
       served.saves();
@@ -332,7 +337,7 @@ void main() {
     testWidgets('keeps the focus in the row whose choices the work of the bot took away', (tester) async {
       final (served, _) = await open(tester);
       await faster(tester);
-      final choice = button(RegExp('^Mais rápido'));
+      final choice = button(RegExp(r'^Sonnet 5\.6'));
       Focus.of(tester.element(find.descendant(of: choice, matching: find.byType(Text)).first)).requestFocus();
       await tester.pumpAndSettle();
       expect(isFocused(tester, choice), isTrue);
@@ -514,6 +519,16 @@ void main() {
   });
 
   group('another folder', () {
+    testWidgets('guards Save on return from the folder', (tester) async {
+      final (served, _) = await open(tester);
+      await moves(tester, served, wait: false);
+      await tester.does(button('Salvar'));
+      expect(button('Salvar'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.does(button('Salvar'));
+      expect(button('Confirmar: trocar a pasta'), findsOneWidget);
+    });
+
     testWidgets('is not thrown away, with the rest, by a double tap on Cancelar', (tester) async {
       final (served, _) = await open(tester);
       await moves(tester, served);

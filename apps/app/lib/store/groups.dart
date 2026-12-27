@@ -35,3 +35,11 @@ HomeRows groupsOf(ClientState state) {
 
 /// The space has no conversation, and the service can make the first bot.
 bool hasNoBotYet(ClientState state) => canMakeBots(state) && state.bots.isEmpty && state.channels.isEmpty;
+
+/// The bots that the owner pinned, each with its own conversation: the shortcuts over the list and in the drawer. They
+/// stand in the groups of the list too.
+List<(Bot, ChannelId)> favoritesOf(ClientState state) => [
+  for (final bot in state.bots)
+    if (bot.pinned)
+      if (channelOfBot(state, bot.botId) case final talk?) (bot, talk.channelId),
+];

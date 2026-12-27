@@ -12,6 +12,7 @@ import 'facts.dart';
 import 'lock.dart';
 import 'log.dart';
 import 'memory.dart';
+import 'talk_motion.dart';
 
 /// How long the owner is told why a press did nothing.
 const _tells = Duration(milliseconds: 2500);
@@ -35,7 +36,14 @@ final class Held extends Sent {
 
 /// One conversation while it is on screen: what its header, its log, its letters and its field share.
 final class OpenTalk {
-  OpenTalk({required this.shown, required this.channelId, required this.memory, required this.toaster}) {
+  OpenTalk({
+    required this.shown,
+    required this.channelId,
+    required this.memory,
+    required this.toaster,
+    required this.motion,
+  }) {
+    motion.isSame = _isSame;
     final requests = requestsIn(state, channelId);
     // What is there when the conversation opens is open. What comes later is closed until the owner opens it.
     opened = ValueNotifier({for (final request in requests) request.requestId});
@@ -43,7 +51,25 @@ final class OpenTalk {
     lock.clock = shown.client.clock;
     log.laidOut.addListener(_look);
     shown.addListener(_heard);
-    _release = shown.client.show(channelId);
+    _heard();
+  }
+
+  /// The owner is in it, and does not only look at it below another page: what is new counts as read from now on.
+  void come() {
+    _release = client.show(channelId);
+    _told = null;
+    _heard();
+  }
+
+  /// The profile is over it: nothing in it is seen, and what waits in it locks its answers again as the owner is back.
+  bool get isBehind => _isBehind;
+  bool _isBehind = false;
+  set isBehind(bool isBehind) {
+    if (isBehind == _isBehind) return;
+    _isBehind = isBehind;
+    _look();
+    if (isBehind) return;
+    _told = null;
     _heard();
   }
 
@@ -51,12 +77,27 @@ final class OpenTalk {
   final ChannelId channelId;
   final TalkMemory memory;
   final Toaster toaster;
-  late final Cancel _release;
+
+  /// Kept by who shows the conversation.
+  final TalkMotion motion;
+
+  /// A message that the service took has another id than it had on its way.
+  bool _isSame(Object id, Object sent) =>
+      id == sent ||
+      id is MessageId &&
+          id == shownHistory(state, channelId)?.messages.lastOrNull?.messageId &&
+          !outgoingTexts(state, channelId).any((text) => text.id == sent);
+  Cancel? _release;
 
   ClientState get state => shown.state;
   FoldClient get client => shown.client;
 
-  late final log = TalkLog(onOlder: _older, onSeen: (id) => client.markRead(channelId, id));
+  late final log = TalkLog(
+    onOlder: _older,
+    onSeen: (id) {
+      if (_release != null && !_isBehind) client.markRead(channelId, id);
+    },
+  );
   late final lock = LetterLock(onRefused: () => tell(t.refused.steadying));
   late final draft = TalkDraft(
     memory.drafts,
@@ -89,11 +130,15 @@ final class OpenTalk {
   BotRequestId? lastOpened;
 
   final _letters = <BotRequestId, GlobalKey>{};
+  final _pictures = <BotRequestId, GlobalKey>{};
   final _nodes = <BotRequestId, FocusNode>{};
   final _buttons = <BotRequestId, FocusNode>{};
 
   /// On a letter that waits, open or closed.
   GlobalKey letterKey(BotRequestId id) => _letters[id] ??= GlobalKey();
+
+  /// On what the owner sees of an open letter, for its picture.
+  GlobalKey pictureKey(BotRequestId id) => _pictures[id] ??= GlobalKey();
   FocusNode letterFocus(BotRequestId id) => _nodes[id] ??= FocusNode(debugLabel: 'a letter', skipTraversal: true);
   FocusNode closedFocus(BotRequestId id) => _buttons[id] ??= FocusNode(debugLabel: 'a closed letter');
 
@@ -104,6 +149,7 @@ final class OpenTalk {
   }
 
   void _look() {
+    if (_isBehind) return lock.look(const {});
     final around = box.currentContext?.findRenderObject();
     if (around is! RenderBox || !around.attached) return;
     final by = log.scrolledByOwner;
@@ -143,13 +189,22 @@ final class OpenTalk {
   }
 
   Sent post(String text) {
+    if (isChanging(state)) {
+      toaster.say(t.update.cannotSend);
+      return const Held('');
+    }
     final bot = botOf(state, channelId);
     if (heldBack(state, bot, channelId)?.isFull ?? false) {
       toaster.say(t.held.notSent);
       return const Held('');
     }
     log.toEnd();
-    final parts = client.postMessage(channelId, text).length;
+    var parts = 0;
+    motion.sends(() {
+      final ids = client.postMessage(channelId, text);
+      parts = ids.length;
+      return ids.lastOrNull;
+    });
     if (bot != null && isWithoutFolder(bot) && parts > 0) toaster.say(t.noFolder.waits);
     return Went(parts);
   }
@@ -244,7 +299,7 @@ final class OpenTalk {
   /// The text that a bot with too many waiting did not take goes back to the field: there is nothing to do about it here.
   void _takeBack(ClientState state) {
     final bot = botOf(state, channelId);
-    if (bot == null || removedIn(state, channelId) != null) return;
+    if (_release == null || bot == null || removedIn(state, channelId) != null) return;
     final back = outgoingTexts(
       state,
       channelId,
@@ -276,7 +331,7 @@ final class OpenTalk {
 
   void dispose() {
     _gone = true;
-    _release();
+    _release?.call();
     shown.removeListener(_heard);
     _telling?.cancel();
     _silence?.cancel();

@@ -1,5 +1,5 @@
-//! Follows one bot's thread for as long as the program runs: what the bot writes, does and asks goes
-//! to its owner, and what the owner answers to a request goes back.
+//! Follows one thread of a bot, of which it has one for each of its channels, for as long as the program runs:
+//! what the bot writes, does and asks goes to its owner, and what the owner answers to a request goes back.
 //!
 //! **The wall.** The bot's confinement is that of its own instance. T3 Code lets any client with a
 //! session of `orchestration:operate` write in the thread for another instance, which then has the
@@ -24,10 +24,22 @@
 //! message of the owner. A turn found running in a mode in which that bot does not ask is ended and
 //! told, as one on another instance is.
 //!
+//! It is ended with a stop of the thread, so that nothing begins behind it in that mode. Then the mode is set,
+//! and what the owner wrote goes on: first the message of that turn, once more, when the bot's provider got
+//! nothing of it, and then what waited. When the provider may have got it, it never goes again, and the app says
+//! that the task was cut. T3 Code keeps the reason of the stop at the turn that it ended, so all of this is
+//! read from there, and a start of this program goes on with it.
+//!
+//! **A pause.** While the owner has the bot paused nothing works in its thread: this program stops the thread
+//! once when it hears of the pause, also when no turn is under way, since a command can run in the background,
+//! and again as soon as anything begins there. T3 Code holds what the owner wrote and no turn began, until this
+//! program lets it go on: see [`Link::go_on`]. What the bot asks meanwhile gets no card and no answer. A bot
+//! that was removed is stopped so too, and then nothing follows it: see [`leave`].
+//!
 //! After a start of this program, a turn that ended before is told again unless the app has something
 //! the bot said in a later one: nothing keeps what the terminal said.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -40,7 +52,7 @@ use futures_util::FutureExt;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use super::desk::{self, At, Desk, Waits};
+use super::desk::{self, At, Came, Desk, Waits};
 use super::link::{Held, Link, Place, Trouble, View};
 use super::sight::{Sight, SubscribeSight};
 use super::story::{Note, Stands, Story, Stranger};
@@ -72,8 +84,40 @@ const AT_ONCE: usize = 256;
 pub(super) struct Order {
     pub request: Key,
     pub answer: Answer,
-    /// Told once T3 Code has the answer for good, or takes none any more. Dropped, it comes again.
-    pub done: oneshot::Sender<()>,
+    /// Told what became of it once T3 Code has the answer for good, or takes none any more. Dropped, it
+    /// comes again.
+    pub done: oneshot::Sender<Came>,
+}
+
+/// Stops all that a bot does that the owner removed, and tells nothing of it. Once more after a while: what T3
+/// Code was about to begin can begin just after the first.
+pub(super) async fn leave(link: Arc<Link>, place: Arc<Place>) {
+    let mut wait = FIRST_WAIT;
+    let mut left = 2;
+    while left > 0 {
+        match stop_all(&link, &place).await {
+            Ok(()) => {
+                left -= 1;
+                wait = LOOK;
+            }
+            Err(trouble) => {
+                link.after(&trouble).await;
+                trouble.tell(&place.following, &place);
+                wait = (wait * 2).min(LAST_PUT_BACK);
+            }
+        }
+        tokio::time::sleep(wait).await;
+    }
+}
+
+async fn stop_all(link: &Link, place: &Place) -> Result<(), Trouble> {
+    let client = link.client().await?;
+    link.find(&client, place).await?;
+    let id = place.thread();
+    match link.thread(&client, &id).await? {
+        Held::Here(_) => link.hush(&client, place, &id).await,
+        Held::Deleted | Held::Never => Ok(()),
+    }
 }
 
 /// Follows the bot, and begins again after a panic: one bug must not silence a bot.
@@ -132,6 +176,7 @@ async fn read(
     let own = || place.selection.instance_id.clone();
     let client = link.client().await?;
     let mut registered = link.is_registered(&client, place).await?;
+    let mut pauses = place.pauses();
     link.find(&client, place).await?;
     let id = loop {
         let id = place.thread();
@@ -142,9 +187,11 @@ async fn read(
         }
         // What was open in one that was deleted ends here.
         teller.tell(&Story::over(own())).await;
+        place.unsettled.send_replace(false);
         place.view.send_replace(View::Clear);
         said_registered(place, registered);
-        let activity = if registered && !place.halted.load(Ordering::SeqCst) {
+        let halted = place.halted.load(Ordering::SeqCst) || place.is_paused();
+        let activity = if registered && !halted {
             BotActivity::Idle
         } else {
             BotActivity::Paused
@@ -153,8 +200,9 @@ async fn read(
         // The next look closes what the service does not take now.
         desk::close_all(place, reports).await.ok();
         tokio::select! {
-            Some(order) = orders.recv() => drop(order.done.send(())),
+            Some(order) = orders.recv() => drop(order.done.send(Came::with_no_request(&order.answer))),
             () = place.nudge.notified() => {}
+            Ok(()) = pauses.changed() => {}
             () = tokio::time::sleep(LOOK) => {}
         }
         registered = link.is_registered(&client, place).await?;
@@ -177,7 +225,9 @@ async fn read(
         desk: Desk::default(),
         full: None,
         ended: HashMap::new(),
+        let_go: HashSet::new(),
         put_back_at: None,
+        hushed: None,
     };
     let mut look = tokio::time::interval(LOOK);
     look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -187,10 +237,15 @@ async fn read(
             item = stream.next() => thread.take(item, &mut stream, teller)?,
             _ = look.tick() => registered = link.is_registered(&client, place).await?,
             Some(order) = orders.recv() => thread.answer(order).await?,
+            Ok(()) = pauses.changed() => {}
         }
         thread.guard(registered, teller).await?;
         said_registered(place, registered);
         thread.pass_on(registered, teller).await?;
+        // Once it was told, and with each look too: what is sent once more may have had its turn long ago, and
+        // nothing comes for it.
+        let story = &thread.story;
+        place.awaited().retain(|sent| !story.has_ended(sent));
     }
 }
 
@@ -198,8 +253,7 @@ fn said_registered(place: &Place, registered: bool) {
     if registered {
         place.following.well();
     } else {
-        let line = place.line(&Trouble::NotRegistered.to_string());
-        place.following.once(line);
+        Trouble::NotRegistered.tell(&place.following, place);
     }
 }
 
@@ -223,8 +277,31 @@ struct Thread<'a> {
     /// The turns this program had T3 Code end, by how each stood: whether T3 Code took that, and
     /// when.
     ended: HashMap<(RunId, Option<String>), (bool, Instant)>,
+    /// The stopped turns behind which T3 Code let go on what it held.
+    let_go: HashSet<RunId>,
     /// When the thread may be put back on the bot's instance again, and how long to wait then.
     put_back_at: Option<(Instant, Duration)>,
+    /// The last stop of this thread for a pause of the bot.
+    hushed: Option<Hushed>,
+}
+
+/// What is still to be done after a turn was stopped for its mode.
+enum Way {
+    Settled,
+    /// T3 Code did not say yet how the turn ended.
+    Waits,
+    /// The message of this turn goes once more.
+    Again(RunId),
+    /// What waits behind this turn goes on.
+    LetGo(RunId),
+}
+
+struct Hushed {
+    /// Which pause it was for.
+    pause: Option<Instant>,
+    /// What worked in the thread then.
+    run: Option<RunId>,
+    at: Instant,
 }
 
 impl<'a> Thread<'a> {
@@ -241,6 +318,7 @@ impl<'a> Thread<'a> {
             let ended = Trouble::Unreachable("the thread's stream ended");
             let sight = item.ok_or(ended)?.map_err(broken)?;
             self.story.sees(&sight);
+            self.story.awaits(&self.place.awaited());
             if let Some(about) = sight.thread {
                 self.about = Some(about);
             }
@@ -273,6 +351,7 @@ impl<'a> Thread<'a> {
     /// Sees that nothing works for this bot but the bot, and that it waits for nothing that cannot
     /// come.
     async fn guard(&mut self, registered: bool, teller: &Teller<'_>) -> Result<(), Trouble> {
+        self.hush().await?;
         self.end_foreign_turns(teller).await?;
         self.end_unasked_turn().await?;
         self.end_vain_turns().await?;
@@ -281,6 +360,17 @@ impl<'a> Thread<'a> {
             // Nothing was read yet.
             return Ok(());
         }
+        // Of a thread that cannot be read, or that takes nothing, nothing comes. It keeps the bot from no other
+        // channel.
+        let about = self.about.as_ref();
+        let shut = about.is_some_and(|it| it.archived_at.is_some() || it.deleted_at.is_some());
+        let way = if blind || shut {
+            Way::Settled
+        } else {
+            self.way()
+        };
+        let unsettled = !matches!(way, Way::Settled);
+        self.place.unsettled.send_replace(unsettled);
         let view = if blind { View::Blind } else { View::Clear };
         self.place.view.send_replace(view);
         if blind {
@@ -290,23 +380,142 @@ impl<'a> Thread<'a> {
         }
         if registered && !self.story.is_at_work() {
             self.put_back().await?;
+            self.settle(way).await?;
         }
         Ok(())
     }
 
-    /// Stops the bot's turn that began in a mode in which it does not ask, when the owner has it
-    /// ask first. T3 Code does not let the mode be changed while a turn runs, so the thread's
-    /// is that of the turn.
-    async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
-        let about = self.about.as_ref();
-        if !self.place.asks_first() || about.is_none_or(|about| self.place.in_its_mode(about)) {
+    /// What is to be done next after a turn that was stopped for its mode.
+    fn way(&mut self) -> Way {
+        for run in self.story.unbegun() {
+            if self.story.asked(&run).is_some() {
+                return Way::Again(run);
+            }
+            self.story.is_cut(&run);
+        }
+        let unasked = self.unasked().is_some();
+        let Some(latest) = self.story.latest() else {
+            return Way::Settled;
+        };
+        let stopped = self.story.was_stopped(&latest.id);
+        if !latest.status.ended() {
+            let waits = stopped || unasked;
+            return if waits { Way::Waits } else { Way::Settled };
+        }
+        if !stopped {
+            return Way::Settled;
+        }
+        let run = latest.id.clone();
+        let let_go = self.let_go.contains(&run) || self.story.went_again(latest);
+        if latest.status != RunStatus::Completed {
+            self.story.is_cut(&run);
+        }
+        if self.story.is_held() && !let_go {
+            Way::LetGo(run)
+        } else {
+            Way::Settled
+        }
+    }
+
+    /// Goes one step on that way, once the thread is as the owner has the bot.
+    async fn settle(&mut self, way: Way) -> Result<(), Trouble> {
+        let (link, client, place) = (self.link, self.client, self.place);
+        let fits = |about: &ThreadSummary| {
+            place.owns(Some(&about.model_selection.instance_id))
+                && place.in_its_mode(about)
+                && about.archived_at.is_none()
+                && about.deleted_at.is_none()
+        };
+        if place.is_paused() || !self.about.as_ref().is_some_and(fits) {
             return Ok(());
         }
+        let done = match &way {
+            Way::Settled | Way::Waits => return Ok(()),
+            Way::Again(run) => {
+                let Some(message) = self.story.asked(run) else {
+                    return Ok(());
+                };
+                link.send_again(client, place, self.id, message).await
+            }
+            Way::LetGo(run) => link.go_on_behind(client, place, self.id, run).await,
+        };
+        match (done, way) {
+            (Ok(()), Way::LetGo(run)) => {
+                self.let_go.insert(run);
+            }
+            (Ok(()), _) => {}
+            // It is tried again at the next look.
+            (Err(trouble @ Trouble::Refused(_)), _) => trouble.tell(&place.delivering, place),
+            (Err(trouble), _) => return Err(trouble),
+        }
+        Ok(())
+    }
+
+    /// Stops a turn for its mode, and has T3 Code hold what waits. `false` when T3 Code refuses. While the turn
+    /// goes on it is stopped again at each look: T3 Code also takes a stop with which it did not reach the
+    /// provider.
+    async fn cut(&mut self, run: &RunId) -> Result<bool, Trouble> {
+        let status = self.story.status(run);
+        let stands = (run.clone(), status.map(|s| s.as_str().to_owned()));
+        if let Some((taken, at)) = self.ended.get(&stands)
+            && at.elapsed() < LOOK / 2
+        {
+            return Ok(*taken);
+        }
+        // What the owner writes from now on goes after what the stop leaves.
+        self.place.unsettled.send_replace(true);
+        let cut = self.link.cut(self.client, self.place, self.id).await?;
+        self.ended.insert(stands, (cut, Instant::now()));
+        Ok(cut)
+    }
+
+    /// While the bot is paused: stops its thread once for each pause, and whenever something works there.
+    async fn hush(&mut self) -> Result<(), Trouble> {
+        let (paused, pause) = self.place.stands_still();
+        if !paused {
+            return Ok(());
+        }
+        let run = self.story.works_on();
+        if let Some(last) = self.hushed.as_ref().filter(|last| last.pause == pause) {
+            let waits = last.run == run && last.at.elapsed() < LOOK / 2;
+            if run.is_none() || waits {
+                return Ok(());
+            }
+        }
+        let at = Instant::now();
+        match self.link.hush(self.client, self.place, self.id).await {
+            // One of another instance was ended by this program too.
+            Ok(()) => {
+                if let Some(run) = &run {
+                    let status = self.story.status(run);
+                    let stands = (run.clone(), status.map(|s| s.as_str().to_owned()));
+                    self.ended.insert(stands, (true, at));
+                }
+            }
+            Err(trouble @ Trouble::Refused(_)) => trouble.tell(&self.place.delivering, self.place),
+            Err(trouble) => return Err(trouble),
+        }
+        self.hushed = Some(Hushed { pause, run, at });
+        Ok(())
+    }
+
+    /// The bot's turn under way that began in a mode in which it does not ask, when the owner has it ask first.
+    /// T3 Code does not let the mode be changed while a turn runs, so the thread's is that of the turn.
+    fn unasked(&self) -> Option<RunId> {
+        let about = self.about.as_ref()?;
+        if !self.place.asks_first() || self.place.in_its_mode(about) {
+            return None;
+        }
         let run = self.story.under_way();
-        let Some(run) = run.filter(|run| self.story.is_the_bots(run)) else {
+        run.filter(|run| self.story.is_the_bots(run))
+    }
+
+    /// Stops that turn.
+    async fn end_unasked_turn(&mut self) -> Result<(), Trouble> {
+        let Some(run) = self.unasked() else {
             return Ok(());
         };
-        if self.end(&run).await? {
+        if self.cut(&run).await? {
             let line = "a turn ran in its thread in a mode in which it acts without asking you, \
                         though your file has it ask first. This program stopped it. Before that the \
                         bot may have acted without asking, inside its confinement. In T3 Code, leave \
@@ -354,14 +563,15 @@ impl<'a> Thread<'a> {
     }
 
     async fn answer(&mut self, order: Order) -> Result<(), Trouble> {
-        // The service gave up on this one, and hands it over again.
-        if order.done.is_closed() {
+        // The service gave up on this one, and hands it over again. To a bot that is paused it hands none.
+        if order.done.is_closed() || self.place.is_paused() {
             return Ok(());
         }
         let at = self.at();
         let (request, answer) = (&order.request, &order.answer);
-        if self.desk.answer(&at, request, answer, &self.story).await? {
-            order.done.send(()).ok();
+        match self.desk.answer(&at, request, answer, &self.story).await? {
+            Came::Again => {}
+            came => drop(order.done.send(came)),
         }
         Ok(())
     }
@@ -369,8 +579,9 @@ impl<'a> Thread<'a> {
     /// Takes what the bot asks to its owner. What a turn on another instance asks never gets there,
     /// and ends with its turn.
     async fn attend(&mut self) -> Result<(), Trouble> {
-        if self.about.is_none() {
-            // Nothing was read yet, so it is not known what waits.
+        if self.about.is_none() || self.place.is_paused() {
+            // Nothing was read yet, so it is not known what waits. Of a paused bot the service closed the
+            // cards, and its turn is being stopped.
             return Ok(());
         }
         let under_way = self.story.under_way();
@@ -603,6 +814,14 @@ impl<'a> Thread<'a> {
 
     /// Tells the owner what is new, and asks what the bot asks.
     async fn pass_on(&mut self, registered: bool, teller: &mut Teller<'_>) -> Result<(), Trouble> {
+        let paused = self.place.is_paused();
+        if paused {
+            self.story.is_stopped();
+        }
+        let unsettled = *self.place.unsettled.borrow();
+        if unsettled {
+            self.story.holds_for_us();
+        }
         for note in self.story.notes() {
             self.place.say(&words(&note));
         }
@@ -614,10 +833,17 @@ impl<'a> Thread<'a> {
             return Err(Trouble::Deleted);
         }
         let archived = about.is_some_and(|about| about.archived_at.is_some());
-        let waits = !registered || archived || self.place.halted.load(Ordering::SeqCst);
+        let halted = self.place.halted.load(Ordering::SeqCst);
+        let waits = !registered || archived || halted || paused;
         let at_work = self.story.is_at_work();
+        if at_work {
+            self.place.is_stirred();
+        }
         let activity = if self.story.is_blind() || waits && !at_work {
             BotActivity::Paused
+        } else if unsettled && !at_work {
+            // What the owner wrote goes on in a moment.
+            BotActivity::Thinking
         } else {
             let waits = self.desk.activity(at_work);
             waits.unwrap_or_else(|| self.story.activity())

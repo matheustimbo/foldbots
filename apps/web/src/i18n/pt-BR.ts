@@ -435,6 +435,8 @@ export const ptBR = {
     routines: "Rotinas",
     library: "Biblioteca",
     settings: "Ajustes",
+    favorites: "Favoritos",
+    actions: "Ações",
     newRequest: "Novo pedido",
     waiting: (n: number) => `${n} ${plural(n, "precisa", "precisam")} de você`,
     notYet: (place: string) => `${place}: ainda não existe nesta versão.`,
@@ -486,11 +488,12 @@ export const ptBR = {
       more: "Olhos e temperamento",
       change: "Mudar o rosto",
     },
-    name: { asks: "Que nome o bot vai ter?", hint: "É assim que você vai chamar por ele nas conversas.", ideas: ["Nuno", "Mel", "Zeca", "Lina"], other: "Outro nome", label: "Nome" },
+    name: { asks: "Que nome o bot vai ter?", hint: "É assim que você vai chamar por ele nas conversas.", ideas: ["Nuno", "Mel", "Zeca", "Lina"], other: "Outro nome", example: "Ex.: Lina", label: "Nome" },
     job: {
       asks: (name: string | null) => `O que ${name ?? "este bot"} vai fazer?`,
       hint: "Escolha uma ideia, ou escreva a sua em uma ou duas palavras.",
       other: "Outra coisa",
+      example: "Ex.: Integrações",
       label: "Função",
       /** `does` goes to the service as what the bot is for, in the words the owner saw. `requests` are the first ones to make. */
       ideas: [
@@ -582,6 +585,8 @@ export const ptBR = {
     title: "Rosto",
     done: "Pronto",
     parts: "Partes do rosto",
+    /** The parts, as their tabs say them. */
+    tabs: ["Forma", "Cor", "Olhos", "Boca", "Detalhe", "Jeito"],
     tempers: { calm: "Mexe pouco", shy: "Desvia o olhar", lively: "Pula mais", curious: "Olha o que você escreve" },
     /** "Menta, curioso". */
     both: (paint: string, temper: string) => `${paint}, ${temper.toLowerCase()}`,
@@ -589,18 +594,18 @@ export const ptBR = {
   /** How a bot works. */
   work: {
     title: "Como trabalha",
-    /** "Mais forte, age direto, pergunta só para enviar". */
+    /** "Opus 5.6, age direto, pergunta só para enviar". */
     all: (strength: string, acts: string, publishes: string) => `${strength}, ${acts.toLowerCase()}, ${publishes.toLowerCase()}`,
     strength: {
       name: "Modelo",
       choices: {
-        strongest: { name: "Mais forte", says: "Opus 5.6. Acerta mais em tarefas longas ou difíceis, e demora mais." },
-        fastest: { name: "Mais rápido", says: "Sonnet 5.6. Responde antes e gasta menos do seu plano." },
+        strongest: { name: "Opus 5.6", says: "Acerta mais em tarefas longas ou difíceis, e demora mais." },
+        fastest: { name: "Sonnet 5.6", says: "Responde antes e gasta menos do seu plano." },
       },
       note: "Usa o Claude Code que já está neste computador, com a sua conta. Não há nada para digitar.",
       phrases: {
-        strongest: { name: "Usa o modelo mais forte", says: "Acerta mais em tarefas difíceis, e demora mais." },
-        fastest: { name: "Usa o modelo mais rápido", says: "Responde antes, e gasta menos do seu plano." },
+        strongest: { name: "Usa o Opus 5.6", says: "Acerta mais em tarefas difíceis, e demora mais." },
+        fastest: { name: "Usa o Sonnet 5.6", says: "Responde antes, e gasta menos do seu plano." },
       },
     },
     acts: {
@@ -639,6 +644,7 @@ export const ptBR = {
     write: "Escreva o caminho ou escolha abaixo",
     example: "Projetos/cartazes",
     home: "Sua pasta pessoal",
+    above: "Subir",
     up: (to: string | null) => `Subir para ${to ?? "sua pasta pessoal"}`,
     /** While the list is on its way. */
     reading: "As pastas ficam no computador do FoldBots.",
@@ -796,6 +802,7 @@ export const ptBR = {
   conversation: {
     back: "Voltar ao início",
     messages: (name: string) => `Mensagens com ${name}`,
+    toEnd: "Ir para o fim da conversa",
     orInWords: "Ou responda com suas palavras",
     /** The field's name, while what is written in it answers this question. */
     answerTo: (question: string) => `Responder com suas palavras: ${question}`,
@@ -832,6 +839,8 @@ export const ptBR = {
     /** What a screen reader calls the parts of a message that scroll by themselves. */
     code: "Código",
     table: "Tabela",
+    /** Over a patch that names no file. */
+    patch: "Alterações",
     /** Also for a reason this build does not know, or that the service did not say. */
     failed: "Parou antes de terminar esta mensagem.",
     failedWhy: {
@@ -1000,6 +1009,8 @@ export const ptBR = {
     answers: "O que cada resposta faz",
     channels: "Nos canais",
   },
+  /** Who the owner talks to, on a page of its own. */
+  profile: { close: "Fechar perfil", folder: "Pasta", state: "Estado", favorite: "Favorito", yes: "Sim", no: "Não" },
   /** The page that edits a bot. A `name` arrives isolated. */
   editBot: {
     title: (bot: string) => `Editar ${bot}`,

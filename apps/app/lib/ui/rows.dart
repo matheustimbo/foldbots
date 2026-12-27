@@ -2,14 +2,13 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import 'icon.dart';
-import 'plate.dart';
 import 'press.dart';
 
 /// A sheet of rows, with a line between each two. A line goes away beside a row that has a ground of its own.
 ///
 /// It builds all of them: a list that can be long is a lazy one.
 class SheetRows extends StatefulWidget {
-  const SheetRows({required this.children, this.under = 10, super.key}) : inCard = false, bare = false;
+  const SheetRows({required this.children, this.under = 17, super.key}) : inCard = false, bare = false;
 
   /// Across a card, from side to side, between two lines.
   const SheetRows.inCard({required this.children, super.key}) : inCard = true, bare = false, under = 0;
@@ -65,13 +64,24 @@ class _SheetRowsState extends State<SheetRows> {
       );
     }
     return Padding(
-      padding: EdgeInsets.fromLTRB(Sizes.sheetMargin, 0, Sizes.sheetMargin, widget.under),
-      child: ClipRRect(
-        borderRadius: const BorderRadius.all(Radius.circular(Sizes.sheetRadius)),
-        child: ColoredBox(color: context.fold.color.sheet, child: rows),
-      ),
+      padding: EdgeInsets.only(bottom: widget.under),
+      child: WashBox(child: rows),
     );
   }
+}
+
+/// The ground of what belongs together on a page.
+class WashBox extends StatelessWidget {
+  const WashBox({required this.child, super.key});
+  final Widget child;
+
+  static const radius = BorderRadius.all(Radius.circular(Sizes.sheetRadius));
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: radius,
+    child: ColoredBox(color: context.fold.color.wash, child: child),
+  );
 }
 
 /// The rows that have a ground of their own now: the one that is open, and the one under the pointer.
@@ -115,15 +125,22 @@ class SheetRow extends StatefulWidget {
     this.expanded,
     this.checked,
     this.focusNode,
-    this.faceWidth = 57,
-    this.padding = const EdgeInsets.fromLTRB(10, 3, 12, 3),
-    this.lineStart = Sizes.rowTextStart,
+    this.faceWidth = pic,
+    this.padding = const EdgeInsets.symmetric(horizontal: side, vertical: 9),
+    this.lineStart = side,
     this.top = false,
     this.dim = false,
     this.lights = true,
     this.radius = BorderRadius.zero,
     super.key,
   });
+
+  /// The room at each side.
+  static const double side = 15;
+
+  /// The room of an icon, and that of a bot, with the space after them.
+  static const double pic = 21 + 12;
+  static const double bot = 36 + 12;
 
   final Widget face;
   final Widget child;
@@ -171,7 +188,7 @@ class SheetRow extends StatefulWidget {
 
 class _SheetRowState extends State<SheetRow> {
   /// A page of 340 less the margins of the sheet, in letters of the size that is usual.
-  static const _littleRoom = 340 - 2 * Sizes.sheetMargin;
+  static const _littleRoom = 340 - 2 * Sizes.formSide;
 
   RowPlace? _place;
   bool _over = false;
@@ -233,7 +250,7 @@ class _SheetRowState extends State<SheetRow> {
     final selected = widget.selected ?? false;
     final aligned = widget.top ? CrossAxisAlignment.start : CrossAxisAlignment.center;
     final inside = ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: Sizes.row),
+      constraints: const BoxConstraints(minHeight: Sizes.option),
       child: Padding(
         padding: widget.padding,
         child: Row(
@@ -306,7 +323,7 @@ class _Line extends CustomPainter {
       old.lit != lit || old.row != row || old.color != color || old.start != start || old.end != end;
 }
 
-/// A row with a [Plate], a name and a line under it, as in the settings.
+/// A row with a [RowPic], a name and a line under it, as in the settings.
 class PlateRow extends StatelessWidget {
   const PlateRow({
     required this.icon,
@@ -316,8 +333,8 @@ class PlateRow extends StatelessWidget {
     this.selected,
     this.focusNode,
     this.arrow = true,
+    this.aside,
     this.dim = false,
-    this.picColor,
     super.key,
   });
 
@@ -333,11 +350,11 @@ class PlateRow extends StatelessWidget {
   /// At its end, that it leads somewhere.
   final bool arrow;
 
+  /// A word before the arrow, for something new there.
+  final String? aside;
+
   /// As of a [SheetRow].
   final bool dim;
-
-  /// Of the picture. Null: as on a page. In the place of the list it is that of the text.
-  final Color? picColor;
 
   @override
   Widget build(BuildContext context) => SheetRow(
@@ -345,19 +362,29 @@ class PlateRow extends StatelessWidget {
     selected: selected,
     focusNode: focusNode,
     dim: dim,
-    // The plate, in the middle of the room of a face.
-    face: Padding(
-      padding: const EdgeInsets.only(left: 3),
-      child: Plate(icon, ground: selected ?? false ? context.fold.color.sheet : null, color: picColor),
-    ),
+    face: RowPic(icon),
     end: arrow
         ? Padding(
-            padding: const EdgeInsets.only(left: 10),
-            child: PicIcon(Pic.chevronRight, size: 18, stroke: 2.2, color: context.fold.color.faint),
+            padding: EdgeInsets.only(left: aside == null ? 10 : 8),
+            child: PicIcon(Pic.chevronRight, size: 17, color: context.talk.support),
           )
         : null,
+    endWords: switch (aside) {
+      null => null,
+      final aside => Text(aside, style: TextStyles.hintStrong.copyWith(color: context.fold.color.question)),
+    },
     child: RowWords(name: name, says: says, quiet: dim),
   );
+}
+
+/// The picture of a row that is no bot, in the colour of what the page is about.
+class RowPic extends StatelessWidget {
+  const RowPic(this.pic, {this.color, super.key});
+  final Pic pic;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => PicIcon(pic, size: 21, stroke: 1.75, color: color ?? context.tint);
 }
 
 /// The name of a row, and what is said of it under that.
@@ -378,12 +405,15 @@ class RowWords extends StatelessWidget {
         name,
         style: quiet
             ? TextStyles.body.copyWith(color: context.talk.support)
-            : TextStyles.strong.copyWith(color: context.fold.color.text),
+            : TextStyles.body.copyWith(color: context.fold.color.text, fontWeight: FontWeight.w500),
       ),
       if (says case final says?)
-        DefaultTextStyle.merge(
-          style: TextStyles.hint.copyWith(color: context.fold.color.hintStrong),
-          child: says,
+        Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: DefaultTextStyle.merge(
+            style: TextStyles.hint.copyWith(color: context.talk.support),
+            child: says,
+          ),
         ),
     ],
   );

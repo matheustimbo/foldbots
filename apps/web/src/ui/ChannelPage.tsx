@@ -29,8 +29,6 @@ export interface ChannelPageProps {
   state: ClientState;
   /** Null: a new one. */
   channelId: ChannelId | null;
-  /** Its buttons are at the top, not at the foot. */
-  side: boolean;
   onBack: () => void;
   /** Null: the service makes none. */
   onNewBot: (() => void) | null;
@@ -92,7 +90,7 @@ function missingText(draft: ChannelDraft): string {
   return bots > 0 ? words.bots(bots) : "";
 }
 
-function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProps & { draft: ChannelDraft }) {
+function Form({ state, channelId, onBack, notice, draft }: ChannelPageProps & { draft: ChannelDraft }) {
   const client = useClient();
   const say = useToast();
   const words = t.channelPage;
@@ -144,7 +142,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
   const isStopped = failed !== null && refusal !== "nameTaken";
   const missingLine = <p className="missing fb-text-hint">{missing}</p>;
   const main = (
-    <button type="button" className={`main-button fb-text-strong${missing === "" ? "" : " main-button-faint"}`} aria-disabled={busy || undefined} onClick={save}>
+    <button type="button" className={`main-button cta fb-text-strong${missing === "" ? "" : " main-button-faint"}`} aria-disabled={busy || undefined} onClick={save}>
       {sending ? (
         <>
           <Dots />
@@ -160,7 +158,7 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
     </button>
   );
   const back = !isNew && (
-    <button type="button" className="quiet-button fb-text-strong" aria-disabled={busy || undefined} onClick={reset}>
+    <button type="button" className="quiet-button pill fb-text-strong" aria-disabled={busy || undefined} onClick={reset}>
       {words.reset}
     </button>
   );
@@ -180,23 +178,14 @@ function Form({ state, channelId, side, onBack, notice, draft }: ChannelPageProp
         e.preventDefault();
         asking.withdraw();
       }}
-      aside={
-        side &&
-        hasButtons && (
-          <>
-            {missingLine}
-            {back}
-            {main}
-          </>
-        )
-      }
       foot={
-        !side &&
         hasButtons && (
           <>
             {missing !== "" && missingLine}
-            {main}
-            {back}
+            <div className="foot-actions">
+              {back}
+              {main}
+            </div>
           </>
         )
       }

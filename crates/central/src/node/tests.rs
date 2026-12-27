@@ -225,6 +225,35 @@ async fn a_node_that_says_it_was_not_told_is_told_again() {
     world.until(true).await;
 }
 
+/// Two questions can hear it of one node. The second word is of before it was told, and takes nobody away.
+#[tokio::test]
+async fn a_node_that_says_so_twice_is_told_again_once() {
+    let (world, mut played) = World::near().await;
+    let other = BotAt {
+        bot: BotId("c".into()),
+        ..at()
+    };
+    let (made, kept, ()) = tokio::join!(world.node.make(a_bot()), world.node.keep(other), async {
+        let (_, first) = played.hears().await;
+        let (_, second) = played.hears().await;
+        let says = serde_json::to_string(&no(No::ForbidFirst)).expect("json");
+        first.send(says.clone()).await.expect("waits");
+        let (asked, told) = played.hears().await;
+        assert!(matches!(asked, Question::Forbid { .. }), "{asked:?}");
+        second.send(says).await.expect("waits");
+        // Heard before the node took the places.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        told.send(r#"{"answer":"done"}"#.into())
+            .await
+            .expect("waits");
+    });
+    assert_eq!((made, kept), (Err(Away), Err(Away)));
+    world.until(true).await;
+    let more = timeout(Duration::from_millis(500), played.hears()).await;
+    assert!(more.is_err(), "{:?}", more.map(|(asked, _)| asked));
+    assert!(*world.node.near().borrow());
+}
+
 /// Rules 3, 4 and 7 at `make`: what each answer comes to, and whether the terminal hears the node's word.
 #[tokio::test]
 async fn what_each_refusal_to_make_a_bot_comes_to() {
@@ -256,7 +285,6 @@ async fn what_each_refusal_to_make_a_bot_comes_to() {
         (in_state(Word::Changing), is(State::Changing), false),
         (in_state(Word::Leaving), is(State::Leaving), false),
         (in_state(Word::Forgetting), is(State::Leaving), false),
-        (in_state(Word::Undoing), is(State::Undoing), false),
         (No::Full, Ok(Err(NotMade::Full)), false),
         (
             No::LoginMayNotPublish,
@@ -302,6 +330,26 @@ async fn what_each_refusal_to_make_a_bot_comes_to() {
         let line = format!("b make {}", word(&says));
         let lines = on_the_terminal.then_some(line);
         assert_eq!(world.told(), Vec::from_iter(lines), "{says:?}");
+        played.heard_nothing();
+    }
+}
+
+/// Rule 3: a step that was cut, or could not be undone at once, leaves the bot on its way out. The node goes on
+/// with that when it is asked to, and until it is gone the bot cannot be made. That is no refusal of the bot.
+#[tokio::test]
+async fn a_bot_whose_first_try_is_still_being_undone_is_taken_back_and_asked_for_again() {
+    let (world, mut played) = World::near().await;
+    for undone in [Answer::Done, no(No::Unfinished)] {
+        let undoing = no(No::InState {
+            state: Word::Undoing,
+        });
+        let (came, ()) = tokio::join!(world.node.make(a_bot()), async {
+            let asked = played.answers(undoing).await;
+            assert!(matches!(asked, Question::Make { .. }), "{asked:?}");
+            let next = played.answers(undone.clone()).await;
+            assert_eq!(next, Question::TakeBack(in_the_node()));
+        });
+        assert_eq!(came, Err(Away), "{undone:?}");
         played.heard_nothing();
     }
 }
@@ -396,6 +444,7 @@ async fn what_each_refusal_of_a_step_comes_to() {
             Question::Keep(in_the_node()),
             Question::TakeBack(in_the_node()),
             Question::Stop(in_the_node()),
+            Question::Forget(in_the_node()),
         ]
         .into_iter()
         .enumerate()
@@ -403,12 +452,51 @@ async fn what_each_refusal_of_a_step_comes_to() {
             let asked = match which {
                 0 => world.node.keep(at()),
                 1 => world.node.take_back(at()),
-                _ => world.node.stop(at()),
+                2 => world.node.stop(at()),
+                _ => world.node.forget(at()),
             };
             let (came, heard) = tokio::join!(asked, played.answers(says.clone()));
             assert_eq!(came, comes_to, "{says:?}");
             assert_eq!(heard, question);
         }
+    }
+}
+
+/// Rules 3 and 7 at a change of what the bot may publish.
+#[tokio::test]
+async fn what_each_answer_to_a_change_comes_to() {
+    let (world, mut played) = World::near().await;
+    let placed = Answer::Placed(Placed {
+        folder: "FoldBots/convites".into(),
+        existed: false,
+        git: false,
+    });
+    for (says, comes_to) in [
+        (placed, Ok(Ok(()))),
+        (
+            no(No::LoginMayNotPublish),
+            Ok(Err(NotChanged::LoginMayNotPublish)),
+        ),
+        (no(No::TooLong), Err(Away)),
+        (no(No::Unfinished), Err(Away)),
+        (no(No::NotStarted), Err(Away)),
+        (no(No::NoApp), Err(Away)),
+        (no(No::NoSuchBot), Ok(Err(NotChanged::Cannot))),
+        (
+            no(No::InState { state: Word::Held }),
+            Ok(Err(NotChanged::Cannot)),
+        ),
+        (Answer::Done, Err(Away)),
+    ] {
+        let asked = world.node.change(at(), Publishes::AsksAlways);
+        let (came, heard) = tokio::join!(asked, played.answers(says.clone()));
+        assert_eq!(came, comes_to, "{says:?}");
+        let question = Question::Change {
+            at: in_the_node(),
+            folder: None,
+            publishes: Some(node_protocol::Publishes::AsksAlways),
+        };
+        assert_eq!(heard, question);
     }
 }
 
@@ -430,6 +518,7 @@ async fn a_generation_that_does_not_fit_is_refused_and_not_cut() {
         assert_eq!(world.node.keep(at()).await, Ok(Err(Cannot)));
         assert_eq!(world.node.take_back(at()).await, Ok(Err(Cannot)));
         assert_eq!(world.node.stop(at()).await, Ok(Err(Cannot)));
+        assert_eq!(world.node.forget(at()).await, Ok(Err(Cannot)));
     }
     played.heard_nothing();
     assert_eq!(world.told(), ["b generation"]);

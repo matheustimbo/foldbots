@@ -269,8 +269,8 @@ export async function movingLetters(anyPage, base) {
           touch("touchEnd");
         };
         const approve = await middle(button(page, "Aprovar"));
-        const header = await middle(page.locator(".conversation-header"));
         const { x, y } = await page.getByRole("log").boundingBox();
+        const elsewhere = [x + 6, y + 6];
         await page.evaluate(() => {
           window.presses.length = window.shown = 0;
           document.querySelector(".request-detail p").style.paddingBottom = "20px";
@@ -287,7 +287,7 @@ export async function movingLetters(anyPage, base) {
             touch("touchMove", x + 30, y + 30 + by);
           }
           touch("touchEnd");
-        } else await tap(...header);
+        } else await tap(...elsewhere);
         await Promise.all(sent);
         await page.waitForFunction(() => window.presses.length > 0);
         const { made, heard, shown } = await page.evaluate(() => window.presses[0]);

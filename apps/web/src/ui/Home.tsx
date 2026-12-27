@@ -1,7 +1,8 @@
-// The home: one list, grouped by what each conversation needs of the owner. A row is a sign only:
-// what a bot asks is answered in its conversation.
+// The home: one list with floating glass controls, pinned favorites at top, grouped by what each conversation needs of
+// the owner, and an always-visible bottom search field. A row is a sign only: what a bot asks is answered in its
+// conversation.
 import type { AwayNotice, Bot, Channel, ChannelId, Timestamp } from "@foldbots/client-contract";
-import { Children, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Children, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { canMakeBots } from "../core/bots.ts";
 import { canMakeChannels } from "../core/channels.ts";
 import { SILENT_MS, hasRowMenu, isWithoutFolder, removedIn, silentSince } from "../core/edit-bot.ts";
@@ -9,7 +10,7 @@ import { offers, type ClientState } from "../core/model.ts";
 import { t } from "../i18n/index.ts";
 import { Avatar } from "./Avatar.tsx";
 import { ChannelFaces } from "./ChannelFaces.tsx";
-import { channelName, directBot, writerIn } from "./channels.ts";
+import { channelName, channelOfBot, directBot, writerIn } from "./channels.ts";
 import { useClient } from "./client-context.ts";
 import { Aloud } from "./Confirm.tsx";
 import { useConfirm } from "./confirming.ts";
@@ -17,9 +18,9 @@ import { colorOf, faceOf } from "./face.ts";
 import { groupsOf, namesOf, type TalkRow, type WaitingRow, type WorkingRow } from "./groups.ts";
 import { Icon } from "./Icon.tsx";
 import { shortWords } from "./marks.ts";
+import { ActionsButton, DrawerButton } from "./Places.tsx";
 import { useHold } from "./RowMenu.tsx";
-import { Ring, Sign } from "./Sign.tsx";
-import { BotName, Said, calledBy, inFull, isolate } from "./text.tsx";
+import { BotName, Said, calledBy, inFull, isolate, spokenName } from "./text.tsx";
 import { agoTime, shortTime, useNow, useOnceAfter } from "./time.ts";
 import { activityText, awayText, refusalText } from "./words.ts";
 
@@ -33,22 +34,22 @@ export interface HomeMemory {
   readonly from: ChannelId | null;
 }
 
-export const freshHome: HomeMemory = { open: { waiting: true, working: false, talks: true }, scroll: 0, from: null };
-
-/** The owner is past the start of a group when this far below it, in px. */
-const PAST_SLACK = 4;
+export const freshHome: HomeMemory = { open: { waiting: true, working: true, talks: true }, scroll: 0, from: null };
 
 export interface HomeProps {
   state: ClientState;
-  /** The plus button, when it is at the top. */
+  /** The plus button in the floating header. */
   plus: ReactNode;
   /** Beside the list. Null when nothing is open there, or when there is no room for it. */
   openChannel: ChannelId | null;
   memory: HomeMemory;
   onMemory: (memory: HomeMemory) => void;
-  onOpen: (channelId: ChannelId) => void;
+  onOpen: (channelId: ChannelId, source?: HTMLElement | null) => void;
   /** The owner asks for the menu of a row. */
   onMenu: (channelId: ChannelId) => void;
+  onOpenDrawer: (from: HTMLElement) => void;
+  onOpenActions: (from: HTMLElement) => void;
+  searchRef?: React.RefObject<HTMLInputElement | null>;
   /** What the app says above everything, such as a lost connection. */
   notice: ReactNode;
   /** What another device did, over the list. */
@@ -57,12 +58,28 @@ export interface HomeProps {
   empty: ReactNode;
 }
 
-export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMenu, notice, strip, empty }: HomeProps) {
+export function Home({
+  state,
+  plus,
+  openChannel,
+  memory,
+  onMemory,
+  onOpen,
+  onMenu,
+  onOpenDrawer,
+  onOpenActions,
+  searchRef,
+  notice,
+  strip,
+  empty,
+}: HomeProps) {
   const client = useClient();
   const now = useNow();
-  const [query, setQuery] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [unfolding, setUnfolding] = useState<Group | null>(null);
   const title = useRef<HTMLElement>(null);
-  const searchButton = useRef<HTMLButtonElement>(null);
+  const localSearch = useRef<HTMLInputElement>(null);
+  const searchInput = searchRef ?? localSearch;
   const list = useRef<HTMLDivElement>(null);
 
   const [arrived] = useState(memory);
@@ -84,7 +101,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
     (rowOf(list.current, channelId) ?? title.current)?.focus({ preventScroll: true });
   });
 
-  const wanted = (query ?? "").replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
+  const wanted = query.replace(/^[@#]/, "").trim().toLocaleLowerCase(t.locale);
   const match = ({ bot, channel }: { bot: Bot | undefined; channel: Channel }) =>
     [bot?.job, bot?.name, channel.name].some((name) => (name ?? "").toLocaleLowerCase(t.locale).includes(wanted));
   const all = groupsOf(state);
@@ -92,33 +109,38 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
   const working = all.working.filter(match);
   const talks = all.talks.filter(match);
 
-  const closeSearch = () => {
-    setQuery(null);
-    requestAnimationFrame(() => searchButton.current?.focus());
-  };
-  const open = (channelId: ChannelId) => {
+  const favorites =
+    wanted !== "" || empty
+      ? []
+      : state.bots
+          .filter((bot) => bot.pinned)
+          .flatMap((bot) => {
+            const ch = channelOfBot(state, bot.botId);
+            return ch === undefined ? [] : [{ bot, channelId: ch.channelId }];
+          });
+
+  const open = (channelId: ChannelId, source?: HTMLElement | null) => {
     onMemory({ ...memory, scroll: list.current?.scrollTop ?? 0, from: channelId });
-    onOpen(channelId);
+    onOpen(channelId, source);
   };
+
   const toggle = (group: Group) => {
-    const box = list.current;
-    const rows = box?.querySelector<HTMLElement>(`[data-rows="${group}"]`);
-    if (memory.open[group]) {
-      // Its name is pinned while its rows pass under it: the first tap goes back to its start.
-      const start = box && rows ? startOf(box, rows) : 0;
-      if (box && box.scrollTop > start + PAST_SLACK) scrollTo(box, start);
-      else onMemory({ ...memory, open: { ...memory.open, [group]: false } });
-      return;
-    }
-    onMemory({ ...memory, open: { ...memory.open, [group]: true } });
-    requestAnimationFrame(() => {
-      const opened = box?.querySelector<HTMLElement>(`[data-rows="${group}"]`);
-      if (box && opened && opened.offsetTop + opened.offsetHeight > box.scrollTop + box.clientHeight) scrollTo(box, startOf(box, opened));
-    });
+    const nextOpen = !memory.open[group];
+    if (nextOpen) setUnfolding(group);
+    onMemory({ ...memory, open: { ...memory.open, [group]: nextOpen } });
   };
 
   const section = (group: Group, name: string, count: number | null, inside: string, rows: ReactNode) => (
-    <GroupOfRows key={group} group={group} name={name} count={count} inside={inside} open={memory.open[group] || wanted !== ""} onToggle={() => toggle(group)}>
+    <GroupOfRows
+      key={group}
+      group={group}
+      name={name}
+      count={count}
+      inside={inside}
+      open={memory.open[group] || wanted !== ""}
+      unfold={unfolding === group}
+      onToggle={() => toggle(group)}
+    >
       {rows}
     </GroupOfRows>
   );
@@ -130,49 +152,14 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
 
   return (
     <>
-      <header className="top">
-        {query === null ? (
-          <>
-            <Said as="h1" ref={title} tabIndex={-1} className="top-name fb-text-space ellipsis">
-              {state.space?.name}
-            </Said>
-            <button type="button" ref={searchButton} className="icon-button" aria-label={t.home.openSearch} onClick={() => setQuery("")}>
-              <Icon name="search" size={22} />
-            </button>
-          </>
-        ) : (
-          <search
-            className="search"
-            onKeyDown={(e) => {
-              if (e.key !== "Escape") return;
-              e.preventDefault();
-              e.stopPropagation();
-              closeSearch();
-            }}
-          >
-            <Said as="h1" className="visually-hidden">
-              {state.space?.name}
-            </Said>
-            <Icon name="search" size={20} />
-            <input
-              type="search"
-              className="fb-text-body"
-              aria-label={t.home.search}
-              placeholder={t.home.search}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              autoComplete="off"
-              autoFocus
-            />
-            <button type="button" className="icon-button" aria-label={t.home.closeSearch} onClick={closeSearch}>
-              <Icon name="close" size={22} />
-            </button>
-          </search>
-        )}
+      <header className="top home-top">
+        <DrawerButton onOpen={onOpenDrawer} />
+        <Said as="h1" ref={title} tabIndex={-1} className="top-name fb-text-space ellipsis">
+          {state.space?.name}
+        </Said>
         {plus}
       </header>
 
-      {strip}
       <div
         className="list"
         ref={list}
@@ -184,6 +171,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
         }}
       >
         {notice}
+        {strip}
         {state.spaceFull === true && openChannel === null && (
           <p className="notice fb-text-hint" role="status">
             {t.app.spaceFull}
@@ -197,6 +185,28 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
               title.current?.focus();
             }}
           />
+        )}
+
+        {favorites.length > 0 && (
+          <div className="pins" role="group" aria-label={t.places.favorites}>
+            {favorites.map(({ bot, channelId }, i) => (
+              <button
+                key={bot.botId}
+                type="button"
+                className="pin"
+                data-pin={channelId}
+                data-bot-id={bot.botId}
+                aria-label={spokenName(bot)}
+                style={{ "--lag": `${-(i * 1.63)}s` } as CSSProperties}
+                onClick={(e) => open(channelId, e.currentTarget)}
+              >
+                <span className="pin-face">
+                  <Avatar bot={bot} size={55} />
+                </span>
+                <Said className="pin-label ellipsis">{calledBy(bot)}</Said>
+              </button>
+            ))}
+          </div>
         )}
 
         {empty}
@@ -221,7 +231,7 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
           section(
             "talks",
             t.home.talks,
-            null,
+            talks.length,
             newsIn(talks),
             <>
               {shownOf("talks", talks).map((row) => (
@@ -236,24 +246,52 @@ export function Home({ state, plus, openChannel, memory, onMemory, onOpen, onMen
               )}
             </>,
           )}
-        {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query ?? ""))}</p>}
+        {waiting.length + working.length + talks.length === 0 && wanted !== "" && <p className="none-waiting fb-text-hint wraps">{t.home.noMatch(isolate(query))}</p>}
+      </div>
+
+      <div className="bottom home-bottom">
+        <ActionsButton onOpen={onOpenActions} />
+        <search
+          className="search-field glass"
+          onKeyDown={(e) => {
+            if (e.key !== "Escape") return;
+            e.preventDefault();
+            e.stopPropagation();
+            setQuery("");
+            title.current?.focus({ preventScroll: true });
+          }}
+        >
+          <Icon name="search" size={19} stroke={1.75} />
+          <input
+            ref={searchInput}
+            type="search"
+            className="fb-text-body"
+            aria-label={t.home.search}
+            placeholder={t.home.openSearch}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            autoComplete="off"
+          />
+          {query !== "" && (
+            <button
+              type="button"
+              className="search-clear"
+              aria-label={t.home.closeSearch}
+              onClick={() => {
+                setQuery("");
+                searchInput.current?.focus({ preventScroll: true });
+              }}
+            >
+              <Icon name="close" size={17} stroke={1.9} />
+            </button>
+          )}
+        </search>
       </div>
     </>
   );
 }
 
 const rowOf = (list: HTMLElement, channelId: ChannelId) => [...list.querySelectorAll<HTMLElement>("[data-channel]")].find((row) => row.dataset.channel === channelId);
-
-const quick = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-const scrollTo = (box: HTMLElement, top: number) => box.scrollTo({ top, behavior: quick() ? "auto" : "smooth" });
-
-/** Where `rows` starts under the names pinned above it. */
-function startOf(box: HTMLElement, rows: HTMLElement): number {
-  const heads = [...box.querySelectorAll<HTMLElement>(".group-head")];
-  const own = heads.findIndex((head) => rows.previousElementSibling === head);
-  const pinned = (heads[own]?.offsetHeight ?? 0) + (own > 0 && heads[0]?.dataset.head === "waiting" ? heads[0].offsetHeight : 0);
-  return Math.max(0, rows.offsetTop - pinned);
-}
 
 /** The arrows go from one button of the list to the next. */
 function walk(e: KeyboardEvent<HTMLElement>) {
@@ -288,6 +326,7 @@ function GroupOfRows({
   count,
   inside,
   open,
+  unfold,
   onToggle,
   children,
 }: {
@@ -297,6 +336,7 @@ function GroupOfRows({
   /** What it holds, said while it is closed. */
   inside: string;
   open: boolean;
+  unfold: boolean;
   onToggle: () => void;
   /** The rows to show: while it is closed, none or those of the open conversation. */
   children: ReactNode;
@@ -309,13 +349,13 @@ function GroupOfRows({
           <span id={id} className="group-name fb-text-group">
             {name}
           </span>
-          {count !== null && <span className="group-count fb-text-group">{count}</span>}
+          {count !== null && <span className="count group-count fb-text-note">{count}</span>}
           {!open && <span className="group-inside fb-text-situation ellipsis">{inside}</span>}
-          <Icon name={open ? "chevronDown" : "chevronRight"} size={16} stroke={2.4} className="group-arrow" />
+          <Icon name="chevronDown" size={16} stroke={2} className="group-arrow" />
         </button>
       </h2>
       {Children.count(children) > 0 && (
-        <ul className="rows" data-rows={group}>
+        <ul className={unfold ? "rows unfold" : "rows"} data-rows={group}>
           {children}
         </ul>
       )}
@@ -328,7 +368,7 @@ interface RowProps<T> {
   state: ClientState;
   now: Date;
   selected: boolean;
-  onOpen: (channelId: ChannelId) => void;
+  onOpen: (channelId: ChannelId, source?: HTMLElement | null) => void;
   onMenu: (channelId: ChannelId) => void;
 }
 
@@ -338,9 +378,11 @@ function Row({
   bot,
   selected,
   quiet = false,
+  tone,
   hint,
-  sign,
-  under,
+  dot = false,
+  meta,
+  aloud,
   onOpen,
   onMenu,
 }: {
@@ -351,11 +393,15 @@ function Row({
   selected: boolean;
   /** Nothing happens in it now. */
   quiet?: boolean;
+  tone?: "waiting" | "working" | "stopped" | "finished" | undefined;
   hint: string;
-  sign: ReactNode;
-  /** Below the sign. */
-  under: ReactNode;
-  onOpen: (channelId: ChannelId) => void;
+  /** 6 px brand dot next to the timestamp. */
+  dot?: boolean;
+  /** Right-aligned timestamp or status text. */
+  meta: ReactNode;
+  /** Extra label read aloud (e.g. "Pergunta", "2 mensagens não lidas"). */
+  aloud?: ReactNode;
+  onOpen: (channelId: ChannelId, source?: HTMLElement | null) => void;
   onMenu: (channelId: ChannelId) => void;
 }) {
   const own = directBot(state, channel);
@@ -366,35 +412,39 @@ function Row({
     <li>
       <button
         type="button"
-        className={quiet ? "row row-quiet" : "row"}
+        className={`row${quiet ? " row-quiet" : ""}${tone ? ` row-${tone}` : ""}`}
         data-channel={channel.channelId}
         data-bot={bot ? colorOf(bot.look) : "channel"}
+        data-bot-id={bot?.botId}
         data-removed={removed ? "" : undefined}
         data-menu={hasMenu ? "" : undefined}
+        data-unread={channel.unread > 0 ? String(channel.unread) : undefined}
         aria-current={selected ? "true" : undefined}
-        onClick={() => onOpen(channel.channelId)}
+        onClick={(e) => onOpen(channel.channelId, e.currentTarget)}
         {...hold}
       >
-        <span className="row-face">{bot ? <Avatar bot={bot} size={42} /> : <ChannelFaces state={state} channel={channel} />}</span>
+        <span className="row-face">{bot ? <Avatar bot={bot} size={39} /> : <ChannelFaces state={state} channel={channel} />}</span>
         <span className="row-text">
-          {bot ? <BotName bot={bot} className="row-name fb-text-strong ellipsis" /> : <Said className="row-name fb-text-strong ellipsis">{channelName(state, channel)}</Said>}
+          <span className="row-head">
+            {bot ? <BotName bot={bot} className="row-name fb-text-strong ellipsis" /> : <Said className="row-name fb-text-strong ellipsis">{channelName(state, channel)}</Said>}
+            <span className="row-meta fb-text-note">
+              {dot && <span className="unread-dot" aria-hidden="true" />}
+              {meta}
+            </span>
+          </span>
           <Said className="row-hint fb-text-hint ellipsis">{hint}</Said>
-        </span>
-        <span className="row-end fb-text-note">
-          <span>{sign}</span>
-          <span className="row-under">{under}</span>
+          {aloud}
         </span>
       </button>
     </li>
   );
 }
 
-/** "3 novas", and in full to a screen reader. */
-function Unread({ count }: { count: number }) {
+/** Screen-reader unread count, paired visually with the 6 px dot. */
+function UnreadAloud({ count }: { count: number }) {
   return (
-    <span className="unread">
-      <span aria-hidden="true">{t.home.newCount(count)}</span>
-      <span className="visually-hidden">{t.home.unreadLabel(count)}</span>
+    <span className="unread visually-hidden">
+      <span>{t.home.unreadLabel(count)}</span>
     </span>
   );
 }
@@ -423,7 +473,7 @@ function lastWords(state: ClientState, channel: Channel): string {
 
 function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowProps<WaitingRow>) {
   const [first] = requests;
-  const unread = channel.unread > 0 && <Unread count={channel.unread} />;
+  const unread = channel.unread > 0 && <UnreadAloud count={channel.unread} />;
   if (first === undefined) {
     const last = channel.lastMessage;
     return (
@@ -432,14 +482,15 @@ function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowPr
         channel={channel}
         bot={bot}
         {...rest}
+        tone="stopped"
         hint={isWithoutFolder(bot) ? t.noFolder.hint : lastWords(state, channel)}
-        sign={<Sign kind="stopped" />}
-        under={
+        meta={
           <>
-            {unread}
+            <span className="row-badge danger">{t.home.stopped}</span>
             {last && <When at={last.sentAt} now={now} ago />}
           </>
         }
+        aloud={unread}
       />
     );
   }
@@ -447,18 +498,27 @@ function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowPr
   const asks = directBot(state, channel) === undefined ? t.home.inChannel(channelName(state, channel), inFull(first.summary)) : inFull(first.summary);
   const hint =
     answer === undefined ? asks : answer.status === "failed" ? t.request.notAnswered(refusalText(answer.refusal)) : answer.status === "sending" ? t.request.sending : t.request.accepted;
+  const stopped = bot.activity === "error";
   return (
     <Row
       state={state}
       channel={channel}
       bot={bot}
       {...rest}
+      tone={stopped ? "stopped" : "waiting"}
+      dot={!stopped}
       hint={hint}
-      sign={bot.activity === "error" ? <Sign kind="stopped" /> : <Sign kind="question">{requests.length > 1 ? t.home.requestCount(requests.length) : undefined}</Sign>}
-      under={
+      meta={
         <>
-          {unread}
+          {stopped && <span className="row-badge danger">{t.home.stopped}</span>}
+          {!stopped && requests.length > 1 && <span className="row-badge">{t.home.requestCount(requests.length)}</span>}
           <When at={first.openedAt} now={now} ago />
+        </>
+      }
+      aloud={
+        <>
+          {!stopped && <span className="visually-hidden">{t.home.question}</span>}
+          {unread}
         </>
       }
     />
@@ -466,18 +526,26 @@ function Waiting({ row: { bot, channel, requests }, state, now, ...rest }: RowPr
 }
 
 function Working({ row: { bot, channel }, state, now, ...rest }: RowProps<WorkingRow>) {
+  const working = faceOf(bot.activity) === "rateLimited" ? activityText(bot.activity) : null;
   return (
     <Row
       state={state}
       channel={channel}
       bot={bot}
       {...rest}
+      tone="working"
+      dot={channel.unread > 0}
       hint={lastWords(state, channel)}
-      sign={<Ring inLine={faceOf(bot.activity) === "rateLimited"}>{activityText(bot.activity)}</Ring>}
-      under={
+      meta={
         <>
-          {channel.unread > 0 && <Unread count={channel.unread} />}
+          {working !== null && <span className="row-badge">{working}</span>}
           {channel.lastMessage && <When at={channel.lastMessage.sentAt} now={now} />}
+        </>
+      }
+      aloud={
+        <>
+          <span className="visually-hidden">{activityText(bot.activity)}</span>
+          {channel.unread > 0 && <UnreadAloud count={channel.unread} />}
         </>
       }
     />
@@ -500,18 +568,22 @@ function Talk({ row, state, now, ...rest }: RowProps<TalkRow>) {
       bot={bot}
       {...rest}
       quiet
+      tone={finished ? "finished" : undefined}
+      dot={unread > 0 && !finished}
       hint={isSilent ? t.silent.hint : lastWords(state, channel)}
-      sign={finished ? <Sign kind="finished" /> : unread > 0 ? <Unread count={unread} /> : paused ? t.activity.paused : removed ? t.removedBot.sign : when}
-      under={
-        finished ? (
-          <>
-            <Unread count={unread} />
-            {when}
-          </>
-        ) : (
-          (unread > 0 || paused) && when
-        )
+      meta={
+        <>
+          {finished ? (
+            <span className="row-badge row-finished">{t.home.finished}</span>
+          ) : paused ? (
+            <span className="row-badge">{t.activity.paused}</span>
+          ) : removed ? (
+            <span className="row-badge">{t.removedBot.sign}</span>
+          ) : null}
+          {when}
+        </>
       }
+      aloud={unread > 0 && <UnreadAloud count={unread} />}
     />
   );
 }
