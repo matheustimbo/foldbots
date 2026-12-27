@@ -134,7 +134,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
           to == from.parent ||
           to == FixedRoute.home ||
           (from == FixedRoute.look && to is TalkRoute) ||
-          (from.isTasks && to is TalkRoute && !_router.isForward);
+          ((from.isTasks || from.isRoutines) && to is TalkRoute && !_router.isForward);
       if (pageOf(to) != null && !isBack) {
         final shell = context.findRenderObject()! as RenderBox;
         final row = pressed?.from.shift(-shell.localToGlobal(Offset.zero));
@@ -267,10 +267,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
     switch (_router.value) {
       case FixedRoute.home:
         return KeyEventResult.ignored;
-      case FixedRoute.devices || FixedRoute.look || FixedRoute.update || TaskRoute() when beside:
+      case FixedRoute.devices || FixedRoute.look || FixedRoute.update || TaskRoute() || RoutineRoute() when beside:
         _router.go(FixedRoute.home, beside: true);
         WidgetsBinding.instance.addPostFrameCallback((_) => _placeHere.requestFocus());
-      case FixedRoute.settings || TasksRoute():
+      case FixedRoute.settings || TasksRoute() || RoutinesRoute():
         _router.up();
         // What has the focus in the settings goes with them.
         WidgetsBinding.instance.addPostFrameCallback((_) => _placeHere.requestFocus());
@@ -411,12 +411,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver, TickerProvid
           ),
         ),
         Positioned(left: 0, top: 0, child: noticesAloud(shown: aloud)),
+        Positioned(left: 0, top: 0, child: routineWatch()),
       ],
     );
   }
 }
 
-/// The list, or the settings or the tasks in its place. The list stays under them as it was.
+/// The list, or what stands in its place. The list stays under them as it was.
 class _ListSide extends StatelessWidget {
   const _ListSide({required this.list, required this.place, required this.placeHere});
   final GlobalKey<HomeListState> list;
@@ -444,6 +445,7 @@ class _ListSide extends StatelessWidget {
         ),
         if (place == ListPlace.settings) settingsPage(),
         if (place == ListPlace.tasks) tasksPage(),
+        if (place == ListPlace.routines) routinesPage(),
       ],
     ),
   );

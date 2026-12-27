@@ -49,6 +49,11 @@ impl Talk {
         );
         let script = script.replacen("\nsession=0", &format!("\n{tries}"), 1);
         assert!(script.contains("--unix-socket"));
+        // What each turn was given, word for word.
+        let user = "note '{\"user\":true}'";
+        let heard = format!("{user}\n      printf '%s\\n' \"$line\" >>\"$here/heard\"");
+        let script = script.replacen(user, &heard, 1);
+        assert!(script.contains("$here/heard"));
         write(&provider, &script, 0o755);
         let file = at("node.json");
         let node = fs::read_to_string(&file).expect("the file");

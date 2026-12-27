@@ -266,7 +266,7 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
     };
     // A path no client could read is no answer. It could be the real one.
     let came = came.filter(|came| match came {
-        Ok(made) => parse::<FolderPath>(&json(&made.folder).unwrap_or_default()).is_ok(),
+        Ok(made) => is_readable(&made.folder),
         Err(_) => true,
     });
     let reply = match came {
@@ -293,6 +293,17 @@ pub(crate) fn finish(tx: &mut Tx<'_>, bot: &BotId, came: Came) -> Sql<Option<Rep
     Ok(Some(reply))
 }
 
+/// Whether every client takes this for a folder of the home.
+pub(crate) fn is_readable(folder: &FolderPath) -> bool {
+    parse::<FolderPath>(&json(folder).unwrap_or_default()).is_ok()
+}
+
+/// The folder's own name.
+pub(crate) fn last_of(folder: &FolderPath) -> FolderName {
+    let last = folder.0.rsplit('/').next().unwrap_or_default();
+    FolderName(last.to_owned())
+}
+
 /// Ends a wish with this answer, and has the computer take back what it did for it. The wish stays, off,
 /// until it did.
 fn turn_off(tx: &mut Tx<'_>, wish: Wish, reply: Reply) -> Sql<Reply> {
@@ -308,7 +319,11 @@ fn turn_off(tx: &mut Tx<'_>, wish: Wish, reply: Reply) -> Sql<Reply> {
 fn alone(at: BotAt, state: State) -> Option<Errand> {
     let stop = |changing| {
         let at = at.clone();
-        Some(Errand::Stop { at, changing })
+        Some(Errand::Stop {
+            at,
+            changing,
+            elsewhere: false,
+        })
     };
     match state {
         // One that is `Undoing` holds its folder until it is gone, and the computer goes on only when asked.
@@ -379,9 +394,8 @@ fn add(tx: &mut Tx<'_>, wish: &Wish, folder: &FolderPath) -> Sql<Result<Reply, R
         return Ok(Err(rejected(CommandRejection::TooMany)));
     }
     if matches!(make.folder, FolderChoice::Use(_)) {
-        let last = folder.0.rsplit('/').next().unwrap_or_default();
         let from = (&wish.client, &wish.device_name[..]);
-        if notices::leave(tx, &at.bot, from, &FolderName(last.to_owned()))?.is_err() {
+        if notices::leave(tx, &at.bot, from, &last_of(folder))?.is_err() {
             return Ok(Err(rejected(CommandRejection::NoticesFull)));
         }
     }
@@ -564,6 +578,10 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
                 continue;
             }
             let paused = changing::is_paused(tx, &own.bot)?;
+            if at.generation != own.generation {
+                tx.errands.push(elsewhere(own, at.clone(), *state, paused));
+                continue;
+            }
             tx.errands.extend(match state {
                 State::Leaving if paused => None,
                 State::Held | State::Kept | State::Changing if paused => {
@@ -609,6 +627,21 @@ pub(crate) fn compare(tx: &mut Tx<'_>, standing: &[Standing], known: &BTreeSet<B
         }
     }
     Ok(())
+}
+
+/// What is asked of a bot of the space that the computer has in other places, so in another folder, with no
+/// change of it open: an old copy of the store came back, or of what the computer keeps. One on its way there is
+/// taken back. Any other is stopped, because it would work where the owner does not see it, and nobody deletes.
+fn elsewhere(own: BotAt, has: BotAt, state: State, paused: bool) -> Errand {
+    if state == State::Changing && has.generation == own.generation + 1 {
+        let change = changing::NO_CHANGE;
+        return Errand::Step(own, Step::Undo { change, paused });
+    }
+    Errand::Stop {
+        at: has,
+        changing: matches!(state, State::Held | State::Changing),
+        elsewhere: true,
+    }
 }
 
 /// Tells the owner's terminal of a bot, by its id alone.
@@ -700,6 +733,7 @@ mod tests {
         let (undo, stop) = (Errand::TakeBack(at()), |changing| Errand::Stop {
             at: at(),
             changing,
+            elsewhere: false,
         });
         let say = |what| Errand::Say(at().bot, what);
         let undoing = say("the computer is undoing it, so it cannot work");

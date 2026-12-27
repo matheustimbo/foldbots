@@ -96,14 +96,13 @@ extends = "web-tools"
 description = "Web app and central service together: the production build in headless Chromium against the real service on loopback, judged from outside. FOLDBOTS_CHROMIUM names another Chromium than /usr/bin/chromium"
 run = "scripts/web-central.sh"
 
+# Here mise brings Flutter too: an update runs with nobody there to install it.
 [tasks.first-bot-build]
-extends = "web-tools"
-description = "What scripts/first-bot.sh setup builds: the release programs and the web app"
+description = "What scripts/first-bot.sh setup and update build: the release programs, and the Flutter app as the page"
+tools = { flutter = { version = "3.50.1", checksum = "sha256:4ad17fc8462fbcef2ba19ff4a78c0a16b7147fde1add8578e267ea62cdb92678" }, node = "26.13.1" }
 run = [
   "cargo build --release --locked -p t3-adapter -p launch -p gitfilter -p jail",
-  "pnpm install --frozen-lockfile",
-  "env -u VITE_FOLDBOTS_SERVICE_URL pnpm --filter @foldbots/web build",
-  "node apps/web/scripts/check-bundle.mjs",
+  "apps/app/tool/web.sh",
 ]
 
 [tasks.first-bot-check]
@@ -141,14 +140,14 @@ dir = "packages/foldies"
 run = "node check/frames.mjs"
 
 # The Flutter app. Flutter is not among mise's tools: the scripts take the version that .fvmrc pins from
-# PATH, from fvm, or from FOLDBOTS_FLUTTER, and refuse any other.
+# PATH, from fvm, or from FOLDBOTS_FLUTTER, and refuse any other. `first-bot-build` alone brings it.
 [tasks.app-check]
 description = "Flutter app: format, lints with no warning, the generated tokens, and every test"
 run = "apps/app/tool/check.sh"
 
 [tasks.app-central]
-description = "Flutter app and crates/central together: the release web build in headless Chromium against the real service with its lab bots"
-tools = { node = "26.13.1" }
+description = "Flutter app and crates/central together: the release web build in headless Chromium against the real service with its lab bots, and the React page of before giving its place to it"
+tools = { node = "26.13.1", pnpm = "12.21.0" }
 run = "scripts/app-central.sh"
 
 [tasks.app-web]

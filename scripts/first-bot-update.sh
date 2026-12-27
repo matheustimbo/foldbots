@@ -156,7 +156,7 @@ of_version() {
 # --- The two commands between versions --------------------------------------------------------------
 
 version_make() {
-  local before
+  local before room
   [[ "$1" =~ ^[1-9][0-9]{0,2}$ ]] || { usage >&2; exit 2; }
   need_folder
   before="$(current)" || exit 1
@@ -166,6 +166,10 @@ version_make() {
   called_at="$(outside_address)"
   # One that the owner put in by hand is an answer from now on.
   [ "$(remembered outside_address)" = "$called_at" ] || keep_address "$called_at" || exit 1
+  # The version that runs looked at this by its own number, which can be less than what this one needs. Its script
+  # takes what fails here for a build that failed, unless the state has the reason by then.
+  room="$(lacks_room)"
+  [ -z "$room" ] || nothing_changed noRoom "There is not enough room on the disk: $room MB more are needed."
   make_version "$1" "$before"
 }
 
@@ -241,8 +245,8 @@ let_go() {
 
 # The room that an update asks for, in MB, and about twice what it was seen to take: the first one, which
 # builds from nothing, and each one after it.
-FIRST_BUILD=4500
-NEXT_BUILD=1500
+FIRST_BUILD=6000
+NEXT_BUILD=2000
 
 # git in the clone, by https alone, but for a repository on this computer that a test names.
 in_source() {
@@ -296,8 +300,9 @@ drop_source() {
 # The room that is missing on the disk for an update, in MB. Nothing, when there is enough.
 lacks_room() {
   local need="$FIRST_BUILD" data free
-  # Not by the build's folder: a build that failed leaves one too, with little in it.
-  [ ! -e "$updates/built" ] || need="$NEXT_BUILD"
+  # Not by the build's folder: a build that failed leaves one too, with little in it. And one from before the page
+  # was made with Flutter, which brings the fonts, has none of what that takes.
+  [ ! -e "$updates/built" ] || [ ! -d "$source/.cache/fallback-fonts" ] || need="$NEXT_BUILD"
   data="$(du -smc -- "$here/central" "$here/engine" | tail -n 1 | cut -f1)"
   free="$(df --output=avail -B1M -- "$folder" | tail -n 1 | tr -d ' ')"
   need=$((need + data))
@@ -576,6 +581,11 @@ back() {
   # What was offered to the version that ran is not for this one, and goes here.
   note_state phase=idle || true
   say "Went back. What you left is kept until the next update is done, which brings the newest version again."
+  # The version from before would not write down a `stop`, nor say that this is on.
+  if unit_is_ours && ! grep -q '^autostart()' "$(script_of "$new")"; then
+    remove_unit
+    say "The version you went back to is from before \`autostart\`, so FoldBots does not start by itself any more. After the next update: $ME autostart"
+  fi
   trap - INT TERM HUP PIPE
   exec 9>&-
   exec "$BASH" "$(script_of "$new")" link

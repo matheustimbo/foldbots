@@ -13,6 +13,10 @@ use crate::log::Operation;
 pub const MAX_PROMPT: usize = 4000;
 /// The longest title a launch takes, in characters.
 pub const MAX_TITLE: usize = 80;
+/// The longest title of a task, and the longest of its steps, in characters.
+pub const MAX_STEP: usize = 120;
+/// The most steps of a task.
+pub const MAX_STEPS: usize = 12;
 /// The longest authorization a launch takes, in bytes.
 const MAX_AUTHORIZATION: usize = 64;
 
@@ -32,6 +36,8 @@ pub(crate) enum Call {
         authorization: Option<String>,
     },
     Git(GitCall),
+    /// The steps of the work the bot is at, which fit. They go no further than this.
+    TaskSteps,
 }
 
 /// A git call: the project, what the bot asks, and the owner's authorization if it has one.
@@ -72,6 +78,7 @@ impl Call {
                 request: GitRequest::Publish { .. },
                 ..
             }) => Operation::PublishBranch,
+            Call::TaskSteps => Operation::TaskSteps,
         }
     }
 }
@@ -84,7 +91,7 @@ struct Tool {
     parse: fn(Value) -> Option<Call>,
 }
 
-const TOOLS: [Tool; 6] = [
+const TOOLS: [Tool; 7] = [
     Tool {
         name: "project_list",
         operation: Operation::ListProjects,
@@ -232,7 +239,59 @@ const TOOLS: [Tool; 6] = [
             }))
         },
     },
+    Tool {
+        name: "task_steps",
+        operation: Operation::TaskSteps,
+        description: "Tell your owner the steps of the work you were asked for. Call it before you \
+                      begin, when the work takes several steps: a short title, and all the steps in \
+                      order, in the language your owner writes in. Call it again each time a step is \
+                      done, with the whole list. Your owner follows the work by it, and it is what \
+                      you get back if you are cut in the middle. Say that a step is done only once \
+                      it is. Do not call it for a question, or for work of one step.",
+        schema: || {
+            let line = || json!({ "type": "string", "minLength": 1, "maxLength": MAX_STEP });
+            let step = object(
+                json!({ "text": line(), "done": { "type": "boolean" } }),
+                &["text", "done"],
+            );
+            object(
+                json!({
+                    "title": line(),
+                    "steps": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_STEPS, "items": step
+                    },
+                }),
+                &["title", "steps"],
+            )
+        },
+        parse: |args| {
+            let StepsArgs { title, steps } = strict(args)?;
+            // The central service has the same rule, and would drop what it refuses unheard.
+            let line =
+                |text: &str| text.chars().count() <= MAX_STEP && client_contract::is_label(text);
+            let fine = line(&title)
+                && (1..=MAX_STEPS).contains(&steps.len())
+                && steps.iter().all(|step| line(&step.text));
+            fine.then_some(Call::TaskSteps)
+        },
+    },
 ];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepsArgs {
+    title: String,
+    steps: Vec<StepArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepArgs {
+    text: String,
+    /// Only its type is checked.
+    #[serde(rename = "done")]
+    _done: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -373,6 +432,7 @@ mod tests {
                 // An id where the schema has a pattern, plain text elsewhere.
                 let value = match (schema["type"].as_str(), schema.get("pattern")) {
                     (Some("boolean"), _) => json!(true),
+                    (Some("array"), _) => json!([{ "text": "x", "done": true }]),
                     (_, Some(_)) => json!("p1"),
                     _ => json!("x"),
                 };

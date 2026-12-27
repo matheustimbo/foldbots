@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use client_contract::{
-    ChannelMade, EditChannel, MakeChannel, Message, MessageState, PostMessage, Reply,
+    ChannelMade, EditBot, EditChannel, FolderChoice, FolderPath, MakeChannel, Message,
+    MessageState, PostMessage, Reply, UseFolder,
 };
 
 use super::*;
@@ -331,6 +332,154 @@ async fn a_skill_that_another_bot_names_does_not_run() {
         until_said(&mut owner, &festa, "Tidied.").await;
         assert_eq!(ran(&pipa), 1);
         pipa.was_confined(&talk, "convites");
+        talk.finish(server).await;
+    })
+    .await;
+}
+
+impl Made {
+    /// The same bot in its `n`th folder.
+    fn moved(&self, n: u32) -> Self {
+        let own = self.state.ancestors().nth(2).expect("its places");
+        Self {
+            id: self.id.clone(),
+            state: own.join(format!("g{n}/state")),
+        }
+    }
+}
+
+/// Every file under a folder that holds one of these words.
+fn holds(folder: &Path, words: &[&str]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).expect("a folder").flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().expect("a kind"));
+        if kind.is_dir() {
+            found.extend(holds(&path, words));
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).expect("read");
+            let text = String::from_utf8_lossy(&bytes);
+            if words.iter().any(|word| text.contains(word)) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The promise of another folder: nothing that the provider is given there, by T3 Code or from the bot's own
+/// home, has a word of before, in its own conversation and in a channel. What waited for the bot goes with it, and
+/// all that was in the folder it left is there.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs real T3 Code binaries, run: mise run contract"]
+async fn a_bot_in_another_folder_knows_no_word_of_before() {
+    each_binary(|bin| async move {
+        let (talk, server, mut owner, pipa) = Talk::two_bots(&bin).await;
+        let site = talk.lab.dir().join("home/Projetos/site");
+        fs::create_dir_all(&site).expect("a folder");
+        write(&site.join("page"), "the owner's", 0o600);
+        let own = owner.channel(&pipa.id).await;
+        let festa = makes_channel(&mut owner, "Festa", &[&pipa.id, BOT]).await;
+        let says_only = |text: &str| [says("n", text), ends(None)];
+        let secrets = ["parsnip", "quince", "rhubarb", "salsify"];
+
+        // A word of the owner's and one of the bot's in its own conversation, and one of each in the channel.
+        write_play(&pipa.state.join("a.play"), &says_only("I like quince."));
+        owner.write(&pipa.id, "parsnip lab-play:a").await;
+        until_ended(&mut owner, &own, "I like quince.").await;
+        write_play(&talk.bot.state("b.play"), &says_only("Buy rhubarb."));
+        asks_in(&mut owner, &festa, BOT, "lab-play:b").await;
+        until_ended(&mut owner, &festa, "Buy rhubarb.").await;
+        write_play(&pipa.state.join("c.play"), &says_only("I heard."));
+        asks_in(&mut owner, &festa, &pipa.id, "salsify lab-play:c").await;
+        until_ended(&mut owner, &festa, "I heard.").await;
+        let (asked, _) = talk.told(&thread_in(&festa, &pipa.id)).await;
+        assert!(asked[0].contains("> Buy rhubarb."), "{asked:?}");
+        let heard = pipa.notes("heard");
+        for word in ["parsnip", "rhubarb", "salsify"] {
+            assert!(heard.contains(word), "it knew no {word}: {heard}");
+        }
+
+        // One message waits behind a turn, and the owner writes one more to the bot while it is paused.
+        let (first, _, steps) = in_two("never");
+        plays_in(&mut owner, &own, &pipa, "long", &steps).await;
+        owner
+            .until_reads(&pipa.id, |read| read.last() == Some(&Said::growing(&first)))
+            .await;
+        owner.write(&pipa.id, "lab-play:waits").await;
+        let was = thread_in(&own, &pipa.id);
+        talk.until_run(&was, 2, "queued").await;
+        assert_eq!(owner.client.ask(pause(&pipa.id)).await, ACCEPTED);
+        talk.until_held(&was, 1).await;
+        owner.write(&pipa.id, "lab-play:written").await;
+
+        let work = talk.lab.dir().join("home/FoldBots/convites/work");
+        write(&work, "all of it", 0o600);
+        let folder = Command::EditBot(EditBot {
+            bot_id: Id(pipa.id.clone()),
+            name: None,
+            job: None,
+            look: None,
+            folder: Some(FolderChoice::Use(UseFolder {
+                path: FolderPath("Projetos/site".into()),
+            })),
+            acts: None,
+            publishes: None,
+            strength: None,
+        });
+        assert_eq!(owner.client.ask(folder).await, ACCEPTED);
+        let moved = pipa.moved(2);
+        write_play(&moved.state.join("waits.play"), &says_only("It waited."));
+        write_play(
+            &moved.state.join("written.play"),
+            &says_only("It was written."),
+        );
+        write_play(&moved.state.join("d.play"), &says_only("What cake?"));
+        assert_eq!(owner.client.ask(resume(&pipa.id)).await, ACCEPTED);
+        until_ended(&mut owner, &own, "It waited.").await;
+        until_ended(&mut owner, &own, "It was written.").await;
+        asks_in(&mut owner, &festa, &pipa.id, "lab-play:d").await;
+        until_ended(&mut owner, &festa, "What cake?").await;
+
+        assert_eq!(moved.notes("cwd").trim_end(), site.to_str().expect("text"));
+        assert_eq!(moved.notes("unexpected.log"), "");
+        // What the provider was given, word for word.
+        let heard = moved.notes("heard");
+        for play in ["waits", "written", "d"] {
+            assert!(heard.contains(&format!("lab-play:{play}")), "{heard}");
+        }
+        assert_eq!(holds(&moved.state, &secrets), Vec::<PathBuf>::new());
+        let there =
+            |channel: &str| ThreadId::new(made_of(&["elsewhere", channel, &pipa.id, "2", "1"]));
+        let (asked, said) = talk.told(&there(&own)).await;
+        assert_eq!(asked, ["lab-play:waits", "lab-play:written"]);
+        assert_eq!(said, ["It waited.", "It was written."]);
+        let (asked, _) = talk.told(&there(&festa)).await;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(!asked[0].contains('>'), "{asked:?}");
+
+        // T3 Code keeps no message of a turn that was taken back, so it went before that.
+        let (asked, _) = talk.told(&was).await;
+        assert_eq!(asked, ["parsnip lab-play:a", "lab-play:long"]);
+        // The threads it left are in the archive, and nothing begins there.
+        for channel in [&own, &festa] {
+            let old = talk.raw_thread(&thread_in(channel, &pipa.id)).await;
+            assert!(old["thread"]["archivedAt"].is_string(), "{old:#}");
+            let over = |run: &Value| {
+                ["completed", "interrupted", "failed", "cancelled"]
+                    .iter()
+                    .any(|status| run["status"] == *status)
+            };
+            let runs = old["runs"].as_array().expect("runs");
+            assert!(runs.iter().all(over), "{runs:#?}");
+        }
+        // The conversation is there for the owner, and so are the two folders.
+        let page = owner.client.page(&own, None).await;
+        let page: Vec<_> = page.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(page[..2], ["parsnip lab-play:a", "I like quince."]);
+        assert_eq!(fs::read(&work).expect("read"), b"all of it");
+        assert_eq!(fs::read(site.join("page")).expect("read"), b"the owner's");
+        talk.play(&mut owner, "talk", &[ends(None)]).await;
+        owner.until_it(BOT, BotActivity::Done).await;
         talk.finish(server).await;
     })
     .await;

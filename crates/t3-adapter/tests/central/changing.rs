@@ -32,7 +32,7 @@ pub(super) fn remove(bot: &str) -> Command {
     Command::RemoveBot(RemoveBot { bot_id: id(bot) })
 }
 
-fn edit(bot: &str, over: impl FnOnce(&mut EditBot)) -> Command {
+pub(super) fn edit(bot: &str, over: impl FnOnce(&mut EditBot)) -> Command {
     let mut edit = EditBot {
         bot_id: id(bot),
         name: None,

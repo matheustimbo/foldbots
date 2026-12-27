@@ -3,8 +3,11 @@
 //   dart run tool/web_budget.dart
 //
 // It fails when a set of files is past its limit in perf/web.json. perf/README.md says when a limit may rise.
+// And it fails when the whole page is more than the service takes: the service would not start with it.
 import 'dart:convert';
 import 'dart:io';
+
+import 'web_limits.dart';
 
 void main() {
   final budget = jsonDecode(File('perf/web.json').readAsStringSync()) as Map<String, Object?>;
@@ -35,5 +38,13 @@ void main() {
       }
     }
   }
+  final page = measured(Directory('build/web'));
+  final limits = limitsIn(File('../../crates/central/src/limits.rs').readAsStringSync());
+  final over = isPast(page, limits);
+  failed |= over;
+  stdout.writeln(
+    '${over ? 'FAIL' : 'ok  '} the whole page: ${page.files} files of ${limits.files}, ${page.bytes} bytes of ${limits.bytes}, '
+    'the most that the service takes',
+  );
   if (failed) exit(1);
 }

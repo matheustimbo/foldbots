@@ -14,6 +14,7 @@ workspace = true
 # Every dependency here is already in the workspace's lock file.
 [dependencies]
 bytes = "1.12.2"
+client-contract = { path = "../client-contract" }
 http = "1.6.0"
 http-body-util = "0.1.5"
 # The `Body` trait, for the event stream that carries keep-alives.

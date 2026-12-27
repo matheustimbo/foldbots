@@ -11,8 +11,8 @@ To port a screen, read this page and the React screen.
 | Command | What it does |
 |---|---|
 | `mise run app-check` | Format, lints with no warning, the generated tokens, every test. One runs in Chrome or Chromium. The test files share a few isolates, to be compiled fewer times; `CI=1` gives each its own, as CI does |
-| `mise run app-web` | The release web build, its compressed files and its size budget |
-| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, and a newer version |
+| `mise run app-web` | The release web build, with the fonts for every other alphabet, its compressed files and its size budget. `scripts/first-bot.sh` builds the page of the owner's test in the same way, with a Flutter that mise brings |
+| `mise run app-central` | The web build served by the real `crates/central`, in Chrome or Chromium: pairing, a conversation, a request, a removed device, a newer version, and a browser that came in by the React page |
 | `mise run app-tokens` | Writes `lib/theme/tokens.g.dart` anew after a change in `design/` |
 | `flutter run -t test/demo/main.dart` | The app with made-up bots. `--dart-define=scene=many` has 500 of them |
 | `tool/pair_loop.sh <program>` | A desktop build of `test/demo/pair_loop.dart`: comes in by a link, opens again, is removed, has nothing left |
@@ -248,6 +248,26 @@ A service that does not offer the ability `tasks` shows none of it: no route, no
   send it.
 - `scene=tasks` and `scene=tasks-ended` of `test/demo/main.dart` have every state.
 
+## Routines
+
+The React app has no routines either. They follow the same rules as the tasks: a drawing of their own, words in
+`words/routines_pt_br.dart`, and nothing of them with a service that does not offer the ability `routines`.
+
+- `screens/routines/` has the list (`#/rotinas`), one routine (`#/rotinas/<id>`), and the form of a new one
+  (`#/nova-rotina`) and of one that is there (`#/rotinas/<id>/editar`). `routine_facts.dart` is the one place that reads
+  a state, a reason or a run. One that this build does not know gets no reason, and never the word "active".
+- The open run is `openRunOf(routine)`, never `lastRun` alone. While there is one the page does not offer to run it.
+- `RoutineDrafts` holds what the owner wrote, by routine, and the revision they saw. When another device writes
+  meanwhile, the form shows both and saves nothing until the owner chooses. To keep their own puts the fields they
+  touched over what is there now, and shows it before it is saved. A form left with no change begins anew. It says to
+  `UnsavedPage`, which any page with changes of its own may use, what would be lost: `AsksBeforeLeaving` then asks
+  before the owner goes.
+- The app has no table of time zones. How far this device's clock is from a zone comes from a `nextAt` read here
+  against the hour and the days of its plan (`aheadOf`). Without one, the form says no next time, nor does it when a run
+  by hand hides whether the routine began today (`beganToday`).
+- `RoutineWatch` stands beside the pages. It says what came of what was asked, and leads to a routine that was made.
+- `scene=routines` and `scene=routines-first` of `test/demo/main.dart` have every state.
+
 ## How to add a screen
 
 1. Give it a folder, `lib/screens/<name>/`, with `<name>_screen.dart`. Its route takes a line in `routes/route.dart`,
@@ -379,8 +399,19 @@ are read and built again.
 
 The bundled fonts have the letters of Latin alphabets. For any other, the emoji included, Flutter's web engine
 asks Google's servers for a font unless it is told otherwise. `web/flutter_bootstrap.js` points it at
-`fallback-fonts/` of the build, which is not there yet, so on the web such a letter shows as a box. The other
-platforms use the fonts of the system.
+`fallback-fonts/` of the build. `tool/web.sh` puts there every font that this Flutter can ask for, from
+`tool/fallback_fonts.txt`: 727 parts of the Noto fonts, 36 MB on the disk. A browser fetches only the parts whose
+letters are on screen, and keeps them. The emoji are ten of the parts, most
+of some 130 KB and the largest of 710.
+
+- **All of them are there, and not a choice.** After ten fonts that do not come, the engine stops looking until the
+  page is loaded again, and then an emoji shows as nothing.
+- The list has the SHA-256 of each. They are downloaded once, into `.cache/fallback-fonts` of the repository, and a
+  font that is not the listed one fails the build. For another Flutter, write the list anew:
+  `cd apps/app && source tool/flutter.sh && node tool/fallback_fonts.mjs --pin`.
+- They are under the SIL Open Font License, which goes with them (`fallback-fonts/OFL.txt`).
+
+The other platforms use the fonts of the system.
 
 ## Budgets
 

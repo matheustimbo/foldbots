@@ -241,7 +241,9 @@ final class Wire {
     service.listen(
       (bytes) => losesAnswers ? null : app.add(bytes),
       onError: (_) => over(),
-      onDone: () => unawaited(app.flush().whenComplete(over)),
+      // The app may be gone too, and then there is nobody left to tell.
+      onDone: () =>
+          unawaited(app.flush().then((_) => over(), onError: (_) => over())),
     );
   }
 

@@ -160,45 +160,53 @@ async fn go_on_after_limit(stage: &Stage, on: bool) {
 #[ignore = "needs real T3 Code binaries, run: mise run contract"]
 async fn a_usage_limit_is_told_and_nothing_goes_on_after_it_by_itself() {
     each_binary(|bin| async move {
-        let stage = Stage::start(&bin).await;
-        for on in [false, true] {
-            if on {
-                go_on_after_limit(&stage, true).await;
-            }
-            let mut scene = stage.scene(RuntimeMode::FullAccess).await;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            let resets = now.expect("a clock").as_secs() + 5;
-            let limit = json!({
-                "type": "rate_limit_event",
-                "rate_limit_info": {
-                    "status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour",
-                    "overageStatus": "rejected", "isUsingOverage": false
-                },
-                "session_id": "@SESSION@", "uuid": "@UUID@"
-            });
-            let steps = [limit.to_string(), ends(Some("limit"))];
-            let name = if on { "limit-on" } else { "limit-off" };
-            stage.play(&scene, name, &steps).await;
-            let class = scene
-                .until("the failure", |change| match change {
-                    TurnChange::Failure(failure) => Some(failure.class.clone()),
-                    _ => None,
-                })
-                .await;
-            assert_sent!(class, FailureClass::UsageLimit, "the class of the failure");
-            // T3 Code looks for what may go on at its own pace, so the wait is longer than the limit.
-            let until =
-                tokio::time::Instant::now() + Duration::from_secs(if on { 120 } else { 45 });
-            let mut went_on = false;
-            while !went_on && tokio::time::Instant::now() < until {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                let work = GetThreadWork::new(scene.thread.clone());
-                let work = stage.client.call(work).await.expect("the turns");
-                went_on = work.runs.len() > 1;
-            }
-            assert_eq!(went_on, on, "whether a turn follows, with the setting {on}");
-        }
-        stage.finish().await;
+        // Two servers at once, since each half waits.
+        tokio::join!(after_a_limit(&bin, false), after_a_limit(&bin, true));
     })
     .await;
+}
+
+/// What Claude Code says at the usage limit, which is over in so many seconds.
+pub fn limit_for(seconds: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let resets = now.expect("a clock").as_secs() + seconds;
+    let limit = json!({
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "rejected", "resetsAt": resets, "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "isUsingOverage": false
+        },
+        "session_id": "@SESSION@", "uuid": "@UUID@"
+    });
+    limit.to_string()
+}
+
+/// With the setting on or off: a turn that meets a limit which ends in a moment, and what follows.
+async fn after_a_limit(bin: &Binary, on: bool) {
+    let stage = Stage::start(bin).await;
+    if on {
+        go_on_after_limit(&stage, true).await;
+    }
+    let mut scene = stage.scene(RuntimeMode::FullAccess).await;
+    let steps = [limit_for(5), ends(Some("limit"))];
+    let name = if on { "limit-on" } else { "limit-off" };
+    stage.play(&scene, name, &steps).await;
+    let class = scene
+        .until("the failure", |change| match change {
+            TurnChange::Failure(failure) => Some(failure.class.clone()),
+            _ => None,
+        })
+        .await;
+    assert_sent!(class, FailureClass::UsageLimit, "the class of the failure");
+    // T3 Code looks for what may go on at its own pace, so the wait is longer than the limit.
+    let until = tokio::time::Instant::now() + Duration::from_secs(if on { 120 } else { 45 });
+    let mut went_on = false;
+    while !went_on && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let work = GetThreadWork::new(scene.thread.clone());
+        let work = stage.client.call(work).await.expect("the turns");
+        went_on = work.runs.len() > 1;
+    }
+    assert_eq!(went_on, on, "whether a turn follows, with the setting {on}");
+    stage.finish().await;
 }

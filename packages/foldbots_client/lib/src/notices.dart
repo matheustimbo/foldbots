@@ -108,6 +108,13 @@ final class UpdateBegunNotice extends Notice {
   final int behind;
 }
 
+/// Another device wrote a routine, which goes on after that device is taken out.
+final class RoutineWrittenNotice extends Notice {
+  const RoutineWrittenNotice(this.routine, this.notice);
+  final Routine routine;
+  final RoutineNotice notice;
+}
+
 /// The update that this device began did not end well: the page of updates says why.
 final class UpdateEndedNotice extends Notice {
   const UpdateEndedNotice(this.how);
@@ -125,7 +132,7 @@ final class FolderNotices extends Notice {
   final bool own;
 }
 
-/// One queue. A device that came in, or that began an update, goes first: it can be the owner's only
+/// One queue. A device that came in, that began an update, or that wrote a routine, goes first: it can be the owner's only
 /// alarm, and nothing may hold it back. Then how the owner's own update ended, and the folders, those
 /// that one device left as one, at the place of its oldest. What this device cannot dismiss goes last,
 /// or it would hold back the rest until another device does. In each of them, from the oldest to the
@@ -147,6 +154,13 @@ List<Notice> noticeQueue(ClientState state) {
     for (final device in newcomers(state))
       (at: device.addedAt, notice: DeviceNotice(device)),
     if (begun != null) (at: begun.notice.at, notice: begun),
+    for (final routine in state.routines.byId.values)
+      for (final notice in routine.notices)
+        if (notice.clientId != state.clientId &&
+            !state.pending.values.any(
+              (c) => c is DismissRoutineNotice && c.noticeId == notice.noticeId,
+            ))
+          (at: notice.at, notice: RoutineWrittenNotice(routine, notice)),
   ], (a, b) => milliseconds(a.at).compareTo(milliseconds(b.at)));
   // Its only way out is the page that says why: with no such page it would stand there for ever,
   // before the folders.

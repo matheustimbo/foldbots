@@ -319,13 +319,14 @@ enum Needs {
 /// Each tool in `tools/list` and what its target needs. The 13th to 17th attacks are refused
 /// because no tool row exists for them: a row added without a rule here fails this test, and each
 /// row is shown to reach the gate.
-const RULES: [(&str, Needs); 6] = [
+const RULES: [(&str, Needs); 7] = [
     ("project_list", Needs::Nothing),
     ("thread_list", Needs::Access(Access::Read)),
     ("thread_read", Needs::Access(Access::Read)),
     ("thread_launch", Needs::Access(Access::Launch)),
     ("git_import", Needs::Reach),
     ("git_publish", Needs::Reach),
+    ("task_steps", Needs::Nothing),
 ];
 
 fn args_for(tool: &str) -> Value {
@@ -337,6 +338,7 @@ fn args_for(tool: &str) -> Value {
         "git_import" => json!({ "projectId": "p-green", "branch": "main" }),
         "git_publish" => json!({ "projectId": "p-green", "branch": "main", "remote": "origin",
             "target": "foldbots/green/main" }),
+        "task_steps" => json!({ "title": "Links", "steps": [{ "text": "Read", "done": false }] }),
         other => panic!("{other} has no rule in RULES"),
     }
 }

@@ -180,12 +180,19 @@ fn every_question_is_answered_and_safe_to_repeat() {
     wrong(Question::Stop(at("a", 1)), No::InFile);
     wrong(make("d", fresh("other")), No::OtherSettings);
     wrong(make("X y", fresh("x")), No::NotUnderstood);
-    let moved = Question::Change {
-        at: at("d", 1),
+    let to = |generation| Question::Change {
+        at: at("d", generation),
         folder: Some(fresh("other")),
         publishes: None,
     };
-    wrong(moved, No::NotOffered);
+    wrong(to(1), No::OtherSettings);
+
+    // To another folder, in the generation after.
+    for time in ["once", "twice"] {
+        assert_eq!(caller.ask(&to(2)), placed("FoldBots/other"), "{time}");
+    }
+    assert_eq!(caller.ask(&Question::Keep(at("d", 2))), Answer::Done);
+    assert_eq!(caller.ask(&to(2)), placed("FoldBots/other"), "kept");
 
     service.signal(Signal::TERM);
     until(&lines, "stopped");

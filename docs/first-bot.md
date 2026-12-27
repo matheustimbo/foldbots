@@ -2,7 +2,7 @@
 
 This page takes you from nothing to a conversation with one bot, and back to nothing. You can do all of it from a phone, over SSH. Every command runs on the computer, in the folder of this repository, unless the page says "on the other device".
 
-Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools and builds the programs. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
+Plan for 20 minutes. The first `setup` is the longest wait: it downloads the tools, Flutter among them, and builds the programs and the page. That took four minutes on a fast computer with 32 processor threads, and takes longer on a slower one or a slow connection. Nothing is printed meanwhile.
 
 ## What this test is
 
@@ -95,7 +95,7 @@ scripts/first-bot.sh start
 
 After some seconds the last line is `ready: http://127.0.0.1:5180/pair#...`. That link lets in **one** device, **once**, in the next 5 minutes. Treat it like a password.
 
-It keeps running when you close the terminal or the SSH connection. It does not come back by itself after the computer restarts.
+It keeps running when you close the terminal or the SSH connection. It does not come back by itself after the computer restarts, unless you [ask for that](#start-by-itself-with-the-computer).
 
 If the connection drops before you see the link, connect again and run `start` again. One of two things happened:
 
@@ -192,6 +192,40 @@ The page loses its connection and comes back by itself. The half story stays, wi
 
 **One more, if you have time.** Wait three minutes and ask `Are you still there? What did I ask you first?`. The bot's session ends after two minutes with nothing to do, and a new one takes up the conversation. The bot should still know your first question. The new session does not continue the old one: T3 Code tells it the conversation again, so the first message after a pause uses more of your plan when the conversation is long.
 
+### Start by itself with the computer
+
+This is off until you turn it on:
+
+```sh
+scripts/first-bot.sh autostart
+```
+
+It writes one unit of your own systemd, `~/.config/systemd/user/foldbots-first-bot.service`, and nothing as root. Nothing starts at that moment. `status` says in one line whether it is on. To undo it:
+
+```sh
+scripts/first-bot.sh autostart off
+```
+
+What runs goes on. `clean` takes the unit away too.
+
+**By itself, the unit starts FoldBots when you log in, not when the computer starts**, and when you log out of your last session, an SSH one too, systemd stops what the unit started. For it to start with the computer and stay, run this yourself. The script never does:
+
+```sh
+loginctl enable-linger
+```
+
+From then on your user's systemd starts when the computer does, and runs all the services of your user with nobody logged in, not only this one. `loginctl disable-linger` undoes it. `status` says which of the two you have.
+
+- It starts the version that runs, after an update and after a `back` too.
+- It prints no link. A device that is in connects by itself, and for another one run `scripts/first-bot.sh link`.
+- After `stop`, it stays stopped until the computer starts again, or you type `start`.
+- After T3 Code found a Claude Code or a Codex outside the bot's walls, the computer does not start it. Read what `status` says, and then type `start` yourself.
+- If it does not start, it does not try again. `status` says so, and why, which is also in `logs/boot.log` in the test's folder.
+- A computer without systemd hears that it cannot, and nothing changes.
+- If the test folder is on a disk that is mounted only later, nothing starts, and `status` says so.
+- A `back` to a version from before `autostart` turns it off, and says so.
+- If `autostart` says that the version that runs is from before it, run `update` first.
+
 ### From your other devices, through Tailscale
 
 With this, a phone opens the page with no SSH line, wherever it is. Read [steps 5 to 7 of the installation](install.md#5-look-at-the-computers-name-and-change-it-now-if-it-is-private) first: they say what it costs, how to see what this computer shows already, and what never to do. In short, the computer's name becomes public, and every device on your Tailscale network can open the page, though none gets further without a link of yours.
@@ -272,6 +306,7 @@ If the plus button offers no bot, `scripts/first-bot.sh status` says why, below 
 Open the conversation of the bot you made and press the pencil at its top, `Editar Nuno`.
 
 - **Its name, what it does, its face and `Como trabalha`**: change them and press `Salvar`. What has a lock waits until the bot is done or paused.
+- **Its folder**: the bot starts over in the one you choose. It remembers nothing that was said before, in its conversation or in a channel. You can still read all of it, and the old folder stays with every file in it. What the bot committed and did not take to the folder is no longer there for it. `foldbots-node` keeps it for 30 days in `old`, beside its own files.
 - **`Pausar`** stops it at once, in the middle of a task too. What it already did stays in the folder, and what you write meanwhile waits. **`Retomar`** brings it back, and it answers what waited. If you wrote its folder in the list below meanwhile, and typed `stop` and `start`, it does not come back.
 - **`Remover`** takes it out of the app for good, with its memory. It asks you to confirm with a second press. The conversation stays, to be read only. **The folder stays with every file in it**, and from then on it is a folder like any other of yours: another bot can be put in it. To keep bots out of it, write it in the list below.
 - The first bot, which `setup` made, has no pencil. It can be paused, from the menu of its line in the list of conversations, and not changed or removed here.
@@ -347,7 +382,7 @@ You see `Stopped: no process and no mount of the test is left.` If something is 
 scripts/first-bot.sh clean
 ```
 
-It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test` and nothing else: what the bots made in the app did stays in `~/FoldBots`, and in the folders of yours that you gave them. If you want something the bot made, copy it first.
+It stops everything, shows what is in the test folder, and asks. Type `yes`. It deletes `~/foldbots-test`, and the unit of [`autostart`](#start-by-itself-with-the-computer) if you turned it on, and nothing else: what the bots made in the app did stays in `~/FoldBots`, and in the folders of yours that you gave them. If you want something the bot made, copy it first.
 
 What the build made stays in this repository's folder: `target`, `node_modules` and `.cache`.
 
@@ -394,7 +429,9 @@ If something fails while it prepares, it says what, and nothing changed. If the 
 
 **If your test is from before `update` was there,** run `git pull` in this folder once, and then `scripts/first-bot.sh update`. There is no need to stop it or to set it up again. After that, do not go back in this folder to a commit from before `update` was there: its `start` knows no versions, and while your old test is still on the disk it opens that one, with its old conversations and its old list of devices. A device that you removed since would be let in again, and what is written there does not show in the new version.
 
-`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 1.6 GB on the disk, and each version some 600 MB. It asks for 4.5 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+`update` never touches this folder. It has a copy of the source of its own, in `~/foldbots-test/update`, and takes what is on the branch `main` of the address that `setup` printed. Both are in `~/foldbots-test/update/from`. It only goes forward: a version that does not come after yours is refused. What it keeps to build with takes some 2.5 GB on the disk, and each version some 700 MB. It asks for 6 GB the first time, and says so if there is less. It does not change your copy of Claude Code: `setup` does, after a `git pull` here.
+
+The page is made with Flutter, which mise brings by itself the first time, for your user alone: a download of 1.5 GB, and some 4 GB on the disk when it is done, with 1.5 GB more while it unpacks. On a loaded computer that alone took four minutes. The first build also downloads the letters of other alphabets and the emoji, 36 MB, from Google's font servers, and checks each. Later builds use what is there. When one of these cannot be downloaded, the update says so, and nothing changed. The page itself asks nothing of anyone but your computer.
 
 The other commands act on the version that runs, whatever is in this folder.
 

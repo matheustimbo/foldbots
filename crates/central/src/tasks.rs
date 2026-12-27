@@ -11,7 +11,7 @@ use crate::commands::{accepted, rejected};
 use crate::engine::{Body, GivenStep, GoOn, RawText, Refused, Step, Turn, TurnEnd};
 use crate::limits::Timing;
 use crate::removed::Faces;
-use crate::space::{OF_CHANNEL, Tx, fits, is_one_line, json, named, new_id, parse, signed};
+use crate::space::{OF_CHANNEL, Tx, fits, json, named, new_id, parse, signed};
 use client_contract::bounds::{TASK_STEPS_MAX, TASK_TITLE_MAX, TASKS_PAGE_MAX};
 use client_contract::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -382,7 +382,7 @@ fn has_begun(tx: &mut Tx<'_>, bot: &BotId, turn: &Turn, known: Known) -> Taken {
 
 /// One line of the bot's that a client can show.
 fn line<const MOST: usize>(raw: &RawText) -> Option<Text<MOST>> {
-    let line = raw.text().filter(|text| is_one_line(text))?;
+    let line = raw.text().filter(|text| is_label(text))?;
     Text::new(line).ok()
 }
 

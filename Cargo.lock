@@ -135,6 +135,7 @@ name = "broker"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "client-contract",
  "http",
  "http-body-util",
  "hyper",
@@ -1829,6 +1830,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-tungstenite",
  "url",
